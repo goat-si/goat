@@ -304,3 +304,22 @@ async fn lost_grant_reply_survives_restart_and_a_failed_seal_retry() {
     stop(first).await;
     stop(second).await;
 }
+
+#[tokio::test]
+async fn idle_copy_yields_to_the_owners_first_write() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let hosts = BTreeMap::from([
+        ("first".into(), solo(a.path(), "first", false).await),
+        ("second".into(), solo(b.path(), "second", false).await),
+    ]);
+    let (locks, _) = tests::join_learners(&hosts).await;
+    let _peers = tests::connect_learner(&hosts);
+    let owner = &hosts["first"];
+    pool_brain::keep_auto(owner, node(owner).unwrap()).await;
+    transfer::tests::race_idle_copy(owner, &hosts["second"]).await;
+    drop(locks);
+    for host in hosts.into_values() {
+        stop(host).await;
+    }
+}
