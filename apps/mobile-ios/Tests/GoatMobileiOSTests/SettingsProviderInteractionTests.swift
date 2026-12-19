@@ -58,4 +58,10 @@ struct SettingsProviderInteractionTests {
         }
     }
 
+    @Test func externalURLsRejectCredentialsAndControlCharacters() {
+        #expect(SettingsProviderSignInURL.parse("https://user:pass@example.test/") == nil)
+        #expect(SettingsProviderSignInURL.parse("https://example.test/\npath") == nil)
+        #expect(SettingsProviderSignInURL.parse(" https://example.test/") == nil)
+    }
+
 }
