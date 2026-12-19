@@ -28,9 +28,8 @@ public final class SettingsProjectOverviewModel {
     public private(set) var snapshot: SettingsProjectOverviewSnapshot?
     public private(set) var isLoading = false
     public private(set) var loadError: String?
-    /// Nil until edited; the field displays `draftName ?? displayName` (RN line 163, 357).
-    public var draftName: String?
-    public private(set) var isSavingName = false
+    private var draftNamesByScope: [String: String] = [:]
+    private var savingNameScopes: Set<String> = []
     public private(set) var isOrganizing = false
     public private(set) var isRemoving = false
     public private(set) var removalPending = false
@@ -108,6 +107,24 @@ public final class SettingsProjectOverviewModel {
         "\(selectedProjectKey ?? ""):\(selectedMembers.map(\.projectID).joined(separator: ","))"
     }
 
+    /// Nil until edited; the field displays `draftName ?? displayName` (RN line 160, 354).
+    /// Scoped per `scopeIdentity` to mirror RN's keyed remount (`SettingsProjectOverviewRouteScreen.tsx:117`).
+    public var draftName: String? {
+        get { draftNamesByScope[scopeIdentity] }
+        set {
+            let current = scopeIdentity
+            if let newValue {
+                draftNamesByScope[current] = newValue
+            } else {
+                draftNamesByScope.removeValue(forKey: current)
+            }
+        }
+    }
+
+    public var isSavingName: Bool {
+        savingNameScopes.contains(scopeIdentity)
+    }
+
     public var canSaveName: Bool {
         let trimmed = (draftName ?? displayName).trimmingCharacters(in: .whitespacesAndNewlines)
         return !isSavingName && !trimmed.isEmpty && trimmed != displayName
@@ -159,8 +176,10 @@ public final class SettingsProjectOverviewModel {
     public func syncScopeIdentity() {
         let current = scopeIdentity
         if current != lastScopeIdentity {
+            if !lastScopeIdentity.isEmpty {
+                draftNamesByScope.removeValue(forKey: lastScopeIdentity)
+            }
             lastScopeIdentity = current
-            draftName = nil
         }
     }
 
@@ -203,11 +222,13 @@ public final class SettingsProjectOverviewModel {
 
     /// RN `saveName` (SettingsProjectOverviewRouteScreen.tsx:310-325): updates ONLY selected members.
     public func saveName() async {
-        let trimmed = (draftName ?? displayName).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isSavingName, !trimmed.isEmpty, trimmed != displayName else { return }
+        let saveScope = scopeIdentity
+        let submittedDraft = draftNamesByScope[saveScope]
+        let trimmed = (submittedDraft ?? displayName).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !savingNameScopes.contains(saveScope), !trimmed.isEmpty, trimmed != displayName else { return }
         let targets = selectedMembers
         guard !targets.isEmpty else { return }
-        isSavingName = true
+        savingNameScopes.insert(saveScope)
         let update = SettingsProjectOverviewMemberUpdate(title: trimmed)
         let client = self.client
         var firstError: String?
@@ -232,11 +253,11 @@ public final class SettingsProjectOverviewModel {
                 }
             }
         }
-        isSavingName = false
+        savingNameScopes.remove(saveScope)
         if let firstError {
             presentAlert(SettingsProjectOverviewAlert(title: ProjectCopy.failedToUpdate, message: firstError))
-        } else {
-            draftName = nil
+        } else if draftNamesByScope[saveScope] == submittedDraft {
+            draftNamesByScope.removeValue(forKey: saveScope)
         }
         if let refreshed = try? await self.client.loadProjectOverviewSnapshot() {
             snapshot = refreshed
