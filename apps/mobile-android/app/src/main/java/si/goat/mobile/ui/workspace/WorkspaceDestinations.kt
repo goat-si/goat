@@ -10,6 +10,7 @@ import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
+import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.pullrequests.PullRequestsScreen
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
@@ -19,6 +20,7 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
@@ -75,10 +77,13 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         register(GoatRouteName.ThreadDevicePreview) { route ->
             val deviceRoute = route as GoatRoute.ThreadDevicePreview
             val navigator = LocalGoatNavigator.current
+            val entryKey = LocalGoatEntryKey.current
             DevicePreviewDestination(
                 threadId = deviceRoute.ref.threadId,
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
+                // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
+                isFocused = isGoatEntryOnTop(navigator.stack, entryKey),
             ) { navigator.goBack() }
         }
     }

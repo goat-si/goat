@@ -13,6 +13,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.StateFlow
+import si.goat.mobile.navigation.GoatStackEntry
 
 /**
  * A host connection that carries device previews: the host's device list ([devices], null until it loads),
@@ -106,3 +107,11 @@ fun DevicePreviewDestination(
         isFocused = isFocused,
     )
 }
+
+/**
+ * RN useIsFocused for a stack entry (DevicePreviewRouteScreen.tsx:105,132): the entry is focused only while it is the
+ * top of the navigator's stack, so a sheet or page pushed over the preview unfocuses it. A null key (no navigator
+ * entry, e.g. a preview) counts as focused.
+ */
+fun isGoatEntryOnTop(stack: List<GoatStackEntry>, entryKey: Long?): Boolean =
+    entryKey == null || stack.lastOrNull()?.key == entryKey
