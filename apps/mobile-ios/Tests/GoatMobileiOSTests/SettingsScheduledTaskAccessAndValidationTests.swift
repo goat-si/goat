@@ -406,4 +406,56 @@ struct SettingsScheduledTaskAccessAndValidationTests {
         #expect(!model.canManage)
         #expect(!model.canSubmit)
     }
+
+    @Test func intervalValidationRejectsUnsafeLargeIntervalAndShowsIncompleteTaskAlert() async {
+        // RN scheduledTaskDraft.ts:173-177 and scheduledTaskDraft.test.ts:112:
+        // 150119987580 minutes * 60_000 exceeds Number.MAX_SAFE_INTEGER (9_007_199_254_740_991).
+        var draft = SettingsScheduledTaskEditorDraft.create(environmentID: "studio", projectID: "p1")
+        draft.scheduleMode = .interval
+        draft.intervalMinutes = "150119987580"
+        #expect(draft.buildSchedule() == nil)
+
+        @MainActor final class CreateCounter { var count = 0 }
+        let counter = CreateCounter()
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: nil,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, input in
+                counter.count += 1
+                return GoatScheduledTask(
+                    id: "created",
+                    projectID: input.projectID,
+                    title: input.title,
+                    prompt: input.prompt,
+                    enabled: input.enabled,
+                    schedule: input.schedule
+                )
+            },
+            updateTask: { _, _ in fatalError("Unexpected update") },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") }
+        )
+        model.draft.title = "Huge interval"
+        model.draft.prompt = "Check status"
+        model.draft.scheduleMode = .interval
+        model.draft.intervalMinutes = "150119987580"
+        #expect(model.isIntervalInvalid)
+
+        await model.save {}
+        #expect(counter.count == 0)
+        #expect(model.alertError?.title == "Incomplete task")
+        #expect(model.alertError?.message == "Add a name, prompt, project, and valid schedule.")
+
+        // Huge finite Double that overflows Int must also be flagged invalid.
+        model.draft.intervalMinutes = "1e20"
+        #expect(model.isIntervalInvalid)
+    }
 }
