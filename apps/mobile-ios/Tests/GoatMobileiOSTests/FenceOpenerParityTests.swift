@@ -13,23 +13,32 @@ final class FenceOpenerParityTests: XCTestCase {
     }
 
     func testSharedRNVectors() throws {
-        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("fenceOpenerVectors.json")
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/fenceOpenerVectors.json")
         let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
-        for vector in try XCTUnwrap(root["vectors"] as? [[String: Any]]) {
+        let vectors = try XCTUnwrap(root["vectors"] as? [[String: Any]])
+        XCTAssertEqual(vectors.count, 15)
+        for vector in vectors {
             let line = expand(try XCTUnwrap(vector["line"]))
             let actual = FenceOpenerScan.parse(line, indent: .threeSpaces, forbidden: "\r\n")
             let expected = vector["opener"] as? [String: Any]
             XCTAssertEqual(actual?.fence, expected.map { expand($0["fence"]!) }, String(line.prefix(40)))
             XCTAssertEqual(actual?.info, expected?["info"] as? String, String(line.prefix(40)))
+            if !line.hasSuffix("\r") {
+                XCTAssertEqual(ThreadRichFenceRoute.endsInsideOpenFence(line + "\nbody"), expected != nil, String(line.prefix(40)))
+                let nested = line + "\n```chart-json\n{}\n```"
+                XCTAssertEqual(RichBlockDetector.detectBlocks(in: nested).isEmpty, vector["opens"] as? Bool == true, String(line.prefix(40)))
+            }
         }
     }
 
     func testFeedAndStreamingRejectFourSpaceAndBacktickInfo() {
-        for line in ["    ```swift", "```a`b"] {
-            XCTAssertNil(MarkdownBlockParser.parseOpeningFence(line))
-            XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence(line + "\nbody"))
-        }
+        XCTAssertNil(MarkdownBlockParser.parseOpeningFence("    ```swift"))
+        XCTAssertNil(MarkdownBlockParser.parseOpeningFence("```a`b"))
+        XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("    ```swift\nbody"))
+        XCTAssertTrue(ThreadRichFenceRoute.endsInsideOpenFence("```a`b\nbody"))
         XCTAssertTrue(ThreadRichFenceRoute.endsInsideOpenFence("```swift\nbody"))
+        XCTAssertTrue(ThreadRichFenceRoute.endsInsideOpenFence("````swift\nbody\n```"))
+        XCTAssertFalse(ThreadRichFenceRoute.endsInsideOpenFence("````swift\nbody\n`````"))
     }
 
     func testRichBlockRejectsEmbeddedCarriageReturn() {
