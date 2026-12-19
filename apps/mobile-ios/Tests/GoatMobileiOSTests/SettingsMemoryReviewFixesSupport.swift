@@ -7,12 +7,21 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     private let lock = NSLock()
     var silentSettingsStream: Bool = false
     var stallDreamProviders: Bool = false
+    var silentLegacyConversationSettingsStream: Bool = false
     var reachabilityOverride: [String: Bool]?
     var accessSnapshotOverride: [String: GoatCoreLegacyMemoryAccessSnapshot] = [:]
     var deviceIDOverride: String?
+    var workspaceSnapshotOverride: WorkspaceSnapshot?
+    var newTaskContextOverride: NewTaskContextSnapshot?
+    var failNewTaskContext: Bool = false
+    var projectsManagerClientOverride: (any ProjectsManagerClient)?
+    var syncStatusHandler: (@Sendable (String, GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus)?
+    var listLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage)?
+    var searchLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage)?
     private(set) var subscribeMemoryStatusCallCount: Int = 0
     private var settingsContinuations: [AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>.Continuation] = []
     private var accessContinuations: [String: [AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error>.Continuation]] = [:]
+    private var legacyConversationSettingsContinuations: [AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error>.Continuation] = []
 
     init(
         legacyMemoryFixture: PreviewLegacyMemoryFixture = .userAuthored,
@@ -41,6 +50,11 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
             return accessContinuations[environmentID] ?? []
         }
         for continuation in continuations { continuation.yield(snapshot) }
+    }
+
+    func emitLegacyConversationSettings(_ settings: GoatCoreLegacyMemoryConversationSettings) {
+        let continuations = lock.withLock { legacyConversationSettingsContinuations }
+        for continuation in continuations { continuation.yield(settings) }
     }
 
     // MARK: - Memory Overrides
@@ -163,15 +177,24 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     }
 
     func loadLegacyMemorySyncStatus(environmentID: String, input: GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus {
-        try await preview.loadLegacyMemorySyncStatus(environmentID: environmentID, input: input)
+        if let handler = lock.withLock({ syncStatusHandler }) {
+            return try await handler(environmentID, input)
+        }
+        return try await preview.loadLegacyMemorySyncStatus(environmentID: environmentID, input: input)
     }
 
     func listLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage {
-        try await preview.listLegacyMemory(environmentID: environmentID, input: input)
+        if let handler = lock.withLock({ listLegacyMemoryHandler }) {
+            return try await handler(environmentID, input)
+        }
+        return try await preview.listLegacyMemory(environmentID: environmentID, input: input)
     }
 
     func searchLegacyMemory(environmentID: String, input: GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage {
-        try await preview.searchLegacyMemory(environmentID: environmentID, input: input)
+        if let handler = lock.withLock({ searchLegacyMemoryHandler }) {
+            return try await handler(environmentID, input)
+        }
+        return try await preview.searchLegacyMemory(environmentID: environmentID, input: input)
     }
 
     func readLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryReadInput) async throws -> GoatCoreLegacyMemoryItem {
@@ -231,7 +254,12 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     }
 
     func subscribeLegacyMemoryConversationSettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error> {
-        try await preview.subscribeLegacyMemoryConversationSettings(environmentID: environmentID)
+        if lock.withLock({ silentLegacyConversationSettingsStream }) {
+            return AsyncThrowingStream { continuation in
+                self.lock.withLock { self.legacyConversationSettingsContinuations.append(continuation) }
+            }
+        }
+        return try await preview.subscribeLegacyMemoryConversationSettings(environmentID: environmentID)
     }
 
     func updateLegacyMemoryConversationSettings(environmentID: String, patch: GoatCoreLegacyMemoryConversationPatch) async throws {
@@ -268,7 +296,21 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
 
     // MARK: - Non-defaulted Core Protocol Forwarders
 
-    func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot { try await preview.loadWorkspaceSnapshot() }
+    func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot {
+        if let override = lock.withLock({ workspaceSnapshotOverride }) { return override }
+        return try await preview.loadWorkspaceSnapshot()
+    }
+    func loadNewTaskContext() async throws -> NewTaskContextSnapshot {
+        if lock.withLock({ failNewTaskContext }) {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadNewTaskContext")
+        }
+        if let override = lock.withLock({ newTaskContextOverride }) { return override }
+        return try await preview.loadNewTaskContext()
+    }
+    var projectsManagerClient: (any ProjectsManagerClient)? {
+        if let override = lock.withLock({ projectsManagerClientOverride }) { return override }
+        return preview.projectsManagerClient
+    }
     func selectMachine(id: String) async throws -> WorkspaceSnapshot { try await preview.selectMachine(id: id) }
     func reconnectMachine(id: String) async throws -> MachineSummary { try await preview.reconnectMachine(id: id) }
     func removeMachine(id: String) async throws -> WorkspaceSnapshot { try await preview.removeMachine(id: id) }
