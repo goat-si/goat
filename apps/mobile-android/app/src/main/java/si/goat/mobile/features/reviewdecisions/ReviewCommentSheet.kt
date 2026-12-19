@@ -1,6 +1,8 @@
 package si.goat.mobile.features.reviewdecisions
 
+import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -65,8 +67,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Collections
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -103,59 +110,13 @@ internal fun CommentSheet(
     fun ingestUris(uris: List<Uri>, isPaste: Boolean) {
         if (uris.isEmpty()) return
         scope.launch {
-            val stagedAttachments = mutableListOf<ReviewCommentImageAttachment>()
-            try {
-                val candidates = uris.map { uri ->
-                    val scaled = ImageScalingHelper.buildDraftAttachmentFromUri(
-                        context = context,
-                        uri = uri,
-                        maxFileBytes = REVIEW_COMMENT_MAX_IMAGE_BYTES,
-                    )
-                    if (scaled != null) {
-                        val stagedUri = if (
-                            ReviewCommentAttachmentPolicy.isSupportedImageMimeType(scaled.mimeType) &&
-                            scaled.sizeBytes in 1L..REVIEW_COMMENT_MAX_IMAGE_BYTES
-                        ) {
-                            ReviewCommentAttachmentStorage.stageUriToCache(
-                                context = context,
-                                sourceUri = uri,
-                                attachmentId = scaled.id,
-                                displayName = scaled.displayName,
-                            )
-                        } else {
-                            null
-                        }
-                        val finalUri = stagedUri ?: scaled.uriString
-                        ReviewCommentImageAttachment(
-                            id = scaled.id,
-                            name = scaled.displayName,
-                            mimeType = scaled.mimeType,
-                            sizeBytes = scaled.sizeBytes,
-                            fileUri = finalUri,
-                            previewUri = finalUri,
-                        ).also { attachment ->
-                            if (stagedUri != null) stagedAttachments += attachment
-                        }
-                    } else {
-                        ReviewCommentImageAttachment(
-                            id = "unreadable-${UUID.randomUUID()}",
-                            name = if (isPaste) "pasted-image.png" else "image.jpg",
-                            mimeType = if (isPaste) "image/png" else "image/jpeg",
-                            sizeBytes = 0L,
-                            fileUri = uri.toString(),
-                        )
-                    }
-                }
-                // RN ReviewCommentComposerSheet.tsx:116-120: release staged files if sheet unmounted mid-pick.
-                if (!isActive) {
-                    releaser.release(stagedAttachments)
-                    return@launch
-                }
-                if (isPaste) onPasteImages(candidates) else onPickImages(candidates)
-            } catch (cancelled: CancellationException) {
-                releaser.release(stagedAttachments)
-                throw cancelled
-            }
+            ingestReviewCommentUris(
+                context = context,
+                uris = uris,
+                isPaste = isPaste,
+                releaser = releaser,
+                onDeliver = if (isPaste) onPasteImages else onPickImages,
+            )
         }
     }
 
@@ -480,3 +441,111 @@ internal fun wordRangesForLine(lines: List<ReviewLine>, line: ReviewLine): List<
         ReviewChange.CONTEXT -> emptyList()
     }
 }
+
+/**
+ * Stages picked or pasted URIs into app-owned cache files before delivery, converting unsupported
+ * image MIME types or oversized photos to JPEG and rejecting any staging failure without ever
+ * falling back to an unstaged temporary URI.
+ *
+ * RN truth:
+ * - apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx:116-130,174-203
+ * - apps/mobile/src/lib/composerImages.ts:574-582,1089-1234,1389-1492
+ */
+internal suspend fun ingestReviewCommentUris(
+    context: Context,
+    uris: List<Uri>,
+    isPaste: Boolean,
+    releaser: ReviewCommentAttachmentReleaser,
+    onDeliver: (List<ReviewCommentImageAttachment>) -> Unit,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    stageOriginal: suspend (Context, Uri, String, String, String, Long, CoroutineDispatcher, (String) -> Unit) -> ReviewCommentStagingResult =
+        ReviewCommentAttachmentStorage::stageUriToCacheDetailed,
+    stageConvertedJpeg: suspend (Context, Uri, String, String, Long, CoroutineDispatcher, (String) -> Unit) -> ReviewCommentStagingResult =
+        ReviewCommentAttachmentStorage::stageConvertedJpegToCache,
+) {
+    if (uris.isEmpty()) return
+    val stagedUris = Collections.synchronizedList(mutableListOf<String>())
+    fun releaseStagedUris() {
+        val snapshot = synchronized(stagedUris) { stagedUris.toList().also { stagedUris.clear() } }
+        if (snapshot.isEmpty()) return
+        releaser.release(
+            snapshot.mapIndexed { i, uri -> ReviewCommentImageAttachment("staged-cleanup-$i", "staged", "image/jpeg", 1L, uri, uri) },
+        )
+    }
+    try {
+        val candidates = uris.map { uri ->
+            currentCoroutineContext().ensureActive()
+            val scaled = ImageScalingHelper.buildDraftAttachmentFromUri(context, uri, REVIEW_COMMENT_MAX_IMAGE_BYTES, dispatcher = dispatcher)
+            currentCoroutineContext().ensureActive()
+            val attachmentId = scaled?.id ?: "review-img-${UUID.randomUUID()}"
+            val rawName = resolveReviewCommentDisplayName(context, uri, scaled?.displayName, isPaste)
+            val effectiveMime = resolveReviewCommentMimeType(context, uri, rawName)
+                ?: scaled?.mimeType?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+                ?: if (isPaste) "image/png" else "image/jpeg"
+            if (!ReviewCommentAttachmentPolicy.isConvertibleImageMimeType(effectiveMime) || scaled == null) {
+                return@map ReviewCommentImageAttachment(attachmentId, rawName, effectiveMime, 0L, "", "")
+            }
+
+            val isSupported = ReviewCommentAttachmentPolicy.isSupportedImageMimeType(effectiveMime)
+            val withinLimit = scaled.sizeBytes in 1L..REVIEW_COMMENT_MAX_IMAGE_BYTES
+            val stagedResult = if (isSupported && withinLimit) {
+                val targetName = if (isPaste) ReviewCommentAttachmentPolicy.pastedImageName(effectiveMime) else rawName
+                stageOriginal(context, uri, attachmentId, targetName, effectiveMime, REVIEW_COMMENT_MAX_IMAGE_BYTES, dispatcher) {
+                    stagedUris += it
+                }
+            } else {
+                val jpegName = if (isPaste) {
+                    ReviewCommentAttachmentPolicy.pastedImageName("image/jpeg")
+                } else {
+                    ReviewCommentAttachmentPolicy.convertedJpegName(rawName)
+                }
+                stageConvertedJpeg(context, uri, attachmentId, jpegName, REVIEW_COMMENT_MAX_IMAGE_BYTES, dispatcher) {
+                    stagedUris += it
+                }
+            }
+
+            when (stagedResult) {
+                is ReviewCommentStagingResult.Staged -> ReviewCommentImageAttachment(
+                    attachmentId, stagedResult.displayName, stagedResult.mimeType, stagedResult.sizeBytes, stagedResult.fileUri, stagedResult.fileUri,
+                )
+                is ReviewCommentStagingResult.TooLarge -> ReviewCommentImageAttachment(
+                    attachmentId, rawName, if (isSupported) effectiveMime else "image/jpeg",
+                    stagedResult.sizeBytes.coerceAtLeast(REVIEW_COMMENT_MAX_IMAGE_BYTES + 1L), "", "",
+                )
+                ReviewCommentStagingResult.Failed -> {
+                    val failureSize = if (isSupported && scaled.sizeBytes > REVIEW_COMMENT_MAX_IMAGE_BYTES) scaled.sizeBytes else 0L
+                    ReviewCommentImageAttachment(attachmentId, rawName, effectiveMime, failureSize, "", "")
+                }
+            }
+        }
+        // RN ReviewCommentComposerSheet.tsx:116-120: release staged files if sheet unmounted mid-pick.
+        if (!currentCoroutineContext().isActive) {
+            releaseStagedUris()
+            return
+        }
+        synchronized(stagedUris) { stagedUris.clear() }
+        onDeliver(candidates)
+    } catch (cancelled: CancellationException) {
+        releaseStagedUris()
+        throw cancelled
+    }
+}
+
+private fun resolveReviewCommentDisplayName(context: Context, uri: Uri, scaledDisplayName: String?, isPaste: Boolean): String {
+    if (uri.scheme.equals("content", ignoreCase = true)) {
+        val queried = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0 && c.moveToFirst()) c.getString(idx)?.takeIf { it.isNotBlank() } else null
+            }
+        }.getOrNull()
+        if (!queried.isNullOrBlank()) return queried
+    }
+    uri.lastPathSegment?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+    scaledDisplayName?.trim()?.takeIf { it.isNotBlank() }?.let { return it }
+    return if (isPaste) "pasted-image.png" else "image"
+}
+
+private fun resolveReviewCommentMimeType(context: Context, uri: Uri, displayName: String?): String? =
+    runCatching { context.contentResolver.getType(uri) }.getOrNull()?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        ?: ReviewCommentAttachmentPolicy.mimeTypeFromNameOrUri(uri, displayName)

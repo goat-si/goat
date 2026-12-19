@@ -1,6 +1,7 @@
 package si.goat.mobile
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
 import android.view.View
@@ -14,24 +15,15 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.test.core.app.ApplicationProvider
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.setMain
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
 import org.junit.After
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,39 +31,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.LiveApprovalOption
-import si.goat.mobile.core.LiveDecisionInboxSnapshot
-import si.goat.mobile.core.LiveDecisionItem
-import si.goat.mobile.core.LiveDecisionKind
-import si.goat.mobile.core.LiveUserInputOption
-import si.goat.mobile.core.LiveUserInputQuestion
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.PreviewWave12GReview
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.features.cloudprojects.CheckoutKey
-import si.goat.mobile.features.cloudprojects.CloudAndProjectsViewModel
-import si.goat.mobile.features.cloudprojects.CloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.CoreCloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.PreviewCloudProjectsRepository
-import si.goat.mobile.features.cloudprojects.ProjectCheckout
-import si.goat.mobile.features.cloudprojects.ProjectGroup
-import si.goat.mobile.features.cloudprojects.ProjectThreadRef
-import si.goat.mobile.features.cloudprojects.ProjectsManagerScreen
-import si.goat.mobile.features.cloudprojects.RemovedProjectDraftCleaner
-import si.goat.mobile.features.cloudprojects.registerCloudProjectsDestinations
-import si.goat.mobile.features.reviewdecisions.AppOwnedReviewAttachmentReleaser
-import si.goat.mobile.features.reviewdecisions.CoreReviewDecisionsRepository
-import si.goat.mobile.features.reviewdecisions.LiveDecisionInboxRepository
-import si.goat.mobile.features.reviewdecisions.LiveDecisionsScreen
-import si.goat.mobile.features.reviewdecisions.LiveDecisionsViewModel
-import si.goat.mobile.features.reviewdecisions.PreviewReviewDecisionsRepository
-import si.goat.mobile.features.reviewdecisions.REVIEW_COMMENT_MAX_ATTACHMENTS
-import si.goat.mobile.features.reviewdecisions.ReviewAndDecisionsViewModel
-import si.goat.mobile.features.reviewdecisions.ReviewCommentAttachmentReleaser
-import si.goat.mobile.features.reviewdecisions.ReviewCommentAttachmentStorage
-import si.goat.mobile.features.reviewdecisions.ReviewCommentImageAttachment
-import si.goat.mobile.features.reviewdecisions.ReviewDiffParser
+import si.goat.mobile.core.*
+import si.goat.mobile.features.cloudprojects.*
+import si.goat.mobile.features.reviewdecisions.*
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.ui.theme.GoatNativeTheme
@@ -86,15 +48,8 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 class Wave12GCGateFixesTest {
     private val samplePatch = "@@ -1,2 +1,3 @@ fun main()\n line one\n-old two\n+new two\n+new three"
 
-    @Before
-    fun setUpMain() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
-    }
-
-    @After
-    fun tearDownMain() {
-        Dispatchers.resetMain()
-    }
+    @Before fun setUpMain() = Dispatchers.setMain(UnconfinedTestDispatcher())
+    @After fun tearDownMain() = Dispatchers.resetMain()
 
     // --- Fix 1: Live Decisions live stream ---
 
@@ -123,14 +78,8 @@ class Wave12GCGateFixesTest {
         val original = initial.single()
 
         val arriving = LiveDecisionItem(
-            id = "live-approval-2",
-            environmentId = "env-studio",
-            environmentLabel = "Mac Studio",
-            threadId = "thr-live-2",
-            threadTitle = "Deploy staging",
-            kind = LiveDecisionKind.APPROVAL,
-            title = "Approve deploy",
-            requestId = "req-2",
+            "live-approval-2", "env-studio", "Mac Studio", "thr-live-2", "Deploy staging",
+            LiveDecisionKind.APPROVAL, "Approve deploy", requestId = "req-2",
             approvalOptions = listOf(LiveApprovalOption("accept", "Allow once")),
         )
         previewReview.updateLiveDecisionInbox(LiveDecisionInboxSnapshot(items = listOf(original, arriving)))
@@ -145,38 +94,17 @@ class Wave12GCGateFixesTest {
     @Test
     fun fix1_inFlightResponseTypedDraftAndSkipSurviveSnapshotChanges() = runTest {
         val approval = LiveDecisionItem(
-            id = "item-approval",
-            environmentId = "env-1",
-            environmentLabel = "Mac Studio",
-            threadId = "thr-1",
-            threadTitle = "Deploy",
-            kind = LiveDecisionKind.APPROVAL,
-            title = "Run deploy",
-            requestId = "req-app",
-            approvalOptions = listOf(LiveApprovalOption("accept", "Allow once")),
+            "item-approval", "env-1", "Mac Studio", "thr-1", "Deploy", LiveDecisionKind.APPROVAL,
+            "Run deploy", requestId = "req-app", approvalOptions = listOf(LiveApprovalOption("accept", "Allow once")),
         )
         val question = LiveDecisionItem(
-            id = "item-question",
-            environmentId = "env-1",
-            environmentLabel = "Mac Studio",
-            threadId = "thr-2",
-            threadTitle = "Config",
-            kind = LiveDecisionKind.USER_INPUT,
-            title = "Region",
+            "item-question", "env-1", "Mac Studio", "thr-2", "Config", LiveDecisionKind.USER_INPUT, "Region",
             requestId = "req-q",
-            userInputQuestions = listOf(
-                LiveUserInputQuestion("q1", "Which region?", listOf(LiveUserInputOption("us", "US"))),
-            ),
+            userInputQuestions = listOf(LiveUserInputQuestion("q1", "Which region?", listOf(LiveUserInputOption("us", "US")))),
         )
         val arriving = LiveDecisionItem(
-            id = "item-arrived",
-            environmentId = "env-1",
-            environmentLabel = "Mac Studio",
-            threadId = "thr-3",
-            threadTitle = "Follow-up",
-            kind = LiveDecisionKind.APPROVAL,
-            title = "Allow check",
-            requestId = "req-3",
+            "item-arrived", "env-1", "Mac Studio", "thr-3", "Follow-up", LiveDecisionKind.APPROVAL,
+            "Allow check", requestId = "req-3",
         )
         val stream = MutableStateFlow(Result.success(LiveDecisionInboxSnapshot(items = listOf(question, approval))))
         val approvalGate = CompletableDeferred<Result<Unit>>()
@@ -252,14 +180,7 @@ class Wave12GCGateFixesTest {
             fun ownedFile(dir: File, name: String): Pair<File, ReviewCommentImageAttachment> {
                 val file = File(dir, name).apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
                 val uri = file.toURI().toString()
-                return file to ReviewCommentImageAttachment(
-                    id = name,
-                    name = name,
-                    mimeType = "image/png",
-                    sizeBytes = file.length(),
-                    fileUri = uri,
-                    previewUri = uri,
-                )
+                return file to ReviewCommentImageAttachment(name, name, "image/png", file.length(), uri, uri)
             }
 
             // 1. Single removal releases only the removed owned file.
@@ -362,6 +283,33 @@ class Wave12GCGateFixesTest {
         assertTrue(vmWithCleaner.uiState.value.projects.isEmpty())
         assertNull(vmWithCleaner.uiState.value.alert)
     }
+
+    // --- Fix 5: Review attachment staging failure, unsupported MIME, and cancellation cleanup ---
+
+    @Test
+    fun fix5_policyRejectsUnsupportedImageMimeTypesAndUnstagedBlankUriOnPickerAndPaste() {
+        val heic = ReviewCommentImageAttachment("heic-1", "photo.heic", "image/heic", 1024L, "file:///cache/photo.heic")
+        val svg = ReviewCommentImageAttachment("svg-1", "icon.svg", "image/svg+xml", 512L, "file:///cache/icon.svg")
+        val unstaged = ReviewCommentImageAttachment("u-1", "shot.png", "image/png", 512L, "", "")
+
+        val pickedUnsupported = ReviewCommentAttachmentPolicy.validatePickedImages(listOf(heic, svg), existingCount = 0)
+        assertTrue("Unsupported image/* MIMEs must not pass picker validation", pickedUnsupported.accepted.isEmpty())
+        assertEquals(listOf("heic-1", "svg-1"), pickedUnsupported.rejected.map { it.id })
+        assertEquals("Unsupported file type for 'icon.svg'.", pickedUnsupported.error)
+
+        val pastedUnsupported = ReviewCommentAttachmentPolicy.validatePastedImages(listOf(heic), existingCount = 0)
+        assertTrue("Unsupported image/* MIME must not pass paste validation", pastedUnsupported.accepted.isEmpty())
+        assertEquals(listOf("heic-1"), pastedUnsupported.rejected.map { it.id })
+        assertEquals("Could not read a pasted image.", pastedUnsupported.error)
+
+        val pickedBlank = ReviewCommentAttachmentPolicy.validatePickedImages(listOf(unstaged), existingCount = 0)
+        assertTrue("Blank unstaged URI must be rejected on picker", pickedBlank.accepted.isEmpty())
+        assertEquals("Failed to read 'shot.png'.", pickedBlank.error)
+
+        val pastedBlank = ReviewCommentAttachmentPolicy.validatePastedImages(listOf(unstaged), existingCount = 0)
+        assertTrue("Blank unstaged URI must be rejected on paste", pastedBlank.accepted.isEmpty())
+        assertEquals("Could not read a pasted image.", pastedBlank.error)
+    }
 }
 
 /**
@@ -372,24 +320,15 @@ class Wave12GCGateFixesTest {
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalComposeUiApi::class)
 class Wave12GCGateFixesUiTest {
-    @Before
-    fun useAndroidMain() {
-        Dispatchers.resetMain()
-    }
+    @Before fun useAndroidMain() = Dispatchers.resetMain()
 
     @Test
     fun fix1_liveDecisionsScreenUpdatesWhenStreamChangesWithoutRefresh() {
         val previewReview = PreviewWave12GReview()
         val vm = LiveDecisionsViewModel(CoreReviewDecisionsRepository(previewReview))
         val arriving = LiveDecisionItem(
-            id = "live-item-new",
-            environmentId = "env-studio",
-            environmentLabel = "Mac Studio",
-            threadId = "thr-live",
-            threadTitle = "Arrived live thread",
-            kind = LiveDecisionKind.APPROVAL,
-            title = "Approve live build",
-            requestId = "req-live",
+            "live-item-new", "env-studio", "Mac Studio", "thr-live", "Arrived live thread",
+            LiveDecisionKind.APPROVAL, "Approve live build", requestId = "req-live",
         )
         mounted({
             LiveDecisionsScreen(vm, onBack = {}, onOpenDecisionHistory = null, onOpenThread = null)
@@ -427,6 +366,136 @@ class Wave12GCGateFixesUiTest {
         } finally {
             sourceDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun fix5_stagingFailureOnPickerAndPasteRejectsWithRnErrorAndNeverReachesComposer() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sourceDir = Files.createTempDirectory("wave12g-stage-fail").toFile()
+        try {
+            val pngFile = File(sourceDir, "shot.png").apply {
+                val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+            }
+            val uri = Uri.fromFile(pngFile)
+            val vm = ReviewAndDecisionsViewModel(PreviewReviewDecisionsRepository(), attachmentReleaser = AppOwnedReviewAttachmentReleaser(context))
+            val patch = "@@ -1,2 +1,3 @@ fun main()\n line one\n-old two\n+new two\n+new three"
+            vm.loadReview("git:working-tree", "Working tree", listOf(ReviewDiffParser.parseFilePatch("f1", "App.kt", patch)))
+            vm.tapLine("App.kt", 2)
+
+            val failingStage: suspend (Context, Uri, String, String, String, Long, CoroutineDispatcher, (String) -> Unit) -> ReviewCommentStagingResult =
+                { _, _, _, _, _, _, _, _ -> ReviewCommentStagingResult.Failed }
+            ingestReviewCommentUris(
+                context, listOf(uri), isPaste = false, releaser = AppOwnedReviewAttachmentReleaser(context),
+                onDeliver = vm::addPickedCommentImages, dispatcher = UnconfinedTestDispatcher(testScheduler), stageOriginal = failingStage,
+            )
+            assertTrue("Failed picker staging must not add unstaged URI", vm.uiState.value.commentAttachments.isEmpty())
+            assertEquals("Failed to read 'shot.png'.", vm.uiState.value.alert?.message)
+            vm.dismissAlert()
+
+            ingestReviewCommentUris(
+                context, listOf(uri), isPaste = true, releaser = AppOwnedReviewAttachmentReleaser(context),
+                onDeliver = vm::pasteCommentImages, dispatcher = UnconfinedTestDispatcher(testScheduler), stageOriginal = failingStage,
+            )
+            assertTrue("Failed paste staging must not add unstaged URI", vm.uiState.value.commentAttachments.isEmpty())
+            assertEquals(REVIEW_COMMENT_PASTE_ALERT_TITLE, vm.uiState.value.alert?.title)
+            assertEquals("Could not read a pasted image.", vm.uiState.value.alert?.message)
+
+            vm.updateComment("No unstaged URI")
+            vm.submitComment()
+            assertTrue("Nothing failed may reach composer", vm.uiState.value.composer.attachments.isEmpty())
+        } finally {
+            sourceDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fix5_unsupportedMimeConvertedToJpegOrRejectedPerRn() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val sourceDir = Files.createTempDirectory("wave12g-mime").toFile()
+        try {
+            val bmpFile = File(sourceDir, "photo.bmp").apply {
+                val bmp = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+                outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                bmp.recycle()
+            }
+            val svgFile = File(sourceDir, "vector.svg").apply { writeText("<svg xmlns='http://www.w3.org/2000/svg'/>") }
+            val releaser = AppOwnedReviewAttachmentReleaser(context)
+            val vm = ReviewAndDecisionsViewModel(PreviewReviewDecisionsRepository(), attachmentReleaser = releaser)
+            val dispatcher = UnconfinedTestDispatcher(testScheduler)
+
+            // Decodable unsupported image/* converts to JPEG and stages into app cache (picker & paste).
+            ingestReviewCommentUris(context, listOf(Uri.fromFile(bmpFile)), isPaste = false, releaser = releaser, onDeliver = vm::addPickedCommentImages, dispatcher = dispatcher)
+            ingestReviewCommentUris(context, listOf(Uri.fromFile(bmpFile)), isPaste = true, releaser = releaser, onDeliver = vm::pasteCommentImages, dispatcher = dispatcher)
+            val converted = vm.uiState.value.commentAttachments
+            assertEquals(2, converted.size)
+            assertEquals(listOf("photo.jpg", "pasted-image.jpeg"), converted.map { it.name })
+            assertTrue(converted.all { it.mimeType == "image/jpeg" && it.fileUri.startsWith("file:") && File(java.net.URI(it.fileUri).path).canonicalPath.startsWith(context.cacheDir.canonicalPath) })
+            assertNull(vm.uiState.value.alert)
+
+            // Undecodable unsupported image/* is rejected per RN on picker and paste.
+            ingestReviewCommentUris(context, listOf(Uri.fromFile(svgFile)), isPaste = false, releaser = releaser, onDeliver = vm::addPickedCommentImages, dispatcher = dispatcher)
+            assertEquals(2, vm.uiState.value.commentAttachments.size)
+            assertEquals("Unsupported file type for 'vector.svg'.", vm.uiState.value.alert?.message)
+            vm.dismissAlert()
+
+            ingestReviewCommentUris(context, listOf(Uri.fromFile(svgFile)), isPaste = true, releaser = releaser, onDeliver = vm::pasteCommentImages, dispatcher = dispatcher)
+            assertEquals(2, vm.uiState.value.commentAttachments.size)
+            assertEquals(REVIEW_COMMENT_PASTE_ALERT_TITLE, vm.uiState.value.alert?.title)
+            assertEquals("Could not read a pasted image.", vm.uiState.value.alert?.message)
+            vm.dismissComposer()
+        } finally {
+            sourceDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fix5_stagingCancellationAfterCopyDeletesStagedFile() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val cacheFolder = File(context.cacheDir, REVIEW_COMMENT_ATTACHMENT_DIR).apply { deleteRecursively() }
+        val payload = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
+        val ioDispatcher = StandardTestDispatcher(testScheduler)
+
+        // (a) Cancelled right after copy finishes (inside stream close, before withContext returns).
+        val uriClose = Uri.parse("content://si.goat.mobile.test/cancel-after-copy.png")
+        var jobA: Job? = null
+        var sawCancelA = false
+        shadowOf(context.contentResolver).registerInputStream(
+            uriClose,
+            object : ByteArrayInputStream(payload) {
+                override fun close() { super.close(); jobA?.cancel() }
+            },
+        )
+        jobA = launch {
+            try { ReviewCommentAttachmentStorage.stageUriToCache(context, uriClose, "att-cancel-1", "cancel-after-copy.png", dispatcher = ioDispatcher) }
+            catch (c: CancellationException) { sawCancelA = true; throw c }
+        }
+        testScheduler.advanceUntilIdle()
+        jobA.join()
+        assertTrue("CancellationException must propagate to caller", sawCancelA)
+        assertTrue("Staged file must be deleted on post-copy cancel", cacheFolder.listFiles().orEmpty().isEmpty())
+
+        // (b) Cancelled during dispatch handoff after withContext block already returned.
+        val uriResume = Uri.parse("content://si.goat.mobile.test/cancel-on-resume.png")
+        shadowOf(context.contentResolver).registerInputStream(uriResume, ByteArrayInputStream(payload))
+        var jobB: Job? = null
+        var sawCancelB = false
+        var callerDispatches = 0
+        val cancelOnResumeDispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (++callerDispatches >= 2) jobB?.cancel()
+                ioDispatcher.dispatch(context, block)
+            }
+        }
+        jobB = launch(cancelOnResumeDispatcher) {
+            try { ReviewCommentAttachmentStorage.stageUriToCache(context, uriResume, "att-cancel-2", "cancel-on-resume.png", dispatcher = ioDispatcher) }
+            catch (c: CancellationException) { sawCancelB = true; throw c }
+        }
+        testScheduler.advanceUntilIdle()
+        jobB.join()
+        assertTrue("CancellationException must propagate on resume cancel", sawCancelB)
+        assertTrue("Staged file must be deleted on resume cancel", cacheFolder.listFiles().orEmpty().isEmpty())
     }
 
     @Test
@@ -485,15 +554,11 @@ class Wave12GCGateFixesUiTest {
     private class MountedScope {
         fun idle() {
             val looper = shadowOf(Looper.getMainLooper())
-            repeat(60) {
-                if (!looper.isIdle) looper.runOneTask()
-            }
+            repeat(60) { if (!looper.isIdle) looper.runOneTask() }
         }
-
         fun nodes(): List<SemanticsNode> {
             idle()
-            fun collect(node: SemanticsNode): List<SemanticsNode> =
-                listOf(node) + node.children.flatMap(::collect)
+            fun collect(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::collect)
             fun findRoots(view: View): List<RootForTest> = buildList {
                 if (view is RootForTest) add(view)
                 if (view is ViewGroup) for (i in 0 until view.childCount) addAll(findRoots(view.getChildAt(i)))
@@ -504,19 +569,14 @@ class Wave12GCGateFixesUiTest {
             val views = global.getDeclaredField("mViews").apply { isAccessible = true }.get(instance) as List<View>
             return views.flatMap(::findRoots).flatMap { collect(it.semanticsOwner.rootSemanticsNode) }
         }
-
-        fun allTexts(): List<String> = nodes().flatMap { node ->
-            node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
-        }
-
+        fun allTexts(): List<String> = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { s -> s.text } }
         fun clickByText(label: String) {
-            val target = nodes().lastOrNull { node ->
-                node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } &&
-                    node.config.getOrNull(SemanticsActions.OnClick) != null &&
-                    SemanticsProperties.EditableText !in node.config
-            } ?: nodes().lastOrNull { node ->
-                node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label } &&
-                    node.config.getOrNull(SemanticsActions.OnClick) != null
+            val target = nodes().lastOrNull { n ->
+                n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == label } &&
+                    n.config.getOrNull(SemanticsActions.OnClick) != null && SemanticsProperties.EditableText !in n.config
+            } ?: nodes().lastOrNull { n ->
+                n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any { it == label } &&
+                    n.config.getOrNull(SemanticsActions.OnClick) != null
             }
             assertNotNull("Expected clickable node '$label', got texts=${allTexts()}", target)
             target!!.config[SemanticsActions.OnClick].action?.invoke()
@@ -528,9 +588,7 @@ class Wave12GCGateFixesUiTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         try {
             controller.get().setContent { GoatNativeTheme { content() } }
-            val scope = MountedScope()
-            scope.idle()
-            scope.verify()
+            MountedScope().apply { idle(); verify() }
         } finally {
             controller.pause().stop().destroy()
             MountedScope().idle()

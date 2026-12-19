@@ -1,14 +1,25 @@
 package si.goat.mobile.features.reviewdecisions
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.net.Uri
+import android.webkit.MimeTypeMap
 import java.io.File
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.floor
+import kotlin.math.sqrt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
+import si.goat.mobile.ui.features.thread.DEFAULT_MAX_IMAGE_DIMENSION_PX
+import si.goat.mobile.ui.features.thread.ImageScalingHelper
 
 /**
  * Attachment limits and validation policy for inline review comment images.
@@ -33,6 +44,22 @@ val REVIEW_COMMENT_SUPPORTED_IMAGE_MIME_TYPES: Set<String> = setOf(
     "image/webp",
 )
 
+/**
+ * Non-wire raster image MIME types that Android can decode and re-encode to `image/jpeg`
+ * (matching RN `renderComposerPhoto` / `renderPhoto` in composerImages.ts:574-582,1167,1418-1421).
+ * Non-raster or unsupported types such as `image/svg+xml` are rejected without decoding.
+ */
+val REVIEW_COMMENT_CONVERTIBLE_IMAGE_MIME_TYPES: Set<String> = setOf(
+    "image/avif",
+    "image/bmp",
+    "image/heic",
+    "image/heif",
+    "image/jpg",
+    "image/tiff",
+    "image/x-adobe-dng",
+    "image/x-ms-bmp",
+)
+
 data class ReviewCommentImageAttachment(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -53,6 +80,22 @@ data class ReviewCommentAttachmentCommit(
     val rejected: List<ReviewCommentImageAttachment>,
     val overflowError: String?,
 )
+
+/**
+ * Result of staging a picked or pasted image into an app-owned cache file.
+ * RN truth: apps/mobile/src/lib/composerImages.ts:288-370,574-582,1138-1221,1414-1476.
+ */
+sealed interface ReviewCommentStagingResult {
+    data class Staged(
+        val fileUri: String,
+        val mimeType: String,
+        val sizeBytes: Long,
+        val displayName: String,
+    ) : ReviewCommentStagingResult
+
+    data class TooLarge(val sizeBytes: Long) : ReviewCommentStagingResult
+    data object Failed : ReviewCommentStagingResult
+}
 
 /**
  * Releases sheet-owned image files when removed, rejected, or dismissed without submitting.
@@ -155,11 +198,24 @@ class AppOwnedReviewAttachmentReleaser(
 }
 
 /**
- * Copies picked or pasted image streams into an app-owned cache directory so the sheet owns its
- * temporary files and [AppOwnedReviewAttachmentReleaser] can delete them without touching user
- * originals (RN: apps/mobile/src/lib/composerImages.ts, composerAttachmentFiles.ts).
+ * Copies or converts picked/pasted image streams into an app-owned cache directory so the sheet
+ * owns its temporary files and [AppOwnedReviewAttachmentReleaser] can delete them without touching
+ * user originals. Ownership and cancellation cleanup stay inside staging until handoff so
+ * cancellation between copy completion and return never leaks a file.
+ *
+ * RN truth: apps/mobile/src/lib/composerImages.ts:288-370,574-582,1138-1221,1414-1476,
+ * apps/mobile/src/lib/composerImageFit.ts:39-51,102-140, composerAttachmentFiles.ts.
  */
 object ReviewCommentAttachmentStorage {
+    private const val JPEG_QUALITY = 85
+    private const val MAX_BYTE_LIMIT_SHRINKS = 3
+
+    private sealed interface WriteOutcome {
+        data class Written(val sizeBytes: Long) : WriteOutcome
+        data class TooLarge(val sizeBytes: Long) : WriteOutcome
+        data object Failed : WriteOutcome
+    }
+
     suspend fun stageUriToCache(
         context: Context,
         sourceUri: Uri,
@@ -167,51 +223,250 @@ object ReviewCommentAttachmentStorage {
         displayName: String,
         maxBytes: Long = REVIEW_COMMENT_MAX_IMAGE_BYTES,
         dispatcher: CoroutineDispatcher = Dispatchers.IO,
-    ): String? = withContext(dispatcher) {
-        val appContext = context.applicationContext ?: context
-        AppOwnedReviewAttachmentReleaser.registerAppDirectories(appContext)
-        val appCache = appContext.cacheDir ?: return@withContext null
-        val dir = File(appCache, REVIEW_COMMENT_ATTACHMENT_DIR)
-        if (!dir.exists() && !dir.mkdirs()) return@withContext null
-        val safeName = displayName
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .takeLast(64)
-            .ifBlank { "image.jpg" }
-        val safeId = attachmentId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
-        val dest = File(dir, "${UUID.randomUUID()}-$safeId-$safeName")
-        runCatching {
-            val input = appContext.contentResolver.openInputStream(sourceUri) ?: return@runCatching null
-            var total = 0L
-            input.use { stream ->
-                dest.outputStream().use { out ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = stream.read(buffer)
-                        if (read <= 0) break
-                        total += read.toLong()
-                        if (total > maxBytes) {
-                            out.close()
-                            dest.delete()
-                            return@runCatching null
-                        }
-                        out.write(buffer, 0, read)
+        onStagedUri: ((String) -> Unit)? = null,
+    ): String? = when (
+        val result = stageUriToCacheDetailed(
+            context = context,
+            sourceUri = sourceUri,
+            attachmentId = attachmentId,
+            displayName = displayName,
+            mimeType = "image/jpeg",
+            maxBytes = maxBytes,
+            dispatcher = dispatcher,
+            onStagedUri = onStagedUri,
+        )
+    ) {
+        is ReviewCommentStagingResult.Staged -> result.fileUri
+        is ReviewCommentStagingResult.TooLarge, ReviewCommentStagingResult.Failed -> null
+    }
+
+    suspend fun stageUriToCacheDetailed(
+        context: Context,
+        sourceUri: Uri,
+        attachmentId: String,
+        displayName: String,
+        mimeType: String,
+        maxBytes: Long = REVIEW_COMMENT_MAX_IMAGE_BYTES,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onStagedUri: ((String) -> Unit)? = null,
+    ): ReviewCommentStagingResult = stageToOwnedCacheFile(
+        context = context,
+        attachmentId = attachmentId,
+        displayName = displayName,
+        mimeType = mimeType,
+        dispatcher = dispatcher,
+        onStagedUri = onStagedUri,
+    ) { appContext, dest ->
+        val input = appContext.contentResolver.openInputStream(sourceUri) ?: return@stageToOwnedCacheFile WriteOutcome.Failed
+        var total = 0L
+        input.use { stream ->
+            dest.outputStream().use { out ->
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    total += read.toLong()
+                    if (total > maxBytes) {
+                        return@stageToOwnedCacheFile WriteOutcome.TooLarge(total)
                     }
+                    out.write(buffer, 0, read)
                 }
             }
-            if (total <= 0L) {
-                dest.delete()
-                return@runCatching null
+        }
+        if (total <= 0L) WriteOutcome.Failed else WriteOutcome.Written(total)
+    }
+
+    /**
+     * Decodes, EXIF-orients, scales, and encodes an unsupported image MIME or oversized photo to a
+     * bounded JPEG directly inside an app-owned cache file.
+     * RN truth: apps/mobile/src/lib/composerImages.ts:574-582,1167,1418-1446 and
+     * apps/mobile/src/lib/composerImageFit.ts:39-51,102-140.
+     */
+    suspend fun stageConvertedJpegToCache(
+        context: Context,
+        sourceUri: Uri,
+        attachmentId: String,
+        displayName: String,
+        maxBytes: Long = REVIEW_COMMENT_MAX_IMAGE_BYTES,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+        onStagedUri: ((String) -> Unit)? = null,
+    ): ReviewCommentStagingResult = stageToOwnedCacheFile(
+        context = context,
+        attachmentId = attachmentId,
+        displayName = displayName,
+        mimeType = "image/jpeg",
+        dispatcher = dispatcher,
+        onStagedUri = onStagedUri,
+    ) { appContext, dest ->
+        val scaled = ImageScalingHelper.decodeAndScaleFromUri(
+            context = appContext,
+            uri = sourceUri,
+            maxDimensionPx = DEFAULT_MAX_IMAGE_DIMENSION_PX,
+            dispatcher = dispatcher,
+        ) ?: return@stageToOwnedCacheFile WriteOutcome.Failed
+        var current = scaled.bitmap
+        try {
+            for (shrink in 0..MAX_BYTE_LIMIT_SHRINKS) {
+                currentCoroutineContext().ensureActive()
+                val ok = dest.outputStream().use { out ->
+                    current.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
+                }
+                if (!ok) return@stageToOwnedCacheFile WriteOutcome.Failed
+                val writtenBytes = dest.length()
+                if (writtenBytes <= 0L) return@stageToOwnedCacheFile WriteOutcome.Failed
+                if (writtenBytes <= maxBytes) return@stageToOwnedCacheFile WriteOutcome.Written(writtenBytes)
+                if (shrink == MAX_BYTE_LIMIT_SHRINKS) {
+                    return@stageToOwnedCacheFile WriteOutcome.TooLarge(writtenBytes)
+                }
+                val scale = sqrt(maxBytes.toDouble() / writtenBytes.toDouble()) * 0.9
+                val nextW = floor(current.width * scale).toInt().coerceAtLeast(1)
+                val nextH = floor(current.height * scale).toInt().coerceAtLeast(1)
+                if (nextW >= current.width && nextH >= current.height) {
+                    return@stageToOwnedCacheFile WriteOutcome.TooLarge(writtenBytes)
+                }
+                val resized = Bitmap.createScaledBitmap(current, nextW, nextH, true)
+                if (resized !== current) current.recycle()
+                current = resized
             }
-            Uri.fromFile(dest).toString()
-        }.onFailure {
-            dest.delete()
-        }.getOrNull()
+            WriteOutcome.Failed
+        } finally {
+            if (!current.isRecycled) current.recycle()
+        }
+    }
+
+    private suspend fun stageToOwnedCacheFile(
+        context: Context,
+        attachmentId: String,
+        displayName: String,
+        mimeType: String,
+        dispatcher: CoroutineDispatcher,
+        onStagedUri: ((String) -> Unit)?,
+        writer: suspend (Context, File) -> WriteOutcome,
+    ): ReviewCommentStagingResult {
+        val createdFile = AtomicReference<File?>(null)
+        var handedOff = false
+        try {
+            val outcome = withContext(dispatcher) {
+                ensureActive()
+                val appContext = context.applicationContext ?: context
+                AppOwnedReviewAttachmentReleaser.registerAppDirectories(appContext)
+                val appCache = appContext.cacheDir ?: return@withContext WriteOutcome.Failed
+                val dir = File(appCache, REVIEW_COMMENT_ATTACHMENT_DIR)
+                if (!dir.exists() && !dir.mkdirs()) return@withContext WriteOutcome.Failed
+                val safeName = displayName
+                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                    .takeLast(64)
+                    .ifBlank { "image.jpg" }
+                val safeId = attachmentId.replace(Regex("[^A-Za-z0-9._-]"), "_").take(48)
+                val dest = File(dir, "${UUID.randomUUID()}-$safeId-$safeName")
+                createdFile.set(dest)
+                try {
+                    val written = writer(appContext, dest)
+                    ensureActive()
+                    if (written !is WriteOutcome.Written) {
+                        createdFile.getAndSet(null)?.delete()
+                    }
+                    written
+                } catch (cancelled: CancellationException) {
+                    createdFile.getAndSet(null)?.delete()
+                    throw cancelled
+                } catch (_: Throwable) {
+                    createdFile.getAndSet(null)?.delete()
+                    WriteOutcome.Failed
+                }
+            }
+            val writtenOutcome = when (outcome) {
+                is WriteOutcome.Written -> outcome
+                is WriteOutcome.TooLarge -> {
+                    createdFile.getAndSet(null)?.delete()
+                    return ReviewCommentStagingResult.TooLarge(outcome.sizeBytes)
+                }
+                WriteOutcome.Failed -> {
+                    createdFile.getAndSet(null)?.delete()
+                    return ReviewCommentStagingResult.Failed
+                }
+            }
+            val dest = createdFile.get() ?: return ReviewCommentStagingResult.Failed
+            if (!currentCoroutineContext().isActive) {
+                createdFile.getAndSet(null)?.delete()
+                throw CancellationException("Review attachment staging cancelled before handoff")
+            }
+            val stagedUri = Uri.fromFile(dest).toString()
+            onStagedUri?.invoke(stagedUri)
+            handedOff = true
+            return ReviewCommentStagingResult.Staged(
+                fileUri = stagedUri,
+                mimeType = mimeType,
+                sizeBytes = writtenOutcome.sizeBytes,
+                displayName = displayName,
+            )
+        } catch (cancelled: CancellationException) {
+            if (!handedOff) {
+                createdFile.getAndSet(null)?.delete()
+            }
+            throw cancelled
+        }
     }
 }
 
 object ReviewCommentAttachmentPolicy {
     fun isSupportedImageMimeType(mimeType: String): Boolean =
         mimeType.trim().lowercase() in REVIEW_COMMENT_SUPPORTED_IMAGE_MIME_TYPES
+
+    fun isConvertibleImageMimeType(mimeType: String): Boolean {
+        val normalized = mimeType.trim().lowercase()
+        return normalized in REVIEW_COMMENT_SUPPORTED_IMAGE_MIME_TYPES ||
+            normalized in REVIEW_COMMENT_CONVERTIBLE_IMAGE_MIME_TYPES
+    }
+
+    fun isImageMimeType(mimeType: String): Boolean =
+        mimeType.trim().lowercase().startsWith("image/")
+
+    /** RN truth: apps/mobile/src/lib/composerImages.ts:574-582 (`renderComposerPhoto`). */
+    fun convertedJpegName(name: String): String {
+        val trimmed = name.trim().ifEmpty { "image" }
+        return if (Regex("\\.jpe?g$", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+            trimmed
+        } else {
+            "${trimmed.replace(Regex("\\.[^.]+$"), "")}.jpg"
+        }
+    }
+
+    /** RN truth: apps/mobile/src/lib/composerImages.ts:1457 (`convertPastedImagesToAttachmentsNow`). */
+    fun pastedImageName(mimeType: String): String {
+        val subtype = mimeType.trim().lowercase().substringAfter('/', "png").ifBlank { "png" }
+        return "pasted-image.$subtype"
+    }
+
+    /** Infers MIME type from filename or URI extension when ContentResolver returns null. */
+    fun mimeTypeFromNameOrUri(uri: Uri, displayName: String? = null): String? {
+        val candidates = listOfNotNull(displayName, uri.lastPathSegment)
+        for (raw in candidates) {
+            val ext = raw.substringAfterLast('.', "").trim().lowercase()
+            if (ext.isEmpty() || ext == raw.trim().lowercase()) continue
+            val mapped = when (ext) {
+                "png" -> "image/png"
+                "jpg", "jpeg" -> "image/jpeg"
+                "gif" -> "image/gif"
+                "webp" -> "image/webp"
+                "heic" -> "image/heic"
+                "heif" -> "image/heif"
+                "bmp" -> "image/bmp"
+                "tif", "tiff" -> "image/tiff"
+                "svg" -> "image/svg+xml"
+                "pdf" -> "application/pdf"
+                "mp4", "m4v" -> "video/mp4"
+                "mov" -> "video/quicktime"
+                else -> runCatching { MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) }
+                    .getOrNull()
+                    ?.trim()
+                    ?.lowercase()
+            }
+            if (!mapped.isNullOrBlank()) return mapped
+        }
+        return null
+    }
 
     /**
      * Validates images chosen from the system photo picker.
@@ -241,17 +496,21 @@ object ReviewCommentAttachmentPolicy {
             val mime = candidate.mimeType.trim().lowercase()
             val name = candidate.name.trim().ifEmpty { "image" }
             when {
-                !mime.startsWith("image/") -> {
+                mime.startsWith("video/") -> {
+                    rejected += candidate
+                    error = "Video attachments are unavailable here."
+                }
+                !isSupportedImageMimeType(mime) -> {
                     rejected += candidate
                     error = "Unsupported file type for '$name'."
-                }
-                candidate.sizeBytes <= 0L -> {
-                    rejected += candidate
-                    error = "Failed to read '$name'."
                 }
                 candidate.sizeBytes > REVIEW_COMMENT_MAX_IMAGE_BYTES -> {
                     rejected += candidate
                     error = "'$name' exceeds the 10 MB attachment limit."
+                }
+                candidate.sizeBytes <= 0L || candidate.fileUri.isBlank() -> {
+                    rejected += candidate
+                    error = "Failed to read '$name'."
                 }
                 else -> accepted += candidate.copy(name = name, mimeType = mime)
             }
@@ -279,13 +538,17 @@ object ReviewCommentAttachmentPolicy {
             }
             val mime = candidate.mimeType.trim().lowercase()
             when {
-                !mime.startsWith("image/") || candidate.sizeBytes <= 0L -> {
+                !isSupportedImageMimeType(mime) -> {
                     rejected += candidate
                     error = "Could not read a pasted image."
                 }
                 candidate.sizeBytes > REVIEW_COMMENT_MAX_IMAGE_BYTES -> {
                     rejected += candidate
                     error = "A pasted image exceeds the 10 MB attachment limit."
+                }
+                candidate.sizeBytes <= 0L || candidate.fileUri.isBlank() -> {
+                    rejected += candidate
+                    error = "Could not read a pasted image."
                 }
                 else -> accepted += candidate.copy(mimeType = mime)
             }
