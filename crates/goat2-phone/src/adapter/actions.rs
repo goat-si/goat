@@ -457,25 +457,25 @@ impl Goat2PhoneAdapter {
                         return refusal;
                     }
                 }
-                PhoneCommand::PressKey { key } => {
-                    if self.resolve_device_platform(&device_id).await == Platform::IosSimulator
-                        && is_unsupported_legacy_sim_key_chord(key)
-                    {
-                        let (caps, _) = self.sidecar_capabilities_with_peer().await;
-                        if !caps.key_chords {
-                            return CommandReceipt {
-                                verdict: CommandVerdict::Refused,
-                                effect: ActionEffect::NotSent,
-                                snapshot_id: None,
-                                error_code: Some("unsupported_key_chord".to_owned()),
-                                nothing_sent: true,
-                                detail: json!({
-                                    "method": method,
-                                    "key": key,
-                                    "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) or phone.clipboard(...) instead",
-                                }),
-                            };
-                        }
+                PhoneCommand::PressKey { key }
+                    if is_unsupported_legacy_sim_key_chord(key)
+                        && self.resolve_device_platform(&device_id).await
+                            == Platform::IosSimulator =>
+                {
+                    let (caps, _) = self.sidecar_capabilities_with_peer().await;
+                    if !caps.key_chords {
+                        return CommandReceipt {
+                            verdict: CommandVerdict::Refused,
+                            effect: ActionEffect::NotSent,
+                            snapshot_id: None,
+                            error_code: Some("unsupported_key_chord".to_owned()),
+                            nothing_sent: true,
+                            detail: json!({
+                                "method": method,
+                                "key": key,
+                                "reason": "modifier key chords are unsupported by this iOS Simulator sidecar; use phone.type(target, text) or phone.clipboard(...) instead",
+                            }),
+                        };
                     }
                 }
                 _ => {}
