@@ -240,7 +240,7 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     /** Saved drafts with content, newest first: what lane A2's pending-drafts rows list (RN threadListV2 pending drafts). */
     fun pendingDrafts(): List<NewTaskDraftState> =
         drafts.value.values
-            .filter { it.project != null && it.startResult == null && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
+            .filter { it.project != null && it.startResult !is NewTaskStartOutcome.Started && (it.text.isNotBlank() || it.attachments.isNotEmpty()) }
             .sortedByDescending { order[it.requestId] ?: 0L }
 
     companion object {
