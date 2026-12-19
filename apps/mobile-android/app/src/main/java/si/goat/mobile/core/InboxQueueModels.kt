@@ -25,6 +25,18 @@ data class InboxQuestion(
     val initialAnswer: String? = null,
 )
 data class InboxRouting(val parent: String? = null, val escalationBy: String? = null, val reason: String? = null)
+data class InboxDecisionOption(val id: String, val label: String, val consequence: String? = null)
+enum class InboxHandoffAction { OPENED, COMPLETED, DECLINED, CANCELLED }
+enum class InboxSecretKind { SECRET, LOGIN, CARD }
+class InboxSecretReply private constructor(val kind: String, val fields: Map<String, String>) {
+    companion object {
+        fun Save(value: String) = InboxSecretReply("save", mapOf("secret" to value))
+        fun Login(username: String, password: String, key: String) = InboxSecretReply("save_login", mapOf("username" to username, "password" to password, "authenticatorSetupKey" to key))
+        fun Card(fields: Map<String, String>) = InboxSecretReply("save_card", fields)
+        fun Decline() = InboxSecretReply("decline", emptyMap())
+    }
+    override fun toString() = "InboxSecretReply([redacted])"
+}
 
 /** RN features/workspace/InboxTabScreen.tsx:95-110, 1230-1330. */
 data class InboxQueueItem(
@@ -53,6 +65,14 @@ data class InboxQueueItem(
     val paused: Boolean = false,
     val responding: Boolean = false,
     val responseCapability: InboxResponseCapability? = null,
+    val decisionOptions: List<InboxDecisionOption> = emptyList(),
+    val decisionRecommended: String? = null,
+    val handoffActions: Set<InboxHandoffAction> = emptySet(),
+    val handoffOpened: Boolean = false,
+    val handoffLocation: String? = null,
+    val secretKind: InboxSecretKind = InboxSecretKind.SECRET,
+    val secretCanAnswer: Boolean = false,
+    val secretPrivacyNote: String? = null,
 ) {
     /** RN useDecisionInbox.ts:340-351 sends the environment, thread and request together. */
     fun requestRef(): InboxRequestRef? {
@@ -83,4 +103,7 @@ interface InboxQueueClient {
     val inboxQueue: StateFlow<InboxQueueSnapshot>
     suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult
     suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult
+    suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult = throw UnsupportedOperationException("Inbox decisions are unsupported")
+    suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult = throw UnsupportedOperationException("Inbox handoffs are unsupported")
+    suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult = throw UnsupportedOperationException("Inbox secrets are unsupported")
 }

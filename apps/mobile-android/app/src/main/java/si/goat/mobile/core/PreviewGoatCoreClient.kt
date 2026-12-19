@@ -36,6 +36,12 @@ class PreviewGoatCoreClient private constructor(
         previewRespondInboxApproval(_inboxQueue, ref, decision)
     override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
         previewAnswerInboxQuestions(_inboxQueue, ref, answers)
+    override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.kind == InboxQueueKind.DECISION && it.decisionOptions.any { option -> option.id == optionId } })
+    override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.kind == InboxQueueKind.HANDOFF && action in it.handoffActions && (action != InboxHandoffAction.COMPLETED || it.handoffOpened) }, opened = action == InboxHandoffAction.OPENED)
+    override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.kind == InboxQueueKind.SECRET && it.secretCanAnswer && inboxSecretValid(it.secretKind, answer) })
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())

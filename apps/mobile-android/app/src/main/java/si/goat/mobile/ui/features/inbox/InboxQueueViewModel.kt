@@ -29,6 +29,7 @@ data class InboxActionState(
     val pending: Map<String, InboxPendingApproval> = emptyMap(),
     val busy: Set<String> = emptySet(),
     val drafts: Map<InboxDraftKey, Map<String, InboxQuestionDraft>> = emptyMap(),
+    val decisionDrafts: Map<InboxDraftKey, String> = emptyMap(),
     val errors: Map<String, String> = emptyMap(),
 )
 
@@ -51,7 +52,7 @@ class InboxQueueViewModel(
                 val items = queue.items + listOfNotNull(queue.checkingItem)
                 val live = items.map(::draftKey).toSet()
                 val liveIds = items.map { it.id }.toSet()
-                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live },
+                state.update { it.copy(drafts = it.drafts.filterKeys { key -> key in live }, decisionDrafts = it.decisionDrafts.filterKeys { key -> key in live },
                     errors = it.errors.filterKeys { id -> id in liveIds }) }
             }
         }
@@ -175,6 +176,55 @@ class InboxQueueViewModel(
             } else client.answerInboxQuestions(requireNotNull(latest.requestRef()), answers)
             if (result == CoreActionResult.Accepted) state.update { it.copy(drafts = it.drafts - draftKey(live)) }
             result
+        }
+    }
+
+    fun answerDecision(item: InboxQueueItem, optionId: String) {
+        val live = current(item) ?: return
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || live.decisionOptions.none { it.id == optionId }) return
+        perform(live.id) {
+            val latest = current(live)
+            if (latest == null || !latest.canOperate || latest.paused || latest.responding || latest.decisionOptions.none { it.id == optionId })
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            else client.answerInboxDecision(requireNotNull(latest.requestRef()), optionId)
+        }
+    }
+
+    fun decisionChoice(item: InboxQueueItem): String? = state.value.decisionDrafts[draftKey(item)] ?: item.decisionRecommended
+
+    fun chooseDecision(item: InboxQueueItem, optionId: String) {
+        val live = current(item) ?: return
+        if (live.kind != InboxQueueKind.DECISION || !enabled(live) || live.decisionOptions.none { it.id == optionId }) return
+        state.update { it.copy(decisionDrafts = it.decisionDrafts + (draftKey(live) to optionId)) }
+    }
+
+    fun handoff(item: InboxQueueItem, action: InboxHandoffAction) {
+        val live = current(item) ?: return
+        if (live.kind != InboxQueueKind.HANDOFF || !enabled(live) || action !in live.handoffActions ||
+            action == InboxHandoffAction.COMPLETED && !live.handoffOpened) return
+        perform(live.id) {
+            val latest = current(live)
+            if (latest == null || !latest.canOperate || latest.paused || latest.responding || action !in latest.handoffActions ||
+                action == InboxHandoffAction.COMPLETED && !latest.handoffOpened)
+                CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            else client.respondInboxHandoff(requireNotNull(latest.requestRef()), action)
+        }
+    }
+
+    fun secret(item: InboxQueueItem, answer: InboxSecretReply) {
+        val live = current(item) ?: return
+        if (live.kind != InboxQueueKind.SECRET || !enabled(live) || !live.secretCanAnswer || !inboxSecretValid(live.secretKind, answer)) return
+        perform(live.id) {
+            try {
+                val latest = current(live)
+                if (latest == null || !latest.canOperate || latest.paused || latest.responding || !latest.secretCanAnswer || !inboxSecretValid(latest.secretKind, answer))
+                    CoreActionResult.Rejected("Could not answer the request. Try again.")
+                else when (client.answerInboxSecret(requireNotNull(latest.requestRef()), answer)) {
+                    CoreActionResult.Accepted -> CoreActionResult.Accepted
+                    else -> CoreActionResult.Rejected("Could not answer the request. Try again.")
+                }
+            } catch (e: CancellationException) { throw e
+            } catch (_: Exception) { CoreActionResult.Rejected("Could not answer the request. Try again.") }
         }
     }
 

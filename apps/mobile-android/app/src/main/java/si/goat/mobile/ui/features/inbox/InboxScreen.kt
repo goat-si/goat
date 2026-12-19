@@ -132,7 +132,8 @@ fun InboxScreen(
             navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(item.environmentId, item.threadId))))
         }) else null
 
-    if (queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()) {
+    val empty = queue.items.isEmpty() && queue.checkingItem == null && !queue.isLoading && queue.unreachable.isEmpty()
+    if (empty && !inboxShowsFilters(queue.items.size, machines.size)) {
         GoatInboxEmpty(modifier.background(colors.screen))
         return
     }
@@ -150,7 +151,7 @@ fun InboxScreen(
                 GoatInboxPill(stringResource(R.string.inbox_queue_focus), mode == InboxDisplayMode.FOCUS, role = Role.Tab) { actions?.updatePresentation { it.copy(mode = InboxDisplayMode.FOCUS) } }
             }
         }
-        if (queue.items.isNotEmpty() || machines.isNotEmpty()) {
+        if (inboxShowsFilters(queue.items.size, machines.size)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (machines.isNotEmpty() || pair != null) {
                     Box(Modifier.width(200.dp), propagateMinConstraints = true) {
@@ -166,6 +167,7 @@ fun InboxScreen(
                 }
             }
         }
+        if (empty) GoatInboxEmpty()
         if (queue.isLoading) {
             Text(stringResource(if (queue.items.isEmpty()) R.string.inbox_queue_loading else R.string.inbox_queue_checking),
                 style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)

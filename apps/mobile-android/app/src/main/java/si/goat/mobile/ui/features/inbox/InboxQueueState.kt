@@ -6,6 +6,8 @@ import si.goat.mobile.core.InboxQueueKind
 enum class InboxDisplayMode { GROUPED, FOCUS }
 enum class InboxCountKind { LOADED, NEED_YOU, WITH_AGENTS }
 
+fun inboxShowsFilters(queueCount: Int, machineCount: Int) = queueCount > 1 || machineCount > 1
+
 /** RN features/workspace/InboxTabScreen.tsx:740-768, 920-948. */
 fun inboxVisibleKinds(items: List<InboxQueueItem>): List<InboxQueueKind?> =
     listOf(null) + InboxQueueKind.entries.filter { kind -> items.any { it.kind == kind } }

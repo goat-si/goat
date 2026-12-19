@@ -3,6 +3,11 @@ package si.goat.mobile.ui.features.inbox
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -95,18 +100,82 @@ fun InboxRequestBody(
                 if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_answer),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
-            InboxQueueKind.DECISION, InboxQueueKind.HANDOFF, InboxQueueKind.SECRET -> {
+            InboxQueueKind.DECISION -> {
                 Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
-                if (item.kind == InboxQueueKind.HANDOFF && item.handoffStateLabel != null) {
+                val choice = actions.decisionChoice(item)
+                item.decisionOptions.forEach { option ->
+                    GoatInboxActionPill(option.label + if (option.id == item.decisionRecommended) stringResource(R.string.inbox_decision_recommended) else "",
+                        primary = choice == option.id, enabled = enabled, modifier = Modifier.fillMaxWidth()) { actions.chooseDecision(item, option.id) }
+                }
+                item.decisionOptions.find { it.id == choice }?.consequence?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                }
+                GoatInboxActionPill(stringResource(if (busy) R.string.inbox_decision_waiting else R.string.inbox_decision_submit),
+                    primary = true, enabled = enabled && item.decisionOptions.any { it.id == choice }, modifier = Modifier.fillMaxWidth()) {
+                    choice?.let { actions.answerDecision(item, it) }
+                }
+            }
+            InboxQueueKind.HANDOFF -> {
+                Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+                if (item.handoffStateLabel != null) {
                     val meta = if (item.desktopHandoff) stringResource(R.string.inbox_queue_desktop_state, item.handoffStateLabel)
                         else "${item.handoffKindLabel ?: stringResource(R.string.inbox_queue_handoff)} · ${item.handoffStateLabel}"
                     Text(meta, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 }
+                item.handoffLocation?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foreground) }
+                val visible = if (item.handoffOpened) listOf(InboxHandoffAction.COMPLETED, InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED)
+                    else listOf(InboxHandoffAction.OPENED, InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED)
+                visible.filter { it in item.handoffActions }.forEach { action ->
+                    val label = stringResource(when (action) {
+                        InboxHandoffAction.OPENED -> R.string.inbox_handoff_review
+                        InboxHandoffAction.COMPLETED -> R.string.inbox_handoff_completed
+                        InboxHandoffAction.DECLINED -> R.string.inbox_queue_decline
+                        InboxHandoffAction.CANCELLED -> R.string.inbox_handoff_cancel
+                    })
+                    GoatInboxActionPill(label, primary = action == InboxHandoffAction.OPENED || action == InboxHandoffAction.COMPLETED,
+                        enabled = enabled, modifier = Modifier.fillMaxWidth()) { actions.handoff(item, action) }
+                }
             }
+            InboxQueueKind.SECRET -> InboxSecretBody(item, enabled && item.secretCanAnswer, actions)
         }
         state.errors[item.id]?.let { GoatInboxError(it) }
         if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
+    }
+}
+
+/** Private inputs stay in composition memory and are never saved in view-model state. */
+@Composable
+private fun InboxSecretBody(item: InboxQueueItem, enabled: Boolean, actions: InboxQueueViewModel) {
+    var fields by remember(item.requestRef()) { mutableStateOf(emptyMap<String, String>()) }
+    val colors = GoatTheme.colors
+    Text(item.title, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+    item.detail?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted) }
+    val inputs = when (item.secretKind) {
+        InboxSecretKind.SECRET -> listOf("secret" to item.title)
+        InboxSecretKind.LOGIN -> listOf("username" to stringResource(R.string.inbox_secret_username), "password" to stringResource(R.string.inbox_secret_password), "authenticatorSetupKey" to stringResource(R.string.inbox_secret_setup_key))
+        InboxSecretKind.CARD -> listOf("number" to stringResource(R.string.inbox_secret_card_number), "expiryMonth" to stringResource(R.string.inbox_secret_expiry_month), "expiryYear" to stringResource(R.string.inbox_secret_expiry_year), "cvc" to stringResource(R.string.inbox_secret_cvc), "name" to stringResource(R.string.inbox_secret_card_name))
+    }
+    inputs.forEach { (key, label) ->
+        val sensitive = key in setOf("secret", "password", "authenticatorSetupKey", "number", "cvc")
+        OutlinedTextField(value = fields[key].orEmpty(), onValueChange = { fields = fields + (key to it) },
+            label = { Text(label) }, enabled = enabled, modifier = Modifier.fillMaxWidth(),
+            keyboardOptions = KeyboardOptions(keyboardType = if (sensitive) KeyboardType.Password else KeyboardType.Text, autoCorrectEnabled = false),
+            visualTransformation = if (sensitive) PasswordVisualTransformation() else VisualTransformation.None)
+    }
+    val answer = when (item.secretKind) {
+        InboxSecretKind.SECRET -> InboxSecretReply.Save(fields["secret"].orEmpty())
+        InboxSecretKind.LOGIN -> InboxSecretReply.Login(fields["username"].orEmpty(), fields["password"].orEmpty(), fields["authenticatorSetupKey"].orEmpty())
+        InboxSecretKind.CARD -> InboxSecretReply.Card(fields)
+    }
+    GoatInboxActionPill(stringResource(R.string.inbox_secret_save), primary = true,
+        enabled = enabled && inboxSecretValid(item.secretKind, answer), modifier = Modifier.fillMaxWidth()) {
+        actions.secret(item, answer)
+    }
+    item.secretPrivacyNote?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+    GoatInboxActionPill(stringResource(R.string.inbox_queue_decline), primary = false, enabled = enabled) {
+        actions.secret(item, InboxSecretReply.Decline())
     }
 }
 

@@ -687,4 +687,19 @@
     <string name="rich_thread_link_unavailable_title">Thread unavailable</string>
     <string name="rich_thread_link_ambiguous">More than one machine has a thread with this id.</string>
     <string name="rich_thread_link_unplaced">This app can\'t tell which machine this thread runs on.</string>
+    <string name="inbox_decision_submit">Submit decision</string>
+    <string name="inbox_decision_recommended"> (recommended)</string>
+    <string name="inbox_decision_waiting">Waiting for the decision to update…</string>
+    <string name="inbox_handoff_review">Review request</string>
+    <string name="inbox_handoff_completed">I\'ve completed this step</string>
+    <string name="inbox_handoff_cancel">Cancel request</string>
+    <string name="inbox_secret_username">Username</string>
+    <string name="inbox_secret_password">Password</string>
+    <string name="inbox_secret_setup_key">Authenticator setup key (optional)</string>
+    <string name="inbox_secret_card_number">Card number</string>
+    <string name="inbox_secret_expiry_month">Expiry month</string>
+    <string name="inbox_secret_expiry_year">Expiry year</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Name on card</string>
+    <string name="inbox_secret_save">Save securely</string>
 </resources>
