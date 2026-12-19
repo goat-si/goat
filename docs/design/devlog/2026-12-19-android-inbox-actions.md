@@ -29,7 +29,10 @@ that order, so Next can still show `1 of 5` for the newly selected first item.
 The Focus approval card treats an empty options list as a request for its
 kind-specific fallback and requires a live response capability
 (`PendingApprovalCard.tsx:150-159`); grouped rows preserve an explicit empty
-list and also accept an unspecified capability (`InboxTabScreen.tsx:1299-1305`).
+list and also allow staging when capability is unspecified
+(`InboxTabScreen.tsx:1299-1305`). The response handler requires a live
+capability at dispatch (`useDecisionInbox.ts:262-278`); a regression for that
+distinction failed before the fix.
 
 The new copy uses the RN translation catalogs for all eight Android locales.
 An XML/key/format-argument check covers the matching keys in each catalog.
@@ -37,7 +40,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 25
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 26
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 

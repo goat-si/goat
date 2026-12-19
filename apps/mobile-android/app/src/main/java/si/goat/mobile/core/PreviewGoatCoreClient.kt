@@ -20,7 +20,7 @@ class PreviewGoatCoreClient(
         val item = _inboxQueue.value.items.find { it.id == itemId }
         if (item == null || item.requestId != requestId || item.machineId.isBlank() || item.threadId.isBlank() ||
             item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
-            item.responding || item.responseCapability !in listOf(null, InboxResponseCapability.LIVE) ||
+            item.responding || item.responseCapability != InboxResponseCapability.LIVE ||
             item.groupedApprovalOptions.none { it.decision == decision }) {
             CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
         } else {

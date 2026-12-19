@@ -199,6 +199,17 @@ class InboxQueueActionsTest {
         assertTrue(actions.actions.value.pending.isEmpty())
     }
 
+    @Test fun unspecifiedGroupedCapabilityStagesButDoesNotDispatch() = runTest {
+        val item = approval.copy(responseCapability = null)
+        val client = Client(listOf(item))
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(item, "accept", true))
+        runCurrent(); advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+        assertEquals("This decision is no longer available to answer. Open its thread to continue.",
+            actions.actions.value.errors["a"])
+    }
+
     @Test fun focusCanRespondBeforeAStagedGroupedChoiceCommits() = runTest {
         val client = Client(listOf(approval))
         val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })

@@ -94,8 +94,7 @@ class InboxQueueViewModel(
         perform(item.id) {
             val live = current(item)
             val options = live?.let { if (grouped) it.groupedApprovalOptions else inboxFocusApprovalOptions(it) }.orEmpty()
-            val capable = live != null && if (grouped) live.responseCapability in listOf(null, InboxResponseCapability.LIVE)
-                else live.responseCapability == InboxResponseCapability.LIVE
+            val capable = live?.responseCapability == InboxResponseCapability.LIVE
             if (live == null || !live.canOperate || live.paused || live.responding || !capable ||
                 options.none { it.decision == decision } || live.groupedApprovalOptions.none { it.decision == decision }) {
                 CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
