@@ -106,7 +106,8 @@ public struct ThreadChromeDestinations {
 
     /// These destinations for a thread in `projectId`: View PR opens in the app only when the thread names its
     /// project, as RN's `useOpenPullRequest` needs `thread.projectId`. An explicit `openChangeRequest` wins.
-    public func resolved(projectId: String?) -> ThreadChromeDestinations {
+    /// `openExternalURL` is the screen's system URL opener.
+    public func resolved(projectId: String?, openExternalURL: ((URL) -> Void)? = nil) -> ThreadChromeDestinations {
         var copy = self
         let trimmed = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
         if copy.openChangeRequest == nil, let open = openChangeRequestInProject, let trimmed, !trimmed.isEmpty {
