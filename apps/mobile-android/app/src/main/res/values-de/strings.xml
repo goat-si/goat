@@ -682,4 +682,9 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">Live</string>
+    <string name="files_add_to_chat">Zum Chat hinzufügen</string>
+    <string name="files_add_to_chat_failed_title">Datei konnte dem Chat nicht hinzugefügt werden</string>
+    <string name="rich_thread_link_unavailable_title">Thread nicht verfügbar</string>
+    <string name="rich_thread_link_ambiguous">Mehr als eine Maschine hat einen Thread mit dieser ID.</string>
+    <string name="rich_thread_link_unplaced">Diese App kann nicht erkennen, auf welcher Maschine dieser Thread läuft.</string>
 </resources>

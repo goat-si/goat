@@ -77,6 +77,7 @@ internal fun ZipArchiveScreenBody(
     payload: HostMediaPayload,
     fallbackSubtitle: String,
     markdownScope: RichContentScope?,
+    draftTarget: AttachmentDraftTarget?,
     onBack: () -> Unit,
     onSaveZip: () -> Unit,
     onRemoveFromDraft: (() -> Unit)?,
@@ -110,6 +111,7 @@ internal fun ZipArchiveScreenBody(
             archiveName = payload.name.ifBlank { defaultAttachmentTitle },
             entry = activeEntry,
             markdownScope = markdownScope,
+            draftTarget = draftTarget,
             onBack = { selectedEntry = null },
             modifier = modifier,
         )

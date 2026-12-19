@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
@@ -17,15 +18,17 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  *
  * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
  */
-class PreviewGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.RELEASE,
+class PreviewGoatCoreClient private constructor(
+    override val penChannel: PenChannel,
+    private val pullRequestHosts: PreviewPullRequestHosts,
 ) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, InboxQueueClient,
     GoatRichContentHost by PreviewRichContentHost(),
-    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
+    constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
     private val _inboxQueue = MutableStateFlow(previewInboxQueue())
     override val inboxQueue: StateFlow<InboxQueueSnapshot> = _inboxQueue.asStateFlow()
     fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) = synchronized(_inboxQueue) { _inboxQueue.value = snapshot }
@@ -116,9 +119,15 @@ class PreviewGoatCoreClient(
         ),
     )
     override val pairingState: StateFlow<PairingState> = _pairingState.asStateFlow()
-    private val _workspace = MutableStateFlow(buildInitialWorkspace())
+    private val _workspace = MutableStateFlow(previewInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
     fun setPreviewWorkspace(snapshot: WorkspaceSnapshot) { _workspace.value = snapshot }
+
+    init {
+        // Pull request calls answer for this workspace's machines, online as the workspace says.
+        pullRequestHosts.attach { _workspace.value.hosts }
+    }
+
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
@@ -554,46 +563,4 @@ class PreviewGoatCoreClient(
         }
     }
 
-    private fun buildInitialWorkspace(): WorkspaceSnapshot {
-        val inbox = PreviewFixtures.initialInboxItems
-        val threads = PreviewFixtures.initialThreadsPageOne
-        val activeHost = PreviewFixtures.initialHosts.first()
-        return WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Connected(
-                environmentId = activeHost.id,
-                environmentName = activeHost.name,
-                transportLabel = activeHost.endpointSummary,
-                routeKind = activeHost.routeKind,
-                latencyMs = activeHost.latencyMs,
-            ),
-            activeEnvironmentName = activeHost.name,
-            accountInitial = "G",
-            needsYouCount = inbox.count { it.bucket == InboxBucket.NEEDS_YOU },
-            bots = PreviewFixtures.initialBots,
-            threads = threads,
-            inboxItems = inbox,
-            librarySections = listOf(
-                LibrarySectionSummary(LibrarySectionId.NOTES, "Notes", "Shared project notes and drafts", 4),
-                LibrarySectionSummary(LibrarySectionId.ARTIFACTS, "Artifacts", "Saved reports, diagrams, and previews", 7),
-                LibrarySectionSummary(LibrarySectionId.PULL_REQUESTS, "Pull Requests", "Open reviews and merge checks", 2),
-                LibrarySectionSummary(LibrarySectionId.MEDIA_STUDIO, "Media Studio", "Generated images and captures", 3),
-                LibrarySectionSummary(LibrarySectionId.USAGE, "Usage", "Provider quotas and token ledger", null),
-                LibrarySectionSummary(
-                    LibrarySectionId.ARCHIVE,
-                    "Archive",
-                    "Archived threads across environments",
-                    threads.count { it.isArchived },
-                ),
-            ),
-            hosts = PreviewFixtures.initialHosts,
-            threadPagination = ThreadPageCursor(nextCursor = "page-2", hasMore = true),
-            cacheSummary = ClientCacheSummary(
-                volatileBytes = 14_680_064L,
-                cachedThreadsCount = threads.size,
-                cachedMessagesCount = 86,
-                durableMetadataPreserved = true,
-            ),
-            isOffline = false,
-        )
-    }
 }

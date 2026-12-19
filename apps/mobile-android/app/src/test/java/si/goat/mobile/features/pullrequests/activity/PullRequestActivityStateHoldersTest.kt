@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.activity
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -13,7 +14,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestActor
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
 import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
@@ -32,11 +32,11 @@ import si.goat.mobile.navigation.GoatRouteName
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestActivityStateHoldersTest {
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     private val officeEnv = PullRequestEnvironment(
-        id = "env-office",
+        id = "host-mac-lan",
         name = "Mac Studio (Office)",
         connected = true,
         canWriteSourceControl = true,
@@ -51,7 +51,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun activityStateHolderLoadsFiltersAndTogglesReactionWithRevertOnFailure() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var failReaction = false
         val client = object : GoatCoreClient by preview {
             override suspend fun setPullRequestReaction(input: PullRequestReactionInput): CoreValueResult<Unit> =
@@ -90,7 +90,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun activityStateHolderReportsUnavailableWhenHostDoesNotSupportActivity() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success<PullRequestDetail>).value
         val unavailableClient = object : GoatCoreClient by preview {
             override suspend fun loadPullRequestActivity(ref: PullRequestRef) =
@@ -115,7 +115,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun discussionStateHolderLoadsPagesRepliesResolvesAndDropsExtraAfterEdit() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val olderComment = PullRequestThreadComment(
             id = "tc-older-1",
             author = PullRequestActor("mina", "Mina Choi"),
@@ -189,7 +189,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun guideStateHolderGatesWriteOnCanOperateAndPollsWhileRunning() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var loads = 0
         var runState: PullRequestReviewGuideRun? = PullRequestReviewGuideRun.Running("sha-1", "2026-12-19T00:00:00Z")
         val client = object : GoatCoreClient by preview {
@@ -242,7 +242,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun guideStateHolderStartsGenerationWhenPermitted() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val holder = PullRequestGuideStateHolder(
             target = target6550,
             environment = officeEnv,
@@ -264,7 +264,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun guideStateHolderPreservesPreviousGuideWhileRewriting() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val holder = PullRequestGuideStateHolder(
             target = target6537,
             environment = officeEnv,
@@ -286,7 +286,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun activityStateHolderTogglesPullRequestLevelReactionWithNullSubjectId() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success<PullRequestDetail>).value
         val holder = PullRequestActivityStateHolder(
             target = target6537,
@@ -312,7 +312,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun guideStopLoaderPaginatesUntilWantedFilesAreLoaded() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var pageCalls = 0
         val client = object : GoatCoreClient by preview {
             override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> {
@@ -353,7 +353,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun activityVisibilityStorePersistsBotsAndResolvedToggles() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success<PullRequestDetail>).value
         val store = ActivityVisibilityPreferenceStore()
         val first = PullRequestActivityStateHolder(
@@ -383,7 +383,7 @@ class PullRequestActivityStateHoldersTest {
     @Test
     fun registerPullRequestActivityDestinationsRegistersDiscussionAndGuideStop() {
         val registry = GoatDestinationRegistry()
-        registry.registerPullRequestActivityDestinations(PreviewGoatCoreClient())
+        registry.registerPullRequestActivityDestinations(previewClientWithOfflineMachine())
         assertTrue(registry.isRegistered(GoatRouteName.PullRequestDiscussion))
         assertTrue(registry.isRegistered(GoatRouteName.PullRequestGuideStop))
         assertEquals(
