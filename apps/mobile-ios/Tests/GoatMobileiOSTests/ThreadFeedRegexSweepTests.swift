@@ -132,4 +132,23 @@ final class ThreadFeedRegexSweepTests: XCTestCase {
         let long = "screen" + String(repeating: " ", count: 200_000) + "x"
         XCTAssertNil(long.range(of: ThreadApprovalPresentation.permissionPattern, options: [.regularExpression, .caseInsensitive]))
     }
+func testTemplateKeysUseIcuWordCharacters() {
+        // Review of #6799: ICU's \w and Swift's Unicode properties disagree on some scalars (U+F870 among them).
+        let regex = try! NSRegularExpression(pattern: #"([A-Za-z_][\w-]*)=(?:"([^"]*)"|'([^']*)'|([^\s"'}]+))"#)
+        var mismatches: [String] = []
+        for value in 0x80...0x10FFFF {
+            guard let scalar = Unicode.Scalar(value), (value & 0xFF) == 0 || value < 0x3000 || (0xF000...0xFFFF).contains(value)
+                || (0x1F000...0x1FFFF).contains(value) else { continue }
+            let source = "x\(Character(scalar))k=v"
+            let old = regex.matches(in: source, range: NSRange(location: 0, length: (source as NSString).length)).compactMap { pair in
+                Range(pair.range(at: 1), in: source).map { String(source[$0]) }
+            }
+            var counter = MarkdownScanCounter()
+            let new = ThreadArtifactTemplate.attributePairs(in: source, counter: &counter).map(\.key)
+            if new != old { mismatches.append(String(value, radix: 16)) }
+        }
+        XCTAssertEqual(mismatches, [], "scalars where the scan and ICU disagree")
+        XCTAssertNil(ThreadArtifactTemplate.directive(
+            "::artifact-template{x\u{F870}artifact_kind=document display_name=Report skill_directory=/tmp skill_name=demo}"))
+    }
 }
