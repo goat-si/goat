@@ -17,7 +17,7 @@ import si.goat.mobile.core.*
 fun interface InboxUndoClock { suspend fun waitForUndo() }
 
 data class InboxQuestionDraft(val selected: List<String> = emptyList(), val custom: String? = null)
-data class InboxDraftKey(val itemId: String, val machineId: String, val threadId: String, val requestId: String?)
+data class InboxDraftKey(val itemId: String, val kind: InboxQueueKind, val machineId: String, val threadId: String, val requestId: String?)
 data class InboxPendingApproval(val item: InboxQueueItem, val decision: String)
 data class InboxActionState(
     val pending: Map<String, InboxPendingApproval> = emptyMap(),
@@ -46,12 +46,12 @@ class InboxQueueViewModel(
         }
     }
 
-    private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.machineId, item.threadId, item.requestId)
+    private fun draftKey(item: InboxQueueItem) = InboxDraftKey(item.id, item.kind, item.machineId, item.threadId, item.requestId)
 
     private fun current(item: InboxQueueItem): InboxQueueItem? {
         if (item.machineId.isBlank() || item.threadId.isBlank()) return null
         return client.inboxQueue.value.items.find {
-            it.id == item.id && it.machineId == item.machineId && it.threadId == item.threadId &&
+            it.id == item.id && it.kind == item.kind && it.machineId == item.machineId && it.threadId == item.threadId &&
                 it.requestId != null && it.requestId == item.requestId
         }
     }

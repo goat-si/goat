@@ -97,6 +97,18 @@ class InboxQueueActionsTest {
         assertTrue(client.answers.isEmpty())
     }
 
+    @Test fun questionCannotChangeKindBeforeSubmissionDispatch() = runTest {
+        val client = Client(listOf(question))
+        val actions = InboxQueueViewModel(client, backgroundScope)
+        actions.select(question, question.questions[0], "value-a")
+        actions.select(question, question.questions[1], "B")
+        actions.submit(question)
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(question.copy(kind = InboxQueueKind.APPROVAL)))
+        runCurrent()
+        assertTrue(client.answers.isEmpty())
+        assertTrue(actions.actions.value.drafts.isEmpty())
+    }
+
     @Test fun multiselectAndOptionalAnswersPreserveProviderValues() = runTest {
         val multi = InboxQuestion("multi", "Choose", listOf(InboxQuestionOption("First", "one"),
             InboxQuestionOption("Second", "two")), multiSelect = true, allowCustomAnswer = false)
@@ -144,6 +156,18 @@ class InboxQueueActionsTest {
         assertTrue(actions.approve(approval, "accept", true))
         runCurrent()
         client.inboxQueue.value = InboxQueueSnapshot(listOf(approval.copy(machineId = "other")))
+        advanceTimeBy(3_500); runCurrent()
+        assertTrue(client.approvals.isEmpty())
+    }
+
+    @Test fun approvalCannotChangeKindDuringUndoWindow() = runTest {
+        val offered = listOf(InboxApprovalOption("accept", "Allow once"))
+        val item = approval.copy(approvalOptions = offered)
+        val client = Client(listOf(item))
+        val actions = InboxQueueViewModel(client, backgroundScope, InboxUndoClock { delay(3_500) })
+        assertTrue(actions.approve(item, "accept", true))
+        runCurrent()
+        client.inboxQueue.value = InboxQueueSnapshot(listOf(item.copy(kind = InboxQueueKind.QUESTION)))
         advanceTimeBy(3_500); runCurrent()
         assertTrue(client.approvals.isEmpty())
     }
