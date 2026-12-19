@@ -16,12 +16,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.ArrowCircleUp
@@ -31,7 +31,6 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Layers
-import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -54,14 +53,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.R
 import si.goat.mobile.core.GitLinkedPullRequest
 import si.goat.mobile.features.domainkit.DomainButton
 import si.goat.mobile.features.domainkit.DomainButtonTone
@@ -106,6 +107,8 @@ internal fun GitActionFailureCard(
 ) {
     if (notification == null || !notification.isError) return
     val colors = GoatTheme.colors
+    val dismissLabel = stringResource(R.string.a8_git_dismiss)
+    val description = notification.description?.resolve()
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = colors.dangerSurface,
@@ -119,14 +122,14 @@ internal fun GitActionFailureCard(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = notification.title,
+                text = notification.title.resolve(),
                 style = MaterialTheme.typography.titleMedium,
                 color = colors.danger,
             )
-            if (!notification.description.isNullOrBlank()) {
+            if (!description.isNullOrBlank()) {
                 SelectionContainer {
                     Text(
-                        text = notification.description,
+                        text = description,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -136,12 +139,12 @@ internal fun GitActionFailureCard(
                 modifier = Modifier
                     .heightIn(min = DomainKit.ControlMinSize)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Dismiss" }
+                    .semantics { contentDescription = dismissLabel }
                     .padding(end = 16.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "Dismiss",
+                    text = dismissLabel,
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foreground,
                 )
@@ -264,7 +267,8 @@ internal fun GitLinkedPullRequestsSection(
     onUnlink: (GitLinkedPullRequest) -> Unit,
 ) {
     if (pullRequests.isEmpty()) return
-    DomainSection(title = "Linked ${terminology.plural}") {
+    val plural = stringResource(terminology.pluralRes)
+    DomainSection(title = stringResource(R.string.a8_git_linked_crs, plural)) {
         pullRequests.forEachIndexed { index, pr ->
             if (index > 0) DomainRowDivider()
             LinkedPullRequestRowItem(
@@ -313,14 +317,19 @@ private fun LinkedPullRequestRowItem(
         "closed" -> Icons.Rounded.Close
         else -> Icons.AutoMirrored.Rounded.CallSplit
     }
+    val singular = stringResource(terminology.singularRes)
+    val waitingLower = stringResource(R.string.a8_git_pr_waiting_host_state_lower)
+    val conflictsLabel = stringResource(R.string.a8_git_pr_a11y_conflicts)
+    val stackLabel = pr.stackSize?.let { stringResource(R.string.a8_git_pr_a11y_stack_of, it) }
+    val watchingLabel = stringResource(R.string.a8_git_pr_a11y_watching)
     val spoken = buildString {
-        append("${capitalizeTerm(terminology.singular)} ${pr.number}, ")
-        append(pr.title ?: "waiting for host state")
+        append("${capitalizeTerm(singular)} ${pr.number}, ")
+        append(pr.title ?: waitingLower)
         if (!pr.state.isNullOrBlank()) append(", ${pr.state}")
-        if (pr.hasConflict) append(", conflicts")
+        if (pr.hasConflict) append(", $conflictsLabel")
         append(", ${pr.repository}")
-        if (pr.stackSize != null) append(", stack of ${pr.stackSize}")
-        if (pr.isWatching && isOpen) append(", watching")
+        if (stackLabel != null) append(", $stackLabel")
+        if (pr.isWatching && isOpen) append(", $watchingLabel")
     }
     val indentDp = 16.dp + (pr.depth.coerceAtMost(3) * 16).dp
 
@@ -412,7 +421,7 @@ private fun LinkedPullRequestRowItem(
                     }
                 }
                 Text(
-                    text = pr.title ?: "Waiting for host state",
+                    text = pr.title ?: stringResource(R.string.a8_git_pr_waiting_host_state),
                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
                     color = colors.foreground,
                     maxLines = 2,
@@ -422,18 +431,24 @@ private fun LinkedPullRequestRowItem(
         }
         DropdownMenu(expanded = menuExpanded, onDismissRequest = { menuExpanded = false }) {
             DropdownMenuItem(
-                text = { Text("Copy link") },
+                text = { Text(stringResource(R.string.a8_git_copy_link)) },
                 leadingIcon = { Icon(Icons.Rounded.ContentCopy, contentDescription = null) },
                 onClick = { menuExpanded = false; onCopyLink() },
             )
             DropdownMenuItem(
-                text = { Text("Open in browser") },
+                text = { Text(stringResource(R.string.a8_git_open_in_browser)) },
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null) },
                 onClick = { menuExpanded = false; onOpenInBrowser() },
             )
             if (showWatchAction) {
                 DropdownMenuItem(
-                    text = { Text(if (pr.isWatching) "Stop watching" else "Watch for changes") },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (pr.isWatching) R.string.a8_git_stop_watching else R.string.a8_git_watch_for_changes,
+                            ),
+                        )
+                    },
                     leadingIcon = {
                         Icon(
                             if (pr.isWatching) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
@@ -447,7 +462,13 @@ private fun LinkedPullRequestRowItem(
                 DropdownMenuItem(
                     text = {
                         Text(
-                            text = if (pr.source == "stack") "Dismiss from thread" else "Unlink from thread",
+                            text = stringResource(
+                                if (pr.source == "stack") {
+                                    R.string.a8_git_dismiss_from_thread
+                                } else {
+                                    R.string.a8_git_unlink_from_thread
+                                },
+                            ),
                             color = colors.danger,
                         )
                     },
@@ -467,17 +488,19 @@ internal fun GitLinkPullRequestDialog(
     onConfirm: (String) -> Unit,
 ) {
     var input by remember { mutableStateOf("") }
+    val singular = stringResource(terminology.singularRes)
+    val placeholder = stringResource(R.string.a8_git_link_dialog_placeholder, capitalizeTerm(singular))
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Link ${terminology.singular}") },
+        title = { Text(stringResource(R.string.a8_git_link_cr, singular)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Paste a ${terminology.singular} URL, or enter 123 / #123 for this thread's repository.")
+                Text(stringResource(R.string.a8_git_link_dialog_prompt, singular))
                 GitSheetTextField(
                     value = input,
                     onValueChange = { input = it },
-                    placeholder = "${capitalizeTerm(terminology.singular)} URL or #42",
-                    accessibilityLabel = "${capitalizeTerm(terminology.singular)} URL or #42",
+                    placeholder = placeholder,
+                    accessibilityLabel = placeholder,
                 )
             }
         },
@@ -489,11 +512,11 @@ internal fun GitLinkPullRequestDialog(
                 },
                 enabled = input.trim().isNotEmpty(),
             ) {
-                Text("Link")
+                Text(stringResource(R.string.a8_git_link_button))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.a8_git_cancel)) }
         },
     )
 }
@@ -509,7 +532,7 @@ internal fun GitSimpleAlertDialog(
         title = { Text(title) },
         text = { Text(message) },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("OK") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.a8_git_ok)) }
         },
     )
 }

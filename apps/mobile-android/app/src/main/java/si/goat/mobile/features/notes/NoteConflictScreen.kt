@@ -27,11 +27,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NotesEnvironmentAccess
@@ -55,6 +58,7 @@ fun NoteConflictDestination(
     coreClient: GoatCoreClient,
 ) {
     val navigator = LocalGoatNavigator.current
+    val context = LocalContext.current
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
     val workspace by coreClient.workspace.collectAsState()
@@ -73,7 +77,7 @@ fun NoteConflictDestination(
 
     LaunchedEffect(coreClient, environmentId) {
         runCatching { outboxController.restore() }
-            .onFailure { err -> error = notesErrorMessage(err) }
+            .onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
         if (environmentId.isNotEmpty()) {
             when (val res = coreClient.loadNotesEnvironmentAccess(environmentId)) {
                 is CoreValueResult.Success -> access = res.value
@@ -108,7 +112,7 @@ fun NoteConflictDestination(
                 }
                 navigator.goBack()
             }.onFailure { err ->
-                error = notesErrorMessage(err)
+                error = notesErrorMessage(err).resolve(context.resources)
             }
             pending = false
         }
@@ -121,11 +125,12 @@ fun NoteConflictDestination(
             .statusBarsPadding(),
     ) {
         DomainHeader(
-            title = "Compare versions",
+            title = stringResource(R.string.a8_notes_compare_versions),
             onBack = { navigator.goBack() },
             showBottomBorder = true,
         )
         if (row != null && current != null) {
+            val emptyNoteLabel = stringResource(R.string.a8_notes_empty_note)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -135,14 +140,13 @@ fun NoteConflictDestination(
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "+ Added on this phone · − Removed from the hub version",
+                        text = stringResource(R.string.a8_notes_conflict_legend),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
-                    val noteLine = buildString {
-                        append("Keep mine can conflict again if the hub changes.")
-                        if (diff.wholeBlock) append(" Large note: highlighting whole versions.")
-                    }
+                    val keepMineWarning = stringResource(R.string.a8_notes_conflict_keep_mine_warning)
+                    val largeNoteNotice = stringResource(R.string.a8_notes_conflict_large_note)
+                    val noteLine = if (diff.wholeBlock) "$keepMineWarning $largeNoteNotice" else keepMineWarning
                     Text(
                         text = noteLine,
                         style = MaterialTheme.typography.bodySmall,
@@ -150,16 +154,16 @@ fun NoteConflictDestination(
                     )
                 }
                 NoteVersionCard(
-                    title = "On this phone",
-                    status = localizeNoteStatus(row.status ?: current.status),
+                    title = stringResource(R.string.a8_notes_conflict_on_phone),
+                    status = stringResource(localizeNoteStatus(row.status ?: current.status)),
                     lines = diff.phone,
-                    emptyLabel = "Empty note",
+                    emptyLabel = emptyNoteLabel,
                 )
                 NoteVersionCard(
-                    title = "On the hub",
-                    status = localizeNoteStatus(current.status),
+                    title = stringResource(R.string.a8_notes_conflict_on_hub),
+                    status = stringResource(localizeNoteStatus(current.status)),
                     lines = diff.hub,
-                    emptyLabel = "Empty note",
+                    emptyLabel = emptyNoteLabel,
                 )
             }
             Column(
@@ -176,14 +180,14 @@ fun NoteConflictDestination(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     DomainButton(
-                        label = "Use theirs",
+                        label = stringResource(R.string.a8_notes_conflict_use_theirs),
                         tone = DomainButtonTone.Secondary,
                         enabled = !pending,
                         onClick = { resolve(NoteConflictChoice.THEIRS) },
                         modifier = Modifier.weight(1f),
                     )
                     DomainButton(
-                        label = "Keep mine",
+                        label = stringResource(R.string.a8_notes_conflict_keep_mine),
                         tone = DomainButtonTone.Primary,
                         enabled = !pending && allowed,
                         onClick = { resolve(NoteConflictChoice.MINE) },
@@ -201,11 +205,11 @@ fun NoteConflictDestination(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 DomainEmptyState(
-                    title = "No unresolved conflict",
-                    message = "This note has no unresolved conflict.",
+                    title = stringResource(R.string.a8_notes_conflict_none_title),
+                    message = stringResource(R.string.a8_notes_conflict_none_message),
                 )
                 DomainButton(
-                    label = "Back",
+                    label = stringResource(R.string.a8_notes_back),
                     tone = DomainButtonTone.Secondary,
                     onClick = { navigator.goBack() },
                     modifier = Modifier.fillMaxWidth(),

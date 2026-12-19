@@ -3,6 +3,7 @@ package si.goat.mobile.features.media
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import si.goat.mobile.R
 import si.goat.mobile.core.MediaCapabilitiesResponse
 import si.goat.mobile.core.MediaCliAuthState
 import si.goat.mobile.core.MediaEditImageArgs
@@ -30,19 +31,6 @@ val MEDIA_ROUTE_ORDER: List<MediaRouteKind> = listOf(MediaRouteKind.BYOS_CLI, Me
 private val RATIO_REGEX = Regex("""^\s*(\d+(?:\.\d+)?)\s*[:x/]\s*(\d+(?:\.\d+)?)\s*$""")
 private val SUNSET_MODEL_PREFIXES = listOf("sora", "v1/videos")
 private val KNOWN_PROVIDERS = setOf("openai", "google", "xai", "codex_cli", "antigravity_cli", "grok_cli")
-private val PROVIDER_DISPLAY_NAMES = mapOf(
-    "openai" to "OpenAI",
-    "google" to "Google Gemini",
-    "xai" to "xAI",
-    "codex_cli" to "Codex (ChatGPT)",
-    "antigravity_cli" to "Antigravity (Gemini)",
-    "grok_cli" to "Grok",
-)
-private val RAW_JSON_OR_STACK = Regex("""^\s*[\{\[]|\n\s*at\s+\S+|\bHTTP\s+\d{3}\b""", RegexOption.IGNORE_CASE)
-private val RAW_CODE_TOKEN = Regex("""^[a-z][a-z0-9_.:-]{2,}$""")
-private val RAW_ENV_SECRET = Regex("""\b[A-Z]{2,}_(?:API_KEY|KEY|TOKEN|SECRET)\b""")
-private val HTTP_429_REGEX = Regex("""\b429\b""")
-private val HTTP_401_403_REGEX = Regex("""\b(401|403)\b""")
 
 object MediaStudioMotion {
     const val FAST_MS = 90
@@ -96,12 +84,12 @@ data class MediaModelRouteGroup(
 data class MediaValidationIssue(
     val code: String,
     val field: String,
-    val message: String,
+    val message: MediaText,
 )
 
 sealed interface MediaStudioBuildResult {
     data class Ok(val request: MediaStudioGenerateRequest, val count: Int) : MediaStudioBuildResult
-    data class Error(val code: String, val field: String, val message: String) : MediaStudioBuildResult
+    data class Error(val code: String, val field: String, val message: MediaText) : MediaStudioBuildResult
 }
 
 fun mediaItemMatchesFilter(item: MediaLibraryItem, filter: MediaLibraryFilter): Boolean = when (filter) {
@@ -303,10 +291,18 @@ fun validateMediaOutputPath(outputPath: String?): MediaValidationIssue? {
     val trimmed = outputPath?.trim()
     if (trimmed.isNullOrEmpty()) return null
     if (trimmed.any { it.code < 0x20 || it.code == 0x7f }) {
-        return MediaValidationIssue("invalid_output_path", "outputPath", "Output path cannot contain control characters.")
+        return MediaValidationIssue(
+            "invalid_output_path",
+            "outputPath",
+            MediaText.Res(R.string.a8_media_val_output_control_chars),
+        )
     }
     if (trimmed.split('/', '\\').any { it == ".." }) {
-        return MediaValidationIssue("invalid_output_path", "outputPath", "Output path cannot traverse parent directories ('..').")
+        return MediaValidationIssue(
+            "invalid_output_path",
+            "outputPath",
+            MediaText.Res(R.string.a8_media_val_output_parent_dir),
+        )
     }
     return null
 }
@@ -322,20 +318,32 @@ fun validateMediaImageRequest(
 ): List<MediaValidationIssue> {
     val issues = mutableListOf<MediaValidationIssue>()
     if (prompt.trim().isEmpty()) {
-        issues += MediaValidationIssue("empty_prompt", "prompt", "Enter a prompt to generate an image.")
+        issues += MediaValidationIssue(
+            "empty_prompt",
+            "prompt",
+            MediaText.Res(R.string.a8_media_val_empty_image_prompt),
+        )
     }
     if (isSunsetMediaModel(model)) {
-        issues += MediaValidationIssue("sunset_model", "model", "That model has been retired by its provider.")
+        issues += MediaValidationIssue(
+            "sunset_model",
+            "model",
+            MediaText.Res(R.string.a8_media_val_sunset_model),
+        )
     }
     val fmt = outputFormat?.trim()?.lowercase()
     if (transparentBackground && (fmt == "jpeg" || fmt == "jpg")) {
-        issues += MediaValidationIssue("transparent_jpeg_conflict", "outputFormat", "Transparent backgrounds require PNG or WebP output.")
+        issues += MediaValidationIssue(
+            "transparent_jpeg_conflict",
+            "outputFormat",
+            MediaText.Res(R.string.a8_media_val_transparent_jpeg),
+        )
     }
     if (capability != null && referenceCount > capability.maxReferenceImages) {
         issues += MediaValidationIssue(
             "too_many_references",
             "referenceImages",
-            "This model accepts at most ${capability.maxReferenceImages} reference images.",
+            MediaText.Res(R.string.a8_media_val_too_many_refs, capability.maxReferenceImages),
         )
     }
     validateMediaOutputPath(outputPath)?.let { issues += it }
@@ -348,13 +356,17 @@ fun validateMediaVideoRequest(
 ): List<MediaValidationIssue> {
     val issues = mutableListOf<MediaValidationIssue>()
     if (args.prompt.trim().isEmpty()) {
-        issues += MediaValidationIssue("empty_prompt", "prompt", "Enter a prompt to generate a video.")
+        issues += MediaValidationIssue(
+            "empty_prompt",
+            "prompt",
+            MediaText.Res(R.string.a8_media_val_empty_video_prompt),
+        )
     }
     if (isSunsetMediaModel(args.model)) {
         issues += MediaValidationIssue(
             "sunset_model",
             "model",
-            "OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.",
+            MediaText.Res(R.string.a8_media_val_sora_retired),
         )
     }
     val refs = args.referenceImages.size
@@ -362,7 +374,7 @@ fun validateMediaVideoRequest(
         issues += MediaValidationIssue(
             "too_many_references",
             "referenceImages",
-            "This model accepts at most ${capability.maxReferenceImages} reference images.",
+            MediaText.Res(R.string.a8_media_val_too_many_refs, capability.maxReferenceImages),
         )
     }
     if (
@@ -370,19 +382,31 @@ fun validateMediaVideoRequest(
         capability?.r2vMaxResolution?.equals("720p", ignoreCase = true) == true &&
         args.resolution?.equals("1080p", ignoreCase = true) == true
     ) {
-        issues += MediaValidationIssue("r2v_resolution_cap", "resolution", "Reference-to-video on this model is capped at 720p.")
+        issues += MediaValidationIssue(
+            "r2v_resolution_cap",
+            "resolution",
+            MediaText.Res(R.string.a8_media_val_r2v_cap),
+        )
     }
     if (args.keyframes.isNotEmpty()) {
         val duration = args.durationSeconds ?: 8
         val seenSlots = mutableSetOf<Int>()
         for (kf in args.keyframes) {
             if (!kf.timestampSeconds.isFinite() || kf.timestampSeconds < 0.0 || kf.timestampSeconds > duration.toDouble()) {
-                issues += MediaValidationIssue("keyframe_out_of_range", "keyframes", "Keyframe at ${kf.timestampSeconds}s is outside 0-${duration}s.")
+                issues += MediaValidationIssue(
+                    "keyframe_out_of_range",
+                    "keyframes",
+                    MediaText.Res(R.string.a8_media_val_keyframe_range, kf.timestampSeconds.toString(), duration),
+                )
                 continue
             }
             val slot = (kf.timestampSeconds * 3.0).roundToInt()
             if (!seenSlots.add(slot)) {
-                issues += MediaValidationIssue("keyframe_grid_collision", "keyframes", "Keyframes must be separated by at least 1/3 second.")
+                issues += MediaValidationIssue(
+                    "keyframe_grid_collision",
+                    "keyframes",
+                    MediaText.Res(R.string.a8_media_val_keyframe_collision),
+                )
             }
         }
     }
@@ -392,7 +416,7 @@ fun validateMediaVideoRequest(
 
 fun buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaModelCapability?): MediaStudioBuildResult {
     if (model == null) {
-        return MediaStudioBuildResult.Error("no_model", "model", "No model is available.")
+        return MediaStudioBuildResult.Error("no_model", "model", MediaText.Res(R.string.a8_media_val_no_model))
     }
     val prompt = draft.prompt.trim()
     val provider = model.provider.takeIf { it in KNOWN_PROVIDERS }
@@ -423,7 +447,11 @@ fun buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaModelCapability
     }
 
     if (draft.mode == MediaStudioMode.EDIT && refs.isEmpty()) {
-        return MediaStudioBuildResult.Error("needs_source", "referenceImages", "Pick an image to edit.")
+        return MediaStudioBuildResult.Error(
+            "needs_source",
+            "referenceImages",
+            MediaText.Res(R.string.a8_media_val_pick_edit_image),
+        )
     }
     val issue = validateMediaImageRequest(prompt = prompt, model = model.modelId, referenceCount = refs.size, capability = model).firstOrNull()
     if (issue != null) {
@@ -452,105 +480,6 @@ fun buildMediaStudioRequest(draft: MediaStudioDraft, model: MediaModelCapability
         )
         MediaStudioBuildResult.Ok(MediaStudioGenerateRequest.GenerateImage(args), count = count)
     }
-}
-
-fun formatMobileProviderName(provider: String?, capabilities: MediaCapabilitiesResponse? = null): String {
-    val raw = provider?.trim().orEmpty()
-    if (raw.isEmpty()) return ""
-    capabilities?.providers?.firstOrNull { it.provider == raw }?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
-    return PROVIDER_DISPLAY_NAMES[raw.lowercase()] ?: raw
-}
-
-fun formatMobileModelDisplayName(
-    provider: String?,
-    modelId: String?,
-    capabilities: MediaCapabilitiesResponse? = null,
-): String {
-    val rawModel = modelId?.trim().orEmpty()
-    val rawProvider = provider?.trim().orEmpty()
-    if (rawModel.isNotEmpty() && capabilities != null) {
-        capabilities.models.firstOrNull {
-            it.modelId == rawModel && (rawProvider.isEmpty() || it.provider == rawProvider)
-        }?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
-        capabilities.models.firstOrNull { it.modelId == rawModel }?.displayName?.takeIf { it.isNotBlank() }?.let { return it }
-    }
-    return rawModel
-}
-
-fun formatMobileMediaModelLabel(
-    provider: String?,
-    modelId: String?,
-    capabilities: MediaCapabilitiesResponse? = null,
-): String {
-    val providerName = formatMobileProviderName(provider, capabilities)
-    val modelName = formatMobileModelDisplayName(provider, modelId, capabilities)
-    if (providerName.isNotEmpty() && modelName.isNotEmpty() && modelName.contains(providerName, ignoreCase = true)) {
-        return modelName
-    }
-    return when {
-        providerName.isNotEmpty() && modelName.isNotEmpty() -> "$providerName · $modelName"
-        modelName.isNotEmpty() -> modelName
-        else -> providerName
-    }
-}
-
-fun formatMobileRatioDescriptor(ratio: String?): String? = when (ratio?.trim()) {
-    "1:1" -> "Square"
-    "16:9" -> "Widescreen"
-    "9:16" -> "Vertical"
-    "4:3" -> "Classic"
-    "3:4", "2:3", "4:5" -> "Portrait"
-    "3:2", "5:4" -> "Landscape"
-    "21:9" -> "Cinema"
-    else -> null
-}
-
-fun sanitizeMobileMediaError(raw: String?, fallback: String): String {
-    val text = raw?.trim().orEmpty()
-    if (text.isEmpty()) return fallback
-    val lower = text.lowercase()
-    if (
-        "rate_limit" in lower ||
-        "rate limit" in lower ||
-        "too many requests" in lower ||
-        HTTP_429_REGEX.containsMatchIn(lower)
-    ) {
-        return "Too many requests. Please wait a moment and try again."
-    }
-    if (
-        RAW_ENV_SECRET.containsMatchIn(text) ||
-        "unauthorized" in lower ||
-        "invalid_api_key" in lower ||
-        "invalid api key" in lower ||
-        "authentication" in lower ||
-        HTTP_401_403_REGEX.containsMatchIn(lower)
-    ) {
-        return "Authentication failed. Check your provider account or API key."
-    }
-    if (
-        "econnrefused" in lower ||
-        "failed to fetch" in lower ||
-        "networkerror" in lower ||
-        "enotfound" in lower ||
-        "socket hang up" in lower
-    ) {
-        return "Could not reach the host. Check your connection and try again."
-    }
-    if (
-        "content_policy" in lower ||
-        "safety" in lower ||
-        "moderation" in lower ||
-        "policy_violation" in lower
-    ) {
-        return "The request was blocked by safety filters. Try adjusting your prompt."
-    }
-    if ("timed out" in lower || "timeout" in lower || "etimedout" in lower) {
-        return "The request timed out. Please try again."
-    }
-    if (RAW_JSON_OR_STACK.containsMatchIn(text) || RAW_CODE_TOKEN.matches(text)) {
-        return fallback
-    }
-    return if (text.length > 220) "${text.take(217)}…" else text
 }
 
 /** Port of `mediaRatioGlyphSize` (`apps/mobile/src/features/media-gen/mediaRatioGlyph.tsx:3`). */

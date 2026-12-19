@@ -29,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
@@ -37,6 +38,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitHostCalls
 import si.goat.mobile.core.GitLinkedPullRequest
@@ -49,9 +51,9 @@ import si.goat.mobile.features.domainkit.DomainHeaderIconButton
 import si.goat.mobile.features.domainkit.DomainListRow
 import si.goat.mobile.features.domainkit.DomainRowDivider
 import si.goat.mobile.features.domainkit.DomainSection
+import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
@@ -86,7 +88,7 @@ class GitOverviewController(
                 }
                 is CoreValueResult.Failure -> {
                     _uiState.update { it.copy(isRefreshing = false, loadError = result.message) }
-                    actionStore.showError(ref, result.message, title = "Git action failed")
+                    actionStore.showError(ref, result.message, title = GitText.Res(R.string.a8_git_action_failed))
                 }
             }
         }
@@ -125,29 +127,35 @@ class GitOverviewController(
         }
     }
 
-    fun linkPullRequest(reference: String, onAlert: (String, String) -> Unit) {
+    fun linkPullRequest(reference: String, onAlert: (GitText, GitText) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
         val deferred = actionStore.runnerFor(ref).linkPullRequest(prCalls, gitHostCalls, reference, term)
         scope.launch {
             when (val result = deferred.await()) {
                 is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert("Couldn't link this ${term.singular}", result.message)
+                is CoreValueResult.Failure -> onAlert(
+                    GitText.Res(R.string.a8_git_err_link_cr, term.singular),
+                    GitText.Raw(result.message),
+                )
             }
         }
     }
 
-    fun unlinkPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
+    fun unlinkPullRequest(pr: GitLinkedPullRequest, onAlert: (GitText, GitText) -> Unit) {
         val term = changeRequestTerminologyFor(_uiState.value.status?.sourceControlProviderKind)
         val deferred = actionStore.runnerFor(ref).unlinkPullRequest(prCalls, gitHostCalls, pr, term)
         scope.launch {
             when (val result = deferred.await()) {
                 is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert("Couldn't unlink this ${term.singular}", result.message)
+                is CoreValueResult.Failure -> onAlert(
+                    GitText.Res(R.string.a8_git_err_unlink_cr, term.singular),
+                    GitText.Raw(result.message),
+                )
             }
         }
     }
 
-    fun toggleWatchPullRequest(pr: GitLinkedPullRequest, onAlert: (String, String) -> Unit) {
+    fun toggleWatchPullRequest(pr: GitLinkedPullRequest, onAlert: (GitText, GitText) -> Unit) {
         val deferred = actionStore.runnerFor(ref).setPullRequestWatching(
             prCalls = prCalls,
             gitHostCalls = gitHostCalls,
@@ -157,7 +165,10 @@ class GitOverviewController(
         scope.launch {
             when (val result = deferred.await()) {
                 is CoreValueResult.Success -> result.value?.let { fresh -> _uiState.update { it.copy(status = fresh) } }
-                is CoreValueResult.Failure -> onAlert("Couldn't change watching", result.message)
+                is CoreValueResult.Failure -> onAlert(
+                    GitText.Res(R.string.a8_git_err_change_watching),
+                    GitText.Raw(result.message),
+                )
             }
         }
     }
@@ -203,7 +214,7 @@ fun GitOverviewDestination(
 
     var optionsMenuOpen by remember { mutableStateOf(false) }
     var linkDialogOpen by remember { mutableStateOf(false) }
-    var alertDialog by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var alertDialog by remember { mutableStateOf<Pair<GitText, GitText>?>(null) }
 
     val operationLabel = actionSnapshot.operationLabels[route.ref]
     val notification = actionSnapshot.notifications[route.ref]
@@ -217,27 +228,27 @@ fun GitOverviewDestination(
     val gitPullSupported = caps?.gitPullSupported ?: true
     val behindCount = status?.behindCount ?: 0
 
-    val currentBranchLabel = status?.refName ?: status?.threadBranch ?: "Detached HEAD"
-    val currentStatusSummary = gitStatusSummary(status)
+    val currentBranchLabel = status?.refName ?: status?.threadBranch ?: stringResource(R.string.a8_git_detached_head)
+    val currentStatusSummary = gitStatusSummary(status).resolve()
     val terminology = changeRequestTerminologyFor(status?.sourceControlProviderKind)
     val menuItems = if (isRepo) buildGitMenuItems(status, busy, hasPrimaryRemote) else emptyList()
 
     val canOpenReview = navigator.canOpen(GoatRouteName.ThreadReview)
 
-    fun openExternalUrl(url: String?, shortLabel: String, singular: String) {
+    fun openExternalUrl(url: String?, shortLabel: GitText, singular: GitText) {
         if (url.isNullOrBlank()) {
-            alertDialog = "No open $shortLabel" to "This branch does not have an open $singular."
+            alertDialog = GitText.Res(R.string.a8_git_no_open_cr_title, shortLabel) to
+                GitText.Res(R.string.a8_git_no_open_cr_body, singular)
             return
         }
         val opened = runCatching { uriHandler.openUri(url) }.isSuccess
         if (!opened) {
-            alertDialog = "Unable to open $shortLabel" to "The $singular could not be opened."
+            alertDialog = GitText.Res(R.string.a8_git_unable_open_cr_title, shortLabel) to
+                GitText.Res(R.string.a8_git_unable_open_cr_body, singular)
         }
     }
 
-    // RN openPullRequest (GitOverviewSheet.tsx:173-182, LinkedPullRequestList.tsx:85-94): that pull request in the app
-    // when the route resolves and is registered, else the browser (N8-301).
-    fun openPullRequest(url: String?, shortLabel: String, singular: String) {
+    fun openPullRequest(url: String?, shortLabel: GitText, singular: GitText) {
         if (url.isNullOrBlank()) {
             openExternalUrl(url, shortLabel, singular)
             return
@@ -279,7 +290,7 @@ fun GitOverviewDestination(
                 Box {
                     DomainHeaderIconButton(
                         icon = Icons.Rounded.MoreHoriz,
-                        contentDescription = "Repository options",
+                        contentDescription = stringResource(R.string.a8_git_repo_options),
                         onClick = { optionsMenuOpen = true },
                     )
                     DropdownMenu(
@@ -287,7 +298,7 @@ fun GitOverviewDestination(
                         onDismissRequest = { optionsMenuOpen = false },
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Refresh repository status") },
+                            text = { Text(stringResource(R.string.a8_git_refresh_repo_status)) },
                             enabled = !busy && !uiState.isRefreshing,
                             onClick = {
                                 optionsMenuOpen = false
@@ -319,7 +330,7 @@ fun GitOverviewDestination(
                     val effectiveDisabled =
                         item.disabled || (!canWriteSourceControl && item.kind != GitMenuItemKind.OPEN_PR)
                     val disabledReason = if (!canWriteSourceControl && item.kind != GitMenuItemKind.OPEN_PR) {
-                        "This connection cannot change source control."
+                        GitText.Res(R.string.a8_git_cannot_change_source_control)
                     } else {
                         getGitActionDisabledReason(
                             item = item,
@@ -331,8 +342,8 @@ fun GitOverviewDestination(
                     if (hasRows) DomainRowDivider()
                     hasRows = true
                     DomainListRow(
-                        label = item.label,
-                        description = disabledReason ?: gitOverviewRowStatusDetail(item, status),
+                        label = item.label.resolve(),
+                        description = (disabledReason ?: gitOverviewRowStatusDetail(item, status))?.resolve(),
                         icon = gitMenuItemIcon(item.icon),
                         enabled = !effectiveDisabled,
                         onClick = {
@@ -369,8 +380,8 @@ fun GitOverviewDestination(
                     if (hasRows) DomainRowDivider()
                     hasRows = true
                     DomainListRow(
-                        label = "Pull latest",
-                        description = pullState.description,
+                        label = stringResource(R.string.a8_git_pull_latest),
+                        description = pullState.description.resolve(),
                         icon = PullIcon,
                         enabled = !pullState.disabled,
                         onClick = { controller.pullLatest() },
@@ -381,8 +392,8 @@ fun GitOverviewDestination(
                     if (hasRows) DomainRowDivider()
                     hasRows = true
                     DomainListRow(
-                        label = "Review changes",
-                        description = "Inspect changes, uncommitted edits, and turn diffs",
+                        label = stringResource(R.string.a8_git_review_changes),
+                        description = stringResource(R.string.a8_git_review_changes_desc),
                         icon = Icons.Rounded.RateReview,
                         enabled = !busy && isRepo,
                         showChevron = true,
@@ -403,12 +414,14 @@ fun GitOverviewDestination(
                 if (hasRows) DomainRowDivider()
                 hasRows = true
                 DomainListRow(
-                    label = "Branches & worktrees",
-                    description = if (canManageBranchRefs) {
-                        "Switch branch, create branch, or move to a worktree"
-                    } else {
-                        "View branches and worktrees"
-                    },
+                    label = stringResource(R.string.a8_git_branches_and_worktrees),
+                    description = stringResource(
+                        if (canManageBranchRefs) {
+                            R.string.a8_git_branches_desc_manage
+                        } else {
+                            R.string.a8_git_branches_desc_view
+                        },
+                    ),
                     icon = Icons.AutoMirrored.Rounded.CallSplit,
                     enabled = !busy && isRepo,
                     showChevron = true,
@@ -420,11 +433,12 @@ fun GitOverviewDestination(
                 )
 
                 if (caps?.canLinkPullRequests == true) {
+                    val singular = stringResource(terminology.singularRes)
                     if (hasRows) DomainRowDivider()
                     hasRows = true
                     DomainListRow(
-                        label = "Link ${terminology.singular}",
-                        description = "Attach a ${terminology.singular} by URL or number",
+                        label = stringResource(R.string.a8_git_link_cr, singular),
+                        description = stringResource(R.string.a8_git_link_cr_desc, singular),
                         icon = Icons.Rounded.Link,
                         enabled = !busy,
                         onClick = { linkDialogOpen = true },
@@ -452,7 +466,7 @@ fun GitOverviewDestination(
             }
 
             if (!status?.worktreePath.isNullOrBlank()) {
-                DomainSection(title = "Worktree") {
+                DomainSection(title = stringResource(R.string.a8_git_worktree)) {
                     SelectionContainer {
                         Text(
                             text = status!!.worktreePath!!,
@@ -479,8 +493,8 @@ fun GitOverviewDestination(
 
     alertDialog?.let { (title, message) ->
         GitSimpleAlertDialog(
-            title = title,
-            message = message,
+            title = title.resolve(),
+            message = message.resolve(),
             onDismiss = { alertDialog = null },
         )
     }

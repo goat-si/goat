@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_notes_title">Notizen</string>
+    <string name="a8_notes_hub_subtitle">Notizen befinden sich auf dem ausgewählten Hub. Änderungen werden vor der Synchronisierung auf diesem Smartphone gespeichert.</string>
+    <string name="a8_notes_connect_hub_title">Hub verbinden</string>
+    <string name="a8_notes_connect_hub_message">Kopple dich mit deinem Hub, um Notizen zu lesen und zu bearbeiten.</string>
+    <string name="a8_notes_invalid_path">Verwende note.md oder folder/note.md ohne versteckte oder leere Pfadsegmente.</string>
+    <string name="a8_notes_duplicate_path">Eine Notiz mit diesem Pfad existiert bereits. Öffne sie aus der Liste.</string>
+    <string name="a8_notes_offline_banner">Offline-Entwürfe bleiben auf diesem Smartphone und werden synchronisiert, sobald diese Verbindung Bearbeitungszugriff hat.</string>
+    <string name="a8_notes_new_path_a11y">Pfad der neuen Notiz</string>
+    <string name="a8_notes_create_note">Notiz erstellen</string>
+    <string name="a8_notes_read_only">Diese Verbindung hat nur Lesezugriff.</string>
+    <string name="a8_notes_feed_error_saved">%1$s Gespeicherte Änderungen bleiben auf diesem Smartphone erhalten.</string>
+    <string name="a8_notes_partial_list">Der Hub hat eine unvollständige Liste zurückgegeben.</string>
+    <string name="a8_notes_connecting">Verbindung zum Hub wird hergestellt…</string>
+    <string name="a8_notes_empty_title">Noch keine Notizen.</string>
+    <string name="a8_notes_empty_message">Erstelle oben eine Notiz, um sie auf diesem Smartphone zu speichern und mit deinem Hub zu synchronisieren.</string>
+    <string name="a8_notes_group_pinned">Angeheftet</string>
+    <string name="a8_notes_sync_pending">Auf diesem Smartphone gespeichert · Synchronisiert bei Verbindung</string>
+    <string name="a8_notes_sync_syncing">Synchronisierung…</string>
+    <string name="a8_notes_sync_conflict">Auswahl erforderlich</string>
+    <string name="a8_notes_status_idea">Idee</string>
+    <string name="a8_notes_status_doing">In Arbeit</string>
+    <string name="a8_notes_status_done">Erledigt</string>
+    <string name="a8_notes_thread_status_running">Wird ausgeführt</string>
+    <string name="a8_notes_thread_status_working">Arbeitet</string>
+    <string name="a8_notes_thread_status_idle">Leerlauf</string>
+    <string name="a8_notes_thread_status_waiting">Wartet</string>
+    <string name="a8_notes_thread_status_pending">Ausstehend</string>
+    <string name="a8_notes_thread_status_queued">In der Warteschlange</string>
+    <string name="a8_notes_thread_status_starting">Wird gestartet</string>
+    <string name="a8_notes_thread_status_completed">Abgeschlossen</string>
+    <string name="a8_notes_thread_status_done">Fertig</string>
+    <string name="a8_notes_thread_status_failed">Fehlgeschlagen</string>
+    <string name="a8_notes_thread_status_error">Fehler</string>
+    <string name="a8_notes_thread_status_cancelled">Abgebrochen</string>
+    <string name="a8_notes_thread_status_interrupted">Unterbrochen</string>
+    <string name="a8_notes_thread_status_stopped">Gestoppt</string>
+    <string name="a8_notes_thread_status_paused">Pausiert</string>
+    <string name="a8_notes_thread_status_blocked">Blockiert</string>
+    <string name="a8_notes_thread_status_needs_you">Eingriff nötig</string>
+    <string name="a8_notes_thread_status_expired">Abgelaufen</string>
+    <string name="a8_notes_thread_status_declined">Abgelehnt</string>
+    <string name="a8_notes_thread_status_approved">Genehmigt</string>
+    <string name="a8_notes_run_outcome_no_changes">Keine Änderungen</string>
+    <string name="a8_notes_thread_fallback">Thread</string>
+    <string name="a8_notes_this_hub">Dieser Hub</string>
+    <string name="a8_notes_no_result_reported">Kein Ergebnis gemeldet</string>
+    <string name="a8_notes_no_result_yet">Noch kein Ergebnis</string>
+    <string name="a8_notes_unsaved_title">Ungespeicherte Notiz</string>
+    <string name="a8_notes_unsaved_message">Speichere deine Änderungen auf diesem Telefon, bevor du gehst, oder verwirf sie.</string>
+    <string name="a8_notes_keep_editing">Weiter bearbeiten</string>
+    <string name="a8_notes_discard_edits">Änderungen verwerfen</string>
+    <string name="a8_notes_delete_has_local_edits">Diese Notiz hat Änderungen auf diesem Telefon. Speichere oder verwirf sie vor dem Löschen.</string>
+    <string name="a8_notes_delete_has_outbox_edits">Dieses Telefon hat Änderungen für diese Notiz. Synchronisiere oder verwirf sie vor dem Löschen.</string>
+    <string name="a8_notes_delete_conflict">Diese Notiz wurde auf dem Hub geändert. Prüfe sie und lösche sie dann erneut, wenn du sie noch entfernen willst.</string>
+    <string name="a8_notes_sync_saving_on_phone">Wird auf dem Telefon gespeichert…</string>
+    <string name="a8_notes_sync_unsaved">Ungespeicherte Änderungen</string>
+    <string name="a8_notes_sync_loading_saved">Gespeicherte Änderungen werden geladen…</string>
+    <string name="a8_notes_sync_new_note">Neue Notiz · zum Erstellen auf dem Telefon speichern</string>
+    <string name="a8_notes_sync_not_loaded">Nicht geladen</string>
+    <string name="a8_notes_sync_offline_last_loaded">Offline · zeigt zuletzt geladene Notiz</string>
+    <string name="a8_notes_sync_synced">Mit Hub synchronisiert</string>
+    <string name="a8_notes_saving">Wird gespeichert…</string>
+    <string name="a8_notes_save_on_phone">Auf Telefon speichern</string>
+    <string name="a8_notes_refresh_sync">Aktualisieren / synchronisieren</string>
+    <string name="a8_notes_discard_saved_edits">Gespeicherte Änderungen verwerfen</string>
+    <string name="a8_notes_discard_saved_edits_title">Gespeicherte Änderungen verwerfen?</string>
+    <string name="a8_notes_discard_saved_edits_message">Dadurch wird der Entwurf auf diesem Telefon entfernt. Eine bereits auf dem Hub gespeicherte Notiz wird nicht gelöscht.</string>
+    <string name="a8_notes_cancel">Abbrechen</string>
+    <string name="a8_notes_discard">Verwerfen</string>
+    <string name="a8_notes_discard_changed">Der Entwurf hat sich geändert oder wird bereits synchronisiert. Prüfe ihn vor dem Verwerfen.</string>
+    <string name="a8_notes_compare_versions">Versionen vergleichen</string>
+    <string name="a8_notes_retry_saving">Speichern auf Telefon wiederholen</string>
+    <string name="a8_notes_start_work_from_note">Arbeit aus dieser Notiz starten</string>
+    <string name="a8_notes_deleting">Wird gelöscht…</string>
+    <string name="a8_notes_delete_note">Notiz löschen</string>
+    <string name="a8_notes_delete_note_title">Notiz löschen?</string>
+    <string name="a8_notes_delete_note_message">„%1$s“ wird aus „Notizen“ auf dem Hub entfernt.</string>
+    <string name="a8_notes_delete">Löschen</string>
+    <string name="a8_notes_markdown_a11y">Notiz-Markdown</string>
+    <string name="a8_notes_edit_markdown">Markdown bearbeiten</string>
+    <string name="a8_notes_connect_to_open">Verbinde dich mit dem Hub, um diese Notiz zu öffnen.</string>
+    <string name="a8_notes_conflict_legend">+ Auf diesem Smartphone hinzugefügt · − Aus der Hub-Version entfernt</string>
+    <string name="a8_notes_conflict_keep_mine_warning">„Eigene behalten“ kann erneut zu einem Konflikt führen, wenn sich der Hub ändert.</string>
+    <string name="a8_notes_conflict_large_note">Große Notiz: Ganze Versionen werden hervorgehoben.</string>
+    <string name="a8_notes_conflict_on_phone">Auf diesem Smartphone</string>
+    <string name="a8_notes_empty_note">Leere Notiz</string>
+    <string name="a8_notes_conflict_on_hub">Auf dem Hub</string>
+    <string name="a8_notes_conflict_use_theirs">Deren Version verwenden</string>
+    <string name="a8_notes_conflict_keep_mine">Meine Version behalten</string>
+    <string name="a8_notes_conflict_none_title">Kein ungelöster Konflikt</string>
+    <string name="a8_notes_conflict_none_message">Diese Notiz hat keinen ungelösten Konflikt.</string>
+    <string name="a8_notes_back">Zurück</string>
+    <string name="a8_notes_start_work_title">Arbeit starten</string>
+    <string name="a8_notes_start_work_node">Knoten</string>
+    <string name="a8_notes_start_work_choose_node">Knoten auswählen</string>
+    <string name="a8_notes_start_work_project">Projekt</string>
+    <string name="a8_notes_start_work_project_selected">%1$s · Ausgewählt</string>
+    <string name="a8_notes_start_work_loading_projects">Projekte werden geladen…</string>
+    <string name="a8_notes_start_work_no_projects">Auf diesem Knoten sind keine Projekte verfügbar.</string>
+    <string name="a8_notes_start_work_model">Modell</string>
+    <string name="a8_notes_start_work_hub_default">Hub-Standard</string>
+    <string name="a8_notes_start_work_choose_model">Modell auswählen</string>
+    <string name="a8_notes_start_work_runtime_note">Die Arbeit startet im Projektordner mit dem Standard-Laufzeitmodus des Hubs.</string>
+    <string name="a8_notes_start_work_retry_note">Bei diesem Versuch bleiben der ausgewählte Knoten, das Projekt und das Modell beim Wiederholen erhalten.</string>
+    <string name="a8_notes_start_work_ambiguous">Das Startergebnis ist unbekannt. Prüfe die Threads des Hosts, bevor du erneut „Starten“ wählst. Ein erneuter Versuch startet nicht automatisch einen weiteren Thread.</string>
+    <string name="a8_notes_start_work_starting">Wird gestartet…</string>
+    <string name="a8_notes_start_work_retry">Diesen Versuch wiederholen</string>
+    <string name="a8_notes_start_work_start_again">Neu starten</string>
+    <string name="a8_notes_start_work_reload_targets">Ziele neu laden</string>
+    <string name="a8_notes_toolbar_bold">Fett</string>
+    <string name="a8_notes_toolbar_italic">Kursiv</string>
+    <string name="a8_notes_toolbar_heading">Überschrift</string>
+    <string name="a8_notes_toolbar_bullet">Aufzählung</string>
+    <string name="a8_notes_toolbar_checklist">Checkliste</string>
+    <string name="a8_notes_toolbar_undo">Rückgängig</string>
+    <string name="a8_notes_toolbar_redo">Wiederholen</string>
+    <string name="a8_notes_toolbar_show_markdown">Markdown anzeigen</string>
+    <string name="a8_notes_toolbar_hide_keyboard">Tastatur ausblenden</string>
+    <string name="a8_notes_open_thread">Thread öffnen</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (NotesRouteScreen.tsx placeholder (not wrapped in gt())) -->
+    <string name="a8_notes_path_placeholder">folder/note.md</string>
+    <!-- RN untranslated (note-editor-support.ts:13) -->
+    <string name="a8_notes_editor_source_cr">This note uses carriage-return line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (note-editor-support.ts:19) -->
+    <string name="a8_notes_editor_source_mixed">This note mixes Windows and Unix line breaks, so it opens as markdown source.</string>
+    <!-- RN untranslated (rpc/delivery.ts:10) -->
+    <string name="a8_notes_err_could_not_load">Notes could not be loaded. Try again when connected.</string>
+    <!-- RN untranslated (outbox-controller.ts:198) -->
+    <string name="a8_notes_err_could_not_sync">Note could not sync.</string>
+    <!-- RN untranslated (useNoteFiles.ts:132) -->
+    <string name="a8_notes_err_could_not_open_file">Could not open file</string>
+    <!-- RN untranslated (Android multiline editor placeholder (not in RN en.json)) -->
+    <string name="a8_notes_editor_placeholder">Write markdown…</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_checked">Checked: %1$s</string>
+    <!-- RN untranslated (Android TalkBack checkbox label (not in RN en.json)) -->
+    <string name="a8_notes_checkbox_unchecked">Unchecked: %1$s</string>
+</resources>
