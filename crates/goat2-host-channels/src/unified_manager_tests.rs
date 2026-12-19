@@ -2702,8 +2702,84 @@ async fn start_oauth_resolves_callback_targets_across_desktop_web_mobile_and_tel
             "goat2-preview://oauth/callback",
             "goat2-preview://oauth/callback",
         ),
+        (
+            "goat2-native://oauth/callback",
+            "goat2-native://oauth/callback",
+        ),
+        (
+            "goat2-native-dev://oauth/callback",
+            "goat2-native-dev://oauth/callback",
+        ),
+        (
+            "goat2-native://oauth/callback/",
+            "goat2-native://oauth/callback",
+        ),
+        (
+            "goat2-native-dev://oauth/callback/",
+            "goat2-native-dev://oauth/callback",
+        ),
+        ("goat2-native://", "goat2-native://oauth/callback"),
+        ("goat2-native-dev://", "goat2-native-dev://oauth/callback"),
+        // url::Url::parse lowercases RFC 3986 schemes, preserving existing case normalization.
+        (
+            "GOAT2-NATIVE://oauth/callback",
+            "goat2-native://oauth/callback",
+        ),
         ("goat://oauth/callback", "goat://oauth/callback"),
         ("goat2://", "goat2://oauth/callback"),
+        // Look-alikes and malformed native URLs must be rejected (fall back to loopback base).
+        (
+            "goat2-native-evil://oauth/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-nativedev://oauth/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native.dev://oauth/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://oauth:8080/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native-dev://oauth:8080/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://oauth/callback?x=1",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native-dev://oauth/callback?x=1",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://user@oauth/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://user:pass@oauth/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://oauth/callback#frag",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://oauth/other",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native://other/callback",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
+        (
+            "goat2-native-dev://oauth/other",
+            "http://127.0.0.1:4242/api/channels/oauth/callback",
+        ),
         ("manual", "manual"),
     ];
 
