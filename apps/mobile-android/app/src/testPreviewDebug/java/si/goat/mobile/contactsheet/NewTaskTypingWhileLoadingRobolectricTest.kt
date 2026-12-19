@@ -1,6 +1,7 @@
 package si.goat.mobile.contactsheet
 
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,21 +29,25 @@ class NewTaskTypingWhileLoadingRobolectricTest {
     fun theDraftTakesTypingWhileModelsLoad() {
         val client = DelayedNewTaskClient().apply { holdModels = true }
         val session = NewTaskUiSession(ui, client)
-        assertTrue(session.nav.startNewTask(client.newTaskCatalog.value))
-        ui.assertShows("What should we build")
-        ui.assertShows("Ask anything")
-        assertTrue("typing is off while models load", ui.textFieldEnabled())
-        // Nothing to send with yet: Send waits for a model.
-        session.edit { it.copy(text = "Port the draft") }
-        assertTrue(ui.enabledStates("Send message").none { it })
+        try {
+            assertTrue(session.nav.startNewTask(client.newTaskCatalog.value))
+            ui.assertShows("What should we build")
+            ui.assertShows("Ask anything")
+            assertTrue("typing is off while models load", ui.textFieldEnabled())
+            // Drive real typing through ComposeWindowDriver; Send waits for a model.
+            ui.typeInto("Ask anything", "Port the draft")
+            assertEquals("Port the draft", ui.editableText())
+            assertEquals(listOf(false), ui.enabledStates("Send message"))
 
-        android.os.Handler(android.os.Looper.getMainLooper()).post { client.releaseModels() }
-        ui.settle()
-        assertTrue(ui.enabledStates("Send message").single())
-        session.edit { it.copy(text = "") }
-        ui.assertShows("Ask anything")
-        assertFalse(ui.describeClickables().contains("/slash"))
-        assertTrue(ui.enabledStates("Message GOAT 2 (@mention, /slash)").isEmpty())
-        session.close()
+            android.os.Handler(android.os.Looper.getMainLooper()).post { client.releaseModels() }
+            ui.settle()
+            assertEquals(listOf(true), ui.enabledStates("Send message"))
+            ui.typeInto("Port the draft", "")
+            ui.assertShows("Ask anything")
+            assertFalse(ui.describeClickables().contains("/slash"))
+            assertTrue(ui.enabledStates("Message GOAT 2 (@mention, /slash)").isEmpty())
+        } finally {
+            session.close()
+        }
     }
 }

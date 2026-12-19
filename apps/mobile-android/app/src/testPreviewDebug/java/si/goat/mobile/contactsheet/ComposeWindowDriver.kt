@@ -81,10 +81,13 @@ internal class ComposeWindowDriver {
     private fun editableNode(label: String): SemanticsNode =
         nodesByWindow().asReversed().asSequence()
             .flatMap { it.asSequence() }
-            .firstOrNull { node -> node.config.getOrNull(SemanticsActions.SetText) != null && label in labelsOf(node) }
+            .firstOrNull { node ->
+                node.config.getOrNull(SemanticsActions.SetText) != null &&
+                    (label in labelsOf(node) || node.config.getOrNull(SemanticsProperties.EditableText)?.text == label)
+            }
             ?: throw AssertionError("No text field labelled '$label'. Clickable now:\n" + describeClickables())
 
-    /** Replaces the text of the topmost text field whose labels contain [label], as typing would. */
+    /** Replaces the text of the topmost text field whose labels or current text match [label], as typing would. */
     fun typeInto(label: String, text: String) {
         val node = editableNode(label)
         val set = node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text))
@@ -92,9 +95,18 @@ internal class ComposeWindowDriver {
         settle()
     }
 
-    /** The text in the topmost text field whose labels contain [label]. */
+    /** The text in the topmost text field whose labels or current text match [label]. */
     fun editableText(label: String): String =
         editableNode(label).config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    /** The text in the topmost text field on screen. */
+    fun editableText(): String {
+        val field = nodesByWindow().asReversed().asSequence()
+            .flatMap { it.asSequence() }
+            .firstOrNull { it.config.getOrNull(SemanticsProperties.EditableText) != null }
+            ?: throw AssertionError("No text field on screen. Clickable now:\n" + describeClickables())
+        return field.config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+    }
 
     /** Dismisses the topmost window that exposes a semantics Dismiss action (sheets, dialogs). */
     fun dismissTopmost() {

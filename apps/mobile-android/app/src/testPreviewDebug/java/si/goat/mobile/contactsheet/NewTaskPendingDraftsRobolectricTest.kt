@@ -45,7 +45,7 @@ class NewTaskPendingDraftsRobolectricTest {
         ui.assertShows(title)
         ui.click(title)
         ui.assertShows("What should we build")
-        assertEquals("saved-1", store.activeRequestId)
+        assertEquals("Fix the relay backoff\nthen measure it", ui.editableText())
         activity.onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.click("Discard draft, $title")

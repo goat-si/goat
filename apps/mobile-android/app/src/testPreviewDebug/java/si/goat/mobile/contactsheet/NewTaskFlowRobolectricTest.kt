@@ -26,11 +26,18 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NewTaskProjectRef
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.newtask.DelayedNewTaskClient
 import si.goat.mobile.features.newtask.NO_PROJECT_START_LOCATION_ID
 import si.goat.mobile.features.newtask.NewTaskFlowHolder
 import si.goat.mobile.features.newtask.startNewTask
@@ -43,6 +50,7 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
 
@@ -115,6 +123,7 @@ class NewTaskFlowRobolectricTest {
         outputDir.deleteRecursively()
         for (dark in listOf(false, true)) {
             draftAndPickers(dark)
+            sendingAndEmptyThreads(dark)
             noProjectAndPromptLinks(dark)
             notAttached(dark)
         }
@@ -168,16 +177,78 @@ class NewTaskFlowRobolectricTest {
         store.update(draft.requestId) { it.copy(text = "Port the new-task draft screen") }
         ui.settle()
         shot("06-draft-ready", dark)
-        // Pass 6 N7-205: the model pill opens the registered Thread settings sheet with Runtime.
+        // Pass 6 N7-205 & P1-3: the model pill opens the registered Thread settings sheet with Runtime.
         ui.click(ui.labelStartingWith("Model "))
         ui.assertShows("Runtime, Full access")
         shot("06b-thread-settings", dark)
+        // P1-1 & P2-6: full-screen Model picker card with status-bar padding and full-height list.
+        ui.click("Model Claude Sonnet 4. Change model")
+        ui.assertShows("Models")
+        shot("06c-model-picker", dark)
+        back(session)
         back(session)
         ui.click("Send message")
         val opened = (nav.topRoute as GoatRoute.Thread).target as GoatThreadTarget.Existing
         assertEquals("host-cc03-ts", opened.ref.environmentId)
         assertTrue(client.workspace.value.threads.any { it.id == opened.ref.threadId && it.title == "Port the new-task draft screen" })
         session.close()
+    }
+
+    private fun sendingAndEmptyThreads(dark: Boolean) {
+        // P1-8 & P2-2: draft screen while sending (locked text field, attachment removal, and project controls).
+        val heldClient = DelayedNewTaskClient().apply { holdStart = true }
+        val sending = open(heldClient, dark)
+        try {
+            assertTrue(sending.navigator.startNewTask(heldClient.newTaskCatalog.value))
+            ui.assertShows("What should we build")
+            val draft = ((sending.navigator.topRoute as GoatRoute.Thread).target as GoatThreadTarget.Draft).draft
+            val store = ViewModelProvider(sending.activity)[NewTaskFlowHolder::class.java].store
+            store.update(draft.requestId) {
+                it.copy(attachments = listOf(ComposerAttachment("a1", "trace.log", AttachmentKind.FILE, "4 KB")))
+            }
+            ui.settle()
+            ui.typeInto("Ask anything", "Port the new-task draft screen")
+            ui.click("Send message")
+            ui.assertShows("Starting the thread…")
+            shot("06d-draft-sending", dark)
+        } finally {
+            heldClient.releaseStart()
+            sending.close()
+        }
+
+        // P1-6: Threads screen with only pending drafts (allThreads empty).
+        val base = PreviewGoatCoreClient()
+        val emptyClient = object : GoatCoreClient by base {
+            private val emptyWorkspace = MutableStateFlow(base.workspace.value.copy(threads = emptyList()))
+            override val workspace: StateFlow<WorkspaceSnapshot> get() = emptyWorkspace
+        }
+        val intent = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, intent).setup()
+        val activity = controller.get()
+        val registry = GoatDestinationRegistry().apply {
+            registerWorkspaceDestinations(emptyClient, ThreadDraftStore(), isPreviewDemoActive = true) { null }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        val store = ViewModelProvider(activity)[NewTaskFlowHolder::class.java].store
+        store.update("pending-only-1") {
+            it.copy(project = NewTaskProjectRef("host-mac-lan", "goat"), text = "Fix the relay backoff then measure it")
+        }
+        activity.setContent {
+            GoatNativeTheme(darkTheme = dark, dynamicColor = false) {
+                GoatNavigationHost(navigator) {
+                    ThreadsScreen(coreClient = emptyClient, onOpenPairing = {}, onOpenThread = {})
+                }
+            }
+        }
+        ui.settle()
+        try {
+            ui.assertShows("Fix the relay backoff then measure it")
+            ui.assertShows("No threads in Mac Studio (Office)")
+            shot("14-threads-pending-drafts-only", dark)
+        } finally {
+            controller.pause().stop().destroy()
+            removeAllWindows()
+        }
     }
 
     private fun noProjectAndPromptLinks(dark: Boolean) {
