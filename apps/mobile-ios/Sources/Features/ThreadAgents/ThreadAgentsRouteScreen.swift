@@ -153,6 +153,8 @@ public struct ThreadAgentsRouteScreen: View {
         // inspector once native supports thread content; until then replace this leaf on every width.
         let route = GoatRoute.thread(.existing(GoatThreadRef(environmentId: target.environmentID, threadId: target.threadID)))
         guard navigator.registry.canDraw(route) else { return }
+        // RN plays a selection haptic before opening the child (ThreadAgentsSheet.tsx:87-88).
+        GoatHaptics.shared.trigger(.selectionTick)
         navigator.goBack()
         navigator.navigate(route)
     }
