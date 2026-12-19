@@ -45,11 +45,28 @@ enum GenUiRuntime {
         values.filter { GenUiValidator.isValidIdentifier($0.key) }
     }
 
-    /// JavaScript `String(number)` for the values cards hold.
+    /// RN `formatStateScalar` for numbers (runtime.ts:58): JavaScript `String(number)` (ECMAScript Number::toString) built from
+    /// Swift's shortest round-trip digits, and empty for NaN or Infinity. A card may hold any finite number, so nothing here
+    /// converts to a fixed-width integer.
     static func numberText(_ value: Double) -> String {
         guard value.isFinite else { return "" }
-        if value == value.rounded(), abs(value) < 1e21 { return String(Int64(value)) }
-        return String(value)
+        if value == 0 { return "0" }
+        let described = String(describing: abs(value))
+        let parts = described.split(separator: "e", maxSplits: 1)
+        let mantissa = parts[0].split(separator: ".", maxSplits: 1)
+        let whole = String(mantissa[0]), fraction = mantissa.count > 1 ? String(mantissa[1]) : ""
+        var digits = Array(whole + fraction)
+        var point = whole.count + (parts.count > 1 ? Int(parts[1]) ?? 0 : 0)
+        while digits.first == "0" { digits.removeFirst(); point -= 1 }
+        while digits.last == "0" { digits.removeLast() }
+        let sign = value < 0 ? "-" : ""
+        let k = digits.count, n = point
+        if k <= n, n <= 21 { return sign + String(digits) + String(repeating: "0", count: n - k) }
+        if n > 0, n <= 21 { return sign + String(digits[..<n]) + "." + String(digits[n...]) }
+        if n > -6, n <= 0 { return sign + "0." + String(repeating: "0", count: -n) + String(digits) }
+        let exponent = n - 1
+        let head = k == 1 ? String(digits) : String(digits[0]) + "." + String(digits[1...])
+        return sign + head + "e" + (exponent < 0 ? "-" : "+") + String(abs(exponent))
     }
 
     /// RN `formatStateScalar`: safe plain text, control characters removed.
@@ -107,11 +124,15 @@ enum GenUiRuntime {
         }
     }
 
-    /// JavaScript `===` on state values, with arrays compared item by item.
+    /// JavaScript `===` on state values, with arrays compared item by item. Strings compare UTF-16 code units, as JavaScript
+    /// does: Swift's `==` would also match canonically equivalent text such as a composed and a decomposed accent.
     static func equal(_ left: GenUiStateValue?, _ right: GenUiStateValue?) -> Bool {
         switch (left, right) {
         case (nil, nil): return true
         case (.number(let a)?, .number(let b)?): return a == b
+        case (.string(let a)?, .string(let b)?): return a.utf16.elementsEqual(b.utf16)
+        case (.stringList(let a)?, .stringList(let b)?):
+            return a.count == b.count && zip(a, b).allSatisfy { $0.utf16.elementsEqual($1.utf16) }
         default: return left == right
         }
     }
@@ -147,10 +168,33 @@ enum GenUiRuntime {
         }
         let lower = trimmed.lowercased()
         for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] where lower.hasPrefix(prefix) {
-            return UInt64(lower.dropFirst(2), radix: radix).map(Double.init) ?? .nan
+            return radixNumber(lower.dropFirst(2), bitsPerDigit: radix == 16 ? 4 : radix == 8 ? 3 : 1)
         }
         guard trimmed.allSatisfy({ "0123456789+-.eE".contains($0) }), let number = Double(trimmed) else { return .nan }
         return number
+    }
+
+    /// JavaScript's reading of hex, octal or binary digits of any length: the exact integer rounded to the nearest double,
+    /// ties to even, Infinity past the largest double.
+    private static func radixNumber(_ text: Substring, bitsPerDigit: Int) -> Double {
+        guard !text.isEmpty else { return .nan }
+        var bits: [Bool] = []
+        for character in text {
+            guard let digit = character.hexDigitValue, digit < 1 << bitsPerDigit else { return .nan }
+            for shift in stride(from: bitsPerDigit - 1, through: 0, by: -1) {
+                let bit = (digit >> shift) & 1 == 1
+                if bit || !bits.isEmpty { bits.append(bit) }
+            }
+        }
+        guard !bits.isEmpty else { return 0 }
+        let significandBits = Double.significandBitCount + 1
+        var top: UInt64 = 0
+        for bit in bits.prefix(significandBits) { top = top << 1 | (bit ? 1 : 0) }
+        guard bits.count > significandBits else { return Double(top) }
+        let roundBit = bits[significandBits]
+        let sticky = bits[(significandBits + 1)...].contains(true)
+        if roundBit && (sticky || top & 1 == 1) { top += 1 }
+        return Double(sign: .plus, exponent: bits.count - significandBits, significand: Double(top))
     }
 
     private static func computed(_ op: GenUiComputedOp, _ sources: [GenUiStateValue?], separator: String?) -> GenUiStateValue {
@@ -171,7 +215,7 @@ enum GenUiRuntime {
                 }
             })
         case .join:
-            return .string(sources.map(scalarText).filter { !$0.isEmpty }.joined(separator: separator ?? ", "))
+            return .string(boundedJoin(sources.map(scalarText).filter { !$0.isEmpty }, separator: separator ?? ", "))
         case .not:
             return .bool(!isTruthy(sources.first ?? nil))
         case .equals:
@@ -181,6 +225,32 @@ enum GenUiRuntime {
             guard a.isFinite, b.isFinite else { return .bool(false) }
             return .bool(op == .gt ? a > b : a < b)
         }
+    }
+
+    /// RN's join, stopped at the interpolation limit while it is built. RN has no bound here (runtime.ts:129-133), so a chain of
+    /// joins that read the previous result grows a small card's state exponentially; every visible use of a value is cut to
+    /// this many UTF-16 units anyway (`interpolate`).
+    private static func boundedJoin(_ parts: [String], separator: String) -> String {
+        var joined = ""
+        var units = 0
+        for (index, part) in parts.enumerated() {
+            for piece in index == 0 ? [part] : [separator, part] {
+                let width = piece.utf16.count
+                if units + width <= maxInterpolatedChars {
+                    joined += piece
+                    units += width
+                    continue
+                }
+                for character in piece {
+                    let characterWidth = character.utf16.count
+                    if units + characterWidth > maxInterpolatedChars { return joined }
+                    joined.append(character)
+                    units += characterWidth
+                }
+                return joined
+            }
+        }
+        return joined
     }
 
     /// RN `createGenUiCardState`: the initial state plus value-binding defaults.

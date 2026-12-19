@@ -73,6 +73,7 @@ final class GenUiRuntimeTests: XCTestCase {
         XCTAssertEqual(GenUiRuntime.numberText(1e21), "1e+21")
         XCTAssertEqual(GenUiRuntime.numberText(1.5e300), "1.5e+300")
         XCTAssertEqual(GenUiRuntime.numberText(-0.0), "0")
+        XCTAssertEqual(GenUiRuntime.numberText(.infinity), "", "RN formatStateScalar prints a non-finite number as nothing")
         XCTAssertEqual(GenUiRuntime.numberText(2.5), "2.5")
         XCTAssertEqual(GenUiRuntime.numberText(100), "100")
         XCTAssertEqual(GenUiRuntime.numberText(0.000001), "0.000001")
