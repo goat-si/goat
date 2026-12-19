@@ -134,4 +134,121 @@ struct SettingsScheduledTaskAccessAndValidationTests {
         #expect(!model.canManage)
         #expect(!model.canSubmit)
     }
+
+    @Test func explicitFalseLoadedCapabilityWinsOverTrueHostFlagOnList() async {
+        let host = MutableHostState()
+        host.loadedCrud = false
+        host.crud = true
+        host.canWrite = true
+        let model = SettingsScheduledTasksModel(
+            targets: [target],
+            hasAvailableTargets: true,
+            load: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [self.sampleTask],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: host.loadedCrud,
+                    canWrite: host.canWrite
+                )
+            },
+            readRoutineCrud: { _ in host.crud },
+            setEnabled: { _, _, _ in },
+            runNow: { _, _ in }
+        )
+
+        // Loaded flag false must win over hostFlag == true (never promoted to true).
+        await model.refresh(target)
+        #expect(!model.isCrudMode(target))
+        #expect(!model.canManage(target))
+        #expect(!model.canCreate)
+        #expect(!model.canEditRow(target))
+        #expect(!model.canDeleteRow(target))
+        #expect(model.sectionFooter(target) == "Create, edit, or delete routines on desktop.")
+
+        // Host flag false must also win over loaded flag true.
+        host.loadedCrud = true
+        host.crud = false
+        await model.refresh(target)
+        #expect(!model.isCrudMode(target))
+        #expect(!model.canManage(target))
+        #expect(!model.canCreate)
+
+        // Matching deep-link rule: nil host flag with loaded flag true preserves true; nil + nil stays closed.
+        host.loadedCrud = true
+        host.crud = nil
+        await model.refresh(target)
+        #expect(model.isCrudMode(target))
+        #expect(model.canManage(target))
+
+        host.loadedCrud = nil
+        host.crud = nil
+        await model.refresh(target)
+        #expect(!model.isCrudMode(target))
+        #expect(!model.canManage(target))
+    }
+
+    @Test func explicitFalseLoadedCapabilityWinsOverTrueHostFlagOnEditor() async {
+        let host = MutableHostState()
+        host.loadedCrud = false
+        host.crud = true
+        host.canWrite = true
+        let env = SettingsScheduledTaskEditorEnvironment(id: "studio", label: "Mac Studio", projects: projects, timeZone: "UTC")
+        let model = SettingsScheduledTaskEditorModel(
+            session: SettingsScheduledTaskEditorSession(
+                environmentID: "studio",
+                environmentLabel: "Mac Studio",
+                task: sampleTask,
+                projects: projects,
+                timeZone: "UTC",
+                mobileRoutineCrud: true,
+                canWrite: true,
+                availableEnvironments: [env]
+            ),
+            createTask: { _, _ in fatalError("Unexpected create") },
+            updateTask: { _, _ in self.sampleTask },
+            rotateWebhookSecret: { _, _ in fatalError("Unexpected rotate") },
+            loadTasks: { _ in
+                GoatScheduledTasksResult(
+                    tasks: [self.sampleTask],
+                    projects: self.projects,
+                    timeZone: "UTC",
+                    canToggle: true,
+                    canRunNow: true,
+                    mobileRoutineCrud: host.loadedCrud,
+                    canWrite: host.canWrite
+                )
+            },
+            readRoutineCrud: { _ in host.crud }
+        )
+
+        // Loaded flag false must win over hostFlag == true (never promoted to true).
+        await model.refreshAccess()
+        #expect(model.mobileRoutineCrud == false)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        // Host flag false must also win over loaded flag true.
+        host.loadedCrud = true
+        host.crud = false
+        await model.refreshAccess()
+        #expect(model.mobileRoutineCrud == false)
+        #expect(!model.canManage)
+        #expect(!model.canSubmit)
+
+        // Matching deep-link rule: nil host flag with loaded flag true preserves true; nil + nil stays closed.
+        host.loadedCrud = true
+        host.crud = nil
+        await model.refreshAccess()
+        #expect(model.mobileRoutineCrud == true)
+        #expect(model.canManage)
+
+        host.loadedCrud = nil
+        host.crud = nil
+        await model.refreshAccess()
+        #expect(model.mobileRoutineCrud == nil)
+        #expect(!model.canManage)
+    }
 }
