@@ -29,6 +29,12 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)?
     var recordedPenHttpUploads: [PenHttpUploadRequest] = []
     var penHttpUploadHandler: (@Sendable (_ request: PenHttpUploadRequest) throws -> PenHttpUploadResponse)?
+    var recordedPenHttpRequests: [PenHttpRequest] = []
+    var penHttpRequestHandler: (@Sendable (_ request: PenHttpRequest) throws -> PenHttpUploadResponse)?
+    var recordedPenHttpBinaryUploads: [(request: PenHttpRequest, body: Data)] = []
+    var penHttpBinaryUploadHandler: (@Sendable (_ request: PenHttpRequest, _ body: Data) throws -> PenHttpUploadResponse)?
+    var recordedPenHttpFetches: [PenHttpRequest] = []
+    var penHttpFetchHandler: (@Sendable (_ request: PenHttpRequest, _ maxBytes: UInt64) throws -> PenHttpBinaryResponse)?
     var shellCards: [NativeShellCardRecord] = []
     var shellSummaryResult: NativeShellSummaryRecord?
     var activityItems: [NativeActivityItemRecord] = []
@@ -273,6 +279,39 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
             return try handler(request)
         }
         return PenHttpUploadResponse(status: 204, contentType: "application/json", body: "")
+    }
+
+    func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse {
+        let handler = lock.withLock { () -> (@Sendable (PenHttpRequest) throws -> PenHttpUploadResponse)? in
+            recordedPenHttpRequests.append(request)
+            return penHttpRequestHandler
+        }
+        if let handler {
+            return try handler(request)
+        }
+        return PenHttpUploadResponse(status: 404, contentType: "application/json", body: "{}")
+    }
+
+    func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse {
+        let handler = lock.withLock { () -> (@Sendable (PenHttpRequest, Data) throws -> PenHttpUploadResponse)? in
+            recordedPenHttpBinaryUploads.append((request, body))
+            return penHttpBinaryUploadHandler
+        }
+        if let handler {
+            return try handler(request, body)
+        }
+        return PenHttpUploadResponse(status: 404, contentType: "application/json", body: "{}")
+    }
+
+    func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
+        let handler = lock.withLock { () -> (@Sendable (PenHttpRequest, UInt64) throws -> PenHttpBinaryResponse)? in
+            recordedPenHttpFetches.append(request)
+            return penHttpFetchHandler
+        }
+        if let handler {
+            return try handler(request, maxBytes)
+        }
+        return PenHttpBinaryResponse(status: 404, contentType: "application/octet-stream", data: Data())
     }
 
     func ackOutboxDelivered(clientRequestID: String) throws {

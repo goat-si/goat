@@ -60,6 +60,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
+    let botSettings = LiveGoatCoreClientBotSettingsStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -151,6 +152,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
         catalog.clearEnvironment(environmentID)
+        botSettings.clearEnvironment(environmentID)
     }
 
     func handleInboundFrame(
@@ -162,6 +164,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
               let frameType = root["type"] as? String else {
             return
+        }
+        if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
+            onWorkspaceChanged?()
         }
         switch frameType {
         case "phone_hello":
