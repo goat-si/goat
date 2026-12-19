@@ -155,7 +155,7 @@ pub const AGENT_WRITABLE_KEYS: [&str; 21] = [
     "sidebarAutoSettleKeepPullRequests",
 ];
 
-pub const PERSON_ONLY_KEYS: [&str; 36] = [
+pub const PERSON_ONLY_KEYS: [&str; 37] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -167,6 +167,7 @@ pub const PERSON_ONLY_KEYS: [&str; 36] = [
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
+    "penImpl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -194,7 +195,7 @@ pub const PERSON_ONLY_KEYS: [&str; 36] = [
     "remoteLiveAccess",
 ];
 
-pub const ALL_KNOWN_KEYS: [&str; 57] = [
+pub const ALL_KNOWN_KEYS: [&str; 58] = [
     "defaultExecutionMachine",
     "pullRequestWatchPolicy",
     "githubAccountChoices",
@@ -229,6 +230,7 @@ pub const ALL_KNOWN_KEYS: [&str; 57] = [
     "keepAwakeWhileAgentsWork",
     "lanConnections",
     "directMode",
+    "penImpl",
     "automaticRuntimeUpdates",
     "automaticServerUpdates",
     "enableAgentThemeWrites",
@@ -264,7 +266,7 @@ pub struct SettingDescriptor {
     pub description: &'static str,
 }
 
-pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 57] = [
+pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 58] = [
     SettingDescriptor {
         key: "defaultExecutionMachine",
         value_type: "string",
@@ -426,6 +428,12 @@ pub const ALL_SETTING_DESCRIPTORS: [SettingDescriptor; 57] = [
         value_type: "enum",
         agent_writable: false,
         description: "How other machines and phones reach this one directly: off (relays only), tailnet (Tailscale addresses only) or lan (this network and Tailscale); off on Windows.",
+    },
+    SettingDescriptor {
+        key: "penImpl",
+        value_type: "enum",
+        agent_writable: false,
+        description: "Labs: which Pen implementation this machine runs at its next start, go (default) or rust; GOAT_PEN_IMPL in the host's environment wins.",
     },
     SettingDescriptor {
         key: "automaticRuntimeUpdates",
@@ -642,6 +650,9 @@ pub fn person_only_reason(key: &str) -> &'static str {
         "allowedModelProviders" => "Model provider allowlist policy is person-only.",
         "keepAwakeWhileAgentsWork" => "Machine sleep policy is person-only.",
         "lanConnections" | "directMode" => "Connections on this network are person-only.",
+        "penImpl" => {
+            "A person chooses which Pen implementation carries this machine's connections."
+        }
         "automaticRuntimeUpdates" | "automaticServerUpdates" => {
             "Automatic update policy is person-only."
         }
@@ -894,6 +905,18 @@ pub fn parse_direct_mode(
         .as_str()
         .and_then(goat2_contracts::DirectMode::parse)
         .ok_or_else(|| invalid_value_error(key))
+}
+
+/// penImpl's value: "go" or "rust".
+pub fn parse_pen_impl(
+    key: &str,
+    value: &Value,
+) -> Result<goat2_contracts::PenImplChoice, Box<SurfaceError>> {
+    match value.as_str() {
+        Some("go") => Ok(goat2_contracts::PenImplChoice::Go),
+        Some("rust") => Ok(goat2_contracts::PenImplChoice::Rust),
+        _ => Err(invalid_value_error(key)),
+    }
 }
 
 pub fn parse_memory_episodic_retention(
@@ -1282,6 +1305,7 @@ pub fn build_update_frame(
         keep_awake_while_agents_work: None,
         lan_connections: None,
         direct_mode: None,
+        pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled,
@@ -1348,6 +1372,7 @@ pub fn text_generation_update_frame(
         keep_awake_while_agents_work: None,
         lan_connections: None,
         direct_mode: None,
+        pen_impl: None,
         automatic_runtime_updates: None,
         automatic_server_updates: None,
         computer_use_enabled: None,
@@ -1588,6 +1613,10 @@ pub fn validate_human_value_for_key(key: &str, value: &Value) -> Result<(), Box<
             parse_direct_mode(key, value)?;
             Ok(())
         }
+        "penImpl" => {
+            parse_pen_impl(key, value)?;
+            Ok(())
+        }
         "memoryEpisodicRetention" => {
             parse_memory_episodic_retention(key, value)?;
             Ok(())
@@ -1696,6 +1725,7 @@ pub fn build_human_update_frame(
     let mut show_agent_cursor = None;
     let mut cursor_name_label = None;
     let mut direct_mode = None;
+    let mut pen_impl = None;
     let mut cursor_window_border = None;
     let mut memory_enabled = None;
     let mut memory_sync_enabled = None;
@@ -1799,6 +1829,9 @@ pub fn build_human_update_frame(
             }
             "directMode" => {
                 direct_mode = Some(parse_direct_mode(key, value)?);
+            }
+            "penImpl" => {
+                pen_impl = Some(parse_pen_impl(key, value)?);
             }
             "cursorWindowBorder" => {
                 cursor_window_border = Some(parse_bool_value(key, value)?);
@@ -1942,6 +1975,7 @@ pub fn build_human_update_frame(
         keep_awake_while_agents_work,
         lan_connections,
         direct_mode,
+        pen_impl,
         automatic_runtime_updates,
         automatic_server_updates,
         computer_use_enabled,
@@ -2172,6 +2206,7 @@ pub fn parse_human_cli_value(key: &str, raw: &str) -> Result<Value, Box<SurfaceE
             | "goatBotAlerts"
             | "cursorNameLabel"
             | "directMode"
+            | "penImpl"
             | "memoryEpisodicRetention" => Value::String(raw.to_owned()),
             "textGenerationModelSelection"
             | "githubAccountChoices"

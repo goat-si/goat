@@ -1,0 +1,121 @@
+import SwiftUI
+
+/// Language (RN SettingsLanguageRouteScreen.tsx:20-47). One section, no footer.
+public struct SettingsLanguagePage: View {
+    @Bindable private var model: SettingsLanguagePageModel
+    private let onOpen: (SettingsRouteRequest) -> Void
+
+    public init(model: SettingsLanguagePageModel, onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }) {
+        self.model = model
+        self.onOpen = onOpen
+    }
+
+    public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    public var body: some View {
+        SettingsChoicePage(
+            title: SettingsRouteName.settingsLanguage.title,
+            footer: model.footer,
+            choices: model.choices,
+            select: model.select
+        )
+    }
+}
+
+/// Keyboard return key (RN SettingsKeyboardRouteScreen.tsx:17-76).
+/// Prompt suggestions stay hidden until a host answers (HostPromptSuggestionsSetting.tsx:67).
+public struct SettingsKeyboardPage: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable private var model: SettingsKeyboardPageModel
+    private let onOpen: (SettingsRouteRequest) -> Void
+
+    public init(model: SettingsKeyboardPageModel, onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }) {
+        self.model = model
+        self.onOpen = onOpen
+    }
+
+    public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    public var body: some View {
+        SettingsInsetList(title: SettingsRouteName.settingsKeyboard.title) {
+            Section {
+                ForEach(model.choices) { choice in
+                    SettingsMarkedChoiceRow(choice: choice) { model.select(choice.id) }
+                }
+            } header: {
+                Text("Return key")
+            } footer: {
+                Text(model.footer)
+            }
+            if let suggestions = model.promptSuggestions {
+                Section {
+                    SettingsSymbolToggle(
+                        symbol: "text.bubble",
+                        label: "Prompt suggestions",
+                        subtitle: "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                        isOn: Binding(
+                            get: { suggestions.enabled },
+                            set: { enabled in Task { await model.setPromptSuggestions(enabled) } }
+                        )
+                    )
+                    .disabled(!suggestions.canWrite)
+                    if let error = suggestions.error {
+                        Text(error)
+                            .font(.subheadline)
+                            .foregroundStyle(palette.danger.color)
+                            .listRowBackground(palette.groupedCard.color)
+                    }
+                } header: {
+                    Text("Composer")
+                }
+            }
+        }
+        .task { await model.loadPromptSuggestions() }
+    }
+}
+
+/// Project grouping (RN SettingsProjectGroupingRouteScreen.tsx:17-80).
+public struct SettingsProjectGroupingPage: View {
+    @Bindable private var model: SettingsProjectGroupingPageModel
+    private let onOpen: (SettingsRouteRequest) -> Void
+
+    public init(model: SettingsProjectGroupingPageModel, onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }) {
+        self.model = model
+        self.onOpen = onOpen
+    }
+
+    public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    public var body: some View {
+        SettingsChoicePage(
+            title: SettingsRouteName.settingsProjectGrouping.title,
+            footer: model.footer,
+            choices: model.choices,
+            select: model.select
+        )
+    }
+}
+
+/// Follow-ups (RN SettingsFollowUpRouteScreen.tsx:34-79). The footer is the iOS copy.
+public struct SettingsFollowUpsPage: View {
+    @Bindable private var model: SettingsFollowUpsPageModel
+    private let onOpen: (SettingsRouteRequest) -> Void
+
+    public init(model: SettingsFollowUpsPageModel, onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }) {
+        self.model = model
+        self.onOpen = onOpen
+    }
+
+    public func open(_ request: SettingsRouteRequest) { onOpen(request) }
+
+    public var body: some View {
+        SettingsChoicePage(
+            title: SettingsRouteName.settingsFollowUp.title,
+            sectionTitle: model.sectionTitle,
+            footer: model.footer,
+            choices: model.choices,
+            select: model.select
+        )
+    }
+}
+

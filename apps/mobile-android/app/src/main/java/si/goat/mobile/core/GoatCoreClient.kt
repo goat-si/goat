@@ -160,4 +160,18 @@ interface GoatCoreClient {
     suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem>
 
     suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
+
+    // Command palette (lane A10). Defaults fail as not attached until the live client implements them.
+
+    /** RN useProjects (features/keyboard/CommandPalette.tsx:214): every project of the paired machines. */
+    suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = PALETTE_HOST_NOT_ATTACHED
+
+    /**
+     * RN useThreadSearch(environmentIds, query) (state/queries.ts, CommandPalette.tsx:310-314): message matches
+     * of a palette query on the connected machines.
+     */
+    suspend fun searchThreadMessages(
+        environmentIds: List<String>,
+        query: String,
+    ): CoreValueResult<List<ThreadMessageSearchMatch>> = PALETTE_HOST_NOT_ATTACHED
 }

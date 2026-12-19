@@ -67,17 +67,71 @@ public struct PullRequestsView: View {
                 await viewModel.load()
             }
         }
+        // P0-5: Drive debounced search via .task(id:) instead of async Binding.set so CJK IME composition stays intact.
+        .task(id: viewModel.searchQuery) {
+            let query = viewModel.searchQuery
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            if query == viewModel.lastExecutedSearchQuery {
+                if viewModel.snapshot != nil {
+                    return
+                }
+                if trimmed.isEmpty, case .loading = viewModel.listState {
+                    return
+                }
+            }
+            if !trimmed.isEmpty {
+                do {
+                    try await Task.sleep(for: .milliseconds(200))
+                } catch {
+                    return
+                }
+            }
+            guard !Task.isCancelled else { return }
+            if query == viewModel.lastExecutedSearchQuery, viewModel.snapshot != nil {
+                return
+            }
+            await viewModel.load()
+        }
     }
 
     private var filterBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            GoatSearchField(
-                "Search PR title, #number, branch, author",
-                text: Binding(
-                    get: { viewModel.searchQuery },
-                    set: { next in Task { await viewModel.updateSearchQuery(next) } }
+            HStack(spacing: 8) {
+                GoatSearchField(
+                    "Search PR title, #number, branch, author",
+                    text: $viewModel.searchQuery
                 )
-            )
+
+                // PHIL-05: Keep the Watched toggle cleanly distinct from the mutually-exclusive state filter bar below.
+                Button {
+                    Task { await viewModel.toggleWatchedOnly() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: viewModel.watchedOnly ? "bell.fill" : "bell")
+                            .font(.system(size: 14, weight: .medium))
+                        if let watchedCount = viewModel.snapshot?.watchedCount ?? viewModel.lastKnownWatchedCount {
+                            Text("\(watchedCount)")
+                                .font(GoatTokens.Typography.badge)
+                                .goatTabularDigits()
+                        }
+                    }
+                    .foregroundStyle(viewModel.watchedOnly ? palette.primaryForeground.color : palette.foreground.color)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: GoatTokens.Layout.minTouchTarget, minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(viewModel.watchedOnly ? palette.primary.color : palette.groupedCard.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .strokeBorder(
+                                viewModel.watchedOnly ? Color.clear : palette.border.color,
+                                lineWidth: GoatTokens.Layout.borderWidth
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(viewModel.watchedOnly ? "Filter watched pull requests, active" : "Filter watched pull requests")
+                .accessibilityAddTraits(viewModel.watchedOnly ? .isSelected : [])
+            }
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
@@ -86,20 +140,11 @@ public struct PullRequestsView: View {
                             Task { await viewModel.selectStateFilter(option) }
                         }
                     }
-                    GoatFilterChip(
-                        "Watched",
-                        count: viewModel.snapshot?.watchedCount,
-                        isSelected: viewModel.watchedOnly
-                    ) {
-                        Task { await viewModel.toggleWatchedOnly() }
-                    }
                 }
             }
 
             if let message = viewModel.actionMessage {
-                Text(message)
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                PrActionFeedbackBanner(message: message, tone: viewModel.actionMessageTone)
             }
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
@@ -128,8 +173,12 @@ public struct PullRequestsView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(snap.items) { pr in
+                    // PHIL-01: Single grouped surface with hairline dividers instead of bordered card-per-row soup.
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(snap.items.enumerated()), id: \.element.id) { index, pr in
+                            if index > 0 {
+                                Divider().overlay(palette.border.color)
+                            }
                             PrListRowView(
                                 summary: pr,
                                 onTap: { Task { await viewModel.openDetail(prID: pr.prID) } },
@@ -137,6 +186,7 @@ public struct PullRequestsView: View {
                             )
                         }
                     }
+                    .goatCardStyle(palette)
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
                 }
             }

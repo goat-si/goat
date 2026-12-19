@@ -1,12 +1,14 @@
 package si.goat.mobile
 
 import android.content.Intent
+import android.os.Looper
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.UnboundGoatCoreClient
 
@@ -44,5 +46,7 @@ class DemoLaunchReleaseTest {
         assertTrue(app.coreClient is UnboundGoatCoreClient)
         assertTrue(controller.get().activeCoreClient is UnboundGoatCoreClient)
         controller.pause().stop().destroy()
+        // Drain the destroyed composition's pending frame; see DemoLaunchDebugTest.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 }

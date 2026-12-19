@@ -1,0 +1,254 @@
+import Foundation
+
+// Wave 12E-iOS: PR review positions, pending review drafts and submit rules
+// (origin/goat2 apps/mobile/src/features/pull-requests).
+
+// MARK: - PR review positions (apps/mobile/src/features/pull-requests/pullRequestDiffComments.ts)
+
+public enum ReviewDiffSide: String, Sendable, Equatable, Hashable, Codable {
+    case left
+    case right
+}
+
+/// RN 'PullRequestReviewPosition' (packages/contracts/src/pullRequest.ts:881-896).
+public enum ReviewPosition: Sendable, Equatable, Hashable {
+    case added(newLine: Int)
+    case deleted(oldLine: Int)
+    case context(oldLine: Int, newLine: Int, side: ReviewDiffSide)
+
+    /// RN 'reviewPosition' (pullRequestDiffComments.ts:6-19). A '\ No newline' row is not a line row and never anchors.
+    public static func from(line: DiffLineItem) -> ReviewPosition? {
+        if line.kind == .noNewline { return nil }
+        if line.kind == .addition, let newLine = line.newLine, newLine > 0 { return .added(newLine: newLine) }
+        if line.kind == .deletion, let oldLine = line.oldLine, oldLine > 0 { return .deleted(oldLine: oldLine) }
+        if let oldLine = line.oldLine, let newLine = line.newLine, oldLine > 0, newLine > 0 {
+            return .context(oldLine: oldLine, newLine: newLine, side: .right)
+        }
+        return nil
+    }
+
+    public var side: ReviewDiffSide {
+        switch self {
+        case .added: return .right
+        case .deleted: return .left
+        case .context(_, _, let side): return side
+        }
+    }
+
+    /// RN 'reviewLine' (pullRequestDiffComments.ts:29-33).
+    public var line: Int {
+        switch self {
+        case .added(let newLine): return newLine
+        case .deleted(let oldLine): return oldLine
+        case .context(let oldLine, let newLine, let side): return side == .left ? oldLine : newLine
+        }
+    }
+
+    /// RN 'reviewPositionLabel' (pullRequestDiffComments.ts:24-28): 'Old line N' on the old side, else 'Line N'.
+    public var label: String {
+        "\(side == .left ? "Old line" : "Line") \(line)"
+    }
+}
+
+// MARK: - PR pending review (pullRequestReviewDrafts.ts, PullRequestReviewSheet.tsx, PullRequestInlineCommentScreen.tsx)
+
+/// RN 'PendingReviewComment' (pullRequestReviewDrafts.ts:6-10).
+public struct PendingReviewComment: Identifiable, Sendable, Equatable, Hashable {
+    public let id: String
+    public var path: String
+    public var oldPath: String?
+    public var position: ReviewPosition
+    public var headSHA: String
+    public var code: String
+    public var body: String
+
+    public init(id: String, path: String, oldPath: String? = nil, position: ReviewPosition, headSHA: String, code: String, body: String) {
+        self.id = id
+        self.path = path
+        self.oldPath = oldPath
+        self.position = position
+        self.headSHA = headSHA
+        self.code = code
+        self.body = body
+    }
+}
+
+/// RN 'ReviewDraft' (pullRequestReviewDrafts.ts:11-16), review summary plus pending line comments.
+public struct PendingReviewDraft: Sendable, Equatable {
+    public var summary: String
+    public var comments: [PendingReviewComment]
+
+    public init(summary: String = "", comments: [PendingReviewComment] = []) {
+        self.summary = summary
+        self.comments = comments
+    }
+
+    /// RN 'clearSubmittedReview' (pullRequestReviewDrafts.ts:58-76): drops only comments that did not change while
+    /// the review was sending, and the summary only when it is still the submitted text.
+    public static func clearSubmitted(current: PendingReviewDraft, submitted: PendingReviewDraft) -> PendingReviewDraft {
+        PendingReviewDraft(
+            summary: current.summary == submitted.summary ? "" : current.summary,
+            comments: current.comments.filter { comment in !submitted.comments.contains(comment) }
+        )
+    }
+}
+
+/// RN 'VERDICTS' (PullRequestReviewSheet.tsx:57-64).
+public enum ReviewVerdict: String, CaseIterable, Identifiable, Sendable, Equatable, Hashable {
+    case comment
+    case approve
+    case requestChanges = "request-changes"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .comment: return "Comment"
+        case .approve: return "Approve"
+        case .requestChanges: return "Request changes"
+        }
+    }
+
+    public var prEvent: PrReviewEvent {
+        switch self {
+        case .comment: return .comment
+        case .approve: return .approve
+        case .requestChanges: return .requestChanges
+        }
+    }
+}
+
+/// RN 'usePullRequestPermissions' fields the review screens read, plus the provider's
+/// 'reviewSummaryRequired' answer (Forgejo needs a summary to request changes).
+public struct PRReviewPermissions: Sendable, Equatable {
+    public let verdicts: [ReviewVerdict]
+    public let canInlineComment: Bool
+    public let canReply: Bool
+    public let canResolve: Bool
+    public let summaryRequiredVerdicts: Set<ReviewVerdict>
+    /// The forge's word for a change request ('pull request', GitLab 'merge request').
+    public let changeRequestSingular: String
+
+    public init(
+        verdicts: [ReviewVerdict] = ReviewVerdict.allCases,
+        canInlineComment: Bool = true,
+        canReply: Bool = true,
+        canResolve: Bool = true,
+        summaryRequiredVerdicts: Set<ReviewVerdict> = [],
+        changeRequestSingular: String = "pull request"
+    ) {
+        self.verdicts = verdicts
+        self.canInlineComment = canInlineComment
+        self.canReply = canReply
+        self.canResolve = canResolve
+        self.summaryRequiredVerdicts = summaryRequiredVerdicts
+        self.changeRequestSingular = changeRequestSingular
+    }
+}
+
+public enum PRReviewRules {
+    /// RN offered verdicts and fallback (PullRequestReviewSheet.tsx:101-103): VERDICTS order filtered by permission,
+    /// the requested one when offered, else the first offered.
+    public static func offeredVerdicts(_ permissions: PRReviewPermissions) -> [ReviewVerdict] {
+        ReviewVerdict.allCases.filter { permissions.verdicts.contains($0) }
+    }
+
+    public static func effectiveVerdict(requested: ReviewVerdict, permissions: PRReviewPermissions) -> ReviewVerdict? {
+        let offered = offeredVerdicts(permissions)
+        return offered.contains(requested) ? requested : offered.first
+    }
+
+    public static func isStale(_ draft: PendingReviewDraft, headSHA: String?) -> Bool {
+        draft.comments.contains { $0.headSHA != headSHA }
+    }
+
+    public static func summaryRequired(_ verdict: ReviewVerdict?, permissions: PRReviewPermissions) -> Bool {
+        guard let verdict else { return false }
+        return permissions.summaryRequiredVerdicts.contains(verdict)
+    }
+
+    /// RN 'canSubmit' for review mode (PullRequestReviewSheet.tsx:104-117).
+    public static func canSubmit(draft: PendingReviewDraft, verdict: ReviewVerdict?, headSHA: String?, permissions: PRReviewPermissions) -> Bool {
+        let canSubmitComments = draft.comments.isEmpty || permissions.canInlineComment
+        guard !isStale(draft, headSHA: headSHA), canSubmitComments, let verdict else { return false }
+        let hasSummary = !draft.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if summaryRequired(verdict, permissions: permissions) { return hasSummary }
+        return verdict == .approve || hasSummary || !draft.comments.isEmpty
+    }
+
+    /// RN submit button label (PullRequestReviewSheet.tsx:151-163).
+    public static func submitTitle(verdict: ReviewVerdict?, isBusy: Bool) -> String {
+        if isBusy { return "Submitting…" }
+        switch verdict {
+        case .approve: return "Approve"
+        case .requestChanges: return "Request changes"
+        case .comment, .none: return "Submit review"
+        }
+    }
+
+    /// RN summary placeholder (PullRequestReviewSheet.tsx:191-197).
+    public static func summaryPlaceholder(summaryRequired: Bool) -> String {
+        summaryRequired ? "Summary required to request changes…" : "Summarize your review…"
+    }
+
+    /// RN pending count (PullRequestReviewSheet.tsx:208-211).
+    public static func pendingCountLabel(_ count: Int) -> String {
+        "\(count) pending line \(count == 1 ? "comment" : "comments")"
+    }
+
+    /// RN sheet subtitle (PullRequestReviewSheet.tsx:148).
+    public static func reviewSubtitle(number: Int, headSHA: String?) -> String {
+        if let headSHA, !headSHA.isEmpty { return "#\(number) · reviewing \(headSHA.prefix(7))" }
+        return "#\(number)"
+    }
+
+    /// The entry that opens the submit sheet. RN shows 'Submit review · N' as the primary control while line
+    /// comments are pending and a verdict is offered (PullRequestControls.tsx:127-132), and a 'Submit review' menu
+    /// action whenever a verdict is offered (PullRequestRouteScreen.tsx:1069-1071). No verdict, no entry.
+    public static func submitEntryTitle(pendingCount: Int, permissions: PRReviewPermissions) -> String? {
+        guard !offeredVerdicts(permissions).isEmpty else { return nil }
+        return pendingCount > 0 ? "Submit review · \(pendingCount)" : "Submit review"
+    }
+
+    /// RN 'lineCommentLabel' (PullRequestRouteScreen.tsx:1018-1020).
+    public static func lineCommentLabel(isReplacingDraft: Bool) -> String {
+        isReplacingDraft ? "Move draft to this line" : "Add review comment"
+    }
+
+    public static let submitSheetTitle = "Submit review"
+    public static let summaryHeading = "Summary"
+    public static let staleMessage = "The branch changed since you wrote a comment. Choose its current line before submitting."
+    public static let notSubmittableMessage = "Add your feedback and check your permissions before submitting."
+    public static let submitFailureFallback = "The provider could not complete this action. Try again."
+    public static let draftRowCurrentFooter = "Tap to edit"
+    public static let draftRowStaleFooter = "Branch changed · Tap to choose a new line"
+    /// RN blocked-line-comments sentence with the forge's change request noun (PullRequestReviewSheet.tsx:258-264).
+    public static func lineCommentsBlockedMessage(changeRequestSingular: String) -> String {
+        "You can no longer submit line comments on this \(changeRequestSingular). Your drafts are kept here."
+    }
+
+    // PullRequestInlineCommentScreen.tsx copy.
+    public static func inlineCommentTitle(isEditing: Bool) -> String {
+        isEditing ? "Edit review comment" : "Review comment"
+    }
+    public static func inlineCommentSubtitle(number: Int, position: ReviewPosition) -> String {
+        "#\(number) · \(position.label)"
+    }
+    public static func saveTitle(isBusy: Bool) -> String { isBusy ? "Saving…" : "Save draft" }
+    public static let inlineCommentPlaceholder = "Write feedback on this line…"
+    public static let inlineCommentPrivacyNote = "Saved comments are private until you submit your review."
+    public static let inlineCommentStaleMessage = "The branch changed. Return to the current diff and select the line again."
+    public static let deleteDraftTitle = "Delete draft"
+    public static let deleteDraftConfirmTitle = "Delete this draft?"
+    public static let deleteDraftConfirmMessage = "Your other review comments will be kept."
+    public static let copyLineTitle = "Copy line"
+    public static let deleteDraftConfirmAction = "Delete"
+    public static let cancelTitle = "Cancel"
+    /// RN banner while an outdated draft waits for its new line (PullRequestRouteScreen.tsx:1161-1165).
+    public static let replacingDraftBanner = "Select a current line, then choose “Move draft to this line” from its menu."
+
+    /// RN 'PullRequestReadStatus' error title (PullRequestPresentation.tsx:26-31); the error is the detail.
+    public static func loadErrorTitle(changeRequestSingular: String) -> String {
+        "Couldn't load this \(changeRequestSingular)"
+    }
+}

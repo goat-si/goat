@@ -1,5 +1,6 @@
 //! Public UniFFI records, failure mapping, and one-shot completion slot for `PenHttpMedia`.
 
+use crate::error::redact_error_message;
 use crate::{PenChannel, PenPqMode};
 use goat2_mobile_transport::pen::wire::{close_code, compiled_relays};
 use goat2_mobile_transport::svc::Cancel;
@@ -128,7 +129,7 @@ pub(super) fn internal(message: &str) -> PenHttpFailure {
 
 pub(super) fn from_pool(e: PoolError) -> PenHttpFailure {
     use PenHttpFailureKind as K;
-    let message = e.to_string();
+    let message = redact_error_message(&e.to_string());
     match e {
         PoolError::Retired => PenHttpFailure::new(K::Retired, None, message),
         PoolError::OwnerBusy => PenHttpFailure::new(K::OwnerBusy, None, message),

@@ -37,3 +37,38 @@ public struct ThreadsPaginationState: Sendable, Equatable {
         self.totalCount = totalCount
     }
 }
+
+public enum ThreadsPrimaryHeaderAction: Sendable, Equatable {
+    case composeNewThread(defaultBot: BotRosterItem, availableBots: [BotRosterItem])
+    case pairMachine
+}
+
+/// Pure presentation contract for thread row status indicators (`PHIL-02`, `PHIL-03`, `DESIGN.md` §1.2 item 1).
+public struct ThreadRowStatusPresentation: Sendable, Equatable {
+    public enum Tone: Sendable, Equatable {
+        case neutral
+        case attention
+    }
+
+    public let label: String
+    public let tone: Tone
+
+    public init(label: String, tone: Tone) {
+        self.label = label
+        self.tone = tone
+    }
+
+    /// `.idle` is silent (`nil`); `.running` and `.failed` stay monochrome neutral ink; only `.needsApproval` uses `.attention`.
+    public static func presentation(for runState: ThreadRunState) -> ThreadRowStatusPresentation? {
+        switch runState {
+        case .idle:
+            return nil
+        case .running:
+            return ThreadRowStatusPresentation(label: "Running", tone: .neutral)
+        case .needsApproval:
+            return ThreadRowStatusPresentation(label: "Needs you", tone: .attention)
+        case .failed:
+            return ThreadRowStatusPresentation(label: "Failed", tone: .neutral)
+        }
+    }
+}

@@ -24,6 +24,7 @@ pub(crate) fn normalized_busy_code(code: &str) -> Option<&'static str> {
         "device_busy" => Some("device_busy"),
         "driver_busy" => Some("driver_busy"),
         "input_busy" => Some("input_busy"),
+        "input_injector_busy" => Some("input_injector_busy"),
         "busy" => Some("device_busy"),
         _ => None,
     }
@@ -67,7 +68,14 @@ pub(crate) fn policy_denied_code(code: &str) -> &'static str {
         "window_offscreen_transition" => "window_offscreen_transition",
         "uiautomation_connect_failed" => "uiautomation_connect_failed",
         "deadline_exceeded" => "deadline_exceeded",
+        "input_injector_unavailable" => "input_injector_unavailable",
         "developer_mode_disabled" => "developer_mode_disabled",
+        "developer_mode_required" => "developer_mode_required",
+        "device_locked" => "device_locked",
+        "hid_unavailable" => "hid_unavailable",
+        "tunnel_unavailable" => "tunnel_unavailable",
+        "accessibility_unavailable" => "accessibility_unavailable",
+        "screen_capture_unavailable" => "screen_capture_unavailable",
         other => secure_fill_refusal_code(other)
             .or_else(|| sensitive_surface_refusal_code(other))
             .or_else(|| transient_busy_code(other))
@@ -84,8 +92,26 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         "uiautomation_busy" => Some(
             "Wait briefly for the conflicting accessibility client to finish, or call phone.releaseHid() and retry; nothing was sent.",
         ),
-        "device_busy" | "driver_busy" | "input_busy" => Some(
+        "device_busy" | "driver_busy" | "input_busy" | "input_injector_busy" => Some(
             "The device input queue was busy; nothing was sent. Wait briefly and retry the action.",
+        ),
+        "input_injector_unavailable" | "hid_unavailable" => Some(
+            "The phone input injector is unavailable; nothing was sent. Verify device pairing/control readiness, then retry.",
+        ),
+        "developer_mode_disabled" | "developer_mode_required" => Some(
+            "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry phone.observe().",
+        ),
+        "device_locked" => Some(
+            "The phone is locked; nothing was sent. Ask the person to unlock the device before retrying phone.observe().",
+        ),
+        "tunnel_unavailable" => Some(
+            "The USB/CoreDevice tunnel is unavailable; nothing was sent. Reconnect the device or reopen it before retrying phone.observe().",
+        ),
+        "accessibility_unavailable" => Some(
+            "The device accessibility service is unavailable; nothing was sent. Verify accessibility permissions/readiness and retry phone.observe().",
+        ),
+        "screen_capture_unavailable" => Some(
+            "Screen capture is unavailable on this device; nothing was sent. Verify screen capture readiness and retry phone.observe().",
         ),
         "operation_id_conflict" => Some(
             "This operationId was already used with a different command payload; use a fresh operationId for a new action.",
@@ -134,9 +160,6 @@ pub fn recovery_next_step(code: &str) -> Option<&'static str> {
         ),
         "uiautomation_connect_failed" => Some(
             "Android UiAutomation could not connect; nothing was sent. Verify the emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
-        ),
-        "developer_mode_disabled" => Some(
-            "Enable Developer Mode on the iOS device: Settings -> Privacy & Security -> Developer Mode, restart the device and confirm, then retry phone.observe().",
         ),
         _ => None,
     }

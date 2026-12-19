@@ -52,6 +52,7 @@ import type { MemoryStatusSnapshot } from "./MemoryStatusSnapshot.ts";
 import type { MeshHello } from "./MeshHello.ts";
 import type { NativeAgentSummary } from "./NativeAgentSummary.ts";
 import type { NotificationDismissReason } from "./NotificationDismissReason.ts";
+import type { PenImplStatus } from "./PenImplStatus.ts";
 import type { PermissionGuidePermission } from "./PermissionGuidePermission.ts";
 import type { PermissionGuideTarget } from "./PermissionGuideTarget.ts";
 import type { PhoneAlertKind } from "./PhoneAlertKind.ts";
@@ -487,6 +488,11 @@ remoteBoard?: boolean,
  */
 lanConnections?: LanConnectionsStatus,
 /**
+ * The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a
+ * local UI only. Omitted by a host before this field and to phones.
+ */
+penImpl?: PenImplStatus,
+/**
  * True when this host runs the real computer-use engine.
  */
 computerUseApps?: boolean,
@@ -558,6 +564,12 @@ slackChannel?: boolean,
  * Telegram onboarding, bindings, and routing). Omitted when false (Cycle 2 default-off gate).
  */
 botChannels?: boolean,
+/**
+ * True when this host serves the loopback sidecar slot ops of `bot_channel`
+ * (`list_sidecar_slots`, `upsert_sidecar_slot`, `reconnect_sidecar_slot`,
+ * `stop_and_restart_sidecar_slot`, `remove_sidecar_slot`). Omitted when false.
+ */
+sidecars?: boolean,
 /**
  * True when this host resolves remote `@thread` composer context records
  * (`ComposerContextRecord::Thread.machine`) through cross-host peer reads. Omitted when

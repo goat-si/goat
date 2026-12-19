@@ -19,6 +19,7 @@ import { useWebT } from "../../i18n/index.ts";
 import { useImeSafeFormProps } from "../../ui-state/imeForm.ts";
 import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
+import { ConnectorSidecarStatus } from "./ConnectorSidecarStatus.tsx";
 import { StarterCatalogDialog } from "./StarterCatalogDialog.tsx";
 import {
   decideConnectorApproval,
@@ -250,6 +251,7 @@ function InstalledConnectorCard({
             }
           />
         </div>
+        {connector.spec.tierKind === "sidecar" && remoteMachineId === null ? <ConnectorSidecarStatus slotId={connector.spec.slot_id} /> : null}
         {connector.healthDetail ? (
           <p className="line-clamp-2 pl-10.5 text-xs leading-relaxed text-muted-foreground">
             {connector.healthDetail}

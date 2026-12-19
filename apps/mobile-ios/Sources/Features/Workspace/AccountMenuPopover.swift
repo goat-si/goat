@@ -1,0 +1,155 @@
+import SwiftUI
+
+/// RN `AccountMenuPopover` (`apps/mobile/src/features/workspace/AccountMenuPopover.tsx:214-347`), opened by
+/// the account avatar on every tab: a fading overlay with a dimmed backdrop and a `310pt` card under the
+/// `52pt` header. The header (initial, GOAT, host status) is not a row. Rows: Account, Paired hosts, Pull
+/// requests, Media Studio, Usage | Settings, Pair a machine, each shown once its screen exists. With several
+/// machines and none chosen, Media Studio swaps the rows for a machine list with Back.
+public struct AccountMenuPopover: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable public var workspace: WorkspaceViewModel
+
+    public init(workspace: WorkspaceViewModel) {
+        self.workspace = workspace
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .topLeading) {
+                // RN `bg-backdrop`: rgba(0,0,0,0.22) light / rgba(0,0,0,0.48) dark.
+                Color.black
+                    .opacity(RNWorkspaceSurfaces.isDark(palette) ? 0.48 : 0.22)
+                    .ignoresSafeArea()
+                    .contentShape(Rectangle())
+                    .onTapGesture { workspace.dismissAccountMenu() }
+                    .accessibilityLabel("Close account menu")
+                    .accessibilityAddTraits(.isButton)
+
+                card
+                    .frame(maxWidth: 310, alignment: .leading)
+                    // RN: paddingTop = max(safe top, 16) + 52, measured from the screen edge.
+                    .padding(.top, max(proxy.safeAreaInsets.top, 16) + 52 - proxy.safeAreaInsets.top)
+                    .padding(.horizontal, 16)
+            }
+        }
+        // One modal container holding the backdrop and the card (RN `accessibilityViewIsModal` on the wrapper,
+        // `AccountMenuPopover.tsx:231-232`). Without `.contain` the modal trait lands on the backdrop element
+        // alone, and VoiceOver then hides the card's rows as its siblings.
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private var card: some View {
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
+        let items = workspace.accountMenuItems
+        return VStack(spacing: 0) {
+            header
+            hairline
+            if workspace.isPickingMediaMachine {
+                VStack(spacing: 0) {
+                    row(symbol: "chevron.left", title: "Back", badge: nil) {
+                        workspace.isPickingMediaMachine = false
+                    }
+                    ForEach(workspace.snapshot?.machines ?? []) { machine in
+                        row(symbol: "desktopcomputer", title: machine.name.isEmpty ? machine.id : machine.name, badge: nil) {
+                            workspace.selectMediaMachine(id: machine.id)
+                        }
+                    }
+                }
+                .padding(.vertical, 4)
+            } else {
+                let primary = items.filter { $0.group == .primary }
+                let secondary = items.filter { $0.group == .secondary }
+                if !primary.isEmpty {
+                    group(primary)
+                }
+                if !primary.isEmpty && !secondary.isEmpty {
+                    hairline
+                }
+                if !secondary.isEmpty {
+                    group(secondary)
+                }
+            }
+        }
+        .workspaceFloatingGlass(palette, in: shape)
+    }
+
+    private func group(_ items: [AccountMenuItem]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                row(symbol: item.sfSymbol, title: item.title, badge: workspace.accountMenuBadge(for: item)) {
+                    workspace.selectAccountMenuItem(item)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var header: some View {
+        HStack(spacing: 12) {
+            Text(String(workspace.accountMenuTitle.prefix(1)).uppercased())
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(palette.primaryForeground.color)
+                .frame(width: 40, height: 40)
+                .background(palette.primary.color)
+                .clipShape(Circle())
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(workspace.accountMenuTitle)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                Text(workspace.accountMenuSubtitle)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .goatTabularDigits()
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 14)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var hairline: some View {
+        Rectangle()
+            .fill(palette.border.color)
+            .frame(height: GoatTokens.Layout.borderWidth)
+    }
+
+    private func row(symbol: String, title: String, badge: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 17, weight: .regular))
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 22, height: 22)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                if let badge {
+                    Text(badge)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                        .lineLimit(1)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(badge ?? "")
+    }
+}

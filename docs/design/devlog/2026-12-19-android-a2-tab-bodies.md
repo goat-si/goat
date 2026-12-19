@@ -149,3 +149,11 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   reports their origin as zero. No PNG is committed.
   NOT RUN: full Debug/Release suites, Debug assembly, discipline check on the final head,
   final-head image inspection, live host, and device UI.
+- 2026-12-19: the moving Android trunk had advanced to `0d2ff0bfb3e802a3b111ddaaeef0947cc7265af9`.
+  The prior full Debug gate ran 299 tests and failed two headless screen walks after the shared
+  Compose clock stopped; that trunk moves contact-sheet tests into a fresh-JVM task. Merged the
+  trunk, kept lane A1's navigator, and applied the Bots header and state hook to its extracted
+  rail layout. The adaptive test harness was updated for the new Bots screen API. The focused
+  `:app:testPreviewDebugUnitTest --tests si.goat.mobile.ui.features.bots.BotsTabStateTest` passed.
+  NOT RUN: the full integrated Debug/Release suites, Debug assembly, separate contact-sheet task,
+  final-head discipline check, and final-head screenshot inspection.

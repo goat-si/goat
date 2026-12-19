@@ -49,6 +49,10 @@ public enum MediaDeleteConfirmationState: Sendable, Equatable {
         if case .pending(let asset) = self { return asset }
         return nil
     }
+
+    public var pendingAssetId: String? {
+        pendingAsset?.assetId
+    }
 }
 
 /// Semantic banner message displayed for export, generation, or delete feedback.

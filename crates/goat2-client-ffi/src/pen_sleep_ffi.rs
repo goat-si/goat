@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::error::redact_error_message;
 use goat2_mobile_transport::pen::identity::{
     PenIdentity, decode_b64url, decode_key_32, encode_b64url, fill_random,
 };
@@ -36,6 +37,10 @@ use zeroize::Zeroizing;
 pub const PEN_SLEEP_FFI_VERSION: u32 = 1;
 /// Live handles one owner may hold.
 pub const MAX_SLEEP_HANDLES_PER_OWNER: usize = 64;
+/// Live owners process-wide so leaked module instances cannot OOM the static registry.
+pub const MAX_SLEEP_OWNERS: usize = 64;
+/// Total live handles across all owners process-wide.
+pub const MAX_TOTAL_SLEEP_HANDLES: usize = 512;
 /// Relay calls (pull, ACK, post) one owner may have waiting at once; native threads blocked on the relay stay bounded.
 pub const MAX_SLEEP_RELAY_CALLS_PER_OWNER: usize = 4;
 const MAX_TIMEOUT_MS: u32 = 120_000;
@@ -83,7 +88,7 @@ impl From<SleepError> for PenSleepError {
         match e {
             SleepError::Stopped => stopped("queue stopped"),
             SleepError::Entropy => fatal("randomness source failed"),
-            other => refused(other.to_string()),
+            other => refused(redact_error_message(&other.to_string())),
         }
     }
 }
@@ -93,7 +98,7 @@ impl From<SleepRelayError> for PenSleepError {
         match e {
             SleepRelayError::Sleep(inner) => inner.into(),
             SleepRelayError::Signing => fatal("signing failed"),
-            other => refused(other.to_string()),
+            other => refused(redact_error_message(&other.to_string())),
         }
     }
 }
@@ -197,6 +202,9 @@ fn register(owner: u64, queue: SleepIngressQueue) -> SleepResult<String> {
                 "at most {MAX_SLEEP_HANDLES_PER_OWNER} sleep ingress handles per module"
             )))
         }
+        Some(_) if reg.handles.len() >= MAX_TOTAL_SLEEP_HANDLES => Some(refused(format!(
+            "at most {MAX_TOTAL_SLEEP_HANDLES} sleep ingress handles active"
+        ))),
         Some(o) => {
             let cancel = o.cancel.child();
             reg.handles.insert(
@@ -284,11 +292,21 @@ fn to_json<T: Serialize>(value: &T) -> SleepResult<String> {
 }
 
 /// A new handle: its id and keys (the private scalar is for keychain persistence; base64url).
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenSleepCreated {
     pub handle_id: String,
     pub public_key: String,
     pub private_key: String,
+}
+
+impl std::fmt::Debug for PenSleepCreated {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenSleepCreated")
+            .field("handle_id", &self.handle_id)
+            .field("public_key", &self.public_key)
+            .field("private_key", &"<redacted>")
+            .finish()
+    }
 }
 
 /// A restored handle.
@@ -300,18 +318,36 @@ pub struct PenSleepRestored {
 
 /// A reserved drain: settle `token` with [pen_sleep_settle_drain]. `json` is GoatPen's
 /// `{items, rejectedCount, lastError}`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenSleepDrain {
     pub token: u64,
     pub json: String,
 }
 
+impl std::fmt::Debug for PenSleepDrain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenSleepDrain")
+            .field("token", &self.token)
+            .field("json_len", &self.json.len())
+            .finish()
+    }
+}
+
 /// A relay pull: `delivery` undoes its leases with [pen_sleep_release_delivery]. `json` is GoatPen's
 /// `{items, rejectedIds, rejectedCount, lastError, nextCursor, hasMore, ackedCount, ackError}`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenSleepPull {
     pub delivery: u64,
     pub json: String,
+}
+
+impl std::fmt::Debug for PenSleepPull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenSleepPull")
+            .field("delivery", &self.delivery)
+            .field("json_len", &self.json.len())
+            .finish()
+    }
 }
 
 #[uniffi::export]
@@ -324,6 +360,11 @@ pub fn pen_sleep_ffi_version() -> u32 {
 pub fn pen_sleep_owner_open() -> Result<u64, PenSleepError> {
     guard(|| {
         let mut reg = registry()?;
+        if reg.owners.len() >= MAX_SLEEP_OWNERS {
+            return Err(refused(format!(
+                "at most {MAX_SLEEP_OWNERS} sleep ingress owners active"
+            )));
+        }
         reg.next_owner = reg.next_owner.saturating_add(1);
         let id = reg.next_owner;
         reg.owners.insert(
@@ -398,6 +439,7 @@ pub fn pen_sleep_restore(
     max_depth: u32,
     max_payload: u32,
 ) -> Result<PenSleepRestored, PenSleepError> {
+    let state_b64 = Zeroizing::new(state_b64);
     guard(|| {
         let (depth, payload) = limits(max_depth, max_payload)?;
         let state = decode_bounded(
@@ -613,6 +655,7 @@ pub fn pen_sleep_pull_json(
     auto_ack: bool,
     timeout_ms: u32,
 ) -> Result<PenSleepPull, PenSleepError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
     guard(|| {
         let (queue, cancel) = lookup(owner, &handle_id)?;
         let id = identity(&noise_key_b64)?;
@@ -673,6 +716,7 @@ pub fn pen_sleep_ack(
     digest_csv: String,
     timeout_ms: u32,
 ) -> Result<u32, PenSleepError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
     guard(|| {
         let (queue, cancel) = lookup(owner, &handle_id)?;
         let id = identity(&noise_key_b64)?;
@@ -711,6 +755,8 @@ pub fn pen_sleep_post_json(
     envelope_b64: String,
     timeout_ms: u32,
 ) -> Result<String, PenSleepError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
+    let envelope_b64 = Zeroizing::new(envelope_b64);
     guard(|| {
         let cancel = owner_cancel(owner)?;
         let id = identity(&noise_key_b64)?;
@@ -738,6 +784,7 @@ pub fn pen_sleep_seal(
     recipient_pub_b64: String,
     plaintext_b64: String,
 ) -> Result<String, PenSleepError> {
+    let plaintext_b64 = Zeroizing::new(plaintext_b64);
     guard(|| {
         let recipient = decode_bounded(&recipient_pub_b64, 65, "recipient key")?;
         let plaintext = decode_bounded(&plaintext_b64, HARD_PAYLOAD_CAP, "plaintext")?;
@@ -752,6 +799,8 @@ pub fn pen_sleep_seal_signed(
     noise_key_b64: String,
     plaintext_b64: String,
 ) -> Result<String, PenSleepError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
+    let plaintext_b64 = Zeroizing::new(plaintext_b64);
     guard(|| {
         let recipient = decode_bounded(&recipient_pub_b64, 65, "recipient key")?;
         let id = identity(&noise_key_b64)?;
@@ -786,4 +835,56 @@ pub fn pen_sleep_stop(owner: u64, handle_id: String) -> Result<bool, PenSleepErr
             None => false,
         })
     })
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn sleep_records_redact_private_keys_and_payloads_in_debug() {
+        let created = PenSleepCreated {
+            handle_id: "h-1".into(),
+            public_key: "PUB_KEY_VISIBLE".into(),
+            private_key: "SUPER_SECRET_SLEEP_PRIVATE_KEY_999".into(),
+        };
+        let dbg = format!("{created:?}");
+        assert!(dbg.contains("PUB_KEY_VISIBLE"));
+        assert!(!dbg.contains("SUPER_SECRET_SLEEP_PRIVATE_KEY_999"));
+
+        let drain = PenSleepDrain {
+            token: 7,
+            json: r#"{"items":["PLAINTEXT_SECRET_888"]}"#.into(),
+        };
+        assert!(!format!("{drain:?}").contains("PLAINTEXT_SECRET_888"));
+
+        let pull = PenSleepPull {
+            delivery: 9,
+            json: r#"{"items":["PULL_SECRET_777"]}"#.into(),
+        };
+        assert!(!format!("{pull:?}").contains("PULL_SECRET_777"));
+    }
+
+    #[test]
+    fn sleep_owner_registry_enforces_hard_cap_and_reclaims_on_close() {
+        let mut opened = Vec::new();
+        let mut hit_cap = false;
+        for _ in 0..=MAX_SLEEP_OWNERS {
+            match pen_sleep_owner_open() {
+                Ok(id) => opened.push(id),
+                Err(PenSleepError::Refused { .. }) => {
+                    hit_cap = true;
+                    break;
+                }
+                Err(other) => panic!("unexpected error: {other:?}"),
+            }
+        }
+        for id in opened {
+            let _ = pen_sleep_owner_close(id);
+        }
+        assert!(
+            hit_cap,
+            "pen_sleep_owner_open must refuse once MAX_SLEEP_OWNERS ({MAX_SLEEP_OWNERS}) are active"
+        );
+    }
 }

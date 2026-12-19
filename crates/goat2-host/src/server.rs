@@ -315,6 +315,7 @@ async fn start_inner(
         }
         Err(e) => return Err(format!("thread store: {e}").into()),
     };
+    goat2_host_mesh::pen_node::init_from_settings(&data_dir); // the host that won the lock: GOAT_PEN_IMPL, then Labs penImpl
     let previous = read_host_json(&host_json);
     let stall = StallRecorder::open(&data_dir).map_err(|e| format!("stall log: {e}"))?;
     let ticker_stall = stall.clone();

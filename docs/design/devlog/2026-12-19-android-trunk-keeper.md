@@ -117,3 +117,28 @@ sheet, Connections & pairing. The ledger in #6522 lists the RN routes behind the
   LiveViewModels.kt (607).
 
 NOT RUN: emulator captures (no emulator on the macOS host; the sheet is headless Robolectric).
+
+## Batch 2 (after #6522 landed in goat2 at `67b5a7b11abc`)
+
+- The repository deleted `goat2_native_android_trunk` when #6522 merged; the keeper pushed it back at
+  `67b5a7b11abc`. After each landing into goat2 the branch has to be pushed back.
+- Merged on coordinator MERGE, in order: #6545 (12F Settings hub and GOAT Bot, head `a7cef1fdac2`), #6547 (A1
+  route table, navigator, link parser, stack host, head `98ae355bd1d`), #6537 (12G agent awareness, PR inline
+  review and decisions, cloud and projects, head `a66bf5f2208`), plus `origin/goat2` (native Android CI workflow,
+  iOS trunk; nothing under `apps/mobile-android`).
+- #6545's delete list was applied in its merge commit: `features/settings` except `SettingsState.kt` (trimmed to
+  the `M4CServiceError`, `M4CResult` and biometric authorizer types 12F imports), `features/machines`,
+  `fleetcontrol`, `notifications`, `diagnostics`, `ui/features/library/LibrarySettingsCards.kt` and the four 7F
+  tests. `LibraryScreen` lost the Notifications, Appearance and Storage & diagnostics cards that lived in the
+  deleted file (RN `LibraryTabScreen.tsx` has none of them).
+- `node scripts/check-discipline.ts` flagged `Thread.sleep(30)` in 12F's render test; it now advances
+  Robolectric's virtual clock with `idleFor`.
+- With the 12F Robolectric Compose tests in the same JVM, the contact-sheet walk's clicks stopped recomposing (the
+  walk passed alone, failed in the full task every time). Sending snapshot apply notifications did not help. The
+  `contactsheet` package now runs in `:app:contactSheetPreviewDebug`, one fresh JVM per class, with the preview
+  debug unit-test classpath; `:app:testPreviewDebugUnitTest` excludes it and `:app:testDebugUnitTest` runs it.
+  A failing walk step saves `FAILED-step<n>-<theme>.png`.
+- Owner rulings recorded for the integration PR: the RN About rows "Check for app updates" / "Install app update"
+  and the APK self-update row are not ported (12F built "Updates" and "Check for app updates" in About:
+  `SettingsSuitePageBodies.kt:155,160`, listed for removal); Android now follows the iOS trunk's look for chrome
+  (A4 owns the shared components), with RN as the behavior truth.

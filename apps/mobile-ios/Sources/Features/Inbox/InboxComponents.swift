@@ -11,37 +11,45 @@ public struct InboxBucketSectionHeader: View {
     }
 
     public var body: some View {
+        let presentation = InboxBucketHeaderPresentation.presentation(for: bucket)
         HStack(spacing: 8) {
-            Circle()
-                .fill(bucketColor)
-                .frame(width: 8, height: 8)
+            if presentation.showsDot {
+                Circle()
+                    .fill(dotColor(for: presentation.tone))
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+            }
             Text(bucket.rawValue)
-                .font(GoatTokens.Typography.sectionTitle)
-                .foregroundStyle(palette.foreground.color)
-            Spacer()
-            Text("\(count)")
-                .font(GoatTokens.Typography.badge)
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
+            Rectangle()
+                .fill(palette.border.color)
+                .frame(height: 1)
+            Text("\(count)")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(
+                    presentation.tone == .attention
+                        ? palette.attention.color
+                        : palette.foregroundMuted.color
+                )
                 .goatTabularDigits()
         }
         .padding(.horizontal, 4)
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
-    private var bucketColor: Color {
-        switch bucket {
-        case .needsYou:
+    private func dotColor(for tone: InboxBucketHeaderPresentation.Tone) -> Color {
+        switch tone {
+        case .attention:
             return palette.attention.color
-        case .running:
-            return palette.statusOnline.color
-        case .unreadDone:
-            return palette.focus.color
-        case .snoozed:
-            return palette.iconMuted.color
+        case .neutral:
+            return palette.foreground.color
         }
     }
 }
 
+/// Exact 1:1 RN `PendingApprovalCard` / `DecisionDurableCard` parity (`20pt` radius on `cardAlt`,
+/// `16pt` plain custom answer `TextField`, borderless tonal option tiles, crisp pill CTAs).
 public struct InboxDecisionCard: View {
     @Environment(\.goatPalette) private var palette
     public let item: InboxDecisionItem
@@ -79,23 +87,41 @@ public struct InboxDecisionCard: View {
         self.onOpenThread = onOpenThread
     }
 
+    private var presentation: InboxItemPresentation {
+        InboxItemPresentation.presentation(for: item)
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             headerRow
 
             Text(item.title)
-                .font(GoatTokens.Typography.rowTitle)
+                .font(.system(size: 17, weight: presentation.usesSemiboldTitle ? .semibold : .regular))
                 .foregroundStyle(palette.foreground.color)
+                .fixedSize(horizontal: false, vertical: true)
 
-            Text(item.summary)
-                .font(GoatTokens.Typography.caption)
-                .foregroundStyle(palette.foregroundMuted.color)
+            if item.kind == .approval && !item.summary.isEmpty {
+                Text(item.summary)
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 10)
+                    .background(palette.screen.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else if !item.summary.isEmpty {
+                Text(item.summary)
+                    .font(.system(size: 13, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             if let snoozeLabel = item.snoozeUntilLabel {
                 HStack(spacing: 6) {
                     Image(systemName: "moon.zzz")
                         .font(.system(size: 12))
                         .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
                     Text(snoozeLabel)
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -104,18 +130,27 @@ public struct InboxDecisionCard: View {
 
             actionControls
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .goatCardStyle(palette)
+        .padding(16)
+        .rnInboxCardStyle(palette, radius: 20)
         .opacity(isBusy ? 0.65 : 1.0)
     }
 
     private var headerRow: some View {
         HStack(spacing: 8) {
-            Image(systemName: kindSymbol)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(kindColor)
+            if item.bucket == .needsYou {
+                Circle()
+                    .fill(palette.attention.color)
+                    .frame(width: 8, height: 8)
+                    .accessibilityHidden(true)
+            }
+            if let symbolName = presentation.symbolName {
+                Image(systemName: symbolName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(kindColor(for: presentation.tone))
+                    .accessibilityHidden(true)
+            }
             Text(item.sourceLabel)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 13, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
             if item.requiresBiometricApproval {
@@ -124,15 +159,15 @@ public struct InboxDecisionCard: View {
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityLabel("Requires Face ID")
             }
-            if item.isUnread {
+            if presentation.showsUnreadDot && item.bucket != .needsYou {
                 Circle()
-                    .fill(palette.focus.color)
+                    .fill(palette.foreground.color)
                     .frame(width: 6, height: 6)
                     .accessibilityLabel("Unread")
             }
-            Spacer()
+            Spacer(minLength: 8)
             Text(item.ageLabel)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .goatTabularDigits()
         }
@@ -150,31 +185,50 @@ public struct InboxDecisionCard: View {
 
         case .needsYou:
             if item.kind == .question {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 10) {
                     if !item.quickAnswerOptions.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(item.quickAnswerOptions, id: \.self) { option in
-                                    GoatSecondaryButton(option, isDisabled: isBusy) {
-                                        onAnswer(option)
+                        VStack(spacing: 8) {
+                            ForEach(item.quickAnswerOptions, id: \.self) { option in
+                                Button {
+                                    onAnswer(option)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        Text(option)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(palette.foreground.color)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer(minLength: 8)
+                                        Image(systemName: "arrow.up.right")
+                                            .font(.system(size: 12, weight: .medium))
+                                            .foregroundStyle(palette.iconMuted.color)
+                                            .accessibilityHidden(true)
                                     }
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 10)
+                                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                                    .background(palette.groupedCard.color)
+                                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
+                                .disabled(isBusy)
                             }
                         }
                     }
+
                     HStack(spacing: 8) {
-                        TextField("Write an answer...", text: $answerDraft)
-                            .font(GoatTokens.Typography.body)
+                        TextField("Type an answer…", text: $answerDraft)
+                            .font(.system(size: 15, weight: .regular))
                             .foregroundStyle(palette.foreground.color)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .textFieldStyle(.plain)
+                            .padding(.horizontal, 14)
+                            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 48)
                             .background(palette.groupedCard.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                            )
-                        GoatPrimaryButton("Answer", isDisabled: isBusy || answerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                            .accessibilityLabel("Answer for \(item.title)")
+                        InboxSendPill(
+                            isEnabled: !isBusy && !answerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        ) {
                             onAnswer(answerDraft)
                         }
                         openThreadButton
@@ -183,86 +237,185 @@ public struct InboxDecisionCard: View {
             } else {
                 HStack(spacing: 8) {
                     GoatPrimaryButton("Approve", isFullWidth: true, isDisabled: isBusy, action: onApprove)
-                    GoatSecondaryButton("Deny", isFullWidth: true, isDisabled: isBusy, action: onDeny)
-                    Button(action: onSnooze) {
-                        Image(systemName: "clock")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(palette.icon.color)
-                            .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                            .background(palette.groupedCard.color)
-                            .clipShape(Circle())
-                            .overlay(
-                                Circle()
-                                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy)
-                    .accessibilityLabel("Snooze item")
+                    GoatCardActionButton("Deny", isFullWidth: true, isDisabled: isBusy, action: onDeny)
+                    GoatCardIconButton(
+                        systemImage: "clock",
+                        accessibilityLabel: "Snooze item",
+                        isDisabled: isBusy,
+                        action: onSnooze
+                    )
                     openThreadButton
                 }
             }
 
         case .running:
             HStack(spacing: 8) {
-                GoatSecondaryButton("Inspect live run", systemImage: "arrow.up.right", action: onOpenThread)
-                GoatSecondaryButton("Snooze", systemImage: "clock", isDisabled: isBusy, action: onSnooze)
+                GoatCardActionButton("Open thread", systemImage: "arrow.up.right", action: onOpenThread)
+                GoatCardActionButton("Snooze", systemImage: "clock", isDisabled: isBusy, action: onSnooze)
                 Spacer()
             }
 
         case .unreadDone:
             HStack(spacing: 8) {
                 GoatPrimaryButton("Mark read", systemImage: "checkmark", isDisabled: isBusy, action: onMarkRead)
-                GoatSecondaryButton("Open thread", systemImage: "arrow.up.right", action: onOpenThread)
+                GoatCardActionButton("Open thread", systemImage: "arrow.up.right", action: onOpenThread)
                 Spacer()
             }
         }
     }
 
     private var openThreadButton: some View {
-        Button(action: onOpenThread) {
-            Image(systemName: "arrow.up.right")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(palette.icon.color)
-                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                .background(palette.groupedCard.color)
-                .clipShape(Circle())
-                .overlay(
-                    Circle()
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Open thread")
+        GoatCardIconButton(
+            systemImage: "arrow.up.right",
+            accessibilityLabel: "Open thread",
+            action: onOpenThread
+        )
     }
 
-    private var kindSymbol: String {
-        switch item.kind {
-        case .approval:
-            return "checkmark.shield"
-        case .question:
-            return "questionmark.bubble"
-        case .pullRequestReview:
-            return "arrow.triangle.pull"
-        case .runFailure:
-            return "exclamationmark.triangle"
-        case .runningUpdate:
-            return "bolt.fill"
-        case .completedResult:
-            return "checkmark.circle"
-        }
-    }
-
-    private var kindColor: Color {
-        switch item.kind {
-        case .approval, .question, .pullRequestReview:
+    private func kindColor(for tone: InboxItemPresentation.Tone) -> Color {
+        switch tone {
+        case .attention:
             return palette.attention.color
-        case .runFailure:
-            return palette.danger.color
-        case .runningUpdate:
-            return palette.statusOnline.color
-        case .completedResult:
-            return palette.focus.color
+        case .neutral:
+            return item.kind == .runFailure ? palette.foregroundMuted.color : palette.icon.color
         }
+    }
+}
+
+/// Sheet opened from the RN Inbox header `clock` button (`Decision history`).
+struct InboxDecisionHistorySheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.goatPalette) private var palette
+    let items: [InboxDecisionItem]
+    let unreadCount: Int
+    let onMarkAllRead: () -> Void
+    let onOpenThread: (InboxDecisionItem) -> Void
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    if unreadCount > 0 {
+                        GoatPrimaryButton(
+                            "Mark all read (\(unreadCount))",
+                            systemImage: "checkmark",
+                            isFullWidth: true
+                        ) {
+                            onMarkAllRead()
+                            dismiss()
+                        }
+                    }
+
+                    RNInsetListSection(title: "Recent activity") {
+                        if items.isEmpty {
+                            Text("No recent decisions recorded on this host.")
+                                .font(GoatTokens.Typography.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .padding(16)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                                Button {
+                                    onOpenThread(item)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(item.title)
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundStyle(palette.foreground.color)
+                                                .lineLimit(1)
+                                            Text("\(item.bucket.rawValue) · \(item.sourceLabel)")
+                                                .font(GoatTokens.Typography.caption)
+                                                .foregroundStyle(palette.foregroundMuted.color)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 8)
+                                        Text(item.ageLabel)
+                                            .font(GoatTokens.Typography.caption)
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                            .goatTabularDigits()
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(palette.iconMuted.color)
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                    .frame(minHeight: 52)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+
+                                if index < items.count - 1 {
+                                    Rectangle()
+                                        .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                                        .frame(height: 1)
+                                        .padding(.leading, 16)
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(GoatTokens.Layout.screenHorizontalPadding)
+            }
+            .background(palette.screen.color.ignoresSafeArea())
+            .navigationTitle("Decision History")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                        .foregroundStyle(palette.foreground.color)
+                }
+            }
+        }
+    }
+}
+
+/// Opaque colors for the Inbox answer `Send` pill. Disabled keeps an opaque recessed fill with a
+/// muted label (>= 4.5:1 in Light and Dark) instead of fading the ink pill to 45% opacity.
+struct InboxSendPillStyle {
+    let background: GoatHexColor
+    let foreground: GoatHexColor
+
+    static func colors(isEnabled: Bool, palette: GoatColorPalette) -> InboxSendPillStyle {
+        isEnabled
+            ? InboxSendPillStyle(background: palette.primary, foreground: palette.primaryForeground)
+            : InboxSendPillStyle(background: palette.groupedCard, foreground: palette.foregroundMuted)
+    }
+}
+
+/// Inbox custom-answer `Send` pill (RN `InboxItemCard` send button) meeting the `44pt` touch floor.
+struct InboxSendPill: View {
+    @Environment(\.goatPalette) private var palette
+    let isEnabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("Send")
+        }
+        .buttonStyle(InboxSendPillButtonStyle(palette: palette))
+        .disabled(!isEnabled)
+        .accessibilityLabel("Send answer")
+    }
+}
+
+/// Draws the Send pill's own enabled and disabled colors so the system never fades a disabled label.
+private struct InboxSendPillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    let palette: GoatColorPalette
+
+    func makeBody(configuration: Configuration) -> some View {
+        let style = InboxSendPillStyle.colors(isEnabled: isEnabled, palette: palette)
+        configuration.label
+            .font(GoatTokens.Typography.pill)
+            .foregroundStyle(style.foreground.color)
+            .padding(.horizontal, 16)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(style.background.color)
+            .clipShape(Capsule())
+            .contentShape(Capsule())
+            .opacity(configuration.isPressed ? 0.8 : 1)
     }
 }

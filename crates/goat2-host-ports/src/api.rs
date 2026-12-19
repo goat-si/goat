@@ -827,6 +827,12 @@ pub trait WsHost: Send + Sync + 'static {
     fn serves_bot_channels(&self) -> bool {
         false
     }
+    /// True when this host serves the loopback sidecar slot ops of `bot_channel`: sent as
+    /// `host_status.sidecars`. The unified `bot_channel` command carries them, so a host serves
+    /// them exactly when it serves that command.
+    fn serves_sidecars(&self) -> bool {
+        self.serves_bot_channels()
+    }
     /// True when this host resolves remote `@thread` composer context records
     /// (`ComposerContextRecord::Thread.machine`) through cross-host peer reads: sent as
     /// `host_status.remoteThreadContext`.

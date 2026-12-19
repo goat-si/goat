@@ -47,11 +47,12 @@ public struct GitWriteScreen: View {
                         confirmation: confirmation,
                         remainingSeconds: viewModel.remainingConfirmationSeconds(),
                         isBusy: viewModel.isBusy,
+                        errorMessage: viewModel.feedback?.isError == true ? viewModel.feedback?.message : nil,
                         isArmed: Binding(
                             get: { viewModel.isConfirmationArmed },
                             set: { viewModel.setConfirmationArmed($0) }
                         ),
-                        onConfirm: { Task { await viewModel.confirmPendingChallenge() } },
+                        onConfirm: { Task { await viewModel.confirmPendingChallenge(requireArmed: true) } },
                         onCancel: { viewModel.cancelPendingChallenge() }
                     )
                     .padding(GoatTokens.Layout.screenHorizontalPadding)
@@ -283,7 +284,8 @@ public struct GitWriteScreen: View {
 
             Toggle("Include untracked files in stash", isOn: $viewModel.stashIncludeUntracked)
                 .font(GoatTokens.Typography.body)
-                .tint(palette.primary.color)
+                .foregroundStyle(palette.foreground.color)
+                .toggleStyle(GitMonochromeToggleStyle())
                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
 
             HStack(spacing: 10) {
@@ -318,15 +320,14 @@ public struct GitWriteScreen: View {
         .goatCardStyle(palette)
     }
 
+    @ViewBuilder
     private func countBadge(_ count: Int) -> some View {
-        Text("\(count)")
-            .font(GoatTokens.Typography.badge)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .goatTabularDigits()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(palette.groupedCard.color)
-            .clipShape(Capsule())
+        if count > 0 {
+            Text("\(count)")
+                .font(GoatTokens.Typography.badge)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .goatTabularDigits()
+        }
     }
 }
 

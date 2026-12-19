@@ -59,11 +59,26 @@ const ScheduledTaskWebhookSignatureFields = {
   }),
 };
 
+/** HMAC flavour a signed webhook verifies. Omitted on a write means hmac. */
+export const ScheduledTaskWebhookSignatureScheme = Schema.Literals([
+  "hmac",
+  "github",
+  "slack",
+  "standard_webhooks",
+]);
+export type ScheduledTaskWebhookSignatureScheme =
+  typeof ScheduledTaskWebhookSignatureScheme.Type;
+
 export const ScheduledTaskWebhookSignature = Schema.Struct({
   ...ScheduledTaskWebhookSignatureFields,
   required: Schema.optional(Schema.Literal(true)),
   secretSet: Schema.optional(Schema.Boolean),
-}).annotate({ description: "HMAC-SHA256 check on the raw body." });
+  /**
+   * Open string so a scheme added later does not fail the whole task.
+   * Writes use the closed list on the upsert schedule.
+   */
+  scheme: Schema.optional(Schema.String),
+}).annotate({ description: "Signature check on the raw body. No scheme means HMAC-SHA256." });
 export type ScheduledTaskWebhookSignature = typeof ScheduledTaskWebhookSignature.Type;
 
 /** Matches how long the relay holds a request for an offline environment. */
@@ -158,6 +173,9 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
         secretRef: Schema.optional(SecretRef).annotate({
           description: "From `goat_handoff_create`. Instead of `secret`. Spent by this save.",
         }),
+        scheme: Schema.optional(ScheduledTaskWebhookSignatureScheme).annotate({
+          description: "Omitted: hmac. Not returned on the task.",
+        }),
       }),
     ),
   ).annotate({
@@ -167,6 +185,9 @@ const ScheduledTaskUpsertWebhookSchedule = Schema.Struct({
   dedupe: Schema.optional(ScheduledTaskWebhookDedupe),
   filters: Schema.optional(ScheduledTaskWebhookFilters),
   allowChecksWithoutPullRequest: Schema.optional(Schema.Boolean),
+  captureMode: Schema.optional(Schema.Boolean).annotate({
+    description: "Store the next request as a sample and do not run it. Turns itself off.",
+  }),
 }).annotate({
   description:
     "Run per webhook request. Prompt can use {{body.path}}, {{headers.name}}, {{query.name}}, {{body}}, {{request}}.",
@@ -253,6 +274,19 @@ export const ScheduledTaskWebhookEndpoint = Schema.Struct({
 export type ScheduledTaskWebhookEndpoint = typeof ScheduledTaskWebhookEndpoint.Type;
 
 /**
+ * How a webhook routine proves the caller. `url_token` is the path token, a Bearer token,
+ * or `X-Webhook-Secret`. The others are signature schemes.
+ */
+export const ScheduledTaskWebhookAuth = Schema.Literals([
+  "url_token",
+  "hmac",
+  "github",
+  "slack",
+  "standard_webhooks",
+]);
+export type ScheduledTaskWebhookAuth = typeof ScheduledTaskWebhookAuth.Type;
+
+/**
  * Where runs go. One-thread modes launch their thread on the first run and keep it; fresh_session
  * starts each later run in a new provider session there.
  */
@@ -297,6 +331,15 @@ export const ScheduledTask = Schema.Struct({
   lastRunError: Schema.NullOr(Schema.String),
   runCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   webhook: Schema.optional(ScheduledTaskWebhookEndpoint),
+  /**
+   * Open string so an auth value added later does not fail the whole task.
+   * Known values are ScheduledTaskWebhookAuth.
+   */
+  webhookAuth: Schema.optional(Schema.String),
+  /** Host-relative path `/v1/hooks/<id>/<token>`. Only the owner's clients receive it. */
+  webhookPath: Schema.optional(TrimmedNonEmptyString),
+  /** The next webhook request is stored as a sample and does not start a run. */
+  captureMode: Schema.optional(Schema.Boolean),
   /** GOAT Bot answers this routine with its own model: it was set up in a GOAT Bot conversation,
       even one replaced since. Absent for other tasks and from older servers. */
   goatBotRoutine: Schema.optionalKey(Schema.Literal(true)),
@@ -386,6 +429,7 @@ export const ScheduledTaskWebhookDeliveryOutcome = Schema.Literals([
   "rate_limited",
   "expired",
   "filtered",
+  "captured",
 ]);
 export type ScheduledTaskWebhookDeliveryOutcome = typeof ScheduledTaskWebhookDeliveryOutcome.Type;
 
@@ -450,6 +494,29 @@ export const ScheduledTaskGetWebhookDeliveryResult = Schema.Struct({
 });
 export type ScheduledTaskGetWebhookDeliveryResult =
   typeof ScheduledTaskGetWebhookDeliveryResult.Type;
+
+/** A test body is the raw request, cut at the same 64 KiB the host stores. */
+export const WEBHOOK_TEST_BODY_MAX_LENGTH = 65_536;
+
+export const ScheduledTaskTestWebhookInput = Schema.Struct({
+  id: ScheduledTaskId,
+  body: Schema.optional(Schema.String.check(Schema.isMaxLength(WEBHOOK_TEST_BODY_MAX_LENGTH))),
+});
+export type ScheduledTaskTestWebhookInput = typeof ScheduledTaskTestWebhookInput.Type;
+
+export const ScheduledTaskReplayWebhookDeliveryInput = Schema.Struct({
+  id: ScheduledTaskId,
+  deliveryId: ScheduledTaskWebhookDeliveryId,
+});
+export type ScheduledTaskReplayWebhookDeliveryInput =
+  typeof ScheduledTaskReplayWebhookDeliveryInput.Type;
+
+/** Id of the request queued by a webhook test or replay. */
+export const ScheduledTaskWebhookQueuedDeliveryResult = Schema.Struct({
+  deliveryId: ScheduledTaskWebhookDeliveryId,
+});
+export type ScheduledTaskWebhookQueuedDeliveryResult =
+  typeof ScheduledTaskWebhookQueuedDeliveryResult.Type;
 
 export const ScheduledTaskMutationResult = Schema.Struct({
   task: ScheduledTask,

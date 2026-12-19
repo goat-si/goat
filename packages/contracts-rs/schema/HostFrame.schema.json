@@ -3365,6 +3365,41 @@
             "connectionId"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sidecar_slots",
+              "type": "string"
+            },
+            "slots": {
+              "items": {
+                "$ref": "#/$defs/SidecarSlotView"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "slots"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "sidecar_slot",
+              "type": "string"
+            },
+            "slot": {
+              "$ref": "#/$defs/SidecarSlotView"
+            }
+          },
+          "required": [
+            "kind",
+            "slot"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -4880,11 +4915,12 @@
       "type": "object"
     },
     "ChannelPlatform": {
-      "description": "Supported external messaging platforms for GOAT Bot channels.",
+      "description": "Supported external messaging platforms for GOAT Bot channels. `Sidecar` names a loopback\nHTTP+SSE sidecar slot; it owns no connection and is managed with the `*_sidecar_slot` ops.",
       "enum": [
         "slack",
         "discord",
-        "telegram"
+        "telegram",
+        "sidecar"
       ],
       "type": "string"
     },
@@ -7454,6 +7490,23 @@
         "usageLedgerScope": {
           "$ref": "#/$defs/UsageLedgerScopeReport",
           "description": "Result of `query_usage` with `machine` or `fleet`: the machines `usageLedger` covers, each with\nits own totals or why it did not answer. Absent-only; null is invalid."
+        },
+        "webhookDeliveries": {
+          "description": "Result of `list_webhook_deliveries`.",
+          "items": {
+            "$ref": "#/$defs/ScheduledTaskWebhookDelivery"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "webhookDeliveryId": {
+          "description": "Result of `test_webhook_task` and `replay_webhook_delivery`: the id of the queued request.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "workspaceDirectoryCreated": {
           "$ref": "#/$defs/WorkspaceDirectoryCreated",
@@ -13516,6 +13569,10 @@
           },
           "description": "Host-owned cross-surface notification policy (quiet hours, turn completion, away/hold timing)."
         },
+        "penImpl": {
+          "$ref": "#/$defs/PenImplChoice",
+          "description": "Labs: which Pen implementation this host runs (Phase 4a-1, docs/design/devlog/\n2026-12-19-pen-host-rust-phase4a-1-service-and-labs.md): Go goat2-pen (the default, not written) or the opt-in\nRust goat2-pen-rust. `GOAT_PEN_IMPL` in the host's environment always wins; the host reads both at start, so a\nchange takes effect at the next start (`host_status.penImpl` says what runs). A person's setting, changed only\nby the local UI's `update_settings`; no agent surface and no phone sets it."
+        },
         "proactiveBot": {
           "$ref": "#/$defs/ProactiveBotSettings",
           "default": {
@@ -14337,6 +14394,39 @@
             "chatId",
             "userId",
             "messageId"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A message relayed by a loopback sidecar slot from an unlinked external sender.",
+          "properties": {
+            "conversationId": {
+              "description": "The sidecar's conversation id, when the event named one.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "eventKey": {
+              "description": "The host's restart-durable dedup key of the event.",
+              "type": "string"
+            },
+            "kind": {
+              "const": "sidecar",
+              "type": "string"
+            },
+            "senderId": {
+              "type": "string"
+            },
+            "slotId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "slotId",
+            "senderId",
+            "eventKey"
           ],
           "type": "object"
         }
@@ -19426,6 +19516,50 @@
           "type": "string"
         }
       ]
+    },
+    "PenImplChoice": {
+      "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
+      "enum": [
+        "go",
+        "rust"
+      ],
+      "type": "string"
+    },
+    "PenImplSource": {
+      "description": "What decided the implementation a host runs.",
+      "oneOf": [
+        {
+          "const": "env",
+          "description": "`GOAT_PEN_IMPL` in the host's environment (it wins over the setting).",
+          "type": "string"
+        },
+        {
+          "const": "setting",
+          "description": "The Labs setting chose Rust.",
+          "type": "string"
+        },
+        {
+          "const": "default",
+          "description": "Neither: Go, the default.",
+          "type": "string"
+        }
+      ]
+    },
+    "PenImplStatus": {
+      "description": "The implementation this host process runs and why (`host_status.penImpl`), fixed for the life of the process.",
+      "properties": {
+        "active": {
+          "$ref": "#/$defs/PenImplChoice"
+        },
+        "source": {
+          "$ref": "#/$defs/PenImplSource"
+        }
+      },
+      "required": [
+        "active",
+        "source"
+      ],
+      "type": "object"
     },
     "PendingBranchCarryover": {
       "description": "Durable Track B carryover intent stored inside [BranchFoldState].\n\nCleared only when an ordinary turn delivery confirms the carryover reached the engine, or when\nsuperseded by `session.cleared`, `provider.switched`, or a newer `branch.switched`.",
@@ -26965,6 +27099,14 @@
                 "null"
               ]
             },
+            "captureMode": {
+              "description": "Write-only: `true` stores the next request as a sample without running (0 LLM),\nthen turns itself off. The view reports it as `captureMode`.",
+              "type": [
+                "boolean",
+                "null"
+              ],
+              "writeOnly": true
+            },
             "dedupe": {
               "anyOf": [
                 {
@@ -27022,6 +27164,13 @@
         "boundThreadId": {
           "type": [
             "string",
+            "null"
+          ]
+        },
+        "captureMode": {
+          "description": "Webhook routines: the next request is stored as a sample without a run.",
+          "type": [
+            "boolean",
             "null"
           ]
         },
@@ -27116,6 +27265,20 @@
         "title": {
           "type": "string"
         },
+        "webhookAuth": {
+          "description": "Webhook routines: `url_token` (no signature: the URL token in the path, a Bearer token or\n`X-Webhook-Secret`), `hmac`, `github`, `slack` or `standard_webhooks`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "webhookPath": {
+          "description": "Webhook routines: the path on this host that receives requests, `/v1/hooks/<id>/<token>`\n(prepend this host's address). Carries the URL token, so only the owner's clients get it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "webhookSignature": {
           "type": [
             "string",
@@ -27189,6 +27352,110 @@
       },
       "type": "object"
     },
+    "ScheduledTaskWebhookDelivery": {
+      "description": "A recorded webhook request of a routine. The request fields (`query`, `headers`, `body`,\n`bodyTruncated`, `renderedPrompt`) come only when one delivery is asked for; credential\nheaders and query values are redacted and the body is cut at 64 KiB.",
+      "properties": {
+        "body": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "bodyBytes": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bodyTruncated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "contentType": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "firingAccepted": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "missingFields": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "outcome": {
+          "description": "`pending`, `accepted`, `dispatch_failed`, `filtered`, `captured`, ... (open set).",
+          "type": "string"
+        },
+        "pendingWindow": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "query": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "receivedAt": {
+          "type": "string"
+        },
+        "renderedPrompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signatureVerified": {
+          "type": "boolean"
+        },
+        "taskId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "taskId",
+        "receivedAt",
+        "method",
+        "bodyBytes",
+        "outcome",
+        "signatureVerified",
+        "missingFields"
+      ],
+      "type": "object"
+    },
     "ScheduledTaskWebhookFilter": {
       "additionalProperties": false,
       "description": "Single JSON-path filter predicate for webhook triggers.",
@@ -27220,9 +27487,34 @@
       ],
       "type": "string"
     },
+    "ScheduledTaskWebhookScheme": {
+      "description": "How a signed webhook proves its sender: the HMAC flavour a routine verifies.",
+      "oneOf": [
+        {
+          "const": "hmac",
+          "description": "HMAC-SHA256 over the raw body in `header` (with `prefix` and `encoding`), no timestamp.",
+          "type": "string"
+        },
+        {
+          "const": "github",
+          "description": "GitHub `X-Hub-Signature-256: sha256=<hex>`.",
+          "type": "string"
+        },
+        {
+          "const": "slack",
+          "description": "Slack `X-Slack-Signature` + `X-Slack-Request-Timestamp`.",
+          "type": "string"
+        },
+        {
+          "const": "standard_webhooks",
+          "description": "Standard Webhooks / Svix: `webhook-id`, `webhook-timestamp`, `webhook-signature`\n(or the `svix-*` names) and a `whsec_` base64 secret.",
+          "type": "string"
+        }
+      ]
+    },
     "ScheduledTaskWebhookSignature": {
       "additionalProperties": false,
-      "description": "Non-secret webhook signature verification metadata.",
+      "description": "Webhook signature verification metadata. `scheme` and `secret` are write-only: a host reads\nthem on create and update and never sends them back (the view carries `webhookAuth`).",
       "properties": {
         "encoding": {
           "type": [
@@ -27247,6 +27539,28 @@
             "boolean",
             "null"
           ]
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduledTaskWebhookScheme"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Write-only. Omitted: `hmac`.",
+          "writeOnly": true
+        },
+        "secret": {
+          "description": "Write-only signing secret (`whsec_...` for `standard_webhooks`). Omitted: keep the stored one.",
+          "maxLength": 1024,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ],
+          "writeOnly": true
         },
         "secretRef": {
           "maxLength": 256,
@@ -30618,6 +30932,322 @@
         "compact"
       ],
       "type": "string"
+    },
+    "SidecarBackpressurePolicy": {
+      "description": "Policy applied when a sidecar slot's bounded inbound event queue is full.",
+      "enum": [
+        "drop_newest",
+        "block_with_timeout"
+      ],
+      "type": "string"
+    },
+    "SidecarDeliveryFailureReason": {
+      "description": "Why an outbound sidecar reply ended in [`SidecarDeliveryReceiptState::Failed`].",
+      "oneOf": [
+        {
+          "const": "unauthorized",
+          "description": "The sidecar answered HTTP 401 or 403. The host does not retry and marks the slot unhealthy.",
+          "type": "string"
+        },
+        {
+          "const": "rejected",
+          "description": "The sidecar answered with a non-retryable HTTP status, or the slot was removed.",
+          "type": "string"
+        }
+      ]
+    },
+    "SidecarDeliveryReceipt": {
+      "description": "The latest outbound reply receipt of a sidecar slot. Carries only allowlisted scalars from the\nsidecar's acknowledgement, never its raw response body.",
+      "properties": {
+        "externalMessageId": {
+          "description": "The sidecar's own message id (at most 128 ASCII characters), when it sent one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "failureReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarDeliveryFailureReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/SidecarDeliveryReceiptState"
+        },
+        "statusCode": {
+          "description": "HTTP status of the last send attempt, when one completed.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "requestId",
+        "state",
+        "updatedAtMs"
+      ],
+      "type": "object"
+    },
+    "SidecarDeliveryReceiptState": {
+      "description": "Delivery state of one outbound reply the host sent to a sidecar slot.\n\n`SidecarAccepted` only means the sidecar answered HTTP 2xx; the reply counts as delivered\nupstream only after the sidecar sends a `delivery.confirmed` event (`UpstreamConfirmed`).",
+      "enum": [
+        "pending_send",
+        "sidecar_accepted",
+        "upstream_confirmed",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotSettings": {
+      "description": "Saved, non-secret settings of one sidecar slot. The bearer token is write-only: only\n`has_bearer_token` is ever returned.",
+      "properties": {
+        "allowAttachments": {
+          "default": false,
+          "description": "Pass inbound attachment metadata through. Off by default.",
+          "type": "boolean"
+        },
+        "allowedSenderIds": {
+          "default": [],
+          "description": "Sender ids allowed to open bot turns. Empty rejects every sender unless `open_dm` is on.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "backpressurePolicy": {
+          "$ref": "#/$defs/SidecarBackpressurePolicy"
+        },
+        "baseUrl": {
+          "description": "Loopback-only origin (`http://127.0.0.1`, `http://[::1]` or `http://localhost`).",
+          "type": "string"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "effectiveRuntimeMode": {
+          "$ref": "#/$defs/RuntimeMode",
+          "default": "approval-required",
+          "description": "Runtime mode ceiling for turns this slot opens. Defaults to `approval-required`."
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "eventsPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hasBearerToken": {
+          "default": false,
+          "type": "boolean"
+        },
+        "healthPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "openDm": {
+          "default": false,
+          "description": "Accept every sender when `allowed_sender_ids` is empty. Off by default.",
+          "type": "boolean"
+        },
+        "outboundPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "shutdownPath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "slotId": {
+          "type": "string"
+        },
+        "targetBotId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BotId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The bot that answers this slot; the main bot when absent. Set by the owner, never by the sidecar."
+        }
+      },
+      "required": [
+        "slotId",
+        "displayName",
+        "baseUrl",
+        "enabled",
+        "backpressurePolicy"
+      ],
+      "type": "object"
+    },
+    "SidecarSlotState": {
+      "description": "Lifecycle and connectivity state of a pluggable external bot sidecar slot.",
+      "enum": [
+        "stopped",
+        "starting",
+        "healthy",
+        "degraded",
+        "disconnected",
+        "stopping",
+        "failed"
+      ],
+      "type": "string"
+    },
+    "SidecarSlotSummary": {
+      "description": "Status and health summary for one registered external bot sidecar slot.\n\n`base_url` is always a sanitized loopback origin with no embedded credentials,\nand `last_error` is always redacted before being stored.",
+      "properties": {
+        "backpressurePolicy": {
+          "$ref": "#/$defs/SidecarBackpressurePolicy"
+        },
+        "baseUrl": {
+          "type": "string"
+        },
+        "consecutiveFailures": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "eventsDropped": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "eventsReceived": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "healthy": {
+          "type": "boolean"
+        },
+        "id": {
+          "type": "string"
+        },
+        "lastError": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastEventId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastHeartbeatMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reconnectCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/SidecarSlotState"
+        }
+      },
+      "required": [
+        "id",
+        "displayName",
+        "baseUrl",
+        "state",
+        "healthy",
+        "backpressurePolicy",
+        "consecutiveFailures",
+        "reconnectCount",
+        "eventsReceived",
+        "eventsDropped"
+      ],
+      "type": "object"
+    },
+    "SidecarSlotView": {
+      "description": "One sidecar slot as Settings shows it: saved settings, live status when the slot runs, and the\nlatest outbound reply receipt.",
+      "properties": {
+        "lastReceipt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarDeliveryReceipt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "ownerAlert": {
+          "description": "What the owner should act on since the slot last started, for example a refused bearer\ntoken. Host text; credentials are redacted before it is written.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pendingInbound": {
+          "default": 0,
+          "description": "Inbound events received but not yet admitted (replayed on the next start).",
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "settings": {
+          "$ref": "#/$defs/SidecarSlotSettings"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SidecarSlotSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Live status; absent while the slot is disabled or not running."
+        }
+      },
+      "required": [
+        "settings"
+      ],
+      "type": "object"
     },
     "SignInChangeKind": {
       "description": "Which sign-in this machine runs changed (`sign_in_changed`): a browser sign-in for an HTTP MCP\nserver, the GitHub App device sign-in or the local GOAT account.",
@@ -39406,6 +40036,17 @@
           "description": "True when this host answers `machine_invite_create` and `machine_join_invite` (Pen 2 desktop-to-desktop\ninvite token pairing). Omitted when false, as a host before this field sends.",
           "type": "boolean"
         },
+        "penImpl": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PenImplStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The Pen implementation this host process runs and what decided it (Labs, Phase 4a-1): sent to a\nlocal UI only. Omitted by a host before this field and to phones."
+        },
         "phones": {
           "$ref": "#/$defs/PhoneCapacity",
           "description": "Present when this host serves phones (R-D): R-E's pairing controls stay Planned without it. Absent-only."
@@ -39597,6 +40238,10 @@
         },
         "secrets": {
           "description": "True when this host serves metadata-only managed secrets WS commands (`list_secrets`,\n`create_secret`, `rotate_secret`, `revoke_secret`). Omitted when false.",
+          "type": "boolean"
+        },
+        "sidecars": {
+          "description": "True when this host serves the loopback sidecar slot ops of `bot_channel`\n(`list_sidecar_slots`, `upsert_sidecar_slot`, `reconnect_sidecar_slot`,\n`stop_and_restart_sidecar_slot`, `remove_sidecar_slot`). Omitted when false.",
           "type": "boolean"
         },
         "slackChannel": {

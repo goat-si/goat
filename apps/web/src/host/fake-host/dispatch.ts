@@ -637,6 +637,11 @@ export abstract class FakeHostDispatch extends FakeHostForgeCommands {
       this.emit({ ...this.unavailable("not_available", "unavailable", `${frame.type} is not available in the demo host.`), reqId: frame.reqId } as CommandResult);
       return;
     }
+    // The sidecar upsert carries a write-only bearer token. Answer it without the dedupe cache so the token is not kept.
+    if (frame.type === "bot_channel" && frame.request.op === "upsert_sidecar_slot") {
+      this.emit({ ...this.run(frame), reqId: frame.reqId });
+      return;
+    }
     const { reqId, clientRequestId, ...args } = frame;
     const key = JSON.stringify(args);
     const seen = this.results.get(clientRequestId);
