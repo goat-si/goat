@@ -269,7 +269,8 @@ public struct ThreadsTabView: View {
 
     /// Whether the list (and not the empty state) is drawn.
     static func showsList(hasThreads: Bool, hasPending: Bool, pendingError: String?) -> Bool {
-        hasThreads || hasPending
+        // A failed pending listing keeps the list so its error and Retry are shown (P18B-03).
+        hasThreads || hasPending || pendingError != nil
     }
 
     /// RN `showTrailingDivider` (`threadListV2ListItems.ts:396-404`): divider between consecutive pending rows and
