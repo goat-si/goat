@@ -1541,9 +1541,14 @@ pub(super) fn make_ping(
     }
 }
 
+/// Legacy GOAT 1 mobile deep-link callback scheme kept accepted only for channel OAuth returns.
+const LEGACY_DEEP_LINK_CALLBACK_SCHEME: &str = "goat";
+
 fn normalize_deep_link_callback(url: &url::Url) -> Option<String> {
     let scheme = url.scheme();
-    if !matches!(scheme, "goat" | "goat2" | "goat2-dev" | "goat2-preview") {
+    if scheme != LEGACY_DEEP_LINK_CALLBACK_SCHEME
+        && !goat2_contracts::is_valid_mobile_oauth_scheme(scheme)
+    {
         return None;
     }
     if !url.username().is_empty()

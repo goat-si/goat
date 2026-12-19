@@ -22,8 +22,14 @@ pub const CONNECTOR_INSTRUCTIONS_MAX_CHARS: usize = 4096;
 pub const CONNECTOR_ALLOWED_TOOLS_MAX: usize = 256;
 /// Maximum accounts listed in one bot connector grant.
 pub const CONNECTOR_ALLOWED_ACCOUNTS_MAX: usize = 64;
-/// Registered mobile app URL schemes accepted for connector OAuth return links.
-pub const CONNECTOR_MOBILE_SCHEMES: [&str; 3] = ["goat2", "goat2-dev", "goat2-preview"];
+/// Registered mobile app URL schemes accepted for OAuth return links (connector and account sign-in).
+pub const CONNECTOR_MOBILE_SCHEMES: [&str; 5] = [
+    "goat2",
+    "goat2-dev",
+    "goat2-preview",
+    "goat2-native",
+    "goat2-native-dev",
+];
 /// Path segment used for mobile connector OAuth deep-link returns (never carries raw tokens/codes).
 pub const CONNECTOR_MOBILE_CALLBACK_HOST_PATH: &str = "oauth/connector-callback";
 /// HTTP path for local-UI and owner-phone connector snapshot.

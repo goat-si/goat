@@ -3,7 +3,45 @@ import { sha256Base64Url } from "./crypto.ts";
 import { handleFetch } from "./index.ts";
 import { registerDiscordGlobalCommands } from "./discordCommands.ts";
 import { claimChannelBinding, validateCallbackTarget } from "./oauth.ts";
+import { CUSTOM_SCHEME_ALLOWLIST } from "./oauthState.ts";
 import { createBridgeTestContext } from "./testing/harness.ts";
+
+// The package compiles with `types: []`, so Node built-ins are loaded untyped.
+interface NodeFs {
+  readFileSync(path: URL, encoding: "utf8"): string;
+}
+
+async function loadFs(): Promise<NodeFs> {
+  return (await import("node:fs" as string)) as NodeFs;
+}
+
+function parseRustConnectorMobileSchemes(source: string): string[] {
+  const match =
+    /pub\s+const\s+CONNECTOR_MOBILE_SCHEMES\s*:\s*\[&str;\s*(\d+)\]\s*=\s*\[([\s\S]*?)\];/.exec(
+      source,
+    );
+  const lenText = match?.[1];
+  const body = match?.[2];
+  if (lenText === undefined || body === undefined) {
+    throw new Error(
+      "Could not find CONNECTOR_MOBILE_SCHEMES in crates/goat2-contracts/src/connector.rs",
+    );
+  }
+  const declaredLen = Number.parseInt(lenText, 10);
+  const entries: string[] = [];
+  for (const m of body.matchAll(/"([^"]+)"/g)) {
+    const scheme = m[1];
+    if (scheme !== undefined) {
+      entries.push(scheme);
+    }
+  }
+  if (entries.length !== declaredLen || entries.length === 0) {
+    throw new Error(
+      `Expected ${declaredLen} entries in CONNECTOR_MOBILE_SCHEMES, parsed ${entries.length}`,
+    );
+  }
+  return entries;
+}
 
 describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-replay", () => {
   it("enforces strict callback destination allowlist and rejects open redirects", () => {
@@ -57,6 +95,22 @@ describe("1-Click OAuth, callback allowlist, provider-verified ownership & anti-
     ];
     for (const target of rejected) {
       expect(() => validateCallbackTarget(target), target).toThrow();
+    }
+  });
+
+  it("keeps CUSTOM_SCHEME_ALLOWLIST in exact parity with Rust CONNECTOR_MOBILE_SCHEMES", async () => {
+    const fs = await loadFs();
+    const rustSource = fs.readFileSync(
+      new URL("../../../crates/goat2-contracts/src/connector.rs", import.meta.url),
+      "utf8",
+    );
+    const rustSchemes = parseRustConnectorMobileSchemes(rustSource);
+    const expectedAllowlist = rustSchemes.map((scheme) => `${scheme}://oauth/callback`);
+
+    expect([...CUSTOM_SCHEME_ALLOWLIST]).toEqual(expectedAllowlist);
+    expect(CUSTOM_SCHEME_ALLOWLIST.has("goat://oauth/callback")).toBe(false);
+    for (const target of expectedAllowlist) {
+      expect(validateCallbackTarget(target)).toEqual({ kind: "custom_scheme", raw: target });
     }
   });
 
