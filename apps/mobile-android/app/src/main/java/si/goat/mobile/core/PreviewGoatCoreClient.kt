@@ -492,17 +492,13 @@ class PreviewGoatCoreClient(
     override suspend fun performPullRequestAction(prId: String, action: PrActionKind) =
         devSurfaceStore.performPullRequestAction(prId, action)
 
-    override suspend fun loadUsageSummary(window: UsageWindowRequest, environmentIds: Set<String>?, refresh: Boolean) =
-        usageStore.loadUsageSummary(window, environmentIds)
+    override suspend fun loadUsageSummary(window: UsageWindowRequest, environmentIds: Set<String>?, refresh: Boolean) = usageStore.loadUsageSummary(window, environmentIds)
 
-    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) =
-        usageStore.loadScopedUsageLedger(target)
+    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean) = usageStore.loadScopedUsageLedger(target)
 
-    override suspend fun refreshUsageLimits(environmentIds: Set<String>?) =
-        usageStore.refreshUsageLimits(environmentIds)
+    override suspend fun refreshUsageLimits(environmentIds: Set<String>?) = usageStore.refreshUsageLimits(environmentIds)
 
-    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) =
-        usageStore.consumeResetCredit(environmentId, accountId, creditId)
+    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?) = usageStore.consumeResetCredit(environmentId, accountId, creditId)
 
     override suspend fun enableCursorKeychainUsage(environmentId: String) =
         usageStore.enableCursorKeychainUsage(environmentId)
