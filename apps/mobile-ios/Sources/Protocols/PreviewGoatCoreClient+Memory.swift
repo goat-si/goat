@@ -21,6 +21,14 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding {
+        try checkForcedError()
+        return try legacyMemoryProjects.get(environmentID: environmentID, input: input)
+    }
+    func updateLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingUpdateInput) async throws -> GoatCoreLegacyMemoryProjectBindingUpdateResult {
+        try checkForcedError()
+        return try legacyMemoryProjects.update(environmentID: environmentID, input: input)
+    }
     // SettingsMemoryRouteScreen.test.tsx:1591-1630: one exhausted report remains unchanged.
     func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
         try checkForcedError()

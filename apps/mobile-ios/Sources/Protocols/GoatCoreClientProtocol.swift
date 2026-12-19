@@ -96,6 +96,8 @@ public protocol GoatCoreClientProtocol: Sendable {
     func loadMemoryExternalSources(environmentID: String) async throws -> GoatCoreMemoryExternalSources
     // Legacy Memory (Settings lane)
     func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult
+    func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding
+    func updateLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingUpdateInput) async throws -> GoatCoreLegacyMemoryProjectBindingUpdateResult
 }
 
 public extension GoatCoreClientProtocol {

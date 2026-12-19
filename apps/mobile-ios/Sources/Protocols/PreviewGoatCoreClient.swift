@@ -19,6 +19,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let devSurfaces = PreviewDevSurfaceBacking()
     let memorySettings = PreviewMemorySettingsBacking()
     let memoryFiles = PreviewMemoryFilesBacking()
+    let legacyMemoryProjects = PreviewLegacyMemoryProjectBacking()
 
     private var _forcedError: GoatCoreError?
     private var _simulateOfflineForThreadIDs: Set<String> = []
