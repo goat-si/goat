@@ -128,6 +128,18 @@ pub fn ref_text(value: &impl serde::Serialize) -> String {
         .unwrap_or_default()
 }
 
+/// Derives a display project title from a repository or bare-repository path (stripping `.git`).
+pub fn project_title_for_root(root: &Path, fallback: &str) -> String {
+    root.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .map(|n| {
+            n.strip_suffix(".git")
+                .filter(|stem| !stem.is_empty())
+                .map_or(n.clone(), str::to_owned)
+        })
+        .unwrap_or_else(|| fallback.to_owned())
+}
+
 /// The workspace a strategy starts with, written by `start_thread` before preparation runs.
 pub fn initial_workspace(root: &Path, strategy: &WorkspaceStrategy) -> ThreadWorkspace {
     let root_s = root.to_string_lossy().into_owned();

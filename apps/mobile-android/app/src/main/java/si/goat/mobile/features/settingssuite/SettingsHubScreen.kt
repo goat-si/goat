@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.*
@@ -23,19 +24,27 @@ import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
-/** RN-parity Settings list. Entry contract: opened from the account avatar menu (RN AccountMenuPopover: Account, Paired hosts, Pull requests, Media Studio, Usage, divider, Settings, Pair a machine), never from Library. */
+/**
+ * RN-parity Settings list (route Settings). Entry contract: opened from the account avatar menu (RN
+ * AccountMenuPopover: Account, Paired hosts, Pull requests, Media Studio, Usage, divider, Settings, Pair a machine)
+ * and the rail, never from Library. Rows push their page route; a row whose screen is not registered is hidden.
+ */
 @Composable
-fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, modifier: Modifier = Modifier, onOpenExternalUrl: (String) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}, onPairMachine: () -> Unit = {}) {
+fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsActions, modifier: Modifier = Modifier) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { if (state.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
-    if (state.backStack.isNotEmpty()) {
-        SettingsSubScreen(viewModel, state.backStack.last(), modifier, onOpenExternalUrl, onOpenDiagnostics, onPairMachine)
-        return
-    }
     val colors = GoatTheme.colors
     var scopeOpen by remember { mutableStateOf(false) }
-    Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).navigationBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+    val dock = LocalSettingsWorkspaceDock.current
+    val showsBack = settingsHubShowsBack(dock)
+    val bottomInsets = if (dock.visible) Modifier else Modifier.navigationBarsPadding()
+    Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).then(bottomInsets).imePadding()) {
+        Row(Modifier.fillMaxWidth().heightIn(min = GoatTokens.HeaderRowHeight).padding(start = if (showsBack) 0.dp else 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (showsBack) {
+                IconButton(onClick = actions.back) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+                }
+            }
             Text("Settings", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall, color = colors.foreground)
             Box {
                 IconButton(onClick = { scopeOpen = true }) { Icon(Icons.Outlined.FilterList, contentDescription = "Filter settings environments and projects") }
@@ -77,21 +86,56 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, modifier: Modifier = Mo
                     SettingsChecklistStep.PROVIDERS -> snapshot.providers.any { it.signedIn }
                     SettingsChecklistStep.COMPUTER_USE -> SettingsChecklist.computerUseCompleted(computerUse)
                 }
-                LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    if (SettingsChecklist.visibleWhenQuery(state.query) && steps.isNotEmpty()) item {
-                        var expanded by remember { mutableStateOf(false) }
+                // The checklist draws, and counts, only steps whose screen is registered (N5-303, N6-303).
+                val shownSteps = openableChecklistSteps(steps, computerUse?.id, actions)
+                LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 16.dp + dock.bottomClearance), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (SettingsChecklist.visibleWhenQuery(state.query) && shownSteps.isNotEmpty()) item {
+                        var reviewOpen by remember { mutableStateOf(false) }
+                        val doneCount = shownSteps.count { completed(it.first) }
+                        val isCollapsed = SettingsChecklist.isCollapsed(
+                            dismissed = snapshot.checklist.dismissed,
+                            done = doneCount,
+                            total = shownSteps.size,
+                            reviewOpen = reviewOpen,
+                        )
+                        val recoveryCopy = SettingsChecklist.recoveryMessage(snapshot.checklist.recoveryAction)
                         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
-                            Column(Modifier.fillMaxWidth().padding(16.dp)) {
-                                Text(SettingsChecklist.HEADER, style = MaterialTheme.typography.titleMedium)
-                                Text(SettingsChecklist.progress(steps.count(::completed), steps.size), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                                if (expanded) steps.forEach { step ->
-                                    Column(Modifier.fillMaxWidth().clickable { SettingsChecklist.routeFor(step)?.let(viewModel::open) ?: onPairMachine() }.padding(vertical = 8.dp)) {
-                                        Text(step.title, style = MaterialTheme.typography.bodyLarge)
-                                        Text(step.description, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
-                                        Text(SettingsChecklist.status(completed(step), skipped = false).label, style = MaterialTheme.typography.labelMedium)
+                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(SettingsChecklist.HEADER, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                                        Text(SettingsChecklist.progress(doneCount, shownSteps.size), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    }
+                                    TextButton(onClick = {
+                                        val collapseNext = !isCollapsed
+                                        reviewOpen = !collapseNext
+                                        viewModel.setChecklistDismissed(collapseNext)
+                                    }) {
+                                        Text(if (isCollapsed) SettingsChecklist.SHOW else SettingsChecklist.HIDE)
                                     }
                                 }
-                                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) SettingsChecklist.HIDE else SettingsChecklist.SHOW) }
+                                if (!isCollapsed) {
+                                    if (recoveryCopy != null) {
+                                        Surface(color = colors.groupedCard, shape = RoundedCornerShape(16.dp)) {
+                                            Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(recoveryCopy, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                                TextButton(onClick = viewModel::resetChecklistProgress) {
+                                                    Text(SettingsChecklist.RESET)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    shownSteps.forEachIndexed { index, (step, stepTarget) ->
+                                        if (index > 0) HorizontalDivider(color = colors.divider)
+                                        val skipped = step.id in snapshot.checklist.skippedStepIds ||
+                                            (step == SettingsChecklistStep.NOTIFICATIONS && snapshot.notifications.permission == SettingsNotificationPermission.DISABLED)
+                                        Column(Modifier.fillMaxWidth().clickable { actions.open(stepTarget) }.padding(vertical = 8.dp)) {
+                                            Text(step.title, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                                            Text(step.description, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                            Text(SettingsChecklist.status(completed(step), skipped = skipped).label, style = MaterialTheme.typography.labelMedium, color = colors.foregroundMuted)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -100,10 +144,11 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, modifier: Modifier = Mo
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             section.section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
                             Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) { Column {
-                                section.rows.forEachIndexed { index, row ->
-                                    if (index > 0) HorizontalDivider(color = colors.divider)
-                                    SettingsHubRowItem(row) { row.externalUrl?.let(onOpenExternalUrl) ?: row.route?.let(viewModel::open) }
-                                }
+                                section.rows.mapNotNull { row -> hubTarget(row)?.takeIf(actions.canOpen)?.let { row to it } }
+                                    .forEachIndexed { index, (row, target) ->
+                                        if (index > 0) HorizontalDivider(color = colors.divider)
+                                        SettingsHubRowItem(row) { actions.open(target) }
+                                    }
                             } }
                         }
                     } }
@@ -149,3 +194,42 @@ private fun settingsIcon(route: SettingsRoute?): ImageVector = when (route) {
     SettingsRoute.ABOUT -> Icons.Outlined.Info
     else -> Icons.Outlined.Settings
 }
+
+/** Where a hub row leads: its page (Memory rows carry their host), or the external guide of the GOAT Connect row. */
+internal fun hubTarget(row: SettingsHubRow): SettingsTarget? = when {
+    row.externalUrl != null -> SettingsTarget.Url(row.externalUrl)
+    row.route == SettingsRoute.MEMORY && row.id.startsWith(MEMORY_ROW_PREFIX) ->
+        SettingsTarget.Page(SettingsRoute.MEMORY, row.id.removePrefix(MEMORY_ROW_PREFIX))
+    row.route != null -> SettingsTarget.Page(row.route)
+    else -> null
+}
+
+/**
+ * The checklist steps drawn, each with its target. A step whose screen is not registered stays hidden instead
+ * of drawing a row that does nothing (N5-303; RN MobileSetupChecklistSection.tsx:188-216, 294-295).
+ */
+internal fun openableChecklistSteps(
+    steps: List<SettingsChecklistStep>,
+    connectedEnvironmentId: String?,
+    actions: SettingsActions,
+): List<Pair<SettingsChecklistStep, SettingsTarget>> = steps.mapNotNull { step ->
+    val target = checklistTarget(step, connectedEnvironmentId)
+    if (actions.canOpen(target)) step to target else null
+}
+
+/** Where a checklist step leads (MobileSetupChecklistSection.tsx:188-216). */
+internal fun checklistTarget(
+    step: SettingsChecklistStep,
+    connectedEnvironmentId: String? = null,
+): SettingsTarget = when (step) {
+    SettingsChecklistStep.PAIR_MACHINE -> SettingsTarget.PairMachine
+    SettingsChecklistStep.COMPUTER_USE ->
+        if (!connectedEnvironmentId.isNullOrBlank()) {
+            SettingsTarget.EnvironmentDetail(connectedEnvironmentId)
+        } else {
+            SettingsTarget.Page(SettingsRoute.PAIRED_HOSTS)
+        }
+    else -> SettingsChecklist.routeFor(step)?.let { SettingsTarget.Page(it) } ?: SettingsTarget.PairMachine
+}
+
+private const val MEMORY_ROW_PREFIX = "memory-"

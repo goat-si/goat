@@ -10,7 +10,7 @@ import { act, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import { ModelCapabilityPills, ProviderLoginBadge } from "./ModelCatalogBadges.tsx";
-import { ModelPicker } from "./ModelChip.tsx";
+import { ModelPicker } from "./ModelPickerPanel.tsx";
 import { ProvidersProvider } from "./context.tsx";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import type { HostProviderPort } from "./hostProviderPort.ts";

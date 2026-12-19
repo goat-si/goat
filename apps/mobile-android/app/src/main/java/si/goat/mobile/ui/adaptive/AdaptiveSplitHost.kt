@@ -43,7 +43,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -63,6 +62,7 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
 import si.goat.mobile.navigation.GoatStackEntry
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 import si.goat.mobile.ui.workspace.WorkspaceTab
@@ -118,7 +118,7 @@ internal fun AdaptiveSplitHost(
             Box(
                 Modifier
                     .fillMaxSize()
-                    .padding(top = (band?.paddingTop ?: 0f).dp, bottom = (band?.paddingBottom ?: 0f).dp)
+                    .foldBand(band)
                     .then(if (projection.overlays.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
                 if (panes.sidebarVisible) {
@@ -140,7 +140,7 @@ internal fun AdaptiveSplitHost(
                         .fillMaxHeight()
                         .background(colors.screen),
                 ) {
-                    DetailColumn(navigator, controller, router, holder, projection, panes, hubConnected, newThread, homeContent)
+                    DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, homeContent)
                 }
                 if (panes.railWidth > 0f) {
                     WorkspaceNavigationRail(
@@ -168,7 +168,6 @@ internal fun AdaptiveSplitHost(
 @Composable
 private fun DetailColumn(
     navigator: GoatNavigator,
-    controller: AdaptiveWorkspaceController,
     router: SplitBackRouter,
     holder: SaveableStateHolder,
     projection: SplitStackProjection,
@@ -178,11 +177,10 @@ private fun DetailColumn(
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val top = projection.detail.lastOrNull()
+    // A sheet or modal on top takes the gesture; the detail page moves only when it is the top entry.
     val backProgress = if (projection.overlays.isEmpty()) router.popProgress else 0f
     val below = projection.detail.dropLast(1).lastOrNull()
-    val threadOpen = top?.route is GoatRoute.Thread
-    // RN setComposerEditing (AdaptiveWorkspaceLayout.tsx:303-313): typing in the open thread counts as composer editing.
-    Box(Modifier.fillMaxSize().onFocusChanged { controller.composerEditing = threadOpen && it.hasFocus }) {
+    Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(if (top != null) Modifier.clearAndSetSemantics {} else Modifier)) {
             CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
                 holder.SaveableStateProvider(HOME_KEY + "-" + navigator.selectedTab.route) {
@@ -234,10 +232,10 @@ private fun SplitHomeDetail(
         return
     }
     val colors = GoatTheme.colors
-    val pairing = GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew)
-    val addConnection: (() -> Unit)? = pairing
-        ?.takeIf { navigator.canOpen(GoatRouteName.Settings) && navigator.canDraw(it) }
-        ?.let { route -> { navigator.openSettings(route) } }
+    // RN openSettings(navigation, "SettingsEnvironmentNew") (HomeRouteScreen.tsx:301-306): Add environment, over the
+    // Settings list once that list is registered.
+    val addConnection: (() -> Unit)? =
+        if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) ({ navigator.openAddEnvironment() }) else null
     Column(Modifier.fillMaxSize().background(colors.screen)) {
         Box(
             Modifier
@@ -286,7 +284,21 @@ private fun OverlayLayer(
         },
         label = "goat-split-overlay",
     ) { entry ->
-        if (entry != null) EntryContent(entry, navigator, router, holder, fill = true)
+        if (entry != null) {
+            val progress = if (entry.key == navigator.stack.lastOrNull()?.key) router.popProgress else 0f
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    if (progress > 0f) {
+                        val scale = 1f - 0.1f * progress
+                        scaleX = scale
+                        scaleY = scale
+                        translationX = size.width * 0.05f * progress
+                    }
+                },
+            ) {
+                EntryContent(entry, navigator, router, holder, fill = true)
+            }
+        }
     }
     val stackTop = navigator.stack.lastOrNull()?.key
     overlays.drop(opaqueIndex + 1).forEach { entry ->
@@ -295,7 +307,7 @@ private fun OverlayLayer(
                 presentation = entry.route.presentation as GoatRoutePresentation.FormSheet,
                 title = entry.route.title,
                 isTop = entry.key == stackTop,
-                backProgress = 0f,
+                backProgress = if (entry.key == stackTop) router.popProgress else 0f,
                 dismissRequests = router.sheetDismissRequests,
                 onDismissed = { navigator.dismissEntry(entry.key) },
             ) {

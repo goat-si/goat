@@ -2,6 +2,7 @@
 import type { BackgroundProcessSummary } from "./BackgroundProcessSummary.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotWorkKind } from "./BotWorkKind.ts";
+import type { CacheKeepWarmStatus } from "./CacheKeepWarmStatus.ts";
 import type { CardCheckout } from "./CardCheckout.ts";
 import type { ChildCounts } from "./ChildCounts.ts";
 import type { EngineConfig } from "./EngineConfig.ts";
@@ -358,4 +359,10 @@ queueRevision?: number,
  * Wire-only. True when context usage is at or above the 65% pre-compaction context fork
  * threshold. Projected by `serve_card`; omitted when false and stripped by the store.
  */
-preCompactionRecommended?: boolean, };
+preCompactionRecommended?: boolean,
+/**
+ * Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it
+ * ([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by
+ * the store.
+ */
+cacheKeepWarm?: CacheKeepWarmStatus, };

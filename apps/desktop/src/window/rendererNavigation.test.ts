@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   createMainWindowNavigationGuard,
+  createSubframeNavigationGuard,
   isSameOriginRendererNavigation,
   isUntrustedSandboxShellPathname,
 } from "./rendererNavigation.ts";
@@ -103,5 +104,26 @@ describe("main window navigation guard (OS-LAUNCH)", () => {
     assert.equal(h.run("redirect", "https://example.com/elsewhere"), true);
     assert.deepEqual(h.opened, []);
     assert.equal(h.logs.length, 1);
+  });
+
+  it("blocks non-app subframes on 1-arg will-frame-navigate without interfering with main-frame loads", () => {
+    const logs: string[] = [];
+    const subframeGuard = createSubframeNavigationGuard({
+      isAppUrl: (url) => isSameOriginRendererNavigation({ applicationUrl: "goat2://app/", navigationUrl: url }),
+      log: (msg) => logs.push(msg),
+    });
+
+    let mainPrevented = false;
+    subframeGuard({ preventDefault: () => { mainPrevented = true; }, isMainFrame: true, url: "https://example.com/" });
+    assert.equal(mainPrevented, false, "main-frame events must be deferred to will-navigate");
+
+    let subAppPrevented = false;
+    subframeGuard({ preventDefault: () => { subAppPrevented = true; }, isMainFrame: false, url: "goat2://app/settings" });
+    assert.equal(subAppPrevented, false);
+
+    let subEvilPrevented = false;
+    subframeGuard({ preventDefault: () => { subEvilPrevented = true; }, isMainFrame: false, url: "https://evil.example/" });
+    assert.equal(subEvilPrevented, true);
+    assert.equal(logs.length, 1);
   });
 });

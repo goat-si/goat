@@ -3,6 +3,8 @@ package si.goat.mobile.features.remotebrowser
 import java.net.URI
 import java.util.Locale
 import kotlin.math.floor
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
 
 enum class RemoteBrowserSurface { BROWSER, DESKTOP }
 
@@ -123,8 +125,8 @@ fun selectRemoteBrowserTabs(
     return RemoteBrowserTabSelection(sorted, selected)
 }
 
-/** BrowserPreviewRouteScreen.tsx:584. Titles are positional so page titles never leave the host. */
-fun remoteBrowserTabTitle(index: Int): String = "Browser ${index + 1}"
+/** BrowserPreviewRouteScreen.tsx:570. Titles are positional so page titles never leave the host. */
+fun remoteBrowserTabTitle(browserLabel: String, index: Int): String = "$browserLabel ${index + 1}"
 
 data class NormalizedPoint(val x: Double, val y: Double)
 
@@ -270,10 +272,10 @@ fun remoteBrowserTapEvents(point: ViewportPoint): List<RemoteBrowserInput.Mouse>
     ),
 )
 
-enum class RemoteBrowserAddressError(val message: String?) {
+enum class RemoteBrowserAddressError(val message: Wave11FText?) {
     EMPTY(null),
-    UNSUPPORTED("Enter an http or https URL."),
-    TOO_LONG("This address is too long."),
+    UNSUPPORTED(Wave11FText.Res(R.string.w11f_remote_address_unsupported)),
+    TOO_LONG(Wave11FText.Res(R.string.w11f_remote_address_too_long)),
 }
 
 sealed interface RemoteBrowserAddressResult {
@@ -311,47 +313,67 @@ fun parseRemoteBrowserAddress(input: String): RemoteBrowserAddressResult {
 const val REMOTE_BROWSER_PRIVACY_REASON = "private"
 
 /** describeLiveViewUnavailable (liveViewStatus.ts:103-184), including desktop live-access copy. */
-fun describeRemoteBrowserUnavailable(reason: String, surface: RemoteBrowserSurface): String = when (reason) {
-    "private" -> "Hidden for privacy while sensitive content is on screen."
-    "paused", "person_in_control" -> "A person is in control"
-    "stopped" -> if (surface == RemoteBrowserSurface.DESKTOP) "Computer use stopped" else "Live view stopped."
-    "windowGone" -> if (surface == RemoteBrowserSurface.BROWSER) "This tab was closed." else "The window is closed."
-    "windowUnknown" -> if (surface == RemoteBrowserSurface.BROWSER) {
-        "Waiting for browser tab..."
-    } else {
-        "Waiting for the agent's window..."
-    }
-    "screenRecordingNotGranted" -> "Allow Screen Recording on the host to view live frames."
-    "appNotApproved" -> "This app is not approved for the agent."
-    "host_unsupported", "unsupported" -> if (surface == RemoteBrowserSurface.BROWSER) {
-        "Live browser view is not enabled on this host."
-    } else {
-        "Live view is not supported on this host."
-    }
-    "remote_unsupported" -> "Update the paired host to view live frames from remote machines."
-    "permission_denied", "not_authorized" -> "This device does not have permission to view live frames."
-    "live_access_off" -> remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.OFF, surface).orEmpty()
-    "live_access_view_only" -> remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, surface).orEmpty()
-    "live_access_revoked" -> "Live access on this machine changed. Open the live view again."
-    "disconnected" -> "Browser viewer stopped. Reconnect to try again."
-    else -> "Browser viewer could not load. Reconnect to try again."
+fun describeRemoteBrowserUnavailable(reason: String, surface: RemoteBrowserSurface): Wave11FText = when (reason) {
+    "private" -> Wave11FText.Res(R.string.w11f_remote_unavailable_private)
+    "paused", "person_in_control" -> Wave11FText.Res(R.string.w11f_remote_unavailable_person_in_control)
+    "stopped" -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.DESKTOP) {
+            R.string.w11f_remote_computer_use_stopped
+        } else {
+            R.string.w11f_remote_unavailable_stopped
+        },
+    )
+    "windowGone" -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.BROWSER) {
+            R.string.w11f_remote_unavailable_tab_closed
+        } else {
+            R.string.w11f_remote_unavailable_window_closed
+        },
+    )
+    "windowUnknown" -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.BROWSER) {
+            R.string.w11f_remote_unavailable_waiting_tab
+        } else {
+            R.string.w11f_remote_unavailable_waiting_window
+        },
+    )
+    "screenRecordingNotGranted" -> Wave11FText.Res(R.string.w11f_remote_unavailable_screen_recording)
+    "appNotApproved" -> Wave11FText.Res(R.string.w11f_remote_unavailable_app_not_approved)
+    "host_unsupported", "unsupported" -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.BROWSER) {
+            R.string.w11f_remote_unavailable_browser_not_enabled
+        } else {
+            R.string.w11f_remote_unavailable_not_supported
+        },
+    )
+    "remote_unsupported" -> Wave11FText.Res(R.string.w11f_remote_unavailable_remote_unsupported)
+    "permission_denied", "not_authorized" -> Wave11FText.Res(R.string.w11f_remote_unavailable_permission_denied)
+    "live_access_off" -> requireNotNull(remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.OFF, surface))
+    "live_access_view_only" -> requireNotNull(remoteBrowserLiveAccessMessage(RemoteBrowserLiveAccess.VIEW, surface))
+    "live_access_revoked" -> Wave11FText.Res(R.string.w11f_remote_live_access_revoked)
+    "disconnected" -> Wave11FText.Res(R.string.w11f_remote_unavailable_disconnected)
+    else -> Wave11FText.Res(R.string.w11f_remote_unavailable_load_failed)
 }
 
 /** remoteLiveAccess.logic.ts liveAccessOffMessage / liveAccessViewOnlyMessage. */
 fun remoteBrowserLiveAccessMessage(
     access: RemoteBrowserLiveAccess,
     surface: RemoteBrowserSurface,
-): String? = when (access) {
-    RemoteBrowserLiveAccess.OFF -> if (surface == RemoteBrowserSurface.DESKTOP) {
-        "This machine does not share its desktop with other devices."
-    } else {
-        "This machine does not share its browser tabs with other devices."
-    }
-    RemoteBrowserLiveAccess.VIEW -> if (surface == RemoteBrowserSurface.DESKTOP) {
-        "View only. This machine lets other devices watch its desktop but not control it."
-    } else {
-        "View only. This machine lets other devices watch its browser tabs but not control them."
-    }
+): Wave11FText? = when (access) {
+    RemoteBrowserLiveAccess.OFF -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.DESKTOP) {
+            R.string.w11f_remote_live_access_off_desktop
+        } else {
+            R.string.w11f_remote_live_access_off_browser
+        },
+    )
+    RemoteBrowserLiveAccess.VIEW -> Wave11FText.Res(
+        if (surface == RemoteBrowserSurface.DESKTOP) {
+            R.string.w11f_remote_live_access_view_only_desktop
+        } else {
+            R.string.w11f_remote_live_access_view_only_browser
+        },
+    )
     RemoteBrowserLiveAccess.CONTROL -> null
 }
 
@@ -367,16 +389,18 @@ fun remoteBrowserReasonBlocksTakeControl(reason: String?): Boolean {
         reason.startsWith("live_access_")
 }
 
-const val REMOTE_BROWSER_STOPPED_STATUS =
-    "Browser control stopped. The conversation keeps going. Resume on desktop."
+val REMOTE_BROWSER_STOPPED_STATUS: Wave11FText =
+    Wave11FText.Res(R.string.w11f_remote_browser_control_stopped)
 
-const val REMOTE_BROWSER_RESUME_ON_DESKTOP = "Resume on desktop"
+val REMOTE_BROWSER_RESUME_ON_DESKTOP: Wave11FText =
+    Wave11FText.Res(R.string.w11f_remote_resume_on_desktop)
 
-fun remoteBrowserStopDisclosure(remoteMachineName: String?): String {
-    val machine = if (remoteMachineName.isNullOrBlank()) "this machine" else remoteMachineName
-    return "Stop pauses all agent control of browsers, screens and devices on $machine right away. " +
-        "The conversation keeps going. Resume on desktop."
-}
+fun remoteBrowserStopDisclosure(remoteMachineName: String?): Wave11FText =
+    if (remoteMachineName.isNullOrBlank()) {
+        Wave11FText.Res(R.string.w11f_remote_stop_disclosure_local)
+    } else {
+        Wave11FText.Res(R.string.w11f_remote_stop_disclosure_machine, remoteMachineName)
+    }
 
 val REMOTE_BROWSER_RELEASE_RETRY_DELAYS_MS: List<Long> = listOf(250L, 500L, 1000L, 2000L, 4000L, 5000L)
 

@@ -449,6 +449,8 @@ pub(super) fn child_worktree_strategy(
         branch: None,
         start_from_origin: Some(false),
         submodules: None,
+        repo_url: None,
+        github_repo: None,
     }
 }
 

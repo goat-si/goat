@@ -8,7 +8,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { demoProviderEntries } from "../host/fakeProviders.ts";
 import { ProvidersProvider } from "./context.tsx";
 import type { HostProviderPort } from "./hostProviderPort.ts";
-import { ModelPicker } from "./ModelChip.tsx";
+import { ModelPicker } from "./ModelPickerPanel.tsx";
 import { setProvidersOpener } from "./navigation.ts";
 import type { ServerProviderEntry } from "./wire.ts";
 

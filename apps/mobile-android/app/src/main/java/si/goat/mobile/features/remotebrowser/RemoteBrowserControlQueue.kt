@@ -229,7 +229,7 @@ class RemoteBrowserControlQueue {
             clearAll(target)
             return RemoteBrowserReconcileOutcome.Ok
         }
-        return RemoteBrowserReconcileOutcome.Failed(firstError ?: IllegalStateException("Could not release control."))
+        return RemoteBrowserReconcileOutcome.Failed(firstError ?: IllegalStateException())
     }
 
     fun ensureRetryScheduled(

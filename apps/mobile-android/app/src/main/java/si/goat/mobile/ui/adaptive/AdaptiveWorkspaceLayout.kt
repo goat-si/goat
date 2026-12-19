@@ -1,6 +1,8 @@
 package si.goat.mobile.ui.adaptive
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.workspace.WorkspaceTab
 
 /**
@@ -29,7 +32,7 @@ class AdaptiveWorkspaceController {
     var usesSplitView by mutableStateOf(false)
         internal set
 
-    /** The thread composer has focus (RN setComposerEditing). The composer sets it from its focus state. */
+    /** The thread composer has focus (RN setComposerEditing); set by Modifier.adaptiveComposerInput on the composer field. */
     var composerEditing by mutableStateOf(false)
 
     /** The user's choice from the sidebar toggle (Ctrl+backslash); the list may still be pinned open. */
@@ -123,7 +126,9 @@ fun AdaptiveWorkspaceLayout(
         }
         CompositionLocalProvider(LocalAdaptiveWorkspace provides controller) {
             if (!panes.usesSplitView) {
-                compactContent()
+                // A tabletop fold keeps the phone shell in one half as well (RN renderColumns pads every window, over
+                // its bg-header background, so the other half stays painted).
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.navSurface).foldBand(panes.foldBand)) { compactContent() }
             } else {
                 AdaptiveSplitHost(
                     navigator = navigator,

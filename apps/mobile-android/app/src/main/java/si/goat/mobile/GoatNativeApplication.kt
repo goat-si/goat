@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.SharedPreferencesAppPreferencesStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.cutover.AndroidEncryptedSecretStore
 import si.goat.mobile.cutover.AndroidKeyStoreLookup
@@ -57,6 +58,7 @@ class GoatNativeApplication : Application() {
     val coreClient: GoatCoreClient by lazy {
         UnboundGoatCoreClient(
             penChannel = PenChannel.fromBuildConfig(),
+            preferencesStore = SharedPreferencesAppPreferencesStore(this),
         )
     }
 

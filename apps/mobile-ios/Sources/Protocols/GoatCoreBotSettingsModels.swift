@@ -1,0 +1,159 @@
+import Foundation
+
+// RN: SettingsGoatBotRouteScreen.tsx:76-179; useMobileGoatBotHomeSettings.ts:25-137.
+public struct SettingsBotHomeTarget: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let connected: Bool
+    public let supportsHome: Bool
+    public let supportsBot: Bool
+    public let writable: Bool
+    public init(id: String, label: String, connected: Bool, supportsHome: Bool, supportsBot: Bool, writable: Bool) {
+        self.id = id; self.label = label; self.connected = connected
+        self.supportsHome = supportsHome; self.supportsBot = supportsBot; self.writable = writable
+    }
+}
+
+public struct SettingsBotHomeSnapshot: Equatable, Sendable {
+    public let supported: Bool
+    public let homeID: String?
+    public let targets: [SettingsBotHomeTarget]
+    public let resolutionKnown: Bool
+    public let proactiveEnvironmentID: String?
+    // RN SettingsGoatBotRouteScreen.tsx:43-74: a supported cluster never falls back from an unknown home.
+    public var resolvedProactiveTargetID: String? {
+        guard supported else { return proactiveEnvironmentID }
+        guard resolutionKnown, let homeID, targets.contains(where: { $0.id == homeID }) else { return nil }
+        return homeID
+    }
+    public init(supported: Bool, homeID: String?, targets: [SettingsBotHomeTarget], resolutionKnown: Bool,
+                proactiveEnvironmentID: String? = nil) {
+        self.supported = supported; self.homeID = homeID; self.targets = targets; self.resolutionKnown = resolutionKnown
+        self.proactiveEnvironmentID = proactiveEnvironmentID
+    }
+}
+
+// RN: mobileBotChannels.ts:16-36 and useMobileBotChannels.ts:121-179.
+public enum SettingsBotChannelPlatform: String, CaseIterable, Sendable {
+    case slack, discord, telegram
+    public var label: String { rawValue.capitalized }
+}
+
+public struct SettingsBotChannelLinkedUser: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String?
+    public let goatAccountID: String
+    public init(id: String, displayName: String?, goatAccountID: String) {
+        self.id = id; self.displayName = displayName; self.goatAccountID = goatAccountID
+    }
+}
+
+public struct SettingsBotChannelBinding: Equatable, Sendable {
+    public let scopeID: String
+    public let botID: String
+    public init(scopeID: String, botID: String) { self.scopeID = scopeID; self.botID = botID }
+}
+
+public struct SettingsSlackScopeReport: Equatable, Sendable {
+    public let granted: [String]?
+    public let missingRequired: [String]
+    public let missingFeature: [String]
+    public init(granted: [String]?, missingRequired: [String], missingFeature: [String]) {
+        self.granted = granted; self.missingRequired = missingRequired; self.missingFeature = missingFeature
+    }
+}
+
+public struct SettingsBotChannelConnection: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let platform: SettingsBotChannelPlatform
+    public let name: String
+    public let status: String
+    public var linkedUsers: [SettingsBotChannelLinkedUser]
+    public var mode: String?
+    public let externalScopeID: String?
+    public let authMode: String?
+    public let runtimeMode: String?
+    public let inboundDirect: Bool?
+    public let outboundDirect: Bool?
+    public let attachmentNote: String?
+    public let lastError: String?
+    public let remoteRevokeWarning: String?
+    public var bindings: [SettingsBotChannelBinding]
+    public let scopeReport: SettingsSlackScopeReport?
+    public init(id: String, platform: SettingsBotChannelPlatform, name: String, status: String, linkedUsers: [SettingsBotChannelLinkedUser] = [], mode: String? = nil, externalScopeID: String? = nil, authMode: String? = nil, runtimeMode: String? = nil, inboundDirect: Bool? = nil, outboundDirect: Bool? = nil, attachmentNote: String? = nil, lastError: String? = nil, remoteRevokeWarning: String? = nil, bindings: [SettingsBotChannelBinding] = [], scopeReport: SettingsSlackScopeReport? = nil) {
+        self.id = id; self.platform = platform; self.name = name; self.status = status; self.linkedUsers = linkedUsers
+        self.mode = mode; self.externalScopeID = externalScopeID; self.authMode = authMode; self.runtimeMode = runtimeMode
+        self.inboundDirect = inboundDirect; self.outboundDirect = outboundDirect; self.attachmentNote = attachmentNote
+        self.lastError = lastError; self.remoteRevokeWarning = remoteRevokeWarning
+        self.bindings = bindings; self.scopeReport = scopeReport
+    }
+}
+
+public struct SettingsSlackToolOptIns: Hashable, Sendable {
+    public var members: Bool
+    public var history: Bool
+    public var search: Bool
+    public var historyChannelIDs: [String]
+    public init(members: Bool, history: Bool, search: Bool, historyChannelIDs: [String]) {
+        self.members = members; self.history = history; self.search = search; self.historyChannelIDs = historyChannelIDs
+    }
+}
+
+public struct SettingsLegacySlackConfiguration: Equatable, Sendable {
+    public let connectionID: String
+    public let hasAppToken: Bool
+    public let hasBotToken: Bool
+    public let status: String
+    public let lastError: String?
+    public let teamID: String?
+    public let botUserID: String?
+    public let authMode: String
+    public let runtimeMode: String
+    public var linkedUsers: [SettingsBotChannelLinkedUser]
+    public var toolOptIns: SettingsSlackToolOptIns
+    public let hasUserToken: Bool?
+    public let scopeReport: SettingsSlackScopeReport?
+    public init(connectionID: String, hasAppToken: Bool, hasBotToken: Bool, status: String, teamID: String?, botUserID: String?, authMode: String, runtimeMode: String, linkedUsers: [SettingsBotChannelLinkedUser], toolOptIns: SettingsSlackToolOptIns, hasUserToken: Bool? = nil, scopeReport: SettingsSlackScopeReport? = nil, lastError: String? = nil) {
+        self.connectionID = connectionID; self.hasAppToken = hasAppToken; self.hasBotToken = hasBotToken
+        self.status = status; self.teamID = teamID; self.botUserID = botUserID; self.authMode = authMode; self.runtimeMode = runtimeMode
+        self.linkedUsers = linkedUsers; self.toolOptIns = toolOptIns; self.hasUserToken = hasUserToken; self.scopeReport = scopeReport; self.lastError = lastError
+    }
+}
+
+public enum SettingsBotLegacySlackState: Equatable, Sendable {
+    case checking(computer: String)
+    case unsupported(computer: String)
+    case desktopOnly(computer: String)
+    case ready(computer: String, config: SettingsLegacySlackConfiguration?)
+    case error(computer: String, message: String)
+}
+
+public enum SettingsBotChannelsSnapshot: Equatable, Sendable {
+    case noComputer
+    case offline(computer: String)
+    case legacySlack(SettingsBotLegacySlackState)
+    case available(computer: String, connections: [SettingsBotChannelConnection])
+}
+
+// RN: useMobileConnectors.ts:43-60, 147-154 and 190-201.
+public struct SettingsBotConnector: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let displayName: String
+    public let enabled: Bool
+    public let onboardingState: String
+    public let health: String
+    public let healthDetail: String?
+    public let oauthSupported: Bool
+    public let surfaceHash: String?
+    public let catalogPresetID: String?
+    public init(id: String, displayName: String, enabled: Bool, onboardingState: String, health: String, healthDetail: String? = nil, oauthSupported: Bool = false, surfaceHash: String? = nil, catalogPresetID: String? = nil) {
+        self.id = id; self.displayName = displayName; self.enabled = enabled
+        self.onboardingState = onboardingState; self.health = health; self.healthDetail = healthDetail
+        self.oauthSupported = oauthSupported; self.surfaceHash = surfaceHash; self.catalogPresetID = catalogPresetID
+    }
+}
+public enum SettingsBotConnectorsSnapshot: Equatable, Sendable {
+    case noComputer
+    case available(connectors: [SettingsBotConnector])
+    case detailed(connectors: [SettingsBotConnector], bots: [SettingsConnectorBot], grants: [SettingsConnectorGrant], approvals: [SettingsConnectorApproval], builtIns: [SettingsConnectorBuiltIn])
+}

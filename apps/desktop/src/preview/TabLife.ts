@@ -10,13 +10,9 @@ import { captureFavicon, safeHttpOrigin, selectFaviconCandidates } from "./Favic
 import { watchFirstPaint } from "./FirstPaintWatch.ts";
 import type { GuestInput } from "./Input.ts";
 import { loadUrlAllowingRedirects, navigateHistoryAndWait, reloadAndWait, stopLoad } from "./loadUrlAllowingRedirects.ts";
-import {
-  adoptManagedPopupTab,
-  composePopupAttachCleanup,
-  isManagedPopupTabId,
-  navigateManagedPopup,
-  resolveLiveTabOrPopupWebContents,
-} from "./TabLifePopupHelpers.ts";
+import { adoptManagedPopupTab, composePopupAttachCleanup, isManagedPopupTabId, navigateManagedPopup, resolveLiveTabOrPopupWebContents } from "./TabLifePopupHelpers.ts";
+import { clearErrorPageScriptMarker, installGuestNavigationSchemeGuard } from "./errorPageMarker.ts";
+import { createCookieFlushScheduler } from "./cookieFlushScheduler.ts";
 import { attempt, attemptPromise, PreviewOperationError, PreviewTabNotFoundError, PreviewWebContentsNotFoundError, PreviewWebviewNotInitializedError } from "./ManagerErrors.ts";
 import { createManagedPopupRegistry, createPreviewPopupLifecycle, isBlankPopupUrl, previewWindowOpenAction, type ManagedPopupHost, type ManagedPopupRegistry, type ManagedPopupWindowOptions, type PreviewPopupLifecycleOptions } from "./PopupLifecycle.ts";
 import type { DesktopPreviewColorScheme, DesktopPreviewNavStatus, DesktopPreviewOpenLinkEvent, DesktopPreviewTabDefaults, DesktopPreviewTabState, PreviewAutomationLoadError } from "./previewContracts.ts";
@@ -284,6 +280,12 @@ export const createTabLife = (deps: {
     const attachmentId = Symbol();
     let popups: ReturnType<typeof createPreviewPopupLifecycle> | undefined;
     let detachInput: (() => void) | undefined;
+    let detachSchemeGuard: (() => void) | undefined;
+    const cookieFlush = createCookieFlushScheduler({
+      flushPartition: async () => { await (wc.session as { cookies?: { flushStore?(): Promise<void> } } | undefined)?.cookies?.flushStore?.(); },
+      setTimeoutFn: (fn, ms) => port.setTimeout(fn, ms) as ReturnType<typeof setTimeout>,
+      clearTimeoutFn: (timer) => port.clearTimeout(timer),
+    });
     let documentId = 0;
     let rendererUnresponsive = false;
     const publishResponsiveness = () => {
@@ -339,7 +341,10 @@ export const createTabLife = (deps: {
       store.emitIfCurrent(tabId, state);
     };
     const sync = () => syncState(true);
-    const syncNavigation = () => syncState(false, true);
+    const syncNavigation = () => {
+      syncState(false, true);
+      if (!isAgentOwnedTab(tabId)) cookieFlush.schedule(tabId);
+    };
     const syncInPageNavigation = () => syncState(false);
     const restoreRecordingCursor = () => deps.screencast.restoreRecordingCursor(tabId, wc);
     const navigationStarted = (
@@ -429,6 +434,7 @@ export const createTabLife = (deps: {
       isMainFrame: boolean,
     ): void => {
       if (code === -3 || !isMainFrame || wc.isDestroyed()) return;
+      clearErrorPageScriptMarker(wc);
       const url = stripPreviewUrlUserinfo(validatedUrl || wc.getURL());
       const current = store.get().get(tabId);
       if (!current || current.webContentsId !== wc.id || wc.isDestroyed() || port.fromId(wc.id) !== wc) {
@@ -446,6 +452,8 @@ export const createTabLife = (deps: {
       try { detachLifecycle(); } catch { /* destroyed guest */ }
       try {
         cancelFaviconCapture();
+        void cookieFlush.flushPendingNow().finally(() => cookieFlush.dispose());
+        detachSchemeGuard?.();
         if (popups && popupLifecycles.get(tabId) === popups) popupLifecycles.delete(tabId);
         popups?.dispose();
         wc.off("did-start-navigation", navigationStarted);
@@ -466,6 +474,7 @@ export const createTabLife = (deps: {
     try {
       attempt({ operation: "attachListeners", tabId, webContentsId: wc.id }, () => {
         if (!egressRegistry.has(wc.id)) egressRegistry.install(wc as never);
+        detachSchemeGuard = installGuestNavigationSchemeGuard(wc, { allowLocalPreview: true, onBlocked: (kind) => port.log(`Blocked guest ${kind} to disallowed scheme. tabId=${tabId}`) });
         const isAgentOrBackground = (): boolean => isAgentOrBackgroundFor(tabId, wc);
         const popupLifecycle = createPreviewPopupLifecycle(wc, input.syncMenuShortcuts, {
           openerTabId: tabId, isAgentOrBackground, isAgent: () => isAgentOwnedTab(tabId), getAllowedLoopbackOrigin: () => allowedLoopbackOriginFor(tabId, wc), ...(deps.egress ? { egress: deps.egress } : {}), onEgressBlocked: (_u, reason) => port.log(`Blocked agent popup egress. openerTabId=${tabId} reason=${reason}`), registry: popupRegistry, ...(createManagedHost ? { createManagedHost } : {}), onAttachWebContents: (popupWc, meta) => composePopupAttachCleanup(jsDialogs.install(popupWc, { tabId: meta.tabId, isAgentOrBackground: () => (input.isHumanControlling?.(meta.tabId) === true ? false : isAgentOrBackgroundFor(tabId, popupWc)), isAgentDriven: () => input.isHumanControlling?.(meta.tabId) !== true && isAgentDrivenFor(tabId) === true, ...(deps.onPersonDialog ? { onPersonDialog: deps.onPersonDialog } : {}) }), control, popupWc.id, input.attach(meta.tabId, popupWc)),
@@ -506,28 +515,14 @@ export const createTabLife = (deps: {
   };
   const createTabUnlocked = (tabId: string, defaults?: DesktopPreviewTabDefaults): PreviewTabState => {
     const existing = store.get().get(tabId);
-    let state: PreviewTabState;
-    if (existing) {
-      state = existing;
-    } else {
-      state = {
-        tabId,
-        webContentsId: null,
-        navStatus: { kind: "Idle" },
-        canGoBack: false,
-        canGoForward: false,
-        zoomFactor: normalizeZoomFactor(defaults?.zoomFactor),
-        pictureInPicture: false,
-        colorScheme: defaults?.colorScheme ?? "system",
-        audioMuted: false,
-        audible: false,
-        controller: "none",
-        capturing: false,
-        unresponsive: false,
-        downloading: false,
-        slowLoading: false,
-        updatedAt: store.nowIso(),
-      };
+    const state: PreviewTabState = existing ?? {
+      tabId, webContentsId: null, navStatus: { kind: "Idle" }, canGoBack: false, canGoForward: false,
+      zoomFactor: normalizeZoomFactor(defaults?.zoomFactor), pictureInPicture: false,
+      colorScheme: defaults?.colorScheme ?? "system", audioMuted: defaults?.audioMuted ?? false,
+      audible: false, controller: "none", capturing: false, unresponsive: false,
+      downloading: false, slowLoading: false, updatedAt: store.nowIso(),
+    };
+    if (!existing) {
       store.set(tabId, state);
       tabLifecycleGenerations.set(tabId, ++nextTabLifecycleGeneration);
     }

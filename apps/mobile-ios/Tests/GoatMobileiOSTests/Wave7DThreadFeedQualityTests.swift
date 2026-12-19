@@ -152,11 +152,6 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
         try await inner.answerDecision(decisionID: decisionID, answer: answer)
     }
 
-    func snoozeInboxItem(itemID: String, durationLabel: String) async throws { try await inner.snoozeInboxItem(itemID: itemID, durationLabel: durationLabel) }
-    func unsnoozeInboxItem(itemID: String) async throws { try await inner.unsnoozeInboxItem(itemID: itemID) }
-    func markInboxItemRead(itemID: String) async throws { try await inner.markInboxItemRead(itemID: itemID) }
-    func markAllInboxRead() async throws { try await inner.markAllInboxRead() }
-
     func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         let (shouldPause, shouldFail) = lock.withLock { () -> (Bool, Bool) in
             loadThreadDetailCallCount += 1
@@ -225,6 +220,11 @@ private final class Wave7DControlledCoreClient: GoatCoreClientProtocol, @uncheck
     }
 
     func stopThreadRun(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.stopThreadRun(threadID: threadID) }
+    func dispatchMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem], configuration: ComposerConfiguration?, dispatchMode: ComposerDispatchMode) async throws -> ComposerDispatchResult {
+        ComposerDispatchResult(message: try await sendMessage(threadID: threadID, text: text, attachments: attachments, configuration: configuration), runState: .idle)
+    }
+    func resumeThread(threadID: String) async throws -> ThreadDetailSnapshot { try await inner.resumeThread(threadID: threadID) }
+    func startSideChat(threadID: String, prompt: String) async throws -> ThreadSummary { try await inner.startSideChat(threadID: threadID, prompt: prompt) }
     func updateComposerConfiguration(threadID: String, configuration: ComposerConfiguration) async throws -> ComposerConfiguration { try await inner.updateComposerConfiguration(threadID: threadID, configuration: configuration) }
     func queueOutboxMessage(threadID: String, text: String, attachments: [ComposerAttachmentItem]) async throws -> OutboxMessageEntry { try await inner.queueOutboxMessage(threadID: threadID, text: text, attachments: attachments) }
     func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem { try await inner.retryOutboxMessage(entryID: entryID) }
@@ -463,8 +463,8 @@ final class Wave7DThreadFeedQualityTests: XCTestCase {
 
         // Pause resolveDecision to test concurrent double-submit guard
         client.armPauseOnNextResolve()
-        // Allow initial load (1) + post-biometric revalidation load (2), fail post-mutation refresh (3)
-        client.failLoadThreadDetailAfterCount = 2
+        // Allow the initial load (1), fail the post-mutation refresh (2); thread approvals take no biometric step.
+        client.failLoadThreadDetailAfterCount = 1
 
         let first = Task { @MainActor in
             await vm.resolveInlineApproval(decisionID: "dec-1", action: .approve)

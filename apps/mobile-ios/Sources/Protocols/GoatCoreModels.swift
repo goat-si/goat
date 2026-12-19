@@ -169,19 +169,84 @@ public enum ThreadRunState: String, Sendable, Equatable, Codable {
     case failed
 }
 
+/// The host's thread status (`FfiThreadStatus`, RN `ThreadListStatus`, `threadListPriority.ts:9-17`). The row
+/// words it; `ready` is the default and shows no word.
+public enum ThreadListStatus: String, Sendable, Equatable, Hashable, Codable, CaseIterable {
+    case approval
+    case input
+    case request
+    case working
+    case waiting
+    case failed
+    case limited
+    case ready
+
+    /// The coarse run state older callers read.
+    public var runState: ThreadRunState {
+        switch self {
+        case .approval, .input, .request: return .needsApproval
+        case .working, .waiting: return .running
+        case .failed, .limited: return .failed
+        case .ready: return .idle
+        }
+    }
+
+    /// A status for callers that only know the coarse run state.
+    public init(runState: ThreadRunState) {
+        switch runState {
+        case .needsApproval: self = .approval
+        case .running: self = .working
+        case .failed: self = .failed
+        case .idle: self = .ready
+        }
+    }
+}
+
 public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
-    public let title: String
+    public private(set) var title: String
     public let projectName: String
     public let machineID: String
     public let machineName: String
     public let previewText: String
-    public let updatedRelativeLabel: String
-    public let runState: ThreadRunState
+    /// When the thread last changed (`FfiThreadSummary.updated_at_ms`); the row formats it. Nil when unknown.
+    public let updatedAt: Date?
+    /// The host status (`FfiThreadSummary.status`).
+    public let status: ThreadListStatus
+    /// The host project id (`FfiThreadSummary.project_id`).
+    public let projectID: String
+    /// The project record the client joins by environment and project id (`FfiProjectRecord.title` and
+    /// `workspace_root`); nil when the client has none.
+    public let projectTitle: String?
+    public let projectWorkspaceRoot: String?
     public let unreadCount: Int
-    public let isPinned: Bool
-    public let isArchived: Bool
+    public private(set) var isPinned: Bool
+    public private(set) var isArchived: Bool
     public let isOwnedAgent: Bool
+
+    public var runState: ThreadRunState { status.runState }
+
+    /// The same thread under a new title (every other field kept).
+    public func renamed(_ title: String) -> ThreadSummary {
+        var copy = self
+        copy.title = title
+        return copy
+    }
+
+    /// The same thread pinned or unpinned (every other field kept).
+    public func pinned(_ isPinned: Bool) -> ThreadSummary {
+        var copy = self
+        copy.isPinned = isPinned
+        return copy
+    }
+
+    /// The same thread archived or restored; archiving also unpins it.
+    public func archived(_ isArchived: Bool) -> ThreadSummary {
+        var copy = self
+        copy.isArchived = isArchived
+        if isArchived { copy.isPinned = false }
+        return copy
+    }
 
     public init(
         id: String,
@@ -189,13 +254,17 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         projectName: String,
         machineName: String,
         previewText: String,
-        updatedRelativeLabel: String,
         runState: ThreadRunState,
         unreadCount: Int,
         isPinned: Bool,
         isArchived: Bool = false,
         isOwnedAgent: Bool = true,
-        machineID: String = ""
+        machineID: String = "",
+        status: ThreadListStatus? = nil,
+        projectID: String = "",
+        projectTitle: String? = nil,
+        projectWorkspaceRoot: String? = nil,
+        updatedAt: Date? = nil
     ) {
         self.id = id
         self.title = title
@@ -203,8 +272,11 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.machineID = machineID.isEmpty ? machineName : machineID
         self.machineName = machineName
         self.previewText = previewText
-        self.updatedRelativeLabel = updatedRelativeLabel
-        self.runState = runState
+        self.updatedAt = updatedAt
+        self.status = status ?? ThreadListStatus(runState: runState)
+        self.projectID = projectID
+        self.projectTitle = projectTitle
+        self.projectWorkspaceRoot = projectWorkspaceRoot
         self.unreadCount = unreadCount
         self.isPinned = isPinned
         self.isArchived = isArchived
@@ -212,38 +284,41 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
-public enum InboxPriorityBucket: String, CaseIterable, Identifiable, Sendable, Equatable, Codable {
-    case needsYou = "Needs You"
-    case running = "Running"
-    case unreadDone = "Unread Done"
-    case snoozed = "Snoozed"
-
-    public var id: String { rawValue }
-}
-
 public enum InboxDecisionKind: String, Sendable, Equatable, Codable {
+    /// RN `DecisionItem` kinds (`apps/mobile/src/features/workspace/InboxTabScreen.tsx`).
     case approval
-    case question
-    case pullRequestReview
-    case runFailure
-    case runningUpdate
-    case completedResult
+    case userInput
+    case decision
+    case handoff
+    case secret
 }
 
 public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let threadID: String
     public let kind: InboxDecisionKind
-    public let bucket: InboxPriorityBucket
     public let title: String
     public let summary: String
     public let sourceLabel: String
     public let ageLabel: String
+    /// Read by `WorkspaceViewModel.resolveDecision`. The Inbox tab does not prompt for it.
     public let requiresBiometricApproval: Bool
-    public let isUnread: Bool
-    public let snoozeUntilLabel: String?
-    public let questionPrompt: String?
-    public let quickAnswerOptions: [String]
+    /// RN `threadMachineKey`. Nil falls back to the source-label machine resolver.
+    public let machineID: String?
+    public let threadTitle: String?
+    /// RN `routing.routedTo == "parent"`.
+    public let routedToParent: Bool
+    public let parentTitle: String?
+    public let escalation: InboxEscalation?
+    public let approval: InboxApprovalRequest?
+    public let questions: [InboxQuestion]
+    public let decision: InboxDurableDecision?
+    public let handoff: InboxHandoffRequest?
+    public let secret: InboxSecretRequest?
+    /// RN `canOperateItem`: this connection may answer the request (InboxTabScreen.tsx:1307-1309).
+    public let canOperate: Bool
+    /// RN `isItemPaused`: the request is being re-checked before it can be answered (InboxTabScreen.tsx:1306).
+    public let isPaused: Bool
 
     public init(
         id: String,
@@ -254,31 +329,80 @@ public struct InboxDecisionItem: Identifiable, Sendable, Equatable, Hashable {
         sourceLabel: String,
         ageLabel: String,
         requiresBiometricApproval: Bool,
-        bucket: InboxPriorityBucket = .needsYou,
-        isUnread: Bool = true,
-        snoozeUntilLabel: String? = nil,
-        questionPrompt: String? = nil,
-        quickAnswerOptions: [String] = []
+        machineID: String? = nil,
+        threadTitle: String? = nil,
+        routedToParent: Bool = false,
+        parentTitle: String? = nil,
+        escalation: InboxEscalation? = nil,
+        approval: InboxApprovalRequest? = nil,
+        questions: [InboxQuestion] = [],
+        decision: InboxDurableDecision? = nil,
+        handoff: InboxHandoffRequest? = nil,
+        secret: InboxSecretRequest? = nil,
+        canOperate: Bool = true,
+        isPaused: Bool = false
     ) {
         self.id = id
         self.threadID = threadID
         self.kind = kind
-        self.bucket = bucket
         self.title = title
         self.summary = summary
         self.sourceLabel = sourceLabel
         self.ageLabel = ageLabel
         self.requiresBiometricApproval = requiresBiometricApproval
-        self.isUnread = isUnread
-        self.snoozeUntilLabel = snoozeUntilLabel
-        self.questionPrompt = questionPrompt
-        self.quickAnswerOptions = quickAnswerOptions
+        self.machineID = machineID
+        self.threadTitle = threadTitle
+        self.routedToParent = routedToParent
+        self.parentTitle = parentTitle
+        self.escalation = escalation
+        self.approval = approval
+        self.questions = questions
+        self.decision = decision
+        self.handoff = handoff
+        self.secret = secret
+        self.canOperate = canOperate
+        self.isPaused = isPaused
     }
 }
 
 public enum InboxDecisionAction: String, Sendable, Equatable {
     case approve
+    /// RN "Allow session" (`ProviderApprovalDecision` `acceptForSession`, `PendingApprovalCard.tsx:48-52`).
+    case approveForSession
+    /// RN `acceptAlways`, a choice some providers offer (`packages/contracts/src/providerPolicy.ts:50-56`).
+    case approveAlways
     case deny
+    /// RN `cancel` ("Cancel", "Not now"): closes the request without declining it (`providerPolicy.ts:50-56`, `:117-121`).
+    case cancel
+
+    /// True for the choices that let the request go ahead.
+    public var isApproval: Bool {
+        switch self {
+        case .approve, .approveForSession, .approveAlways: return true
+        case .deny, .cancel: return false
+        }
+    }
+
+    /// The `decision` the host's `runtime-request.respond` command carries for this choice
+    /// (RN `respondToThreadApproval`, `packages/client-runtime/src/operations/commands.ts:927-938`).
+    public var providerDecision: ThreadApprovalDecision {
+        switch self {
+        case .approve: return .accept
+        case .approveForSession: return .acceptForSession
+        case .approveAlways: return .acceptAlways
+        case .deny: return .decline
+        case .cancel: return .cancel
+        }
+    }
+
+    /// The closed line a resolved request shows.
+    public var resolutionLabel: String {
+        switch self {
+        case .approve, .approveForSession, .approveAlways: return "Approved"
+        case .deny: return "Denied"
+        case .cancel: return "Cancelled"
+        }
+    }
 }
 
 public struct LibrarySectionSummary: Identifiable, Sendable, Equatable, Hashable {
@@ -314,9 +438,9 @@ public struct WorkspaceSnapshot: Sendable, Equatable {
     public let hasMoreThreads: Bool
     public let nextThreadsCursor: String?
 
-    /// Tab badge count synced strictly to `Needs You` priority bucket.
+    /// Header capsule and dock dot. RN person-routed queue (`inboxBadge.ts` waiting count).
     public var needsYouCount: Int {
-        inboxItems.filter { $0.bucket == .needsYou }.count
+        inboxItems.filter { !$0.routedToParent }.count
     }
 
     public init(

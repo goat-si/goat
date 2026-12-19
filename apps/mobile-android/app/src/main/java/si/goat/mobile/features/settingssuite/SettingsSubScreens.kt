@@ -1,42 +1,106 @@
 package si.goat.mobile.features.settingssuite
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.ui.theme.GoatTheme
 
+/**
+ * One Settings page, drawn for its navigator route. Back pops the route (RN SettingsScreen.tsx:90); the host's
+ * back router handles the system gesture.
+ */
 @Composable
-fun SettingsSubScreen(viewModel: SettingsSuiteViewModel, route: SettingsRoute, modifier: Modifier = Modifier, onOpenExternalUrl: (String) -> Unit = {}, onOpenDiagnostics: () -> Unit = {}, onPairMachine: () -> Unit = {}) {
+fun SettingsSubScreen(
+    viewModel: SettingsSuiteViewModel,
+    route: SettingsRoute,
+    actions: SettingsActions,
+    modifier: Modifier = Modifier,
+    environmentId: String? = null,
+    headerTrailing: (@Composable () -> Unit)? = null,
+) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
-    BackHandler { viewModel.back() }
+    LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
+    val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId)
+    val title = when (route) {
+        SettingsRoute.ACCOUNT_DELETE -> {
+            val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            SettingsAccountDeletion.title(snapshot?.account?.deletionPending == true)
+        }
+        else -> page?.title ?: route.title
+    }
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).navigationBarsPadding().imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = viewModel::back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
-            Text(route.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            IconButton(onClick = actions.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
+            val trailing = headerTrailing ?: if (SettingsScopeHeader.isScopedRoute(route)) {
+                { SettingsScopeHeaderButton(viewModel, state) }
+            } else {
+                null
+            }
+            trailing?.invoke()
+            if (route == SettingsRoute.SCHEDULED_TASKS && actions.canOpen(SettingsTarget.ScheduledTaskNew)) {
+                // RN header + (SettingsScheduledTasksRouteScreen.tsx:248-259): disabled with no environment to target.
+                val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+                IconButton(
+                    onClick = { actions.open(SettingsTarget.ScheduledTaskNew) },
+                    enabled = snapshot != null && scheduledTaskTargets(snapshot, state.scope).isNotEmpty(),
+                ) { Icon(Icons.Rounded.Add, contentDescription = "New task") }
+            }
         }
+        SettingsScopeSubHeaderHint(route, state)
         state.actionErrorMessage?.let { message ->
-            Surface(color = colors.dangerSurface) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(message, Modifier.weight(1f).padding(16.dp), color = colors.danger)
-                IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
-            } }
+            Surface(color = colors.dangerSurface) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.danger)
+                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                }
+            }
         }
         state.statusBannerMessage?.let { message ->
-            Surface(color = colors.groupedCard) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
-                IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
-            } }
+            Surface(color = colors.groupedCard) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
+                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                }
+            }
         }
-        if (route == SettingsRoute.ACCOUNT_DELETE) SettingsAccountDeleteForm(viewModel, state)
-        else state.currentPage?.let { SettingsPageContent(it, viewModel, onOpenExternalUrl, onOpenDiagnostics, onPairMachine) }
+        if (route == SettingsRoute.ACCOUNT_DELETE) {
+            // RN goes back after a completed deletion; leave once per completion seen on this page.
+            val seen = remember { state.deletionCompletions }
+            LaunchedEffect(state.deletionCompletions) { if (state.deletionCompletions > seen) actions.back() }
+            SettingsAccountDeleteForm(viewModel, state)
+        } else if (isCustomAutomationOrProjectRoute(route)) {
+            SettingsAutomationOrProjectBody(route, viewModel, state, actions)
+        } else {
+            page?.let { SettingsPageContent(it, viewModel, actions) }
+        }
     }
     state.pendingConfirmation?.let { SettingsConfirmationDialog(viewModel, it) }
 }
@@ -44,7 +108,17 @@ fun SettingsSubScreen(viewModel: SettingsSuiteViewModel, route: SettingsRoute, m
 @Composable
 internal fun SettingsConfirmationDialog(viewModel: SettingsSuiteViewModel, confirmation: SettingsConfirmation) {
     val colors = GoatTheme.colors
-    AlertDialog(onDismissRequest = viewModel::cancelConfirmation, title = { Text(confirmation.title) }, text = { Text(confirmation.message) },
-        confirmButton = { TextButton(onClick = { viewModel.confirm(confirmation) }) { Text(confirmation.confirmLabel, color = if (confirmation.destructive) colors.danger else colors.foreground) } },
-        dismissButton = { TextButton(onClick = viewModel::cancelConfirmation) { Text(confirmation.cancelLabel) } }, containerColor = colors.card)
+    AlertDialog(
+        onDismissRequest = viewModel::cancelConfirmation,
+        title = { Text(confirmation.title) },
+        text = { Text(confirmation.message) },
+        confirmButton = {
+            TextButton(onClick = { viewModel.confirm(confirmation) }) {
+                Text(confirmation.confirmLabel, color = if (confirmation.destructive) colors.danger else colors.foreground)
+            }
+        },
+        dismissButton = { TextButton(onClick = viewModel::cancelConfirmation) { Text(confirmation.cancelLabel) } },
+        containerColor = colors.card,
+    )
 }
+

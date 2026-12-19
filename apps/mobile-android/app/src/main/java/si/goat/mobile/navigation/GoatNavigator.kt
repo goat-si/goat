@@ -172,6 +172,12 @@ class GoatNavigator(
         if (index >= 0) state.setStack(stack.take(index))
     }
 
+    /** [GoatBeforeRemove] guards by entry key. */
+    internal val beforeRemoveGuards = HashMap<Long, () -> Boolean>()
+
+    /** True when the screen of entry [key] kept it on the stack (RN `beforeRemove` with `preventDefault`). */
+    fun removalBlocked(key: Long): Boolean = beforeRemoveGuards[key]?.invoke() == true
+
     fun popToWorkspace() {
         state.setStack(emptyList())
     }

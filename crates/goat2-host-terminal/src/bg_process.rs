@@ -145,6 +145,7 @@ pub(super) struct ProcessEntry {
     pub(super) inline_waiter_done: Notify,
     pub(super) stop_tx: Mutex<Option<oneshot::Sender<()>>>,
     pub(super) stopped_flag: AtomicBool,
+    pub(super) pid_reservation: Mutex<Option<goat2_host_kit::pid_wake_guard::PidWakeReservation>>,
 }
 
 impl ProcessEntry {
@@ -406,6 +407,18 @@ impl BgProcessManager {
         let platform_job: Option<PlatformJob> = None;
 
         let child_pid = child.id();
+        let started_at = now_rfc3339();
+        let pid_reservation = child_pid.and_then(|pid| {
+            let wake_epoch = goat2_host_kit::sleep_monitor::global_sleep_event_bus().wake_epoch();
+            // Only reserve a wake-verified PID identity when the OS supports live kernel start-time
+            // probing (Linux/macOS/Windows) so unsupported platforms never suffer synthetic false
+            // positives after sleep/wake.
+            let identity = goat2_host_kit::pid_wake_guard::probe_live_process_identity(pid)?;
+            goat2_host_kit::pid_wake_guard::PidWakeReservation::reserve_live(
+                pid, identity, wake_epoch,
+            )
+            .ok()
+        });
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
@@ -416,7 +429,7 @@ impl BgProcessManager {
             label: label.clone(),
             cwd: params.cwd.display().to_string(),
             mode: params.mode,
-            started_at: now_rfc3339(),
+            started_at,
             started_instant: Instant::now(),
             log_path: log_path.clone(),
             state: Mutex::new(ProcessState {
@@ -434,6 +447,7 @@ impl BgProcessManager {
             inline_waiter_done: Notify::new(),
             stop_tx: Mutex::new(Some(stop_tx)),
             stopped_flag: AtomicBool::new(false),
+            pid_reservation: Mutex::new(pid_reservation),
         });
 
         {

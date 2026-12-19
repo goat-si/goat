@@ -164,3 +164,31 @@ empty "New thread" (`ui/workspace/WorkspaceShell.kt:498`; RN opens the GOAT Bot 
 (`ui/features/pairing/PairingChrome.kt:93`), which headless renders cannot show. Phone Use notes: `device.screenshot`
 answered HTTP 503; a transient privacy curtain on every sheet open makes `waitStable` refuse and later calls in the
 cell answer `policy_denied`; only the last screenshot of a cell is stored unless each is passed to `screen.emitImage`.
+
+## Batch 3 (#6577, #6600, #6611, #6619, #6605)
+
+- Merged on coordinator MERGE after the hosted Native Android job (and UI screenshot where asked) was green on the
+  named head and the local gate passed on the merge result: #6577 (A4 look), #6600 (A13 Usage), #6611 (A5 pairing
+  follow-up), #6619 (A10 pass-4, head `35a3bfec9e9`, trunk `8a5858bcc7`), #6605 (A4 PR 2, head `b7873eccc66`, trunk
+  `d8123ac490`). Gate at `d8123ac490`: 711 tests in each of previewDebug, devDebug, productionDebug and previewRelease, 0
+  failures, 1 skipped; 15 contact-sheet classes, 0 failures; `assemblePreviewDebug` built.
+- The hosted Native iOS job failed on #6619 and on the integration PR #6575:
+  `Wave8FLocalizationCompletenessTests.testExactParityBetweenCatalogAndGoatL10nKeysAcrossAllDomains` requires the shared
+  `apps/mobile-ios/Resources/Localizable.xcstrings` and `GoatL10nKey` to match 1:1, and A10 (#6565, #6619) added 45
+  `adaptive_*` and `palette_*` keys to the catalog only. `e105ede41c` adds the 45 cases with their English catalog
+  values to `apps/mobile-ios/Sources/DesignSystem/GoatL10n.swift`. Rule for Android lanes: a key added to the shared catalog
+  also gets its `GoatL10nKey` case and `defaultValue`.
+- Shared-machine Gradle rule (coordinator, after a lidge incident): never run a bare `./gradlew --stop`, it stops other
+  lanes' daemons mid-build. The keeper's gate now runs with a private registry
+  (`-Dorg.gradle.daemon.registry.base=<scratch dir>`) and stops only that registry's daemons; it also waits for load per
+  core to drop to 1.5 before it starts.
+
+## Batch 3 landing (#6575) and the hosted CI fixes
+
+- Merged on coordinator MERGE after batch 3: #6628 (11F pass 4, `d540490afb`, 754 tests per flavor), #6616 (A7 pull requests, `f4da25ec7d`, 907), #6639 (12F2 Settings and GOAT Bot, `796c6fd8cf`, 989; the #6616 conflict in `GoatCoreClient.kt`, `PreviewGoatCoreClient.kt` and `WorkspaceDestinations.kt` was additive and resolved in the merge commit). All with 0 failures.
+- `5b208e2c0e` `WorkspaceDestinationsUniqueRegistrationTest`: `GoatDestinationRegistry.register` silently replaces a screen, so each lane's registration function must own a disjoint set of routes and the workspace registry must hold exactly their union. A lane that adds a registration function adds one line to each list; no assertion is loosened.
+- Localization keys are shared between the two native apps. `4721053ba2` drops the ten `live_view_*` strings that `goat2` (#6546) removed from the iOS catalog, and `866c382c38` removes the iOS test's Android-only exception for them. Rule (release coordinator): when either integration PR changes localization keys, the other platform's keys change in the same PR, or the two integration PRs land back to back.
+- `b4a620eb70` The hosted Native Android job ran the Kotlin daemon out of memory once #6616 landed. The workflow passes `-Pkotlin.daemon.jvmargs=-Xmx4g` on the command line, which overrides `gradle.properties`, and every Kotlin compile task shares one daemon. On CI only (`CI=true`), `app/build.gradle.kts` gives Kotlin compile tasks one build-service slot at a time and a 6 GB daemon (a task property, which wins over the command line). Shared hosts keep the 4 GB settings. A re-run of a failed PR job does not pick this up, because the re-run reuses the original merge SHA; lanes merge the trunk instead.
+- Gate script: private Gradle daemon registry (`-Dorg.gradle.daemon.registry.base=<scratch>`, stopped with the same registry, never a bare `--stop`); it starts only with the lock held and CPU idle at 30% or more.
+- Emulator walk at `b4a620eb70`: #6616's Edit title and Add comment sheets keep typed text across rotation. Settings is reachable only through the account button's "Change machine" page and Back (A1 has not added the account menu). The pairing page's back arrow sits inside the status bar and Phone Use refuses the tap there (`PairingChrome.kt:93`). The bot card still opens a new thread instead of GOAT Bot (A1).
+- #6558 round 3 (live client, isolated scratch host): pairing reached the host and was accepted without any confirm or code screen on the phone. The app then aborted when it opened the Pen socket (ART: "attempting to detach while still running code" on a JNI thread), and it aborts the same way on every launch with the stored pairing. P2 to P5 did not run.

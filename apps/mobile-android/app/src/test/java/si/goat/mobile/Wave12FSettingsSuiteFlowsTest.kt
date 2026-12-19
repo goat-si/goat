@@ -151,14 +151,14 @@ class Wave12FSettingsSuiteFlowsTest {
         }
         val service = RecordingSuiteService(deleteResult = M4CResult.Success(deleted))
         val viewModel = readyDeletion(service)
-        viewModel.open(SettingsRoute.ACCOUNT)
-        viewModel.open(SettingsRoute.ACCOUNT_DELETE)
+        val before = viewModel.uiState.value.deletionCompletions
         viewModel.submitDeletion()
         advanceUntilIdle()
         assertEquals("Account deleted.", viewModel.uiState.value.statusBannerMessage)
         assertNull(viewModel.uiState.value.actionErrorMessage)
         assertEquals(SettingsDeletionForm(), viewModel.uiState.value.deletionForm)
-        assertEquals(listOf(SettingsRoute.ACCOUNT), viewModel.uiState.value.backStack)
+        // The delete page pops back to Account when this count changes (navigator test covers the pop).
+        assertEquals(before + 1, viewModel.uiState.value.deletionCompletions)
         assertFalse((viewModel.uiState.value.loadState as SettingsSuiteLoadState.Loaded).snapshot.account.signedIn)
     }
 

@@ -8,6 +8,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
 
 /**
  * Device preview state. Frame bytes are compared with contentEquals because a JPEG is not a data-class value.
@@ -16,6 +18,7 @@ class DevicePreviewUiState(
     val previews: List<DevicePreview> = emptyList(),
     val selectedKey: DevicePreviewKey? = null,
     val streamGeneration: Long = 0,
+    val reloadAttempt: Long = 0,
     val liveAccess: DeviceLiveAccess = DeviceLiveAccess.CONTROL,
     val isFocused: Boolean = true,
     val isForeground: Boolean = true,
@@ -25,16 +28,19 @@ class DevicePreviewUiState(
     val inputConnected: Boolean = false,
     val orientation: DeviceOrientation = DeviceOrientation.PORTRAIT,
     val consecutiveErrors: Int = 0,
-    val errorMessage: String? = null,
+    val errorMessage: Wave11FText? = null,
+    val loadError: String? = null,
     val shuttingDown: Boolean = false,
     val controlsVisible: Boolean = true,
     val screenWidth: Int = 0,
     val screenHeight: Int = 0,
+    val hostState: DevicePreviewHostState = DevicePreviewHostState(),
+    val showToolVersionsDialog: Boolean = false,
 ) {
     val selected: DevicePreview?
         get() = selectDevicePreview(previews, selectedKey)
 
-    val blockReason: String?
+    val blockReason: Wave11FText?
         get() = if (liveAccess == DeviceLiveAccess.OFF) deviceLiveAccessMessage(DeviceLiveAccess.OFF) else null
 
     val isStreamMounted: Boolean
@@ -46,10 +52,33 @@ class DevicePreviewUiState(
     val canControl: Boolean
         get() = isStreamMounted && inputConnected && !isViewOnly
 
+    /** RN DevicePreviewRouteScreen.tsx:220 (`disabled: !preview || shuttingDown`). */
+    val canReloadStream: Boolean
+        get() = selected != null && !shuttingDown
+
+    /** RN DevicePreviewRouteScreen.tsx:168-172: failed hosts when `supportsHostRetry` is true. */
+    val failedHostsToRetry: List<DeviceHostSummary>
+        get() = if (!hostState.supportsHostRetry) {
+            emptyList()
+        } else {
+            hostState.hosts.filter { host ->
+                hostState.hostStatuses[host.id]?.status == DeviceHostStatus.FAILED
+            }
+        }
+
+    /** RN DevicePreviewRouteScreen.tsx:181 (`state.data?.supportsToolInspection`). */
+    val canCheckDeviceToolVersions: Boolean
+        get() = hostState.supportsToolInspection
+
+    /** RN DevicePreviewRouteScreen.tsx:198-214: inspection report for the selected device's host. */
+    val toolVersionsReport: DeviceToolVersionsReport
+        get() = buildDeviceToolVersionsReport(hostState, selected?.hostId)
+
     fun copy(
         previews: List<DevicePreview> = this.previews,
         selectedKey: DevicePreviewKey? = this.selectedKey,
         streamGeneration: Long = this.streamGeneration,
+        reloadAttempt: Long = this.reloadAttempt,
         liveAccess: DeviceLiveAccess = this.liveAccess,
         isFocused: Boolean = this.isFocused,
         isForeground: Boolean = this.isForeground,
@@ -59,15 +88,19 @@ class DevicePreviewUiState(
         inputConnected: Boolean = this.inputConnected,
         orientation: DeviceOrientation = this.orientation,
         consecutiveErrors: Int = this.consecutiveErrors,
-        errorMessage: String? = this.errorMessage,
+        errorMessage: Wave11FText? = this.errorMessage,
+        loadError: String? = this.loadError,
         shuttingDown: Boolean = this.shuttingDown,
         controlsVisible: Boolean = this.controlsVisible,
         screenWidth: Int = this.screenWidth,
         screenHeight: Int = this.screenHeight,
+        hostState: DevicePreviewHostState = this.hostState,
+        showToolVersionsDialog: Boolean = this.showToolVersionsDialog,
     ): DevicePreviewUiState = DevicePreviewUiState(
         previews = previews,
         selectedKey = selectedKey,
         streamGeneration = streamGeneration,
+        reloadAttempt = reloadAttempt,
         liveAccess = liveAccess,
         isFocused = isFocused,
         isForeground = isForeground,
@@ -78,10 +111,13 @@ class DevicePreviewUiState(
         orientation = orientation,
         consecutiveErrors = consecutiveErrors,
         errorMessage = errorMessage,
+        loadError = loadError,
         shuttingDown = shuttingDown,
         controlsVisible = controlsVisible,
         screenWidth = screenWidth,
         screenHeight = screenHeight,
+        hostState = hostState,
+        showToolVersionsDialog = showToolVersionsDialog,
     )
 
     /** Drop the cached frame whenever the stream is not allowed to stay on screen. */
@@ -97,6 +133,7 @@ class DevicePreviewUiState(
         return previews == other.previews &&
             selectedKey == other.selectedKey &&
             streamGeneration == other.streamGeneration &&
+            reloadAttempt == other.reloadAttempt &&
             liveAccess == other.liveAccess &&
             isFocused == other.isFocused &&
             isForeground == other.isForeground &&
@@ -107,16 +144,20 @@ class DevicePreviewUiState(
             orientation == other.orientation &&
             consecutiveErrors == other.consecutiveErrors &&
             errorMessage == other.errorMessage &&
+            loadError == other.loadError &&
             shuttingDown == other.shuttingDown &&
             controlsVisible == other.controlsVisible &&
             screenWidth == other.screenWidth &&
-            screenHeight == other.screenHeight
+            screenHeight == other.screenHeight &&
+            hostState == other.hostState &&
+            showToolVersionsDialog == other.showToolVersionsDialog
     }
 
     override fun hashCode(): Int {
         var result = previews.hashCode()
         result = 31 * result + (selectedKey?.hashCode() ?: 0)
         result = 31 * result + streamGeneration.hashCode()
+        result = 31 * result + reloadAttempt.hashCode()
         result = 31 * result + liveAccess.hashCode()
         result = 31 * result + isFocused.hashCode()
         result = 31 * result + isForeground.hashCode()
@@ -127,10 +168,13 @@ class DevicePreviewUiState(
         result = 31 * result + orientation.hashCode()
         result = 31 * result + consecutiveErrors
         result = 31 * result + (errorMessage?.hashCode() ?: 0)
+        result = 31 * result + (loadError?.hashCode() ?: 0)
         result = 31 * result + shuttingDown.hashCode()
         result = 31 * result + controlsVisible.hashCode()
         result = 31 * result + screenWidth
         result = 31 * result + screenHeight
+        result = 31 * result + hostState.hashCode()
+        result = 31 * result + showToolVersionsDialog.hashCode()
         return result
     }
 
@@ -146,16 +190,27 @@ class DevicePreviewUiState(
 class DevicePreviewViewModel(
     private val client: DevicePreviewClient,
     private val threadId: String,
+    initialDeviceKey: String? = null,
 ) : ViewModel() {
-    private val _uiState = MutableStateFlow(DevicePreviewUiState())
+    private val _uiState = MutableStateFlow(
+        DevicePreviewUiState(selectedKey = DevicePreviewKey.parse(initialDeviceKey)),
+    )
     val uiState: StateFlow<DevicePreviewUiState> = _uiState.asStateFlow()
+
+    fun setLoadError(message: String?) {
+        _uiState.update { it.copy(loadError = message?.trim()?.ifEmpty { null }) }
+    }
+
+    fun setHostState(hostState: DevicePreviewHostState) {
+        _uiState.update { it.copy(hostState = hostState) }
+    }
 
     fun setDevices(all: List<DevicePreview>) {
         _uiState.update { state ->
             val previews = threadDevicePreviews(all, threadId)
             val resolved = selectDevicePreview(previews, state.selectedKey)
             val changed = resolved?.key != state.selected?.key
-            val next = state.copy(previews = previews, selectedKey = resolved?.key)
+            val next = state.copy(previews = previews, selectedKey = resolved?.key, loadError = null)
             if (changed) {
                 next.copy(
                     streamGeneration = state.streamGeneration + 1,
@@ -223,7 +278,7 @@ class DevicePreviewViewModel(
                 inputConnected = false,
                 controlsVisible = true,
                 consecutiveErrors = state.consecutiveErrors + 1,
-                errorMessage = message,
+                errorMessage = Wave11FText.Raw(message),
             )
         }
     }
@@ -304,7 +359,7 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = SHUTDOWN_FAILURE) }
+                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_shut_down)) }
             } finally {
                 _uiState.update { it.copy(shuttingDown = false) }
             }
@@ -315,6 +370,80 @@ class DevicePreviewViewModel(
         _uiState.update { it.copy(controlsVisible = !it.controlsVisible) }
     }
 
+    /** RN DevicePreviewRouteScreen.tsx:216-225: reset input connection and remount the stream. */
+    fun reloadStream() {
+        _uiState.update { state ->
+            if (!state.canReloadStream) return@update state
+            state.copy(
+                streamGeneration = state.streamGeneration + 1,
+                reloadAttempt = state.reloadAttempt + 1,
+                frame = null,
+                frameWidth = 0,
+                frameHeight = 0,
+                inputConnected = false,
+                consecutiveErrors = 0,
+                errorMessage = null,
+                controlsVisible = true,
+            ).failClosed()
+        }
+    }
+
+    /** RN DevicePreviewRouteScreen.tsx:168-180: retry a failed device host when supported. */
+    fun retryHost(hostId: String) {
+        val state = _uiState.value
+        if (state.failedHostsToRetry.none { it.id == hostId }) return
+        viewModelScope.launch {
+            try {
+                client.retryHost(hostId)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val detail = error.message?.trim()?.ifEmpty { null }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = if (detail != null) {
+                            Wave11FText.Raw(detail)
+                        } else {
+                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /** RN DevicePreviewRouteScreen.tsx:181-192: inspect host device tool versions when supported. */
+    fun checkDeviceToolVersions() {
+        if (!_uiState.value.canCheckDeviceToolVersions) return
+        viewModelScope.launch {
+            try {
+                client.inspectDeviceTools()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                val detail = error.message?.trim()?.ifEmpty { null }
+                _uiState.update {
+                    it.copy(
+                        errorMessage = if (detail != null) {
+                            Wave11FText.Raw(detail)
+                        } else {
+                            Wave11FText.Res(R.string.w11f_device_could_not_send_action)
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    /** RN DevicePreviewRouteScreen.tsx:193-215: open the Device tool versions inspection dialog. */
+    fun openToolVersions() {
+        _uiState.update { it.copy(showToolVersionsDialog = true) }
+    }
+
+    fun dismissToolVersions() {
+        _uiState.update { it.copy(showToolVersionsDialog = false) }
+    }
+
     private fun dispatch(key: DevicePreviewKey, input: DeviceInput) {
         viewModelScope.launch {
             try {
@@ -322,13 +451,8 @@ class DevicePreviewViewModel(
             } catch (error: CancellationException) {
                 throw error
             } catch (_: Exception) {
-                _uiState.update { it.copy(errorMessage = SEND_FAILURE) }
+                _uiState.update { it.copy(errorMessage = Wave11FText.Res(R.string.w11f_device_could_not_send_action)) }
             }
         }
-    }
-
-    private companion object {
-        const val SEND_FAILURE = "Could not send device action. Try again."
-        const val SHUTDOWN_FAILURE = "Could not shut down device"
     }
 }

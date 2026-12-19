@@ -206,6 +206,8 @@ fun ConnectionsRouteScreen(
         PairingPageHeader(
             title = "Environments",
             onBack = onBack,
+            // RN `AndroidScreenHeader` without `hideBottomBorder` (ConnectionsRouteScreen.tsx:36-48).
+            bottomBorder = true,
             actions = listOf(
                 PairingHeaderAction(
                     contentDescription = connectHubEntryLabel(snapshot.environments),

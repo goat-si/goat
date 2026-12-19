@@ -2,99 +2,33 @@ import Foundation
 import XCTest
 @testable import GoatMobileiOSCore
 
-private struct StubBiometricAuthorizer: BiometricApprovalAuthorizer {
-    let outcome: BiometricAuthorizationOutcome
-    func authorizeApproval(reason: String) async -> BiometricAuthorizationOutcome { outcome }
-}
-
 private struct InMemoryCatalogMetadataProvider: LocalCatalogMetadataProvider {
     let json: String?
     func readCatalogMetadataEnvelopeJSON() throws -> String? { json }
 }
 
+/// Drives the Keychain cutover gate the way the workspace shell does (the pairing screen no longer shows it).
+@MainActor
+private final class CutoverProbe {
+    let gate: BootstrapCutoverGate
+    private(set) var cutoverState: KeychainCutoverMigrationState = .idle
+
+    init(gate: BootstrapCutoverGate) { self.gate = gate }
+
+    func runCutoverMigration(waitForUnlock: Bool) async {
+        if !waitForUnlock && !gate.migrator.isProtectedDataAvailableNow {
+            cutoverState = .waitingForDeviceUnlock
+            return
+        }
+        cutoverState = .migrating
+        cutoverState = await gate.awaitMigration(waitForUnlock: waitForUnlock).uiState
+    }
+
+    func retryCutoverMigration() async { await runCutoverMigration(waitForUnlock: true) }
+}
+
 final class PairingAndCutoverTests: XCTestCase {
     private static let validNodeID = "abcdefghijklmnopqrstuvwxya"
-
-    @MainActor
-    func testPairingStateMachineSupportsQRLinkManualCodeRouteInferenceAndSanitizesTicket() async {
-        let client = PreviewGoatCoreClient()
-        let vm = PairingViewModel(client: client, identity: .preview)
-
-        vm.selectedInputTab = .qrScan
-        vm.qrPayloadText = "goat2-native://pair?host=192.168.1.42:47021&token=secret-ticket-xyz"
-        XCTAssertEqual(vm.activeRoutePreview.routeKind, .directLAN)
-
-        vm.qrPayloadText = "goat2-native://pair?host=100.84.12.9:47021&token=secret-ticket-xyz"
-        XCTAssertEqual(vm.activeRoutePreview.routeKind, .tailscaleDirect)
-
-        vm.selectedInputTab = .manualCode
-        XCTAssertEqual(vm.activeRoutePreview.routeKind, .penRelay)
-
-        vm.manualCodeText = "123"
-        await vm.submitManualCode()
-        if case .failed(let reason) = vm.submissionState {
-            XCTAssertTrue(reason.contains("6 characters"))
-        } else {
-            XCTFail("Expected failed validation for short code")
-        }
-
-        vm.selectedInputTab = .qrScan
-        vm.qrPayloadText = "goat2-native://pair?host=100.84.12.9:47021&token=secret-ticket-xyz#frag"
-        await vm.submitQRPayload()
-        if case .paired(let machine) = vm.submissionState {
-            XCTAssertEqual(machine.routeKind, .tailscaleDirect)
-            XCTAssertEqual(machine.status, .online)
-            XCTAssertEqual(machine.hostAddress, "100.84.12.9:47021")
-            XCTAssertFalse(machine.hostAddress.contains("secret-ticket"))
-        } else {
-            XCTFail("Expected paired state for valid QR payload")
-        }
-
-        vm.selectedInputTab = .pairingLink
-        vm.pairingLinkText = "goat2-native://pair?host=192.168.1.99:47021&token=leaked"
-        await vm.submitPairingLink()
-        if case .paired(let machine) = vm.submissionState {
-            XCTAssertEqual(machine.routeKind, .directLAN)
-            XCTAssertEqual(machine.hostAddress, "192.168.1.99:47021")
-            XCTAssertFalse(machine.hostAddress.contains("leaked"))
-        } else {
-            XCTFail("Expected paired state for valid link")
-        }
-    }
-
-    @MainActor
-    func testPairingSurfacesOfflineAuthExpiredAndReconnectRecovery() async {
-        let client = PreviewGoatCoreClient()
-        let vm = PairingViewModel(client: client, identity: .preview)
-
-        client.forcedError = .environmentOffline(environmentID: "mac-studio")
-        vm.pairingLinkText = "goat2-native://pair/mac-studio"
-        await vm.submitPairingLink()
-        if case .offline(let msg) = vm.submissionState {
-            XCTAssertTrue(msg.contains("mac-studio"))
-        } else {
-            XCTFail("Expected offline state")
-        }
-
-        client.forcedError = .authExpired(environmentID: "mac-studio")
-        await vm.submitPairingLink()
-        if case .authExpired(let msg) = vm.submissionState {
-            XCTAssertTrue(msg.contains("expired"))
-        } else {
-            XCTFail("Expected authExpired state")
-        }
-
-        client.forcedError = nil
-        let degraded = MachineSummary(
-            id: "cc-linux-01",
-            name: "cc-linux-01",
-            transportLabel: "Pen Relay",
-            status: .degraded,
-            activeThreadCount: 1
-        )
-        let reconnected = await vm.reconnect(machine: degraded)
-        XCTAssertEqual(reconnected?.status, .online)
-    }
 
     @MainActor
     func testKeychainCutoverMigratesAccountNoiseShardedMetadataAndBlocksTOCTOURotationOverwrite() async {
@@ -163,7 +97,7 @@ final class PairingAndCutoverTests: XCTestCase {
             protectedDataGate: gate,
             localCatalogMetadataProvider: localMetadata
         )
-        let vm = PairingViewModel(client: PreviewGoatCoreClient(), identity: .productionCutover, migrator: migrator)
+        let vm = CutoverProbe(gate: BootstrapCutoverGate(migrator: migrator))
 
         await vm.runCutoverMigration(waitForUnlock: false)
         XCTAssertEqual(vm.cutoverState, .waitingForDeviceUnlock)
@@ -273,46 +207,6 @@ final class PairingAndCutoverTests: XCTestCase {
         }
     }
 
-    @MainActor
-    func testWorkspaceMachineRemovalPurgesThreadsInvalidatesPagesAndRejectsCrossMachineDetailLoad() async {
-        let client = PreviewGoatCoreClient()
-        let workspace = WorkspaceViewModel(
-            client: client,
-            identity: .preview,
-            biometricAuthorizer: StubBiometricAuthorizer(outcome: .authorized)
-        )
-        let threadsVM = ThreadsViewModel()
-
-        await workspace.refresh()
-        await threadsVM.executeSearch(using: client)
-        workspace.openThread(id: "thr-ios-scaffold")
-
-        // Unknown decision fails closed in WorkspaceViewModel
-        await workspace.resolveDecision(id: "unknown-decision", action: .approve)
-        XCTAssertTrue(workspace.connectionBannerMessage?.contains("unknown") == true)
-
-        // Removing active machine removes all mac-studio threads & invalidates paged cache
-        await workspace.removeMachine(id: "mac-studio")
-        XCTAssertNil(workspace.selectedThreadID)
-        XCTAssertEqual(workspace.snapshot?.activeMachine?.id, "macbookpro2")
-        XCTAssertFalse(workspace.snapshot?.threads.contains(where: { $0.machineID == "mac-studio" }) ?? true)
-
-        let validMachineIDs = Set(workspace.snapshot?.machines.map(\.id) ?? [])
-        threadsVM.invalidateForMachineChange(validMachineIDs: validMachineIDs)
-        await threadsVM.executeSearch(using: client)
-        XCTAssertFalse(threadsVM.pagedItems.contains(where: { $0.machineID == "mac-studio" }))
-
-        // Attempting to load removed mac-studio thread under macbookpro2 fails cleanly (never leaks stale data)
-        let crossMachineVM = workspace.detailViewModel(for: "thr-ios-scaffold")
-        XCTAssertEqual(crossMachineVM.loadTaskKey, "macbookpro2::thr-ios-scaffold")
-        await crossMachineVM.load()
-        if case .failed = crossMachineVM.loadState {
-            // Expected failure
-        } else {
-            XCTFail("Expected failed state when loading removed machine's thread under another machine")
-        }
-    }
-
     func testUnconfiguredClientRejectsAllM3AOperationsHonestly() async {
         let client = UnconfiguredGoatCoreClient()
 
@@ -337,10 +231,6 @@ final class PairingAndCutoverTests: XCTestCase {
         await assertNotAttached { _ = try await client.setThreadPinned(threadID: "t1", isPinned: true) }
         await assertNotAttached { _ = try await client.setThreadArchived(threadID: "t1", isArchived: true) }
         await assertNotAttached { try await client.answerDecision(decisionID: "d1", answer: "yes") }
-        await assertNotAttached { try await client.snoozeInboxItem(itemID: "d1", durationLabel: "1h") }
-        await assertNotAttached { try await client.unsnoozeInboxItem(itemID: "d1") }
-        await assertNotAttached { try await client.markInboxItemRead(itemID: "d1") }
-        await assertNotAttached { try await client.markAllInboxRead() }
         await assertNotAttached { _ = try await client.stopThreadRun(threadID: "t1") }
         await assertNotAttached { _ = try await client.queueOutboxMessage(threadID: "t1", text: "hi", attachments: []) }
         await assertNotAttached { _ = try await client.retryOutboxMessage(entryID: "o1") }

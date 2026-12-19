@@ -107,6 +107,8 @@ data class PairingRouteUiState(
     val intent: ConnectHubIntent = ConnectHubIntent.HUB,
     val copy: PairingScreenCopy = pairingScreenCopy(ConnectHubIntent.HUB),
     val pairingReady: Boolean = false,
+    /** False when the build has no pairing host ([PairingHost.NotAttached]). */
+    val hostAttached: Boolean = true,
     val hasAccount: Boolean = false,
     val networkOffline: Boolean = false,
     val hostInput: String = "",
@@ -158,6 +160,9 @@ data class PairingRouteUiState(
             ?: pendingPenNodeId?.takeIf { penError == null }?.let { PenPairingView.PendingUnresolved(it) }
 
     val connectDisabled: Boolean get() = isSubmitting || penPairingActive || !pairingReady || hostInput.isBlank()
+
+    /** The account card's buttons (RN `MobileAccountSignInCard disabled`), also off without a pairing host. */
+    val accountActionsDisabled: Boolean get() = isSubmitting || penPairingActive || !hostAttached
 
     val penLinkSubmitDisabled: Boolean get() = isSubmitting || penPairingActive || !pairingReady || penLinkInput.isBlank()
 

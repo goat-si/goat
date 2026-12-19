@@ -13,6 +13,19 @@
  */
 
 import {
+  cardsEqual,
+  dedupeKeys,
+  executeClearMachine,
+  executeClearManifestOnly,
+  executeUpsertLiveCards,
+  groupDeleteKeysByShard,
+  type EnvSyncState,
+  type PendingEnvOp,
+  type RustShellCardSyncContext,
+  type RustShellCardSyncResult,
+  type RustShellSyncOptions,
+} from "./rustShellCardSyncExecutors";
+import {
   createRustShellKvAdapter,
   type RustShellKvAdapter,
 } from "./rustShellKvAdapter";
@@ -34,7 +47,6 @@ import {
   type RustShellCardKey,
   type RustShellCardRecord,
   type RustShellCardsPage,
-  type RustShellKvEntry,
   type RustShellSaveOutcome,
   type RustShellStoreNative,
   type RustShellSummary,
@@ -43,20 +55,7 @@ import {
 
 export * from "./rustShellStoreTypes";
 export { createRustShellKvAdapter, type RustShellKvAdapter } from "./rustShellKvAdapter";
-
-export interface RustShellCardSyncResult {
-  readonly upserted: number;
-  readonly deleted: number;
-  readonly skipped: number;
-  readonly outcome: RustShellSaveOutcome;
-}
-
-export interface RustShellSyncOptions {
-  readonly kvPuts?: ReadonlyArray<RustShellKvEntry>;
-  readonly kvDeletes?: ReadonlyArray<string>;
-  readonly essential?: boolean;
-  readonly nowMs?: number;
-}
+export type { RustShellCardSyncResult, RustShellSyncOptions } from "./rustShellCardSyncExecutors";
 
 export interface RustShellCardSync {
   /**
@@ -73,74 +72,40 @@ export interface RustShellCardSync {
     environmentId: string,
     options?: { readonly kvDeletes?: ReadonlyArray<string>; readonly essential?: boolean },
   ) => Promise<RustShellSaveOutcome>;
+  /**
+   * Clears ONLY resumable KV manifests for `environmentId` (e.g. partial project subscriptions)
+   * inside the serialized per-environment queue, superseding any pending deferred baseline save so
+   * stale cursors can never resurrect on `flushPending()`, while leaving live `shell_cards` intact.
+   */
+  readonly clearManifestOnly?: (
+    environmentId: string,
+    kvDeletes: ReadonlyArray<string>,
+    essential?: boolean,
+  ) => Promise<RustShellSaveOutcome>;
+  /**
+   * Incrementally upserts/deletes live UI shell cards under `environmentId`'s serialized queue and
+   * updates the sharded owned-keys index for `environmentId` atomically so `clearMachine(environmentId)`
+   * removes 100% of live-only local and remote cards (zero surviving cards after environment clear/logout).
+   */
+  readonly upsertLiveCards?: (
+    environmentId: string,
+    upserts: ReadonlyArray<RustShellCardRecord>,
+    deletes: ReadonlyArray<RustShellCardKey>,
+    essential?: boolean,
+    expectedClearRevision?: number,
+  ) => Promise<RustShellSaveOutcome>;
   readonly clearAll: (essential?: boolean) => Promise<RustShellSaveOutcome>;
+  /** Acquires a global-clear barrier blocking concurrent card/manifest writes until `endGlobalClear()`. */
+  readonly beginGlobalClear?: () => Promise<void>;
+  /** Releases the global-clear barrier acquired by `beginGlobalClear()`. */
+  readonly endGlobalClear?: () => void;
   readonly flushPending: () => Promise<void>;
   readonly pendingCount: () => number;
   readonly hasPendingClear: (environmentId: string) => boolean;
+  readonly hasPendingManifestClear?: (environmentId: string) => boolean;
   readonly drainInFlight: () => Promise<void>;
   readonly invalidateForGlobalClear: () => void;
   readonly resetTracking: (environmentId?: string) => void;
-}
-
-function dedupeKeys(keys: ReadonlyArray<string>): Array<string> {
-  if (keys.length <= 1) return [...keys];
-  return [...new Set(keys)];
-}
-
-function groupDeleteKeysByShard(
-  keys: ReadonlyArray<RustShellCardKey>,
-  index: EnvOwnedKeysIndex,
-): Array<RustShellCardKey> {
-  if (keys.length <= 1) return [...keys];
-  const byShard = new Map<string, Array<RustShellCardKey>>();
-  for (const key of keys) {
-    const bucketKey = index.shardKeyFor(compositeCardKey(key.machineId, key.threadId)) ?? "";
-    let list = byShard.get(bucketKey);
-    if (list === undefined) {
-      list = [];
-      byShard.set(bucketKey, list);
-    }
-    list.push(key);
-  }
-  const ordered: Array<RustShellCardKey> = [];
-  for (const list of byShard.values()) {
-    for (const key of list) ordered.push(key);
-  }
-  return ordered;
-}
-
-interface EnvSyncState {
-  readonly cards: Map<string, RustShellCardRecord | null>;
-  readonly index: EnvOwnedKeysIndex;
-}
-
-function cardsEqual(a: RustShellCardRecord, b: RustShellCardRecord): boolean {
-  if (a === b) return true;
-  return (
-    a.machineId === b.machineId &&
-    a.threadId === b.threadId &&
-    a.projectId === b.projectId &&
-    (a.parentThreadId ?? null) === (b.parentThreadId ?? null) &&
-    a.title === b.title &&
-    a.status === b.status &&
-    a.running === b.running &&
-    a.needsYou === b.needsYou &&
-    a.archived === b.archived &&
-    a.updatedAtMs === b.updatedAtMs &&
-    a.cardSeq === b.cardSeq &&
-    (a.payload ?? "") === (b.payload ?? "")
-  );
-}
-
-interface PendingEnvSync {
-  readonly kind: "sync";
-  readonly cards: ReadonlyArray<RustShellCardRecord>;
-  readonly options?: RustShellSyncOptions;
-}
-
-interface PendingEnvClear {
-  readonly kind: "clear";
-  readonly kvDeletes: ReadonlyArray<string>;
 }
 
 /**
@@ -148,11 +113,17 @@ interface PendingEnvClear {
  * `(machineId, threadId)` identities, reconciles persisted keys after cold restart or partial
  * chunk deferral, and commits cursor/manifest KV atomically only after every card chunk succeeds.
  */
+/** Module-level global-clear barrier inherited even by stores lazily activated mid-clear. */
+let moduleGlobalClearsInFlight = 0;
+
 export function createRustShellCardSync(
   native: RustShellStoreNative,
   options?: {
     readonly nowMs?: () => number;
     readonly onCommit?: () => void;
+    readonly onClear?: (environmentId: string | null) => void;
+    readonly getClearRevision?: () => number;
+    readonly getClearedEnvironmentsSince?: (sinceRevision: number) => "all" | ReadonlySet<string>;
     readonly onError?: (op: string, cause: unknown) => void;
   },
 ): RustShellCardSync {
@@ -163,8 +134,9 @@ export function createRustShellCardSync(
   // upserted and a missing card will be deleted with its exact `(machineId, threadId)`.
   const syncedByEnv = new Map<string, EnvSyncState>();
   const envQueues = new Map<string, Promise<void>>();
-  const pendingByEnv = new Map<string, PendingEnvSync | PendingEnvClear>();
+  const pendingByEnv = new Map<string, PendingEnvOp>();
   let globalClearEpoch = 0;
+  let activeGlobalClears = 0;
 
   const runExclusive = <T>(environmentId: string, task: () => Promise<T>): Promise<T> => {
     const prev = envQueues.get(environmentId) ?? Promise.resolve();
@@ -197,13 +169,30 @@ export function createRustShellCardSync(
     return loaded;
   };
 
+  const executorCtx: RustShellCardSyncContext = {
+    native,
+    nowMs,
+    syncedByEnv,
+    pendingByEnv,
+    ensureKnownState,
+    getGlobalClearEpoch: () => globalClearEpoch,
+    isGlobalClearBlocked: () => activeGlobalClears > 0 || moduleGlobalClearsInFlight > 0,
+    ...(options?.onCommit !== undefined ? { onCommit: options.onCommit } : {}),
+    ...(options?.onClear !== undefined ? { onClear: options.onClear } : {}),
+    ...(options?.getClearRevision !== undefined ? { getClearRevision: options.getClearRevision } : {}),
+    ...(options?.getClearedEnvironmentsSince !== undefined
+      ? { getClearedEnvironmentsSince: options.getClearedEnvironmentsSince }
+      : {}),
+    ...(options?.onError !== undefined ? { onError: options.onError } : {}),
+  };
+
   const executeSync = async (
     environmentId: string,
     cards: ReadonlyArray<RustShellCardRecord>,
     startEpoch: number,
     syncOptions?: RustShellSyncOptions,
   ): Promise<RustShellCardSyncResult> => {
-    if (globalClearEpoch !== startEpoch) {
+    if (activeGlobalClears > 0 || moduleGlobalClearsInFlight > 0 || globalClearEpoch !== startEpoch) {
       return { upserted: 0, deleted: 0, skipped: 0, outcome: { status: "deferred", reason: "cleared" } };
     }
     let knownState: EnvSyncState;
@@ -220,7 +209,7 @@ export function createRustShellCardSync(
       options?.onError?.("reconcile", cause);
       throw cause;
     }
-    if (globalClearEpoch !== startEpoch) {
+    if (activeGlobalClears > 0 || moduleGlobalClearsInFlight > 0 || globalClearEpoch !== startEpoch) {
       return { upserted: 0, deleted: 0, skipped: 0, outcome: { status: "deferred", reason: "cleared" } };
     }
     const previous = knownState.cards;
@@ -359,7 +348,8 @@ export function createRustShellCardSync(
         const stager = index.beginTx();
         const chunk: Array<RustShellCardRecord> = [];
         while (upsertIdx < upserts.length && chunk.length < RUST_SHELL_MAX_CARDS_PER_TX) {
-          const card = upserts[upsertIdx]!;
+          const card = upserts[upsertIdx];
+          if (card === undefined) break;
           const cost = stager.estimateAddCost(card.machineId, card.threadId);
           if (
             chunk.length > 0 &&
@@ -407,7 +397,8 @@ export function createRustShellCardSync(
         const stager = index.beginTx();
         const chunk: Array<RustShellCardKey> = [];
         while (deleteIdx < deletes.length && chunk.length < RUST_SHELL_MAX_CARDS_PER_TX) {
-          const key = deletes[deleteIdx]!;
+          const key = deletes[deleteIdx];
+          if (key === undefined) break;
           const cost = stager.estimateRemoveCost(key.machineId, key.threadId);
           if (
             chunk.length > 0 &&
@@ -459,7 +450,8 @@ export function createRustShellCardSync(
         const stager = index.beginTx();
         let stagedInChunk = 0;
         while (unshardedIdx < survivingUnsharded.length) {
-          const key = survivingUnsharded[unshardedIdx]!;
+          const key = survivingUnsharded[unshardedIdx];
+          if (key === undefined) break;
           const cost = stager.estimateAddCost(key.machineId, key.threadId);
           if (
             stagedInChunk > 0 &&
@@ -517,154 +509,6 @@ export function createRustShellCardSync(
     }
   };
 
-  const executeClearMachine = async (
-    environmentId: string,
-    kvDeletes: ReadonlyArray<string>,
-    essential: boolean,
-    startEpoch: number,
-  ): Promise<RustShellSaveOutcome> => {
-    if (globalClearEpoch !== startEpoch) {
-      return { status: "saved" };
-    }
-    // Supersede any older pending sync immediately so a failed or rejected clear can never replay it.
-    pendingByEnv.set(environmentId, { kind: "clear", kvDeletes });
-    try {
-      const knownState = await ensureKnownState(environmentId, startEpoch);
-      if (globalClearEpoch !== startEpoch) {
-        return { status: "saved" };
-      }
-      const owned = knownState.cards;
-      const index = knownState.index;
-      const rawDeleteKeys: Array<RustShellCardKey> = [];
-      for (const key of owned.keys()) {
-        const parsed = parseCompositeCardKey(key);
-        if (parsed !== null) rawDeleteKeys.push(parsed);
-      }
-      const deleteKeys = groupDeleteKeysByShard(rawDeleteKeys, index);
-      const workingCards = new Map<string, RustShellCardRecord | null>(owned);
-
-      if (deleteKeys.length === 0) {
-        const allDeletes = dedupeKeys([
-          ...kvDeletes,
-          ...index.shards.keys(),
-          ...index.strayShardKeys,
-          ...(index.legacyKey !== null ? [index.legacyKey] : []),
-        ]);
-        for (let offset = 0; offset < allDeletes.length; offset += RUST_SHELL_ENV_KEYS_MAX_TX_OPS) {
-          const slice = allDeletes.slice(offset, offset + RUST_SHELL_ENV_KEYS_MAX_TX_OPS);
-          const outcome = await native.syncShellDelta([], [], [], slice, essential);
-          if (globalClearEpoch !== startEpoch) return { status: "saved" };
-          if (outcome.status !== "saved") {
-            pendingByEnv.set(environmentId, { kind: "clear", kvDeletes });
-            return outcome;
-          }
-          for (const key of slice) {
-            index.shards.delete(key);
-            index.strayShardKeys.delete(key);
-            if (key === index.legacyKey) index.hasLegacyManifest = false;
-          }
-        }
-        index.clear();
-        syncedByEnv.set(environmentId, { cards: new Map(), index });
-        pendingByEnv.delete(environmentId);
-        options?.onCommit?.();
-        return { status: "saved" };
-      }
-
-      const maxShardOpsPerChunk = Math.max(
-        1,
-        RUST_SHELL_ENV_KEYS_MAX_TX_OPS - kvDeletes.length - 1,
-      );
-      let deleteIdx = 0;
-      let isFirst = true;
-      let clearedLegacy = false;
-
-      while (deleteIdx < deleteKeys.length) {
-        if (globalClearEpoch !== startEpoch) return { status: "saved" };
-        const stager = index.beginTx();
-        const chunk: Array<RustShellCardKey> = [];
-        while (deleteIdx < deleteKeys.length && chunk.length < RUST_SHELL_MAX_CARDS_PER_TX) {
-          const key = deleteKeys[deleteIdx]!;
-          const cost = stager.estimateRemoveCost(key.machineId, key.threadId);
-          if (
-            chunk.length > 0 &&
-            (stager.kvOpCount + cost.ops > maxShardOpsPerChunk ||
-              stager.shardBytes + cost.bytes > RUST_SHELL_ENV_KEYS_MAX_TX_BYTES)
-          ) {
-            break;
-          }
-          stager.stageRemove(key.machineId, key.threadId);
-          chunk.push(key);
-          deleteIdx += 1;
-        }
-        const isFinalCardChunk = deleteIdx >= deleteKeys.length;
-        if (isFinalCardChunk) {
-          for (const stray of index.strayShardKeys) {
-            if (stager.kvOpCount + 1 > maxShardOpsPerChunk) break;
-            stager.stageDeleteStrayShard(stray);
-          }
-        }
-        const plan = stager.buildPlan(nowMs(), { forceDeleteLegacyKey: isFinalCardChunk });
-        // Delete caller KV manifests on chunk 0 so partial clears never leave a readable cursor/manifest.
-        const chunkKvDeletes = dedupeKeys([
-          ...(isFirst ? kvDeletes : []),
-          ...plan.kvDeletes,
-        ]);
-        isFirst = false;
-        const outcome = await native.syncShellDelta([], chunk, plan.kvPuts, chunkKvDeletes, essential);
-        if (globalClearEpoch !== startEpoch) return { status: "saved" };
-        if (outcome.status !== "saved") {
-          syncedByEnv.set(environmentId, { cards: workingCards, index });
-          pendingByEnv.set(environmentId, { kind: "clear", kvDeletes });
-          return outcome;
-        }
-        plan.commit();
-        for (const key of chunk) {
-          workingCards.delete(compositeCardKey(key.machineId, key.threadId));
-        }
-        if (isFinalCardChunk && (index.legacyKey === null || chunkKvDeletes.includes(index.legacyKey))) {
-          clearedLegacy = true;
-        }
-      }
-
-      // Sweep any residual stray shards or legacy key if they exceeded a single final chunk's op cap.
-      const residualDeletes = dedupeKeys([
-        ...index.shards.keys(),
-        ...index.strayShardKeys,
-        ...(!clearedLegacy && index.legacyKey !== null ? [index.legacyKey] : []),
-      ]);
-      for (let offset = 0; offset < residualDeletes.length; offset += RUST_SHELL_ENV_KEYS_MAX_TX_OPS) {
-        if (globalClearEpoch !== startEpoch) return { status: "saved" };
-        const slice = residualDeletes.slice(offset, offset + RUST_SHELL_ENV_KEYS_MAX_TX_OPS);
-        const outcome = await native.syncShellDelta([], [], [], slice, essential);
-        if (globalClearEpoch !== startEpoch) return { status: "saved" };
-        if (outcome.status !== "saved") {
-          syncedByEnv.set(environmentId, { cards: workingCards, index });
-          pendingByEnv.set(environmentId, { kind: "clear", kvDeletes });
-          return outcome;
-        }
-        for (const key of slice) {
-          index.shards.delete(key);
-          index.strayShardKeys.delete(key);
-          if (key === index.legacyKey) index.hasLegacyManifest = false;
-        }
-      }
-
-      index.clear();
-      syncedByEnv.set(environmentId, { cards: new Map(), index });
-      pendingByEnv.delete(environmentId);
-      options?.onCommit?.();
-      return { status: "saved" };
-    } catch (cause) {
-      syncedByEnv.delete(environmentId);
-      if (globalClearEpoch === startEpoch) {
-        pendingByEnv.set(environmentId, { kind: "clear", kvDeletes });
-      }
-      options?.onError?.("clearMachine", cause);
-      throw cause;
-    }
-  };
-
   return {
     syncMachineCards: (environmentId, cards, syncOptions) => {
       const queuedEpoch = globalClearEpoch;
@@ -673,9 +517,11 @@ export function createRustShellCardSync(
       );
     },
     clearMachine: (environmentId, clearOptions) => {
+      options?.onClear?.(environmentId);
       const queuedEpoch = globalClearEpoch;
       return runExclusive(environmentId, () =>
         executeClearMachine(
+          executorCtx,
           environmentId,
           clearOptions?.kvDeletes ?? [],
           clearOptions?.essential ?? true,
@@ -683,20 +529,62 @@ export function createRustShellCardSync(
         ),
       );
     },
-    clearAll: async (essential = true) => {
+    clearManifestOnly: (environmentId, kvDeletes, essential = true) => {
+      const queuedEpoch = globalClearEpoch;
+      return runExclusive(environmentId, () =>
+        executeClearManifestOnly(executorCtx, environmentId, kvDeletes, essential, queuedEpoch),
+      );
+    },
+    upsertLiveCards: (environmentId, upserts, deletes, essential = false, expectedClearRevision) => {
+      const queuedEpoch = globalClearEpoch;
+      return runExclusive(environmentId, () =>
+        executeUpsertLiveCards(
+          executorCtx,
+          environmentId,
+          upserts,
+          deletes,
+          essential,
+          queuedEpoch,
+          expectedClearRevision,
+        ),
+      );
+    },
+    beginGlobalClear: async () => {
+      activeGlobalClears += 1;
       globalClearEpoch += 1;
       pendingByEnv.clear();
-      // Wait for in-flight per-env queues before wiping global shell state.
+      syncedByEnv.clear();
+      options?.onClear?.(null);
       await Promise.allSettled([...envQueues.values()]);
-      const cardsOutcome = await native.clearAllShellCards(essential);
-      if (cardsOutcome.status !== "saved") return cardsOutcome;
-      const keysOutcome = await native.clearKvPrefix(RUST_SHELL_ENV_KEYS_PREFIX, essential);
-      if (keysOutcome.status === "saved") {
-        syncedByEnv.clear();
-        pendingByEnv.clear();
-        options?.onCommit?.();
+    },
+    endGlobalClear: () => {
+      activeGlobalClears = Math.max(0, activeGlobalClears - 1);
+      syncedByEnv.clear();
+      pendingByEnv.clear();
+      options?.onClear?.(null);
+    },
+    clearAll: async (essential = true) => {
+      activeGlobalClears += 1;
+      globalClearEpoch += 1;
+      pendingByEnv.clear();
+      syncedByEnv.clear();
+      options?.onClear?.(null);
+      try {
+        await Promise.allSettled([...envQueues.values()]);
+        const cardsOutcome = await native.clearAllShellCards(essential);
+        if (cardsOutcome.status !== "saved") return cardsOutcome;
+        const keysOutcome = await native.clearKvPrefix(RUST_SHELL_ENV_KEYS_PREFIX, essential);
+        if (keysOutcome.status === "saved") {
+          syncedByEnv.clear();
+          pendingByEnv.clear();
+          options?.onClear?.(null);
+          options?.onCommit?.();
+        }
+        return keysOutcome;
+      } finally {
+        activeGlobalClears = Math.max(0, activeGlobalClears - 1);
+        options?.onClear?.(null);
       }
-      return keysOutcome;
     },
     flushPending: async () => {
       const flushEpoch = globalClearEpoch;
@@ -708,7 +596,9 @@ export function createRustShellCardSync(
           const current = pendingByEnv.get(environmentId);
           if (current !== pending) return;
           if (current.kind === "clear") {
-            await executeClearMachine(environmentId, current.kvDeletes, true, flushEpoch);
+            await executeClearMachine(executorCtx, environmentId, current.kvDeletes, true, flushEpoch);
+          } else if (current.kind === "clear-manifest") {
+            await executeClearManifestOnly(executorCtx, environmentId, current.kvDeletes, true, flushEpoch);
           } else {
             await executeSync(environmentId, current.cards, flushEpoch, {
               ...current.options,
@@ -720,6 +610,10 @@ export function createRustShellCardSync(
     },
     pendingCount: () => pendingByEnv.size,
     hasPendingClear: (environmentId) => pendingByEnv.get(environmentId)?.kind === "clear",
+    hasPendingManifestClear: (environmentId) => {
+      const kind = pendingByEnv.get(environmentId)?.kind;
+      return kind === "clear" || kind === "clear-manifest";
+    },
     drainInFlight: async () => {
       await Promise.allSettled([...envQueues.values()]);
     },
@@ -727,6 +621,7 @@ export function createRustShellCardSync(
       globalClearEpoch += 1;
       syncedByEnv.clear();
       pendingByEnv.clear();
+      options?.onClear?.(null);
     },
     resetTracking: (environmentId) => {
       if (environmentId === undefined) {
@@ -769,6 +664,9 @@ export interface ActiveRustShellStore {
   readonly cardSync: RustShellCardSync;
   readonly query: RustShellQueryAdapter;
   readonly getRevision: () => number;
+  readonly getClearRevision?: () => number;
+  readonly getClearedEnvironmentsSince?: (sinceRevision: number) => "all" | ReadonlySet<string>;
+  readonly bumpRevision: () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -802,6 +700,18 @@ export function subscribeActiveRustShellStore(listener: () => void): () => void 
   };
 }
 
+/** Acquires the module-level global-clear barrier (blocks even stores lazily activated mid-clear). */
+export async function beginRustShellGlobalClearBarrier(): Promise<void> {
+  moduleGlobalClearsInFlight += 1;
+  await activeRustShellStore?.cardSync.beginGlobalClear?.();
+}
+
+/** Releases the module-level global-clear barrier and notifies any currently active store. */
+export function endRustShellGlobalClearBarrier(): void {
+  moduleGlobalClearsInFlight = Math.max(0, moduleGlobalClearsInFlight - 1);
+  activeRustShellStore?.cardSync.endGlobalClear?.();
+}
+
 export function createActiveRustShellStore(
   native: RustShellStoreNative,
   options?: {
@@ -811,27 +721,47 @@ export function createActiveRustShellStore(
   },
 ): ActiveRustShellStore {
   let revision = 0;
+  let clearRevision = 0;
+  const clearLog: Array<{ readonly rev: number; readonly envId: string | null }> = [];
   const revListeners = new Set<() => void>();
   const bumpRevision = () => {
     revision += 1;
     for (const listener of revListeners) {
-      try {
-        listener();
-      } catch {
-        // Best-effort revision notification.
-      }
+      try { listener(); } catch { /* best-effort */ }
     }
+  };
+  const getClearedEnvironmentsSince = (sinceRevision: number): "all" | ReadonlySet<string> => {
+    if (sinceRevision >= clearRevision) return new Set<string>();
+    const oldest = clearLog[0];
+    if (oldest === undefined || oldest.rev > sinceRevision + 1) return "all";
+    const cleared = new Set<string>();
+    for (const entry of clearLog) {
+      if (entry.rev <= sinceRevision) continue;
+      if (entry.envId === null) return "all";
+      cleared.add(entry.envId);
+    }
+    return cleared;
   };
   return {
     native,
-    kvAdapter: createRustShellKvAdapter(native, options),
+    kvAdapter: createRustShellKvAdapter(native, { ...options, preserveDurableKeys: true }),
     cardSync: createRustShellCardSync(native, {
       ...(options?.nowMs !== undefined ? { nowMs: options.nowMs } : {}),
       ...(options?.onError !== undefined ? { onError: options.onError } : {}),
+      onClear: (envId) => {
+        clearRevision += 1;
+        clearLog.push({ rev: clearRevision, envId });
+        if (clearLog.length > 64) clearLog.shift();
+      },
+      getClearRevision: () => clearRevision,
+      getClearedEnvironmentsSince,
       onCommit: bumpRevision,
     }),
     query: createRustShellQueryAdapter(native),
     getRevision: () => revision,
+    getClearRevision: () => clearRevision,
+    getClearedEnvironmentsSince,
+    bumpRevision,
     subscribe: (listener) => {
       revListeners.add(listener);
       return () => {

@@ -185,9 +185,15 @@ class Wave12FHeadlessEvidenceRenderTest {
                     si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService(),
                 )
                 vm.load()
-                if (route != null) vm.open(route)
+                val actions = si.goat.mobile.features.settingssuite.SettingsActions(canOpen = { true }, open = {}, back = {})
                 val name = "settings-" + (route?.name?.lowercase()?.replace('_', '-') ?: "hub")
-                capture(name, dark) { si.goat.mobile.features.settingssuite.SettingsHubScreen(viewModel = vm) }
+                capture(name, dark) {
+                    if (route == null) {
+                        si.goat.mobile.features.settingssuite.SettingsHubScreen(viewModel = vm, actions = actions)
+                    } else {
+                        si.goat.mobile.features.settingssuite.SettingsSubScreen(viewModel = vm, route = route, actions = actions)
+                    }
+                }
             }
         }
     }
@@ -197,7 +203,9 @@ class Wave12FHeadlessEvidenceRenderTest {
         val now = 1_766_102_400_000L
         listOf(false, true).forEach { dark ->
             val chatVm = botViewModel(now)
-            capture("goatbot-chat", dark) { si.goat.mobile.features.goatbotfull.GoatBotChatScreen(viewModel = chatVm) }
+            capture("goatbot-chat", dark) {
+                si.goat.mobile.features.goatbotfull.GoatBotChatScreen(viewModel = chatVm, onBack = {}, onOpenArtifact = { _, _ -> })
+            }
             val routinesVm = botViewModel(now)
             capture("goatbot-routines", dark) { si.goat.mobile.features.goatbotfull.GoatBotRoutinesScreen(viewModel = routinesVm) }
         }

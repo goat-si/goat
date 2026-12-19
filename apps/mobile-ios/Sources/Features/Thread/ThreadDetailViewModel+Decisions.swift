@@ -1,0 +1,114 @@
+import Foundation
+
+/// Inline approval and question decisions in the thread feed.
+extension ThreadDetailViewModel {
+    public func resolveInlineApproval(decisionID: String, action: InboxDecisionAction) async {
+        guard !isDecisionBusy(decisionID) else { return }
+        sendErrorMessage = nil
+        // Fail closed if approval metadata is missing or already resolved.
+        guard let matchingApproval = messages.compactMap(\.inlineApproval).first(where: { $0.decisionID == decisionID }),
+              matchingApproval.resolutionLabel == nil else {
+            sendErrorMessage = "Cannot resolve unknown or already-resolved approval \(decisionID)."
+            return
+        }
+
+        let scopeKey = loadTaskKey
+        inFlightDecisionIDs.insert(decisionID)
+        ThreadDecisionInFlightBridge.shared.begin(decisionID, scopeKey: scopeKey)
+        defer {
+            inFlightDecisionIDs.remove(decisionID)
+            ThreadDecisionInFlightBridge.shared.end(decisionID, scopeKey: scopeKey)
+        }
+
+        // No biometric prompt here: RN's pending approval card sends the decision directly
+        // (use-selected-thread-requests.ts:335-362); RN uses biometrics only in the QR approval sheet.
+        do {
+            try await client.resolveDecision(decisionID: decisionID, action: action)
+            ThreadDecisionInFlightBridge.shared.markAwaitingResolution(decisionID, scopeKey: scopeKey)
+            patchInlineApprovalResolution(
+                decisionID: decisionID,
+                label: action.resolutionLabel
+            )
+            await refreshSilently()
+        } catch {
+            sendErrorMessage = error.localizedDescription
+        }
+    }
+
+    public func answerInlineAsk(decisionID: String, answer: String) async {
+        guard !isDecisionBusy(decisionID) else { return }
+        let trimmed = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        sendErrorMessage = nil
+
+        // Fail closed if ask metadata is missing or already answered.
+        guard let matchingAsk = messages.compactMap(\.askRequest).first(where: { $0.decisionID == decisionID }),
+              matchingAsk.answeredText == nil else {
+            sendErrorMessage = "Cannot answer unknown or already-answered question \(decisionID)."
+            return
+        }
+
+        let scopeKey = loadTaskKey
+        inFlightDecisionIDs.insert(decisionID)
+        ThreadDecisionInFlightBridge.shared.begin(decisionID, scopeKey: scopeKey)
+        defer {
+            inFlightDecisionIDs.remove(decisionID)
+            ThreadDecisionInFlightBridge.shared.end(decisionID, scopeKey: scopeKey)
+        }
+
+        do {
+            try await client.answerDecision(decisionID: decisionID, answer: trimmed)
+            inlineAskDrafts.removeValue(forKey: decisionID)
+            patchInlineAskAnswer(decisionID: decisionID, answer: trimmed)
+            await refreshSilently()
+        } catch {
+            sendErrorMessage = error.localizedDescription
+        }
+    }
+
+    func patchInlineApprovalResolution(decisionID: String, label: String) {
+        guard case .loaded(let existing) = loadState else { return }
+        let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
+            guard let approval = msg.inlineApproval, approval.decisionID == decisionID else { return msg }
+            return msg.replacing(
+                inlineApproval: ThreadInlineApprovalCard(
+                    decisionID: approval.decisionID,
+                    title: approval.title,
+                    summary: approval.summary,
+                    requiresBiometricApproval: approval.requiresBiometricApproval,
+                    resolutionLabel: label,
+                    options: approval.options,
+                    canRespond: approval.canRespond
+                )
+            )
+        }
+        loadState = .loaded(
+            existing.replacing(
+                messages: updatedMessages,
+                activeModelLabel: existing.activeModelLabel,
+                composerConfig: composerConfig,
+                outboxEntries: outboxEntries,
+                isStreamingActive: existing.isStreamingActive,
+                runState: existing.runState
+            )
+        )
+    }
+
+    func patchInlineAskAnswer(decisionID: String, answer: String) {
+        guard case .loaded(let existing) = loadState else { return }
+        let updatedMessages = existing.messages.map { msg -> ThreadMessageItem in
+            guard let ask = msg.askRequest, ask.decisionID == decisionID else { return msg }
+            return msg.replacing(askRequest: ask.answered(answer))
+        }
+        loadState = .loaded(
+            existing.replacing(
+                messages: updatedMessages,
+                activeModelLabel: existing.activeModelLabel,
+                composerConfig: composerConfig,
+                outboxEntries: outboxEntries,
+                isStreamingActive: existing.isStreamingActive,
+                runState: existing.runState
+            )
+        )
+    }
+}

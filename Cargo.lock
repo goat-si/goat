@@ -2258,6 +2258,7 @@ dependencies = [
  "goat2-host-store",
  "goat2-host-testkit",
  "goat2-mesh",
+ "goat2-sandbox",
  "goat2-secret-redaction",
  "goat2-thread-store",
  "reqwest",
@@ -2622,6 +2623,7 @@ name = "goat2-host-mcp-catalog"
 version = "0.0.0"
 dependencies = [
  "goat2-contracts",
+ "goat2-engine-api",
  "serde_json",
 ]
 
@@ -3651,6 +3653,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "windows-sys 0.61.2",

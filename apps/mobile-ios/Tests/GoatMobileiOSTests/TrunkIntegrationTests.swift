@@ -77,11 +77,11 @@ final class TrunkIntegrationTests: XCTestCase {
     func testExternalSettingsRoutesOpenOnlyWhenRegistered() {
         let workspace = WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview)
         let navigator = workspace.navigator
-        GoatAppDestinations.openExternalSettingsRoute(SettingsRouteRequest(.settingsDecisionInbox), in: navigator)
+        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsDecisionInbox), in: navigator)
         XCTAssertTrue(navigator.path.isEmpty, "Unregistered Decision inbox does nothing")
 
         navigator.registry.register(.settingsDecisionInbox) { _ in Text("Decision inbox") }
-        GoatAppDestinations.openExternalSettingsRoute(SettingsRouteRequest(.settingsDecisionInbox), in: navigator)
+        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsDecisionInbox), in: navigator)
         XCTAssertEqual(navigator.path.last?.name, .settingsDecisionInbox)
     }
 
@@ -122,14 +122,11 @@ final class TrunkIntegrationTests: XCTestCase {
         }
         XCTAssertTrue(navigator.selectSettingsTab())
 
-        let pages = SettingsPageDestinations.live(SettingsPageContext(
-            client: workspace.client, preferences: .app, identity: .preview, machines: { [] }, onOpenFleet: {}
-        ))
-        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsAppearance), pages: pages, workspace: workspace)
+        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsAppearance), in: navigator)
         XCTAssertEqual(navigator.path.last?.name, .settingsAppearance)
         XCTAssertNotNil(navigator.registry.view(for: try XCTUnwrap(navigator.path.last)), "The pushed page draws")
 
-        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsLegal), pages: pages, workspace: workspace)
+        GoatAppDestinations.openSettingsRoute(SettingsRouteRequest(.settingsLegal), in: navigator)
         XCTAssertEqual(navigator.presentations.last?.root.name, .settingsLegal, "Legal is a full-screen modal")
     }
 
@@ -141,8 +138,8 @@ final class TrunkIntegrationTests: XCTestCase {
             SettingsRouteRequest(.settingsKeyboard),
         ]
         for request in requests {
-            let route = try XCTUnwrap(GoatAppDestinations.goatRoute(for: request), "\(request.name.rawValue)")
-            XCTAssertEqual(GoatAppDestinations.settingsRequest(for: route), request)
+            let route = try XCTUnwrap(GoatRoute(settings: request), "\(request.name.rawValue)")
+            XCTAssertEqual(SettingsRouteRequest(route: route), request)
         }
     }
 }

@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threadboard
 
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
+
 enum class BoardEventKind {
     INSTRUCTION,
     ASK,
@@ -193,8 +196,8 @@ data class BoardPlanInput(
 )
 
 const val BOARD_PLAN_CONFLICT_CODE = "plan_conflict"
-const val BOARD_PLAN_CONFLICT_MESSAGE = "The plan changed. Review it before saving."
-const val BOARD_READ_ONLY_MESSAGE = "This board is read-only."
+val BOARD_PLAN_CONFLICT_MESSAGE: Wave11FText = Wave11FText.Res(R.string.w11f_board_plan_conflict)
+val BOARD_READ_ONLY_MESSAGE: Wave11FText = Wave11FText.Res(R.string.w11f_board_read_only_notice)
 
 /** boardPresentation.ts:9-10: three outcomes until the person asks for all of them. */
 fun visibleBoardOutcomes(outcomes: List<BoardOutcome>, expanded: Boolean): List<BoardOutcome> =
@@ -208,11 +211,11 @@ fun boardPlanWithOutcome(plan: BoardPlanView, id: String, text: String): BoardPl
         BoardPlanOutcomeInput(id, text.trim()),
 )
 
-fun boardOutcomeStatusLabel(status: BoardOutcomeStatus?): String = when (status ?: BoardOutcomeStatus.WAITING) {
-    BoardOutcomeStatus.NEEDS_YOU -> "Needs you"
-    BoardOutcomeStatus.WORKING -> "Working"
-    BoardOutcomeStatus.DONE -> "Done"
-    BoardOutcomeStatus.WAITING -> "Waiting"
+fun boardOutcomeStatusLabel(status: BoardOutcomeStatus?): Wave11FText = when (status ?: BoardOutcomeStatus.WAITING) {
+    BoardOutcomeStatus.NEEDS_YOU -> Wave11FText.Res(R.string.w11f_board_needs_you)
+    BoardOutcomeStatus.WORKING -> Wave11FText.Res(R.string.w11f_board_status_working)
+    BoardOutcomeStatus.DONE -> Wave11FText.Res(R.string.w11f_board_status_done)
+    BoardOutcomeStatus.WAITING -> Wave11FText.Res(R.string.w11f_board_status_waiting)
 }
 
 /** boardPresentation.ts:91-92. */
@@ -222,11 +225,11 @@ fun boardMemberStatus(member: BoardMembership): BoardMemberStatus = when {
     else -> member.status ?: BoardMemberStatus.WAITING
 }
 
-fun boardMemberStatusLabel(status: BoardMemberStatus): String = when (status) {
-    BoardMemberStatus.WORKING -> "Working"
-    BoardMemberStatus.WAITING -> "Waiting"
-    BoardMemberStatus.DONE -> "Done"
-    BoardMemberStatus.MUTED -> "Muted"
+fun boardMemberStatusLabel(status: BoardMemberStatus): Wave11FText = when (status) {
+    BoardMemberStatus.WORKING -> Wave11FText.Res(R.string.w11f_board_status_working)
+    BoardMemberStatus.WAITING -> Wave11FText.Res(R.string.w11f_board_status_waiting)
+    BoardMemberStatus.DONE -> Wave11FText.Res(R.string.w11f_board_status_done)
+    BoardMemberStatus.MUTED -> Wave11FText.Res(R.string.w11f_board_status_muted)
 }
 
 /** boardPresentation.ts:89-90, with the thread key as the overview's fallback (MobileBoardOverview.tsx:135). */
@@ -297,17 +300,18 @@ fun boardStaleBadge(
     item: BoardAttentionItem,
     events: List<BoardEvent>,
     memberships: List<BoardMembership>,
-): String? {
+): Wave11FText? {
     if (!isBoardAttentionItemStale(item, events, memberships)) return null
     val newest = item.entries.last()
     return if (boardPresence(newest.author, memberships) == BoardPresence.DEPARTED) {
-        "Left the board"
+        Wave11FText.Res(R.string.w11f_board_left_the_board)
     } else {
-        "Finished"
+        Wave11FText.Res(R.string.w11f_board_finished)
     }
 }
 
-fun boardStaleHeader(count: Int): String = "Left or finished · $count"
+fun boardStaleHeader(count: Int): Wave11FText =
+    Wave11FText.Res(R.string.w11f_board_left_or_finished_count, count)
 
 data class BoardChannel(
     val name: String,
@@ -386,22 +390,19 @@ class BoardPostAttempts(private val newId: () -> String) {
     }
 }
 
-fun boardResolveErrorMessage(code: String): String {
+fun boardResolveErrorMessage(code: String): Wave11FText {
     return if (code == "forbidden") {
-        "Update GOAT on the machine that owns this board to clear items from here."
+        Wave11FText.Res(R.string.w11f_board_resolve_forbidden)
     } else {
-        "Couldn't clear this item. Try again."
+        Wave11FText.Res(R.string.w11f_board_resolve_failed)
     }
 }
 
-fun boardMenuSubtitle(needsYou: Int, active: Int): String? {
-    val parts = ArrayList<String>(2)
-    if (needsYou > 0) {
-        parts.add(if (needsYou == 1) "1 needs you" else "$needsYou need you")
-    }
-    if (active > 0) parts.add("$active active")
-    if (parts.isEmpty()) return null
-    return parts.joinToString(" · ")
+fun boardMenuSubtitle(needsYou: Int, active: Int): List<Wave11FText> {
+    val parts = ArrayList<Wave11FText>(2)
+    if (needsYou > 0) parts.add(Wave11FText.Res(R.string.w11f_board_need_you_count, needsYou))
+    if (active > 0) parts.add(Wave11FText.Res(R.string.w11f_board_active_count, active))
+    return parts
 }
 
 private val BOARD_WAKE_ID = Regex("""^\[board wake\] (?:Board (\S+) has event |Your board\.wait on board (\S+) has )""")
@@ -517,11 +518,10 @@ fun finishSteerSend(state: BoardSteerState, attempt: BoardSteerAttempt, ok: Bool
 fun boardMemberDisplay(memberId: String, title: String?): String =
     title?.takeIf { it.isNotEmpty() } ?: memberId.take(12)
 
-fun boardSteerDepartedNotice(name: String): String =
-    "$name is no longer on this board. Choose who should get this message."
+fun boardSteerDepartedNotice(name: String): Wave11FText =
+    Wave11FText.Res(R.string.w11f_board_steer_departed, name)
 
-const val BOARD_STEER_TITLE = "Quick steer"
-const val BOARD_STEER_HELD_NOTICE = "Sending is on hold. Your draft is saved."
+val BOARD_STEER_HELD_NOTICE: Wave11FText = Wave11FText.Res(R.string.w11f_board_steer_held)
 
 // endregion
 

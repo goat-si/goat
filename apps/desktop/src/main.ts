@@ -404,6 +404,7 @@ const supervisor = new HostSupervisor({
   getPasskeyBridgeConnection: () => (subsystemsInstalled ? passkeyBridgeServer.getConnection() : null),
   output: hostLog,
   log,
+  onHostStopped: (state) => log(`desktop-host-stopped: phase=${state.phase} exit=${state.lastExit ?? "none"}`),
   onState: (state) => {
     updateTitles(state);
     if (hostReady(state)) syncCliShimsOnce(state);
@@ -711,10 +712,16 @@ function createWindow(): BrowserWindow {
   return win;
 }
 
+// P5-N notifications & trusted desktop bridges: only a live app window's (the main window's or a thread popout's) own
+// current top frame on the app's origin is trusted (window/appWindowTrust.ts).
+const trustedInvoke = createTrustedInvoke({
+  windowOf: (contents) => BrowserWindow.fromWebContents(contents),
+  isAppWindow: (win) => appWindows.has(win) || mainIpc.isThreadPopout(win),
+  isAppUrl,
+});
 ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
-  const frame = event.senderFrame;
-  if (frame === null || frame.parent !== null || !isAppUrl(frame.url)) {
-    log(`refused host info to ${frame?.url ?? "unknown frame"}`);
+  if (!trustedInvoke(event)) {
+    log(`refused host info to ${event.senderFrame?.url ?? "unknown frame"}`);
     event.returnValue = { wsUrl: null, token: null, build: null };
     return;
   }
@@ -727,14 +734,6 @@ ipcMain.on(IPC_CHANNELS.HOST_INFO, (event) => {
     windowFullscreen: BrowserWindow.fromWebContents(event.sender)?.isFullScreen() === true, // first paint after a reload in full screen
     ...bench?.hostInfo(),
   };
-});
-
-// P5-N notifications & trusted desktop bridges: only a live app window's (the main window's or a thread popout's) own
-// current top frame on the app's origin is trusted (window/appWindowTrust.ts).
-const trustedInvoke = createTrustedInvoke({
-  windowOf: (contents) => BrowserWindow.fromWebContents(contents),
-  isAppWindow: (win) => appWindows.has(win) || mainIpc.isThreadPopout(win),
-  isAppUrl,
 });
 // Perf-R1: idle memory reclaim of app windows, fed only by trusted top frames (window/idleMemoryReclaimWindow.ts).
 const idleReclaim = createIdleMemoryReclaim<Electron.IpcMainEvent>({ enabled: idleReclaimEnabled(process.env), log, trusted: trustedInvoke,

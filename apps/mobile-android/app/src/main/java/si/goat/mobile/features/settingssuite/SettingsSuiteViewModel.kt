@@ -21,71 +21,26 @@ sealed interface SettingsSuiteLoadState {
     data class Failed(val message: String) : SettingsSuiteLoadState
 }
 
-data class SettingsSuiteUiState(
-    val loadState: SettingsSuiteLoadState = SettingsSuiteLoadState.Idle,
-    val query: String = "",
-    val backStack: List<SettingsRoute> = emptyList(),
-    val pendingConfirmation: SettingsConfirmation? = null,
-    val deletionForm: SettingsDeletionForm = SettingsDeletionForm(),
-    val revealAccountId: Boolean = false,
-    val showAnsweredDecisions: Boolean = false,
-    val archivedQuery: String = "",
-    val archivedNewestFirst: Boolean = true,
-    val licenseQuery: String = "",
-    val scope: SettingsScope = SettingsScope(),
-    val activeMutations: Int = 0,
-    val actionErrorMessage: String? = null,
-    val statusBannerMessage: String? = null,
-) {
-    val isMutating: Boolean get() = activeMutations > 0
-    val currentRoute: SettingsRoute? get() = backStack.lastOrNull()
-
-    val hubSections: List<SettingsHubSectionRows>
-        get() {
-            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return emptyList()
-            val visibility = SettingsSurface.resolve(
-                snapshot.environments,
-                scope,
-                snapshot.hasCloudConfig,
-                snapshot.goatConnectEnabled,
-                snapshot.legacyPrimarySelection,
-            )
-            val projectLabel = if (scope.selectedProjectKey == null) {
-                snapshot.hubInputs.selectedProjectLabel
-            } else {
-                SettingsScopeFilter.projectTitle(scope.selectedProjectKey, snapshot.projectGroups)
-            }
-            val inputs = snapshot.hubInputs.copy(
-                languageValue = SettingsLocale.hubValue(snapshot.locale),
-                selectedProjectLabel = projectLabel,
-            )
-            return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
-        }
-
-    val currentPage: SettingsPage?
-        get() {
-            val route = currentRoute ?: return null
-            if (route == SettingsRoute.ACCOUNT_DELETE) return null
-            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return null
-            return SettingsPages.build(route, snapshot, pageUi())
-        }
-
-    fun pageUi(): SettingsPageUi = SettingsPageUi(
-        revealAccountId = revealAccountId,
-        showAnsweredDecisions = showAnsweredDecisions,
-        archivedQuery = archivedQuery,
-        archivedNewestFirst = archivedNewestFirst,
-        licenseQuery = licenseQuery,
-    )
-}
-
 class SettingsSuiteViewModel(
     private val service: SettingsSuiteService = UnconfiguredSettingsSuiteService(),
+    private val memoryUndoStore: MemoryUndoNoticeStore = InMemoryUndoNoticeStore(),
+    /** The app's theme preferences; when set, Appearance's theme controls read and write them (N6-302). */
+    private val appThemeStore: SettingsAppThemeStore? = null,
 ) : ViewModel() {
     private val state = MutableStateFlow(SettingsSuiteUiState())
     val uiState: StateFlow<SettingsSuiteUiState> = state.asStateFlow()
     private var loadGeneration = 0
     private val writeMutex = Mutex()
+
+    init {
+        appThemeStore?.let { store ->
+            viewModelScope.launch {
+                store.preferences.collect { prefs ->
+                    state.update { it.copy(appTheme = SettingsAppTheme(prefs, store.dynamicColorAvailable)) }
+                }
+            }
+        }
+    }
 
     fun load(preserveStatus: Boolean = false) {
         val generation = ++loadGeneration
@@ -100,12 +55,15 @@ class SettingsSuiteViewModel(
             when (val result = service.loadSnapshot()) {
                 is M4CResult.Success -> {
                     if (generation != loadGeneration) return@launch
+                    val interrupted = MemoryUndoController.takeInterruptedNotice(memoryUndoStore, state.value.memoryUndo)
                     state.update { current ->
                         current.copy(
                             loadState = SettingsSuiteLoadState.Loaded(result.value),
                             actionErrorMessage = if (preserveStatus) current.actionErrorMessage else null,
+                            interruptedMemoryUndo = interrupted ?: current.interruptedMemoryUndo,
                         )
                     }
+                    reconcileQueuedMemoryUndo(result.value)
                 }
                 is M4CResult.Failure -> {
                     if (generation != loadGeneration) return@launch
@@ -123,10 +81,6 @@ class SettingsSuiteViewModel(
 
     fun setQuery(query: String) = state.update { it.copy(query = query) }
 
-    fun open(route: SettingsRoute) = state.update { it.copy(backStack = it.backStack + route) }
-
-    fun back() = state.update { if (it.backStack.isEmpty()) it else it.copy(backStack = it.backStack.dropLast(1)) }
-
     fun setScope(scope: SettingsScope) = state.update { it.copy(scope = scope) }
 
     fun updateDeletionForm(form: SettingsDeletionForm) = state.update { it.copy(deletionForm = form) }
@@ -141,7 +95,154 @@ class SettingsSuiteViewModel(
 
     fun setArchivedNewestFirst(newestFirst: Boolean) = state.update { it.copy(archivedNewestFirst = newestFirst) }
 
+    fun setChannelPlatformFilter(platform: SettingsChannelPlatform?) =
+        state.update { it.copy(channelPlatformFilter = platform) }
+
+    fun setArchivedEnvironmentId(environmentId: String?) =
+        state.update { it.copy(archivedEnvironmentId = environmentId) }
+
     fun dismissBanners() = state.update { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
+
+    fun refreshDecisions() = runSnapshotOp(
+        call = { service.refreshDecisions(state.value.showAnsweredDecisions) },
+        onSuccess = { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot), actionErrorMessage = null) },
+        onFailure = { current, message -> current.copy(actionErrorMessage = message.ifBlank { SettingsDecisionsModel.LOAD_ERROR }) },
+    )
+
+    fun resetHostAppearance() = runSnapshotOp(
+        call = { service.resetHostAppearance() },
+        onSuccess = { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot), actionErrorMessage = null) },
+    )
+
+    fun requestNotificationPermission() = runSnapshotOp(
+        call = { service.requestNotificationPermission() },
+        onSuccess = { current, snapshot ->
+            val denied = snapshot.notifications.permission == SettingsNotificationPermission.DISABLED
+            current.copy(
+                loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                actionErrorMessage = if (denied) SettingsNotificationsModel.PERMISSION_DENIED_MESSAGE else null,
+            )
+        },
+        onFailure = { current, message ->
+            current.copy(actionErrorMessage = message.ifBlank { SettingsNotificationsModel.PERMISSION_FAILED_MESSAGE })
+        },
+    )
+
+    fun sendTestNotification() {
+        state.update { it.copy(testNotificationSent = false, activeMutations = it.activeMutations + 1) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (service.sendTestNotification()) {
+                        is M4CResult.Success -> state.update {
+                            it.copy(
+                                testNotificationSent = true,
+                                actionErrorMessage = null,
+                                statusBannerMessage = SettingsNotificationsModel.TEST_SENT_SUBTITLE,
+                            )
+                        }
+                        is M4CResult.Failure -> state.update {
+                            it.copy(
+                                testNotificationSent = false,
+                                actionErrorMessage = SettingsNotificationsModel.TEST_FAILED_MESSAGE,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                state.update { it.copy(activeMutations = it.activeMutations - 1) }
+            }
+        }
+    }
+
+    fun selectVoiceEnvironment(environmentId: String) {
+        state.update {
+            it.copy(
+                selectedVoiceEnvironmentId = environmentId,
+                voiceErrorMessage = null,
+                voiceBusy = true,
+                activeMutations = it.activeMutations + 1,
+            )
+        }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = service.loadVoiceModels(environmentId)) {
+                        is M4CResult.Success -> {
+                            ++loadGeneration
+                            state.update {
+                                it.copy(
+                                    loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                    voiceErrorMessage = null,
+                                )
+                            }
+                        }
+                        is M4CResult.Failure -> state.update {
+                            it.copy(voiceErrorMessage = result.error.message.ifBlank { SettingsMicrophoneModel.LOAD_ERROR })
+                        }
+                    }
+                }
+            } finally {
+                state.update { it.copy(voiceBusy = false, activeMutations = it.activeMutations - 1) }
+            }
+        }
+    }
+
+    fun activateVoiceModel(environmentId: String, modelId: String, installed: Boolean) {
+        runVoiceMutation(environmentId) {
+            if (installed) service.selectVoiceModel(environmentId, modelId)
+            else service.downloadVoiceModel(environmentId, modelId)
+        }
+    }
+
+    fun removeVoiceModel(environmentId: String, modelId: String) {
+        runVoiceMutation(environmentId) { service.removeVoiceModel(environmentId, modelId) }
+    }
+
+    fun linkVoiceModels(environmentId: String, path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) return
+        runVoiceMutation(environmentId, clearLinkPathOnSuccess = true) {
+            service.linkVoiceModels(environmentId, trimmed)
+        }
+    }
+
+    private fun runVoiceMutation(
+        environmentId: String,
+        clearLinkPathOnSuccess: Boolean = false,
+        operation: suspend () -> M4CResult<SettingsSuiteSnapshot>,
+    ) {
+        val snapshot = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+        val env = snapshot?.environments?.firstOrNull { it.id == environmentId }
+        if (env != null && !env.connected) {
+            state.update { it.copy(voiceErrorMessage = SettingsMicrophoneModel.NOT_CONNECTED_ERROR) }
+            return
+        }
+        state.update { it.copy(voiceBusy = true, voiceErrorMessage = null, activeMutations = it.activeMutations + 1) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = operation()) {
+                        is M4CResult.Success -> {
+                            ++loadGeneration
+                            state.update {
+                                it.copy(
+                                    loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                    voiceErrorMessage = null,
+                                    voiceLinkPath = if (clearLinkPathOnSuccess) "" else it.voiceLinkPath,
+                                )
+                            }
+                        }
+                        is M4CResult.Failure -> state.update {
+                            it.copy(voiceErrorMessage = result.error.message.ifBlank { SettingsMicrophoneModel.UPDATE_ERROR })
+                        }
+                    }
+                }
+            } finally {
+                state.update { it.copy(voiceBusy = false, activeMutations = it.activeMutations - 1) }
+            }
+        }
+    }
 
     fun request(confirmation: SettingsConfirmation) = state.update { it.copy(pendingConfirmation = confirmation) }
 
@@ -150,28 +251,130 @@ class SettingsSuiteViewModel(
     fun confirm(confirmation: SettingsConfirmation) {
         if (state.value.pendingConfirmation != confirmation) return
         state.update { it.copy(pendingConfirmation = null) }
+        if (confirmation is SettingsConfirmation.ForgetMemory) {
+            runMemoryUndoOp { current -> MemoryUndoRunner.forgetWithUndo(service, current, confirmation.memoryId) }
+            return
+        }
         apply(SettingsMutation.RunConfirmed(confirmation))
     }
 
     fun apply(mutation: SettingsMutation) {
+        val themeStore = appThemeStore
+        val themeWrite = themeStore?.let { appThemeWriteFor(mutation, it.dynamicColorAvailable) }
+        if (themeStore != null && themeWrite != null) {
+            state.update { it.copy(activeMutations = it.activeMutations + 1, actionErrorMessage = null) }
+            viewModelScope.launch {
+                try {
+                    val error = runAppThemeWrite(themeStore, themeWrite)
+                    if (error != null) state.update { it.copy(actionErrorMessage = error) }
+                } finally {
+                    state.update { it.copy(activeMutations = it.activeMutations - 1) }
+                }
+            }
+            return
+        }
         if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
             setShowAnsweredDecisions(mutation.value)
             return
         }
-        state.update { it.copy(activeMutations = it.activeMutations + 1) }
+        if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_SHOW_ANSWERED) {
+            setShowAnsweredDecisions(!state.value.showAnsweredDecisions)
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.DECISIONS_REFRESH) {
+            refreshDecisions()
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.APPEARANCE_AGENT_RESET) {
+            resetHostAppearance()
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.NOTIFICATIONS_ALLOW) {
+            requestNotificationPermission()
+            return
+        }
+        if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS && mutation.value) {
+            val loaded = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            if (loaded != null && loaded.notifications.permission != SettingsNotificationPermission.ENABLED) {
+                requestNotificationPermission()
+                return
+            }
+        }
+        if (mutation is SettingsMutation.Act && mutation.id == SettingsControlIds.NOTIFICATIONS_SEND_TEST) {
+            sendTestNotification()
+            return
+        }
+        if (mutation is SettingsMutation.Act && mutation.id.startsWith(SettingsMicrophoneModel.ENV_PREFIX)) {
+            selectVoiceEnvironment(mutation.id.removePrefix(SettingsMicrophoneModel.ENV_PREFIX))
+            return
+        }
+        if (mutation is SettingsMutation.Act) {
+            SettingsMicrophoneModel.parseScopedModelId(mutation.id, SettingsMicrophoneModel.MODEL_PREFIX)?.let { (envId, modelId) ->
+                val snapshot = (state.value.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+                val installed = snapshot?.voiceModelsByEnvironment?.get(envId)?.models?.firstOrNull { it.id == modelId }?.installed == true
+                activateVoiceModel(envId, modelId, installed)
+                return
+            }
+            SettingsMicrophoneModel.parseScopedModelId(mutation.id, SettingsMicrophoneModel.REMOVE_PREFIX)?.let { (envId, modelId) ->
+                removeVoiceModel(envId, modelId)
+                return
+            }
+        }
+        if (mutation is SettingsMutation.SubmitText && mutation.id.startsWith(SettingsMicrophoneModel.LINK_PREFIX)) {
+            linkVoiceModels(mutation.id.removePrefix(SettingsMicrophoneModel.LINK_PREFIX), mutation.text)
+            return
+        }
+        if (mutation is SettingsMutation.Act) {
+            when (mutation.id) {
+                SettingsMemoryPresentation.UNDO_ACTION_ID -> {
+                    val undo = state.value.memoryUndo ?: return
+                    if (undo.queued && !undo.failed) cancelQueuedMemoryUndo() else undoMemoryRemove()
+                    return
+                }
+                SettingsMemoryPresentation.UNDO_CANCEL_ID -> { cancelQueuedMemoryUndo(); return }
+                SettingsMemoryPresentation.DISMISS_INTERRUPTED_ID -> {
+                    state.update { it.copy(interruptedMemoryUndo = null) }
+                    return
+                }
+            }
+        }
+        val busyAction = when ((mutation as? SettingsMutation.RunConfirmed)?.confirmation) {
+            is SettingsConfirmation.SignOut -> SettingsAccountBusyAction.LOGOUT
+            is SettingsConfirmation.UnbindMesh -> SettingsAccountBusyAction.UNBIND
+            else -> null
+        }
+        val revokingDevice = ((mutation as? SettingsMutation.RunConfirmed)?.confirmation as? SettingsConfirmation.RevokeDevice)
+        state.update {
+            it.copy(
+                activeMutations = it.activeMutations + 1,
+                accountBusyAction = busyAction ?: it.accountBusyAction,
+                revokingDeviceId = revokingDevice?.deviceId ?: it.revokingDeviceId,
+            )
+        }
         viewModelScope.launch {
             try {
                 writeMutex.withLock {
                     when (val result = service.apply(mutation)) {
                         is M4CResult.Success -> {
                             ++loadGeneration
-                            state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value)) }
+                            state.update {
+                                it.copy(
+                                    loadState = SettingsSuiteLoadState.Loaded(result.value),
+                                    deviceRevokeNotice = if (revokingDevice != null) "Revoked ${revokingDevice.name}." else it.deviceRevokeNotice,
+                                )
+                            }
                         }
                         is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
                     }
                 }
             } finally {
-                state.update { it.copy(activeMutations = it.activeMutations - 1) }
+                state.update {
+                    it.copy(
+                        activeMutations = it.activeMutations - 1,
+                        accountBusyAction = if (busyAction != null) null else it.accountBusyAction,
+                        revokingDeviceId = if (revokingDevice != null) null else it.revokingDeviceId,
+                    )
+                }
             }
         }
     }
@@ -270,7 +473,7 @@ class SettingsSuiteViewModel(
                     actionErrorMessage = null,
                     statusBannerMessage = "Account deleted.",
                     deletionForm = SettingsDeletionForm(),
-                    backStack = backToAccount(latest.backStack),
+                    deletionCompletions = latest.deletionCompletions + 1,
                 )
                 snapshot.account.deletionInFlight -> latest.copy(
                     loadState = SettingsSuiteLoadState.Loaded(snapshot),
@@ -286,9 +489,110 @@ class SettingsSuiteViewModel(
         }
     }
 
-    private fun backToAccount(stack: List<SettingsRoute>): List<SettingsRoute> {
-        val kept = stack.filter { it != SettingsRoute.ACCOUNT_DELETE }
-        val index = kept.lastIndexOf(SettingsRoute.ACCOUNT)
-        return if (index >= 0) kept.take(index + 1) else kept + SettingsRoute.ACCOUNT
+    /** Refreshes account status through the service (RN SettingsAccountRouteScreen.tsx:139-163). */
+    fun refreshAccountStatus() = apply(SettingsMutation.Act(SettingsControlIds.ACCOUNT_REFRESH))
+
+    /** Revokes a single active temporary web session (RN ActiveWebSessionsSection.tsx:166-186). */
+    fun revokeWebSession(sessionId: String) {
+        val current = state.value
+        if (current.revokingWebSessionId != null || current.revokingAllWebSessions) return
+        runSnapshotOp(
+            before = { it.copy(revokingWebSessionId = sessionId, webSessionNotice = null) },
+            after = { it.copy(revokingWebSessionId = null) },
+            call = { service.revokeWebSession(sessionId) },
+            onSuccess = { state, snapshot ->
+                state.copy(
+                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                    webSessionNotice = if (snapshot.webSessionsPendingRevokeNotice) null else "Temporary web session revoked.",
+                )
+            },
+        )
+    }
+
+    /** Revokes all active temporary web sessions (RN ActiveWebSessionsSection.tsx:188-208). */
+    fun revokeAllWebSessions() {
+        val current = state.value
+        if (current.revokingWebSessionId != null || current.revokingAllWebSessions) return
+        runSnapshotOp(
+            before = { it.copy(revokingAllWebSessions = true, webSessionNotice = null) },
+            after = { it.copy(revokingAllWebSessions = false) },
+            call = { service.revokeAllWebSessions() },
+            onSuccess = { state, snapshot ->
+                state.copy(
+                    loadState = SettingsSuiteLoadState.Loaded(snapshot),
+                    webSessionNotice = if (snapshot.webSessionsPendingRevokeNotice) null else "All temporary web sessions revoked.",
+                )
+            },
+        )
+    }
+
+    /** Persists Setup checklist collapsed state (RN MobileSetupChecklistSection.tsx:220-224). */
+    fun setChecklistDismissed(dismissed: Boolean) = runSnapshotOp(call = { service.setChecklistDismissed(dismissed) })
+
+    /** Resets interrupted onboarding recovery progress (RN MobileSetupChecklistSection.tsx:226-228). */
+    fun resetChecklistProgress() = runSnapshotOp(call = { service.resetChecklistProgress() })
+
+    /** Retries connecting to an offline machine/Hub (RN SettingsEnvironmentsRouteScreen.tsx:239). */
+    fun reconnectMachine(machineId: String) = runSnapshotOp(call = { service.reconnectMachine(machineId) })
+
+    /**
+     * One host call that returns a fresh snapshot, serialized with the other writes and counted in
+     * activeMutations. Success invalidates an older in-flight load (its generation) and stores the snapshot.
+     */
+    private fun runSnapshotOp(
+        before: (SettingsSuiteUiState) -> SettingsSuiteUiState = { it },
+        after: (SettingsSuiteUiState) -> SettingsSuiteUiState = { it },
+        call: suspend () -> M4CResult<SettingsSuiteSnapshot>,
+        onSuccess: (SettingsSuiteUiState, SettingsSuiteSnapshot) -> SettingsSuiteUiState =
+            { current, snapshot -> current.copy(loadState = SettingsSuiteLoadState.Loaded(snapshot)) },
+        onFailure: (SettingsSuiteUiState, String) -> SettingsSuiteUiState =
+            { current, message -> current.copy(actionErrorMessage = message) },
+    ) {
+        state.update { before(it).copy(activeMutations = it.activeMutations + 1) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = call()) {
+                        is M4CResult.Success -> {
+                            ++loadGeneration
+                            state.update { onSuccess(it, result.value) }
+                        }
+                        is M4CResult.Failure -> state.update { onFailure(it, result.error.message) }
+                    }
+                }
+            } finally {
+                state.update { after(it).copy(activeMutations = it.activeMutations - 1) }
+            }
+        }
+    }
+
+    fun undoMemoryRemove() = runMemoryUndoOp { current -> MemoryUndoRunner.runUndoOrQueue(service, memoryUndoStore, current) }
+
+    fun cancelQueuedMemoryUndo() {
+        memoryUndoStore.clear()
+        state.update { it.copy(memoryUndo = null) }
+    }
+
+    private fun reconcileQueuedMemoryUndo(snapshot: SettingsSuiteSnapshot) {
+        when (MemoryUndoController.reconnectAction(state.value.memoryUndo, snapshot)) {
+            MemoryReconnectAction.CANCEL_DEVICE_MISMATCH -> cancelQueuedMemoryUndo()
+            MemoryReconnectAction.RUN_RESTORE -> undoMemoryRemove()
+            MemoryReconnectAction.NONE -> Unit
+        }
+    }
+
+    private fun runMemoryUndoOp(op: suspend (SettingsSuiteUiState) -> SettingsSuiteUiState) {
+        state.update { it.copy(activeMutations = it.activeMutations + 1) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    val next = op(state.value)
+                    if (next.loadState !== state.value.loadState) ++loadGeneration
+                    state.value = next
+                }
+            } finally {
+                state.update { it.copy(activeMutations = it.activeMutations - 1) }
+            }
+        }
     }
 }

@@ -17,11 +17,14 @@ pub(crate) mod auto_hub;
 pub use auto_hub::board_wake::board_peer_rpc;
 pub mod board_collab;
 pub mod brief;
+pub mod cache_keepwarm;
+pub mod cache_lifecycle;
 #[cfg(test)]
 mod capabilities_moved_tests;
 pub mod chat_tabs;
 #[cfg(test)]
 mod core_tests;
+pub mod fast_route;
 pub mod guards;
 pub mod mcp;
 pub mod pool;
@@ -129,6 +132,8 @@ pub struct BotState {
     pub(crate) proactive: proactive::ProactiveState,
     /// Bot-to-bot board flows and where runs stand in them ([board_collab]).
     pub(crate) board_flows: Mutex<board_collab::Flows>,
+    /// B-13: the prompt-cache lifecycle hook ([cache_lifecycle]).
+    pub(crate) cache_lifecycle: cache_lifecycle::HookSlot,
 }
 
 /// This host's bot services state ([runtime::BotService]).
@@ -182,6 +187,7 @@ impl Default for BotState {
             work_rows_sent: Mutex::default(),
             proactive: proactive::ProactiveState::default(),
             board_flows: Mutex::default(),
+            cache_lifecycle: Default::default(),
         }
     }
 }

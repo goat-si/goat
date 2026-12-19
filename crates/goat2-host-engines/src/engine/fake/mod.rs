@@ -198,6 +198,10 @@ struct Shared {
     driver: Option<EngineDriver>,
     /// When set, start_continuation answers Unknown (no answer from the engine).
     unknown_continuations: bool,
+    /// B-13: whether the fake serves cache keepwarm and expiry compaction, and how many of each
+    /// it answered ([FakeEngine::set_cache_keepwarm]).
+    cache_keepwarm: bool,
+    cache_requests: (usize, usize),
     /// How long start_continuation takes before it answers.
     continuation_delay: Duration,
     /// When set, interrupt is recorded but the engine does not answer until

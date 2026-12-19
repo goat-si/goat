@@ -1,0 +1,115 @@
+import Foundation
+import Observation
+
+/// The Library Artifacts list (RN `ArtifactsBrowser.tsx` list half: `ScopedArtifacts` `loadList` and the
+/// list render at `:815-939`). The app has no artifact cache yet, so a disconnected machine has nothing
+/// to show and every shown list is live.
+@Observable
+@MainActor
+public final class ArtifactsBrowserModel {
+    public enum ListState: Sendable, Equatable {
+        case loading
+        /// An empty message means the screen uses its own words.
+        case error(message: String)
+        case ready(records: [ArtifactRecord], source: ArtifactSource)
+    }
+
+    public let machineID: String
+    public let machineLabel: String
+    public private(set) var listState: ListState = .loading
+    public var kind: String = "all"
+    /// Artifacts this phone has seen with a pinned version (RN `pinnedIds`).
+    public private(set) var pinnedIDs: Set<String> = []
+    private let client: any GoatArtifactsClientProtocol
+    private var listGeneration: UInt64 = 0
+
+    /// False for a core client without artifact calls: loading again cannot succeed, so no Retry is offered.
+    public var canLoad: Bool { !(client is UnattachedArtifactsClient) }
+
+    public init(client: any GoatArtifactsClientProtocol, machineID: String, machineLabel: String) {
+        self.client = client
+        self.machineID = machineID
+        self.machineLabel = machineLabel
+    }
+
+    /// RN `loadList` (`ArtifactsBrowser.tsx:315-347`) without the cache: disconnected shows the connect card,
+    /// a denial or failure shows the error card, a newer load always wins over an older one.
+    public func loadList(connected: Bool) async {
+        listGeneration &+= 1
+        let generation = listGeneration
+        guard connected else {
+            listState = .error(message: "")
+            return
+        }
+        listState = .loading
+        do {
+            let records = try await client.listArtifacts(machineID: machineID)
+            guard generation == listGeneration else { return }
+            listState = .ready(records: records, source: .live)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == listGeneration else { return }
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified {
+                listState = .error(message: "")
+            } else {
+                listState = .error(message: classified.hostMessage ?? "")
+            }
+        }
+    }
+
+    public func groups(query: String) -> ArtifactListGroups? {
+        guard case .ready(let records, _) = listState else { return nil }
+        return ArtifactsModel.group(records, pinnedIDs: pinnedIDs, query: query, kind: kind)
+    }
+
+    /// "No matching artifacts" when a search or kind filter is on, else "No artifacts yet" (`:901`).
+    public func emptyTitle(query: String) -> String {
+        let filtering = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || kind != "all"
+        return filtering ? "No matching artifacts" : "No artifacts yet"
+    }
+
+    /// Title and body of the error card (`ArtifactsBrowser.tsx:847-872`).
+    public func errorCopy(message: String, connected: Bool) -> (title: String, body: String) {
+        let title = connected ? "Could not load artifacts" : "Connect to \(machineLabel) to browse artifacts"
+        let body: String
+        if !message.isEmpty {
+            body = message
+        } else {
+            body = connected ? "Try again in a moment." : "Artifacts you open while connected stay readable here offline."
+        }
+        return (title, body)
+    }
+
+    /// RN row subtitle "v{version} · {kind} · {source}" (`ArtifactsBrowser.tsx:192-196`).
+    public nonisolated static func rowSubtitle(_ record: ArtifactRecord, source: ArtifactSource) -> String {
+        "v\(record.latestVersion) · \(ArtifactsModel.kindLabel(record.kind)) · \(sourceWord(source))"
+    }
+
+    public nonisolated static func sourceWord(_ source: ArtifactSource) -> String {
+        switch source {
+        case .live: return "Live"
+        case .cached: return "Cached copy"
+        case .unavailable: return "Not available offline"
+        }
+    }
+
+    /// RN `SourceBadge` label (`ArtifactsBrowser.tsx:120-128`).
+    public nonisolated static func sourceBadgeLabel(_ source: ArtifactSource) -> String {
+        switch source {
+        case .live: return "Live"
+        case .cached(let savedAt):
+            return "Cached copy · " + savedAt.formatted(date: .numeric, time: .standard)
+        case .unavailable: return "Not available offline"
+        }
+    }
+
+    public nonisolated static func sourceBadgeSymbol(_ source: ArtifactSource) -> String {
+        switch source {
+        case .live: return "wifi"
+        case .cached: return "clock"
+        case .unavailable: return "wifi.slash"
+        }
+    }
+}

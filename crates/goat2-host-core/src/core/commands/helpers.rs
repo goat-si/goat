@@ -38,7 +38,7 @@ impl Refused {
 
     /// A passing refusal preserving an already-constructed wire error (e.g., pre-mutation
     /// validation/availability checks before any repository or remote change).
-    pub(in crate::core) fn passing_error(error: CommandError) -> Self {
+    pub(crate) fn passing_error(error: CommandError) -> Self {
         Self {
             error,
             passing: true,

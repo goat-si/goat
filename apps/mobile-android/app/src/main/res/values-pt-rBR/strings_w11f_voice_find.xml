@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Generated from RN apps/mobile/src/i18n/translations by w11f_strings.py; edit the spec, not this file. -->
+<resources>
+    <string name="w11f_find_in_thread">Buscar na conversa</string>
+    <string name="w11f_find_in_chat">Buscar no chat</string>
+    <string name="w11f_find_previous_match">Resultado anterior</string>
+    <string name="w11f_find_next_match">Próximo resultado</string>
+    <string name="w11f_find_close">Fechar busca</string>
+    <string name="w11f_find_match_of">Resultado %1$s de %2$s</string>
+    <string name="w11f_find_no_results_loaded">Nenhum resultado nas mensagens carregadas</string>
+    <string name="w11f_find_no_results">Nenhum resultado</string>
+    <string name="w11f_find_searching_loaded">Buscando nas mensagens carregadas</string>
+    <string name="w11f_find_loading">Carregando…</string>
+    <string name="w11f_find_load_older">Carregar anteriores</string>
+    <string name="w11f_find_search_history">Buscar no histórico</string>
+    <string name="w11f_find_history_scope_this_thread">Esta conversa</string>
+    <string name="w11f_find_history_scope_this_chat">Este chat</string>
+    <string name="w11f_find_history_scope_subtree">Subárvore</string>
+    <string name="w11f_find_history_scope_all_chats">Todos os chats</string>
+    <string name="w11f_find_history_close">Fechar</string>
+    <string name="w11f_find_history_placeholder">Buscar mensagens anteriores</string>
+    <string name="w11f_find_history_local_only">Somente este computador foi pesquisado.</string>
+    <string name="w11f_find_history_searching">Buscando…</string>
+    <string name="w11f_find_history_failed">Não foi possível buscar no histórico. Tentar novamente</string>
+    <string name="w11f_find_history_source_you">Você</string>
+    <string name="w11f_find_history_source_assistant">Assistente</string>
+    <string name="w11f_find_history_source_title">Título</string>
+    <string name="w11f_voice_preparing">Preparando</string>
+    <string name="w11f_voice_recording_time">Gravando %1$s</string>
+    <string name="w11f_voice_transcribing">Transcrevendo</string>
+    <string name="w11f_voice_on_this_device">neste dispositivo</string>
+    <string name="w11f_voice_on_label">em %1$s</string>
+    <string name="w11f_voice_cancel_dictation">Cancelar ditado</string>
+    <string name="w11f_voice_finish_dictation">Concluir ditado</string>
+    <string name="w11f_voice_stop_and_send">Parar e enviar</string>
+    <string name="w11f_voice_send">Enviar</string>
+    <string name="w11f_voice_microphone_access">Acesso ao microfone</string>
+    <string name="w11f_voice_settings">Configurações</string>
+    <string name="w11f_voice_retry">Tentar novamente</string>
+    <string name="w11f_voice_dismiss_error">Dispensar erro de entrada de voz</string>
+    <string name="w11f_voice_draft">Rascunho</string>
+    <string name="w11f_voice_transcribed_destination">%1$s, transcrito %2$s</string>
+    <string name="w11f_voice_dictating_into">%1$s, ditando em %2$s</string>
+    <string name="w11f_voice_shows_controls">Mostra os controles de ditado</string>
+    <string name="w11f_voice_hides_controls">Oculta os controles de ditado</string>
+</resources>

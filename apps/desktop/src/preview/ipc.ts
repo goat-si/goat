@@ -28,6 +28,7 @@ import {
   type PreviewForwardedShortcut,
 } from "./previewContracts.ts";
 import { PREVIEW_WEBVIEW_PREFERENCES } from "./WebviewPreferences.ts";
+import { validateSetCookiesPayload, type GuestCookieDetailInput } from "./guestCookiePolicy.ts";
 
 export interface PreviewSessionsIpcPort {
   getSession(input: {
@@ -37,6 +38,9 @@ export interface PreviewSessionsIpcPort {
     readonly tabNonce?: string | undefined;
   }): Promise<unknown>;
   clearCookies(partitions?: ReadonlyArray<string>): Promise<void>;
+  setCookies?(partition: string, cookies: ReadonlyArray<GuestCookieDetailInput>): Promise<void>;
+  isPartition?(partition: string): boolean;
+  getSessionByPartition?(partition: string): unknown;
   clearCache(partitions?: ReadonlyArray<string>): Promise<void>;
   listCertificateApprovals?(): Promise<
     ReadonlyArray<{ readonly partition: string; readonly origin: string; readonly fingerprint: string; readonly error: string }>
@@ -467,6 +471,29 @@ const handlers = (
         if (ports.sessions === undefined) return;
         const partitions = await resolveClearPartitions(channel, ports.sessions, input);
         await ports.sessions.clearCookies(partitions);
+      },
+    ],
+    [
+      Channels.PREVIEW_SET_COOKIES_CHANNEL,
+      async (payload) => {
+        const channel = Channels.PREVIEW_SET_COOKIES_CHANNEL;
+        if (ports.sessions?.setCookies === undefined) {
+          throw new PreviewIpcPayloadError(channel, "cookie session port unavailable");
+        }
+        const isRegistered = (partition: string): boolean => {
+          const okName = ports.sessions?.isPartition ? ports.sessions.isPartition(partition) : true;
+          const hasLive = ports.sessions?.getSessionByPartition
+            ? ports.sessions.getSessionByPartition(partition) !== undefined
+            : true;
+          return okName && hasLive;
+        };
+        let validated;
+        try {
+          validated = validateSetCookiesPayload(payload, isRegistered);
+        } catch (error) {
+          throw new PreviewIpcPayloadError(channel, error instanceof Error ? error.message : String(error));
+        }
+        await ports.sessions.setCookies(validated.partition, validated.cookies);
       },
     ],
     [

@@ -2,6 +2,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access } from "node:fs/promises";
 import { basename, isAbsolute, join } from "node:path";
+import { createQuitTrace } from "../app/quitTrace.ts";
 import { resolveMacAppBundlePath } from "./detectUpdateEnvironment.ts";
 import { helperEnvironment, RELAUNCH_IDENTITY_SH, relaunchIdentityArgs } from "./swapHelperScript.ts";
 
@@ -167,20 +168,24 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   const identity = relaunchIdentityArgs(env["GOAT2_DATA_DIR"], env["GOAT2_HOST_PORT"]);
   const isTargetLaunchable = deps.isTargetLaunchable ?? defaultIsTargetLaunchable;
   const stopTimeoutMs = Math.max(50, deps.hostStopTimeoutMs ?? DEFAULT_HOST_STOP_TIMEOUT_MS);
+  const trace = createQuitTrace({ trigger: "update", ...(deps.log ? { log: deps.log } : {}) });
+  trace.mark("relaunch-begin", `platform=${platform} packaged=${deps.isPackaged}`);
 
   if (deps.stopOwnedHost) {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let stopOutcome = "done";
     try {
       await Promise.race([
-        deps.stopOwnedHost().catch(() => undefined),
+        deps.stopOwnedHost().catch(() => { stopOutcome = "error"; }),
         new Promise<void>((resolve) => {
-          timer = setTimeout(resolve, stopTimeoutMs);
+          timer = setTimeout(() => { stopOutcome = "timeout"; resolve(); }, stopTimeoutMs);
           timer.unref?.();
         }),
       ]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+    trace.mark("host-stop", stopOutcome);
   }
 
   const spawnDetached = deps.spawnDetached ?? defaultSpawnDetached;
@@ -220,5 +225,6 @@ export async function performForceQuitAndRelaunch(deps: ForceQuitAndRelaunchDeps
   if (!launchedViaHelper) {
     deps.relaunchApp();
   }
+  trace.mark("app-exit", launchedViaHelper ? "helper" : "app-relaunch");
   deps.exitApp(0);
 }

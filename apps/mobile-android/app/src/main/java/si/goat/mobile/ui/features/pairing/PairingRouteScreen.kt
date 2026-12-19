@@ -3,6 +3,7 @@ package si.goat.mobile.ui.features.pairing
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import si.goat.mobile.navigation.GoatBeforeRemove
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -81,6 +82,8 @@ fun PairingRouteScreen(
     host: PairingHost,
     penChannel: PenChannel,
     params: PairingRouteParams,
+    /** Pair and ConnectionsNew are form sheets; SettingsEnvironmentNew is a settings card (Stack.tsx). */
+    isFormSheet: Boolean,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -155,6 +158,8 @@ fun PairingRouteScreen(
     }
     // Back while a Pen pairing runs asks first (RN beforeRemove + hardwareBackPress).
     BackHandler(enabled = state.penPairingActive) { vm.requestLeave() }
+    // A form sheet tapped or dragged away while a Pen pairing runs asks too (RN beforeRemove).
+    GoatBeforeRemove { vm.requestLeave() }
 
     val permissionState = if (cameraGranted) {
         CameraPermissionState.GRANTED
@@ -168,6 +173,7 @@ fun PairingRouteScreen(
             title = state.copy.title,
             // Back asks first while a Pen pairing runs, like the system Back (usePairingLifecycleGuards.ts).
             onBack = { if (!vm.requestLeave()) onClose() },
+            bottomBorder = isFormSheet,
             actions = if (state.advancedExpanded) {
                 listOf(
                     PairingHeaderAction(
@@ -231,7 +237,7 @@ fun PairingRouteScreen(
             }
             MobileAccountSignInCard(
                 session = account,
-                disabled = busyForCard,
+                disabled = state.accountActionsDisabled,
                 onContinueWithGoogle = { scope.launch { host.beginAccountSignIn() } },
                 onContinueSignIn = { scope.launch { host.continueAccountSignIn() } },
                 onCancelSignIn = { scope.launch { host.cancelAccountSignIn() } },

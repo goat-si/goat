@@ -26,10 +26,10 @@ import type { PersistenceChoice } from "./PersistenceToggle.tsx";
 import { HintTooltip } from "../HintTooltip.tsx";
 import { cycleSpeed, persisted, resolveEffortTrack, resolveSpeed } from "./effortModel.ts";
 import { ComposerEffortPopover } from "./ComposerEffortPopover.tsx";
-import { ModelPicker, StatusDot, needsYou } from "./ModelPickerPanel.tsx";
+import { ModelPicker } from "./deferredModelPicker.ts";
+import { StatusDot, needsYou } from "./modelPickerStatus.tsx";
 import { InfinityGlyph, SpeedGlyph } from "./composerGlyphs.tsx";
 
-export { ModelPicker } from "./ModelPickerPanel.tsx";
 // The selection type, the default pick and the start check live in defaultSelection.ts; re-exported for callers.
 export { DEFAULT_SELECTION, defaultSelection, modelsLoadingReason, noModelReason, startableSelection, type Selection } from "./defaultSelection.ts";
 

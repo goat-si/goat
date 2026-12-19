@@ -34,6 +34,7 @@ pub mod control_extended;
 mod describe;
 pub mod device_dispatch;
 pub mod events;
+pub mod exec_approval_gate;
 // The argument types of these host-backed files live in goat2-host-ports; their handlers (and
 // `host_status`) stay in goat2-host (PART_HOT Wave 2 W2-mcp).
 use goat2_host_ports::mcp::{docs, environment};
@@ -251,6 +252,8 @@ pub struct Service {
     pub(super) listen_sessions: Arc<ListenSessionTracker>,
     /// Injectable MCP event bus for `goat://mcp/events*` Push subscriptions and resource reads.
     pub(super) event_bus: Arc<events::McpEventBus>,
+    /// Exec approval, ceiling, reviewer sanitization, and concurrency gate.
+    pub(super) exec_approval_gate: Arc<exec_approval_gate::McpExecApprovalGate>,
     #[cfg(test)]
     producer_entry: Option<&'static Value>,
 }
@@ -351,11 +354,17 @@ impl Service {
             history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
             listen_sessions: Arc::new(ListenSessionTracker::default()),
             event_bus: Arc::clone(events::global_mcp_event_bus()),
+            exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
             host,
             reservations: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
             producer_entry: None,
         }
+    }
+
+    /// Access the MCP service's exec approval, ceiling, reviewer sanitization, and concurrency gate.
+    pub fn exec_approval_gate(&self) -> &Arc<exec_approval_gate::McpExecApprovalGate> {
+        &self.exec_approval_gate
     }
 
     /// Replace the MCP event bus on this service (for isolated multi-host tests).
