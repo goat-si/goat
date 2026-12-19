@@ -1,5 +1,35 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
+
+internal fun previewRespondInboxApproval(queue: MutableStateFlow<InboxQueueSnapshot>, ref: InboxRequestRef, decision: String): CoreActionResult =
+    synchronized(queue) {
+        val item = queue.value.items.find { it.id == ref.itemId }
+        if (item == null || item.requestRef() != ref ||
+            item.kind != InboxQueueKind.APPROVAL || !item.canOperate || item.paused ||
+            item.responding || item.responseCapability != InboxResponseCapability.LIVE ||
+            item.groupedApprovalOptions.none { it.decision == decision }) {
+            CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+        } else {
+            queue.value = queue.value.copy(items = queue.value.items.filterNot { it.id == ref.itemId })
+            CoreActionResult.Accepted
+        }
+    }
+
+internal fun previewAnswerInboxQuestions(queue: MutableStateFlow<InboxQueueSnapshot>, ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
+    synchronized(queue) {
+        val item = queue.value.items.find { it.id == ref.itemId }
+        if (item == null || item.requestRef() != ref ||
+            item.kind != InboxQueueKind.QUESTION || !item.canOperate || item.paused ||
+            item.responding || item.responseCapability == InboxResponseCapability.NOT_RESUMABLE ||
+            !previewAnswersValid(item, answers)) {
+            CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+        } else {
+            queue.value = queue.value.copy(items = queue.value.items.filterNot { it.id == ref.itemId })
+            CoreActionResult.Accepted
+        }
+    }
+
 /** Deterministic request fixtures for the explicit preview demo. */
 internal fun previewInboxQueue(): InboxQueueSnapshot {
     val first = "host-mac-lan"
