@@ -62,19 +62,6 @@ public struct ThreadDetailView: View {
                 .overlay(alignment: .top) {
                     findBar
                 }
-                // RN mounts the Git action toast over the screen under the header (ThreadRouteScreen.tsx:1220-1224).
-                .overlay(alignment: .top) {
-                    ThreadGitProgressOverlay(
-                        thread: gitActionThread,
-                        store: .shared,
-                        openChangeRequest: resolvedDestinations.openChangeRequest
-                    )
-                    .padding(.horizontal, 12)
-                    .padding(.top, 8)
-                    // RN mounts the toast before the thread's content (ThreadRouteScreen.tsx:1220-1224), so VoiceOver
-                    // reaches it before the feed.
-                    .accessibilitySortPriority(1)
-                }
         } pending: {
             // RN shows the background card first in the composer cards when the capsule has no room
             // (ComposerStatusBanners.tsx:374-392).
@@ -110,6 +97,19 @@ public struct ThreadDetailView: View {
                     scrolledMessageID = viewModel.messages.last?.id
                 }
             }
+        }
+        // RN mounts the Git action toast on the screen, before and outside the thread's content, under the header
+        // (ThreadRouteScreen.tsx:1220-1224). Over the column, not the feed: an overlay on the feed's scroll view
+        // left its text and buttons out of the accessibility tree.
+        .overlay(alignment: .top) {
+            ThreadGitProgressOverlay(
+                thread: gitActionThread,
+                store: .shared,
+                openChangeRequest: resolvedDestinations.openChangeRequest
+            )
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .accessibilitySortPriority(1)
         }
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
             (navigator?.effects ?? .platformDefault).dismissKeyboard()
