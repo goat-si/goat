@@ -155,8 +155,9 @@ class UnboundGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        if (answer.isBlank()) {
+        if (answer.isBlank() && attachments.isEmpty()) {
             return CoreActionResult.Rejected("Select or type an answer first.")
         }
         return CoreActionResult.Unavailable(unboundReason)

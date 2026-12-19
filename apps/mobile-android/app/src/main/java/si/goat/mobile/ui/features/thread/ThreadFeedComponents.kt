@@ -60,10 +60,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.core.ComposerAttachHostCalls
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.features.composerattach.QuestionAttachmentKey
+import si.goat.mobile.features.composerattach.otherQuestionsAttachmentCount
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -176,6 +179,11 @@ internal fun ThreadFeedRow(
     onRetryAsk: ((String) -> Unit)? = null,
     onOpenThreadLink: ((String) -> Unit)? = null,
     biometricPolicy: (InlineApprovalPayload) -> Boolean = ::approvalRequiresBiometric,
+    environmentId: String = "",
+    hostCalls: ComposerAttachHostCalls? = null,
+    draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
+    onQuestionAttachmentsAdded: (String, String, List<ComposerAttachment>) -> Int = { _, _, _ -> 0 },
+    onRemoveQuestionAttachment: (String, String, String) -> Unit = { _, _, _ -> },
 ) {
     val plan = resolveThreadFeedRowPlan(item = item, hasStreamingDelta = streamingState != null)
     val localNavigator = LocalThreadLinkNavigator.current
@@ -295,6 +303,14 @@ internal fun ThreadFeedRow(
                 hasExplicitState -> null
                 else -> bridgedState?.onRetry
             }
+            val questionAttachments = draftQuestionAttachments[
+                QuestionAttachmentKey(askId = askId, questionId = ask.questionId),
+            ].orEmpty()
+            val otherQuestionCount = otherQuestionsAttachmentCount(
+                attachmentsByQuestion = draftQuestionAttachments,
+                askId = askId,
+                questionId = ask.questionId,
+            )
             InlineAskCard(
                 item = item,
                 ask = ask,
@@ -304,6 +320,12 @@ internal fun ThreadFeedRow(
                 isSubmitting = isSubmitting,
                 errorMessage = errorMessage,
                 onRetry = retryCallback,
+                environmentId = environmentId,
+                hostCalls = hostCalls,
+                attachments = questionAttachments,
+                otherQuestionsAttachmentCount = otherQuestionCount,
+                onAttachmentsAdded = { added -> onQuestionAttachmentsAdded(askId, ask.questionId, added) },
+                onRemoveAttachment = { attachmentId -> onRemoveQuestionAttachment(askId, ask.questionId, attachmentId) },
             )
         }
     }

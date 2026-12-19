@@ -45,6 +45,14 @@ interface ComposerAttachHostCalls {
     ): CoreValueResult<ComposerFileAttachmentCapability> = hostCallNotAttached()
 
     /**
+     * RN call site: `apps/mobile/src/features/threads/QuestionAttachments.tsx:135-136`
+     * (`configs.get(environmentId)?.environment.capabilities.questionAttachments`).
+     */
+    suspend fun getQuestionAttachmentsCapability(
+        environmentId: String,
+    ): CoreValueResult<Boolean> = hostCallNotAttached()
+
+    /**
      * RN call site: `apps/mobile/src/features/threads/threadPersistence.ts:27` (`persistenceToggle`)
      * and `apps/mobile/src/features/threads/ThreadComposer.tsx:841`.
      */
@@ -68,6 +76,7 @@ class PreviewComposerAttachHostCalls(
     private val maxUploadBytes: Long = ComposerFileAttachmentCapability.DEFAULT_FILE_UPLOAD_MAX_BYTES,
     private val supportsPersistence: Boolean = true,
     initialEnabledByThread: Map<String, Boolean> = emptyMap(),
+    private val supportsQuestionAttachments: Boolean = true,
 ) : ComposerAttachHostCalls {
     private val lock = Any()
     private val enabledByThread = initialEnabledByThread.toMutableMap()
@@ -81,6 +90,10 @@ class PreviewComposerAttachHostCalls(
             attachmentUploadsEnabled = supportsFiles,
         ),
     )
+
+    override suspend fun getQuestionAttachmentsCapability(
+        environmentId: String,
+    ): CoreValueResult<Boolean> = CoreValueResult.Success(supportsQuestionAttachments)
 
     override suspend fun getThreadPersistenceState(
         threadId: String,

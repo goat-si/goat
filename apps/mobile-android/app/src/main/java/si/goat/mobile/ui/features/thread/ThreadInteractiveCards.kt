@@ -52,6 +52,10 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.core.ComposerAttachHostCalls
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.DiffPayload
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineAskPayload
@@ -59,6 +63,8 @@ import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ToolCallPayload
 import si.goat.mobile.core.ToolCallStatus
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.QuestionAttachments
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -600,6 +606,13 @@ internal fun InlineAskCard(
     isSubmitting: Boolean = false,
     errorMessage: String? = null,
     onRetry: (() -> Unit)? = null,
+    environmentId: String = "",
+    hostCalls: ComposerAttachHostCalls? = null,
+    attachments: List<ComposerAttachment> = emptyList(),
+    otherQuestionsAttachmentCount: Int = 0,
+    onAttachmentsAdded: (List<ComposerAttachment>) -> Int = { 0 },
+    onRemoveAttachment: (String) -> Unit = {},
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val colors = GoatTheme.colors
     val answered = ask.selectedAnswer
@@ -718,48 +731,112 @@ internal fun InlineAskCard(
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = draftAnswer,
-                            onValueChange = onDraftChange,
-                            enabled = !isSubmitting,
-                            placeholder = {
-                                Text(
-                                    text = "Custom answer",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.foregroundTertiary,
+                    if (ask.allowCustomAnswer) {
+                        if (hostCalls != null) {
+                            QuestionAttachments(
+                                askId = ask.askId,
+                                questionId = ask.questionId,
+                                allowCustomAnswer = ask.allowCustomAnswer,
+                                environmentId = environmentId,
+                                attachments = attachments,
+                                otherQuestionsAttachmentCount = otherQuestionsAttachmentCount,
+                                disabled = isSubmitting,
+                                hostCalls = hostCalls,
+                                onAttachmentsAdded = onAttachmentsAdded,
+                                onRemoveAttachment = onRemoveAttachment,
+                                decodeDispatcher = decodeDispatcher,
+                            ) {
+                                OutlinedTextField(
+                                    value = draftAnswer,
+                                    onValueChange = onDraftChange,
+                                    enabled = !isSubmitting,
+                                    placeholder = {
+                                        Text(
+                                            text = "Custom answer",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.foregroundTertiary,
+                                        )
+                                    },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.focus,
+                                        unfocusedBorderColor = colors.border,
+                                        focusedTextColor = colors.foreground,
+                                        unfocusedTextColor = colors.foreground,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = GoatTokens.MinTouchTarget),
                                 )
-                            },
-                            singleLine = true,
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = colors.focus,
-                                unfocusedBorderColor = colors.border,
-                                focusedTextColor = colors.foreground,
-                                unfocusedTextColor = colors.foreground,
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = GoatTokens.MinTouchTarget),
-                        )
-                        Button(
-                            onClick = { onSubmit(null) },
-                            enabled = !isSubmitting,
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.primary,
-                                contentColor = colors.onPrimary,
-                            ),
-                            modifier = Modifier
-                                .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
-                                .semantics {
-                                    contentDescription = "Submit answer for ${ask.question}"
-                                },
-                        ) {
-                            Text(text = "Submit", style = MaterialTheme.typography.labelLarge)
+                                Button(
+                                    onClick = { onSubmit(null) },
+                                    enabled = !isSubmitting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primary,
+                                        contentColor = colors.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
+                                        .semantics {
+                                            contentDescription = "Submit answer for ${ask.question}"
+                                        },
+                                ) {
+                                    Text(text = "Submit", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
+                        } else {
+                            if (attachments.isNotEmpty()) {
+                                ComposerAttachmentStrip(
+                                    attachments = attachments,
+                                    onRemove = { id -> if (!isSubmitting) onRemoveAttachment(id) },
+                                    decodeDispatcher = decodeDispatcher,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = draftAnswer,
+                                    onValueChange = onDraftChange,
+                                    enabled = !isSubmitting,
+                                    placeholder = {
+                                        Text(
+                                            text = "Custom answer",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = colors.foregroundTertiary,
+                                        )
+                                    },
+                                    singleLine = true,
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.focus,
+                                        unfocusedBorderColor = colors.border,
+                                        focusedTextColor = colors.foreground,
+                                        unfocusedTextColor = colors.foreground,
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = GoatTokens.MinTouchTarget),
+                                )
+                                Button(
+                                    onClick = { onSubmit(null) },
+                                    enabled = !isSubmitting,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = colors.primary,
+                                        contentColor = colors.onPrimary,
+                                    ),
+                                    modifier = Modifier
+                                        .sizeIn(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget)
+                                        .semantics {
+                                            contentDescription = "Submit answer for ${ask.question}"
+                                        },
+                                ) {
+                                    Text(text = "Submit", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
                         }
                     }
                 }

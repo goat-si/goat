@@ -45,8 +45,86 @@ const val ALERT_TITLE_ATTACH_FILE: String = "Could not attach file"
 const val ALERT_TITLE_TAKE_PHOTO: String = "Could not take photo"
 const val ERROR_SERVER_UNSUPPORTED_FILES: String = "This server does not support file attachments."
 
+/** Exact RN alert copy from `apps/mobile/src/features/threads/QuestionAttachments.tsx:116,125,180,185`. */
+const val QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE: String = "Too many attachments."
+const val QUESTION_TRY_AGAIN_MESSAGE: String = "Try again."
+
 /** Exact RN accessibility label from `ComposerAttachmentButton.tsx:62`. */
 const val ADD_ATTACHMENT_A11Y_LABEL: String = "Add attachment"
+
+/**
+ * Per-question attachment draft key mirroring RN
+ * `apps/mobile/src/state/question-attachments.ts:10-16` (`questionAttachmentDraftKey`).
+ */
+data class QuestionAttachmentKey(
+    val askId: String,
+    val questionId: String = askId,
+)
+
+/**
+ * Capability + `allowCustomAnswer` gate mirroring RN
+ * `apps/mobile/src/features/threads/QuestionAttachments.tsx:133-136,188`.
+ */
+fun canShowQuestionAttachments(
+    allowCustomAnswer: Boolean,
+    capabilitySupported: Boolean,
+): Boolean = allowCustomAnswer && capabilitySupported
+
+/**
+ * Attachments on other questions of the same ask request, which share
+ * `PROVIDER_SEND_TURN_MAX_ATTACHMENTS` (`QuestionAttachments.tsx:78-88`).
+ */
+fun otherQuestionsAttachmentCount(
+    attachmentsByQuestion: Map<QuestionAttachmentKey, List<ComposerAttachment>>,
+    askId: String,
+    questionId: String,
+): Int = attachmentsByQuestion.entries
+    .filter { (key, _) -> key.askId == askId && key.questionId != questionId }
+    .sumOf { (_, list) -> list.size }
+
+/** Total attachment count across every question of [askId]. */
+fun totalRequestQuestionAttachmentCount(
+    attachmentsByQuestion: Map<QuestionAttachmentKey, List<ComposerAttachment>>,
+    askId: String,
+): Int = attachmentsByQuestion.entries
+    .filter { (key, _) -> key.askId == askId }
+    .sumOf { (_, list) -> list.size }
+
+/** Remaining shared attachment slots for all questions of [askId]. */
+fun remainingQuestionAttachmentSlots(
+    attachmentsByQuestion: Map<QuestionAttachmentKey, List<ComposerAttachment>>,
+    askId: String,
+): Int = (COMPOSER_MAX_ATTACHMENTS - totalRequestQuestionAttachmentCount(attachmentsByQuestion, askId))
+    .coerceAtLeast(0)
+
+/**
+ * Builds the question-card `+` attachment menu matching RN `QuestionAttachments.tsx:189-195`
+ * (Photo Library, Take Photo, and Choose Files when supported; no Media Studio or Persistence mode).
+ */
+fun buildQuestionAttachmentMenuItems(
+    supportsFiles: Boolean,
+): List<ComposerAttachmentMenuItem> = buildComposerAttachmentMenuItems(
+    ComposerAttachmentMenuConfig(
+        supportsFiles = supportsFiles,
+        isDraft = true,
+        canOpenMediaStudio = false,
+        persistence = null,
+    ),
+)
+
+/** Mirrors `apps/mobile/src/features/threads/QuestionAttachments.tsx:177-181`. */
+fun questionAttachmentFailureDialog(
+    isCamera: Boolean,
+    error: String?,
+    rejectedCount: Int,
+): ComposerAttachDialogState? {
+    val hasError = !error.isNullOrBlank()
+    if (!hasError && rejectedCount <= 0) return null
+    return ComposerAttachDialogState(
+        title = if (isCamera) ALERT_TITLE_TAKE_PHOTO else ALERT_TITLE_ATTACH_FILE,
+        message = if (hasError) error!! else QUESTION_TOO_MANY_ATTACHMENTS_MESSAGE,
+    )
+}
 
 enum class ComposerAttachmentMenuActionId {
     PHOTOS,

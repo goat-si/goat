@@ -12,6 +12,7 @@ import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.SuggestionTrigger
 import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.features.composerattach.QuestionAttachmentKey
 import java.util.concurrent.atomic.AtomicLong
 
 sealed interface MarkdownBlock {
@@ -158,6 +159,7 @@ data class PendingAskRetry(
     val answer: String,
     val fromDraft: Boolean,
     val draftRevision: Long,
+    val attachments: List<ComposerAttachment> = emptyList(),
 )
 
 internal data class ThreadAskSubmissionReservation(
@@ -166,6 +168,7 @@ internal data class ThreadAskSubmissionReservation(
     val answer: String,
     val fromDraft: Boolean,
     val draftRevision: Long,
+    val attachments: List<ComposerAttachment> = emptyList(),
 )
 
 data class ActiveTriggerQuery(
@@ -183,6 +186,7 @@ data class ThreadDraftEntry(
     val nextAttachmentSeq: Int = 1,
     val expandedToolCallIds: Set<String> = emptySet(),
     val draftAskAnswers: Map<String, String> = emptyMap(),
+    val draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     val draftAskRevisions: Map<String, Long> = emptyMap(),
     val inFlightActionTokens: Map<String, Long> = emptyMap(),
     val actionErrors: Map<String, String> = emptyMap(),
@@ -198,6 +202,7 @@ data class ThreadDraftEntry(
             attachments.isEmpty() &&
             expandedToolCallIds.isEmpty() &&
             draftAskAnswers.isEmpty() &&
+            draftQuestionAttachments.isEmpty() &&
             inFlightActionTokens.isEmpty() &&
             actionErrors.isEmpty() &&
             lastApprovalDecisions.isEmpty() &&
@@ -328,7 +333,10 @@ class ThreadDraftStore(
         if (askId in current.inFlightActionTokens) return null
         val fromDraft = explicitAnswer == null
         val answer = (explicitAnswer ?: current.draftAskAnswers[askId].orEmpty()).trim()
-        if (answer.isEmpty()) return null
+        val askAttachments = current.draftQuestionAttachments.entries
+            .filter { (key, _) -> key.askId == askId }
+            .flatMap { (_, list) -> list }
+        if (answer.isEmpty() && askAttachments.isEmpty()) return null
         val revision = current.draftAskRevisions[askId] ?: 0L
         val token = nextReservationToken.incrementAndGet()
         flow.value = current.copy(
@@ -339,6 +347,7 @@ class ThreadDraftStore(
                     answer = answer,
                     fromDraft = fromDraft,
                     draftRevision = revision,
+                    attachments = askAttachments,
                 )
             ),
         )
@@ -348,6 +357,7 @@ class ThreadDraftStore(
             answer = answer,
             fromDraft = fromDraft,
             draftRevision = revision,
+            attachments = askAttachments,
         )
     }
 
@@ -367,6 +377,12 @@ class ThreadDraftStore(
         } else {
             current.draftAskAnswers
         }
+        val shouldClearAttachments = accepted && currentRevision == reservation.draftRevision
+        val nextQuestionAttachments = if (shouldClearAttachments) {
+            current.draftQuestionAttachments.filterKeys { it.askId != reservation.askId }
+        } else {
+            current.draftQuestionAttachments
+        }
         val nextLastSubmissions = if (accepted) {
             current.lastAskSubmissions - reservation.askId
         } else {
@@ -380,6 +396,7 @@ class ThreadDraftStore(
         flow.value = current.copy(
             inFlightActionTokens = current.inFlightActionTokens - reservation.askId,
             draftAskAnswers = nextDrafts,
+            draftQuestionAttachments = nextQuestionAttachments,
             lastAskSubmissions = nextLastSubmissions,
             actionErrors = nextErrors,
         )
@@ -495,6 +512,7 @@ data class ThreadUiState(
     val autocompleteSuggestions: List<ComposerSuggestion> = emptyList(),
     val expandedToolCallIds: Set<String> = emptySet(),
     val draftAskAnswers: Map<String, String> = emptyMap(),
+    val draftQuestionAttachments: Map<QuestionAttachmentKey, List<ComposerAttachment>> = emptyMap(),
     val showModelPickerSheet: Boolean = false,
     val showAttachPickerSheet: Boolean = false,
     val feedbackMessage: String? = null,
@@ -507,6 +525,9 @@ data class ThreadUiState(
 ) {
     val canSend: Boolean
         get() = hasSnapshot && !isSending && (draftText.isNotBlank() || attachments.isNotEmpty())
+
+    fun questionAttachments(askId: String, questionId: String = askId): List<ComposerAttachment> =
+        draftQuestionAttachments[QuestionAttachmentKey(askId = askId, questionId = questionId)].orEmpty()
 }
 
 private val HEADING_PREFIX_REGEX = Regex("""^(#{1,6})\s+(.+)$""")

@@ -57,6 +57,8 @@ data class InlineAskPayload(
     val question: String,
     val options: List<String>,
     val selectedAnswer: String? = null,
+    val questionId: String = askId,
+    val allowCustomAnswer: Boolean = true,
 )
 
 enum class AttachmentKind(val label: String) {

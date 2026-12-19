@@ -284,6 +284,11 @@ fun ThreadDetailScreen(
                             onAskDraftChange = viewModel::updateAskDraft,
                             onSubmitAskAnswer = viewModel::submitAskAnswer,
                             onCopyCode = { /* clipboard write handled in component */ },
+                            environmentId = environmentId,
+                            hostCalls = coreClient,
+                            draftQuestionAttachments = state.draftQuestionAttachments,
+                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
                         )
                     }
                 }
