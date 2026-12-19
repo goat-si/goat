@@ -2,6 +2,7 @@ import {
   commonMarkCjkEmphasisEdits,
   type MarkdownFormula,
 } from "@goat2/shared/markdownCjkEmphasis";
+import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 // Feed the installed MD4C fork a display copy. Source, link targets and code remain authored.
 // Pair one candidate at a time so failed openers cannot trigger repeated suffix searches.
@@ -16,7 +17,16 @@ type Edit = { start: number; end: number; text: string };
 
 // Container prefix (quotes, list markers) of a line, and a fence opener after it, as in tokens.
 const CONTAINER = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*/;
-const FENCE = /^[ \t]*(?:>[ \t]*|(?:[-+*]|\d{1,9}[.)])[ \t]+)*(`{3,}|~{3,})(.*)$/;
+
+/**
+ * A fence after container prefixes (the former "CONTAINER(`{3,}|~{3,})(.*)$" regex, which retried
+ * every shorter run): a run can only follow the longest prefix, since no prefix piece ends before ` or ~.
+ */
+export function containerFenceLine(line: string): { readonly fence: string; readonly rest: string } | null {
+  const prefix = CONTAINER.exec(line)?.[0].length ?? 0;
+  const opener = parseFenceOpenerLine(line.slice(prefix), { indent: "none", forbiddenInInfo: DOT_LINE_TERMINATORS });
+  return opener ? { fence: opener.fence, rest: opener.info } : null;
+}
 const MATH = /\$|\\[([]/;
 
 // The scan reads every marker line as a fence. Indented four columns or by a tab, it can be a
@@ -48,10 +58,10 @@ function tabIndented(source: string): boolean {
   if (!source.includes("\t")) return false;
   let fence = "";
   for (const line of source.split(/\r\n?|\n/)) {
-    const marker = FENCE.exec(line);
+    const marker = containerFenceLine(line);
     if (marker) {
-      if (!fence) fence = marker[1]!;
-      else if (marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = "";
+      if (!fence) fence = marker.fence;
+      else if (marker.fence.startsWith(fence) && !marker.rest.trim()) fence = "";
     } else if (!fence && CONTAINER.exec(line)![0].includes("\t")) return true;
   }
   return false;

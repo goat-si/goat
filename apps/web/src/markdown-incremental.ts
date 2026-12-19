@@ -1,5 +1,6 @@
 import type { Root, RootContent } from "mdast";
 import type { Parser as UnifiedParser, Plugin } from "unified";
+import { fenceOpenerBeforeNewline } from "@goat2/client/fence-opener";
 
 type Parser = UnifiedParser<Root>;
 
@@ -60,7 +61,7 @@ function createIncrementalMarkdownParser(parse: Parser): Parser {
       if (start === undefined || end === undefined) continue;
       if (prefix && end < prefix.offset) break;
       const value = source.slice(start, end);
-      const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(value)?.[1];
+      const opening = fenceOpenerBeforeNewline(value)?.fence;
       if (!opening) continue;
       const lastLine = value.slice(value.lastIndexOf("\n") + 1);
       const closing = new RegExp(`^ {0,3}${opening[0]}{${opening.length},}[ \\t]*$`);

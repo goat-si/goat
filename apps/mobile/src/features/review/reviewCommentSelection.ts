@@ -6,6 +6,7 @@ import {
 } from "@goat2/shared/composerContextReferences";
 
 import type { ReviewRenderableLineRow } from "./reviewModel";
+import { matchReviewCommentFences } from "@goat2/client/fence-opener";
 
 export interface ReviewCommentTarget {
   readonly sectionId: string;
@@ -67,7 +68,6 @@ let selection = EMPTY_SELECTION;
 const listeners = new Set<() => void>();
 const REVIEW_COMMENT_BLOCK_PATTERN = /<review_comment\b([^>]*)>\s*([\s\S]*?)<\/review_comment>/g;
 const REVIEW_COMMENT_ATTRIBUTE_PATTERN = /([a-zA-Z][a-zA-Z0-9_-]*)="([^"]*)"/g;
-const REVIEW_COMMENT_FENCE_PATTERN = /(`{3,})([^\s`]*)[^\n]*\n([\s\S]*?)\n\1/g;
 
 function setSelection(next: ReviewCommentSelection) {
   selection = next;
@@ -295,13 +295,11 @@ function extractReviewCommentBody(rawBody: string): {
   language: string;
   contents: string;
 } {
-  const matches = Array.from(rawBody.matchAll(REVIEW_COMMENT_FENCE_PATTERN));
-  const match = matches.at(-1);
-  const fenceIndex = match?.index;
+  const match = matchReviewCommentFences(rawBody).at(-1);
   return {
-    text: rawBody.slice(0, fenceIndex ?? rawBody.length).trim(),
-    language: match?.[2]?.trim() || "diff",
-    contents: match?.[3] ?? "",
+    text: rawBody.slice(0, match?.index ?? rawBody.length).trim(),
+    language: match?.language.trim() || "diff",
+    contents: match?.contents ?? "",
   };
 }
 

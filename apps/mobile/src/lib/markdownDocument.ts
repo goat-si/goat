@@ -12,6 +12,7 @@ import {
   parseMarkdownFileLink,
 } from "@goat2/client/markdown-links";
 import { registerMemoryWarningEviction } from "./memoryWarningHooks";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
@@ -794,7 +795,6 @@ const MULTILINE_HTML_BLOCK_HINT =
   /<!--|<\?|<![A-Z[]|<\/?(?:pre|script|style|textarea|details)\b/i;
 const BLOCK_HTML_TAG_HINT = /<(?:!--|\?|![A-Z[]|\/?[a-z])/i;
 const FENCE_MARKER_HINT = /`{3,}|~{3,}/;
-const TOP_LEVEL_FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
 // A line starting with whitespace, BOM, HTML tag (which markdownWithHtml may strip to expose
 // leading spaces), or a list marker can continue an indented code block or loose list across
 // a blank line, so never settle a split immediately before it.
@@ -902,11 +902,11 @@ export function findSafeSettledPrefixEnd(markdown: string, startOffset: number):
 
     // Only open a clean top-level code fence when not inside a list/indented or HTML block.
     if (!inListOrIndentedBlock && !blockHasHtmlTag) {
-      const fenceMatch = TOP_LEVEL_FENCE_OPEN.exec(line);
+      const fenceMatch = parseFenceOpenerLine(line, { forbiddenInInfo: "\n" });
       if (fenceMatch) {
-        const marker = fenceMatch[1];
-        const info = fenceMatch[2] ?? "";
-        if (marker !== undefined && (marker[0] !== "`" || !info.includes("`"))) {
+        const marker = fenceMatch.fence;
+        const info = fenceMatch.info;
+        if (marker[0] !== "`" || !info.includes("`")) {
           openFenceChar = marker[0] as "`" | "~";
           openFenceLen = marker.length;
           continue;

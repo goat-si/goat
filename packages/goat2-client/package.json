@@ -16,6 +16,10 @@
       "types": "./src/liveTranscript/phantom.ts",
       "import": "./src/liveTranscript/phantom.ts"
     },
+    "./fence-opener": {
+      "types": "./src/shared/fenceOpener.ts",
+      "import": "./src/shared/fenceOpener.ts"
+    },
     "./fleet-text": {
       "types": "./src/shared/fleetText.ts",
       "import": "./src/shared/fleetText.ts"

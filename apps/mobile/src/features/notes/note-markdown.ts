@@ -4,6 +4,21 @@ import type { Root, RootContent } from "mdast";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
+
+const TASK_LABEL_BOUNDARY = /^(?:[ \t\r]*$|[-+*][ \t]+\S| {0,3}(?:`{3,}[^`]*|<\/(?:pre|div|table)>.*|-->.*)\r?$)/;
+
+/**
+ * Whether a line ends a task label: a blank line, a list item, a backtick fence, a closing HTML block,
+ * or a tilde fence. The tilde branch was "~{3,}.*\r?$" in the regex, which retried every shorter run.
+ */
+export function isTaskLabelBoundary(line: string): boolean {
+  if (TASK_LABEL_BOUNDARY.test(line)) return true;
+  const fence = parseFenceOpenerLine(line, { forbiddenInInfo: "\n\u2028\u2029" });
+  if (fence?.marker !== "~") return false;
+  const carriageReturn = fence.info.indexOf("\r");
+  return carriageReturn === -1 || carriageReturn === fence.info.length - 1;
+}
 
 // Hermes cannot run the shipped WebAssembly parser, and native exposes no source positions.
 // Keep the original bytes for offsets; use the existing slot rules only as candidates, then verify native tap identity.
@@ -89,9 +104,7 @@ function sourceTaskTextIsUnique(markdown: string, root: Root, text: string): boo
       const end = lineEnd === -1 ? markdown.length : lineEnd;
       const followingLine = markdown.slice(end + 1).split("\n")[0] ?? "";
       // Without a list node, only an explicit block boundary proves a complete label.
-      const boundary =
-        /^(?:[ \t\r]*$|[-+*][ \t]+\S| {0,3}(?:`{3,}[^`]*|~{3,}.*|<\/(?:pre|div|table)>.*|-->.*)\r?$)/;
-      if (!boundary.test(followingLine)) return false;
+      if (!isTaskLabelBoundary(followingLine)) return false;
       const source = markdown.slice(marker.index + 3, end);
       const detached = parser.parse(`- [ ] ${source}\n\n${definitions.join("\n\n")}`);
       const list = detached.children[0];

@@ -1,4 +1,5 @@
 import { stripDisplayedPlanMarkdown, proposedPlanTitle } from "@goat2/shared/proposedPlanText";
+import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 export function buildCollapsedProposedPlanPreviewMarkdown(
   planMarkdown: string,
@@ -26,13 +27,16 @@ export function buildCollapsedProposedPlanPreviewMarkdown(
     if (isVisibleLine) {
       visibleLineCount += 1;
     }
-    const match = /^( {0,3})(?:(`{3,})[^`]*|(~{3,}).*)$/.exec(line);
-    const fence = match?.[2] ?? match?.[3];
-    if (match === null || fence === undefined) {
+    // Backtick info has no backtick; tilde info has no line ending.
+    const match = parseFenceOpenerLine(line, {
+      forbiddenInInfo: (marker) => (marker === "`" ? "`" : DOT_LINE_TERMINATORS),
+    });
+    if (match === null) {
       continue;
     }
+    const fence = match.fence;
     if (openFence === null) {
-      openFence = { marker: fence, indent: match[1] ?? "" };
+      openFence = { marker: fence, indent: match.indent };
     } else if (
       fence[0] === openFence.marker[0] &&
       fence.length >= openFence.marker.length &&
