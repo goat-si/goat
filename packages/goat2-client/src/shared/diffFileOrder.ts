@@ -1,3 +1,5 @@
+import { isJsWhitespace, NextCharIndex, type LinearScanMeter } from "./linearText.ts";
+
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing diff ordering entry");
   return value;
@@ -370,5 +372,3 @@ export function orderDiffFilesForReview<F extends OrderableDiffFile>(
 ): ReadonlyArray<F> {
   return orderLikeTree(orderByImportsAndTier(files, pathOf), pathOf);
 }
-import { isJsWhitespace, NextCharIndex, type LinearScanMeter } from "./linearText.ts";
-
