@@ -6,6 +6,7 @@ fn el(ref_id: &str, role: &str, x: f64, y: f64, width: f64, height: f64) -> Cove
     CoverElement {
         ref_id: ref_id.to_owned(),
         role: role.to_owned(),
+        label: String::new(),
         bounds: BoundingBox {
             x,
             y,
@@ -313,7 +314,9 @@ fn parse_reads_the_wire_elements_and_refuses_partial_trees() {
         "isSecure": false
     });
     let parsed = parse_cover_elements(&json!({ "elements": [element.clone()] })).unwrap();
-    assert_eq!(parsed, vec![el("@e3", "button", 346.0, 66.0, 36.0, 36.0)]);
+    let mut expected = el("@e3", "button", 346.0, 66.0, 36.0, 36.0);
+    expected.label = "Confirm".to_owned();
+    assert_eq!(parsed, vec![expected]);
 
     assert_eq!(
         parse_cover_elements(&json!({ "elements": [element.clone()], "truncated": true })),
@@ -335,6 +338,7 @@ fn only_same_window_overlap_refusals_are_rechecked() {
     for reason in [
         "target center point is obscured by an overlapping UI element",
         "target center point is obscured by a higher-paint-order UI element",
+        "target is majority-occluded across 5-point sampling",
     ] {
         assert!(
             is_same_layer_cover_refusal(&json!({ "reason": reason })),
@@ -350,4 +354,66 @@ fn only_same_window_overlap_refusals_are_rechecked() {
     ] {
         assert!(!is_same_layer_cover_refusal(&detail), "{detail}");
     }
+}
+
+#[test]
+fn issue_6586_ios_system_alert_button_overlapped_by_scroll_bar_indicators_is_clear() {
+    // Live iOS 26/27 Maps location alert (`com.apple.springboard`): UIAlertController's action
+    // scroll view emits sibling vertical/horizontal scroll bar sliders overlapping the right and
+    // bottom edges of the bottom/right-most alert button, triggering 5-point majority occlusion.
+    let detail = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "tab", "label": "", "bounds": { "x": 0.0, "y": 0.0, "width": 402.0, "height": 874.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "table", "label": "Allow “Maps” to use your location?", "bounds": { "x": 41.0, "y": 278.0, "width": 320.0, "height": 346.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e8" }, "role": "tab", "label": "", "bounds": { "x": 41.0, "y": 432.0, "width": 320.0, "height": 192.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e9" }, "role": "button", "label": "Allow Once", "bounds": { "x": 57.0, "y": 448.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e10" }, "role": "button", "label": "Allow While Using App", "bounds": { "x": 57.0, "y": 504.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e11" }, "role": "button", "label": "Don’t Allow", "bounds": { "x": 57.0, "y": 560.0, "width": 288.0, "height": 48.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e12" }, "role": "slider", "label": "Vertical scroll bar, 1 page", "bounds": { "x": 328.0, "y": 432.0, "width": 30.0, "height": 192.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e13" }, "role": "slider", "label": "Horizontal scroll bar, 1 page", "bounds": { "x": 41.0, "y": 591.0, "width": 320.0, "height": 30.0 }, "enabled": true, "isSecure": false },
+        ]
+    });
+    let elements = parse_cover_elements(&detail).unwrap();
+    assert_eq!(
+        recheck_ref_tap_cover(&elements, "@e11"),
+        CoverRecheck::Clear {
+            x: 201.0,
+            y: 584.0,
+            ignored_containers: vec!["tab".to_owned(), "table".to_owned()],
+        }
+    );
+
+    // Even when a narrow button's center itself intersects a scroll bar indicator, it stays clear.
+    let narrow = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "button", "label": "OK", "bounds": { "x": 320.0, "y": 560.0, "width": 30.0, "height": 40.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "slider", "label": "Vertical scroll bar, 1 page", "bounds": { "x": 325.0, "y": 432.0, "width": 30.0, "height": 192.0 }, "enabled": true, "isSecure": false },
+        ]
+    });
+    let narrow_els = parse_cover_elements(&narrow).unwrap();
+    assert_eq!(
+        recheck_ref_tap_cover(&narrow_els, "@e1"),
+        CoverRecheck::Clear {
+            x: 335.0,
+            y: 580.0,
+            ignored_containers: vec![],
+        }
+    );
+
+    // A real interactive slider (e.g. Volume) overlapping a button center MUST still keep the refusal.
+    let real_slider = json!({
+        "elements": [
+            { "elementRef": { "snapshotId": "s1", "refId": "@e1" }, "role": "button", "label": "OK", "bounds": { "x": 100.0, "y": 560.0, "width": 120.0, "height": 40.0 }, "enabled": true, "isSecure": false },
+            { "elementRef": { "snapshotId": "s1", "refId": "@e2" }, "role": "slider", "label": "Volume", "bounds": { "x": 80.0, "y": 560.0, "width": 200.0, "height": 40.0 }, "enabled": true, "isSecure": false },
+        ]
+    });
+    let real_slider_els = parse_cover_elements(&real_slider).unwrap();
+    assert!(matches!(
+        recheck_ref_tap_cover(&real_slider_els, "@e1"),
+        CoverRecheck::Covered {
+            ref by_ref,
+            reason: "overlapping_element",
+            ..
+        } if by_ref == "@e2"
+    ));
 }

@@ -25,12 +25,14 @@ use crate::protocol::BoundingBox;
 const EPS: f64 = 0.5;
 
 /// The sidecar's `target_covered` reasons for an element of the same window drawn over the
-/// target (`v0.1.0-alpha.10` and `v0.1.0-alpha.11` wording). Its third reason, an element of a
-/// higher window layer, is never rechecked: a snapshot carries no window layers, so a generic
-/// container listed before the target cannot be told apart from an overlay in another window.
-const SAME_LAYER_COVER_REASONS: [&str; 2] = [
+/// target (`v0.1.0-alpha.10` through `v0.1.0-alpha.18` wording, including 5-point majority
+/// occlusion sampling). Its higher-window-layer reason is never rechecked: a snapshot carries no
+/// window layers, so a generic container listed before the target cannot be told apart from an
+/// overlay in another window.
+const SAME_LAYER_COVER_REASONS: [&str; 3] = [
     "target center point is obscured by an overlapping UI element",
     "target center point is obscured by a higher-paint-order UI element",
+    "target is majority-occluded across 5-point sampling",
 ];
 
 /// Whether a `target_covered` refusal's `detail` names a same-window overlap, the only kind GOAT
@@ -47,6 +49,7 @@ pub(crate) fn is_same_layer_cover_refusal(detail: &Value) -> bool {
 pub(crate) struct CoverElement {
     pub ref_id: String,
     pub role: String,
+    pub label: String,
     pub bounds: BoundingBox,
     pub enabled: bool,
     pub is_secure: bool,
@@ -96,6 +99,11 @@ pub(crate) fn parse_cover_elements(detail: &Value) -> Option<Vec<CoverElement>> 
             Some(CoverElement {
                 ref_id: ref_id.to_owned(),
                 role: el.get("role")?.as_str()?.to_owned(),
+                label: el
+                    .get("label")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
                 bounds: BoundingBox {
                     x: num("x")?,
                     y: num("y")?,
@@ -177,6 +185,19 @@ fn is_window_root(role: &str) -> bool {
 /// Passive content a control draws inside itself (its label, icon or image).
 fn is_content(role: &str) -> bool {
     matches!(role, "statictext" | "text" | "label" | "image" | "icon")
+}
+
+/// Non-occluding iOS `UIScrollView` scroll bar indicator (`slider` with "Vertical/Horizontal scroll
+/// bar, N page(s)" label) emitted inside system alerts and scroll views on iOS 26/27 (#6586).
+fn is_scroll_bar_indicator(role: &str, label: &str, is_secure: bool) -> bool {
+    if is_secure || role != "slider" {
+        return false;
+    }
+    let lower = label.trim().to_ascii_lowercase();
+    lower.starts_with("vertical scroll bar")
+        || lower.starts_with("horizontal scroll bar")
+        || label.trim().starts_with("세로 스크롤 막대")
+        || label.trim().starts_with("가로 스크롤 막대")
 }
 
 fn positive(b: &BoundingBox) -> bool {
@@ -281,6 +302,10 @@ pub(crate) fn recheck_ref_tap_cover(elements: &[CoverElement], target_ref: &str)
     let mut ignored_containers = Vec::new();
     for (j, o) in others().filter(|(_, e)| contains_point(&e.bounds, px, py)) {
         let role = norm(&o.role);
+        // Non-occluding iOS scroll bar indicator sliders emitted beside alert/list controls (#6586).
+        if is_scroll_bar_indicator(&role, &o.label, o.is_secure) {
+            continue;
+        }
         // The target's own label, icon or inner wrapper.
         if encloses(t, &o.bounds) && (is_content(&role) || is_structural(&role)) {
             continue;
