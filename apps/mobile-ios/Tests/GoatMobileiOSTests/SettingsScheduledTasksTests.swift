@@ -83,3 +83,15 @@ struct SettingsScheduledTasksTests {
         #expect(calls == ["env:task:false", "env:task"])
     }
 }
+
+extension SettingsScheduledTasksTests {
+    /// RN scheduleTimeZoneLabel names UTC before it reads the next run (scheduledTaskTimeZone.ts:10-11), so an
+    /// unreadable nextRunAt still shows UTC; another zone with an unreadable run date shows no label.
+    @Test func utcLabelDoesNotNeedAReadableNextRun() {
+        let task = GoatScheduledTask(id: "1", projectID: "p", title: "Check", enabled: true,
+                                     schedule: .fixedTime(timeOfDay: "09:00", weekdays: nil), nextRunAt: "not a date")
+        #expect(ScheduledTaskPresentation.schedule(task: task, timeZone: "Etc/UTC").hasSuffix(" UTC"))
+        #expect(ScheduledTaskPresentation.schedule(task: task, timeZone: "GMT").hasSuffix(" UTC"))
+        #expect(!ScheduledTaskPresentation.schedule(task: task, timeZone: "America/Los_Angeles").contains("P"))
+    }
+}
