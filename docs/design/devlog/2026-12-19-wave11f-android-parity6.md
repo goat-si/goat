@@ -41,6 +41,20 @@ Codex GPT-6.1 Terra xhigh, round 1 FAIL:
 - The new Compose test runs on SDK 35 in its own Robolectric sandbox: on SDK 34 it bound Compose's main dispatcher
   first and broke 22 later Compose tests in the same JVM (as the A1 devlog describes).
 
+## Trunk merges and pass 7
+
+- Merged the trunk at `5b208e2c0e6` (A7 pull requests, 12F2 Settings; conflict only in the imports of
+  `ui/workspace/WorkspaceDestinations.kt`, resolved by keeping A7's `registerPullRequestDestinations` and 12F2's
+  `registerSettingsSuite` and `registerGoatBot` beside the Wave 11F registrations) and then `866c382c38c` (clean).
+  The legacy `register(GoatRouteName.PullRequests)` is gone (pass 7 N8-502); `WorkspaceDestinationsUniqueRegistrationTest`
+  passes unchanged: the Wave 11F preview routes are in its "thread and previews" lane, and its union check passes no
+  stream sources, so they stay closed there (registration with sources is covered by `Wave11FNavigatorRegistrationTest`).
+- Pass 7 N8-401 (P2): `ThreadBoardSheet`/`ThreadBoardBody` take a nullable `onOpenThread`; "Manage live work" shows only
+  when the host can open a thread (RN `MobileBoardRescue.tsx:54-63`), red-first `parity6/Wave11FParity6N8401Test.kt`.
+- The hosted "Native Android build and tests" job ran the Kotlin compiler out of memory on the trunk merge, the same
+  failure as the trunk's own run at `866c382c38c` (`compileProductionDebugKotlin`, A7's `PullRequestListUiState`);
+  the local gate runs the flavors in two Gradle calls for the same reason.
+
 ## Verification
 
 - Code head after the review fixes (incl. the round-2 P2 fix), on lidge (JDK 17, `--no-daemon --max-workers=4`): `:app:testPreviewDebugUnitTest`,
