@@ -108,7 +108,7 @@ public enum SettingsMachineCopy {
     public static let routingFooter = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client."
     public static let routingSaveTitle = "Could not save pull request routing permission"
     public static let routingSaveMessage = "Try again before leaving this screen."
-    public static let executionFailed = "The computer did not save the setting."
+    public static var executionFailed: String { GoatL10n.string(.settingsHostSettingNotSaved) }
     public static let resetLastUsed = "Reset to Last used"
     public static let lastUsedID = "last"
 }
