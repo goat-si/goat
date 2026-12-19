@@ -21,17 +21,22 @@ extension ThreadDetailViewModel {
     /// Unlocks answered requests once a loaded thread no longer lists them as open, and drops their drafts (RN prunes the
     /// drafts of resolved requests, `use-selected-thread-requests.ts:94-108`). A request that closed without an answer
     /// (Stop, a timeout) first returns its typed answers to the thread's draft (`user-input-drafts.ts:115-160`). RN knows
-    /// that from the request's status; the native model knows only that an answer from this phone is being sent or was
-    /// accepted, or that the host reports an answer, so a request answered on another device whose answer the client does
-    /// not report also returns its typed text, which keeps it rather than losing it.
+    /// that from the request's status; the native model knows only that an answer from this phone was accepted or that the
+    /// host reports an answer, so a request answered on another device whose answer the client does not report also returns
+    /// its typed text, which keeps it rather than losing it. While this phone is still sending an answer or a dismissal,
+    /// its drafts stay until the call settles: accepted, they go; failed, the next update returns the text.
     func releaseResolvedDecisions() {
         let openQuestions = Set(ThreadPendingRequests.questions(in: messages).map(\.decisionID))
         let open = Set(ThreadPendingRequests.approvals(in: messages).map(\.decisionID)).union(openQuestions)
-        let closedDrafts = pendingQuestionDrafts.filter { !openQuestions.contains($0.key) }
+        let sending = { (decisionID: String) in
+            self.inFlightDecisionIDs.contains(decisionID)
+                || ThreadDecisionInFlightBridge.shared.isDecisionInFlight(decisionID, scopeKey: self.loadTaskKey)
+        }
+        let closedDrafts = pendingQuestionDrafts.filter { !openQuestions.contains($0.key) && !sending($0.key) }
         for (decisionID, drafts) in closedDrafts.sorted(by: { $0.key < $1.key }) {
             let ask = messages.compactMap(\.askRequest).first { $0.decisionID == decisionID }
             let answered = ask?.answeredText != nil
-                || isDecisionBusy(decisionID)
+                || ThreadDecisionInFlightBridge.shared.isAwaitingResolution(decisionID, scopeKey: loadTaskKey)
             guard !answered else { continue }
             let order = ask?.questions.map(\.id) ?? drafts.keys.sorted()
             for questionID in order {
@@ -40,7 +45,7 @@ extension ThreadDetailViewModel {
         }
         ThreadDecisionInFlightBridge.shared.releaseResolved(scopeKey: loadTaskKey, stillOpen: open)
         if !closedDrafts.isEmpty {
-            pendingQuestionDrafts = pendingQuestionDrafts.filter { openQuestions.contains($0.key) }
+            pendingQuestionDrafts = pendingQuestionDrafts.filter { closedDrafts[$0.key] == nil }
         }
     }
 
