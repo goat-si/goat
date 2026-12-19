@@ -13,6 +13,7 @@ import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
 import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.richcontent.registerRichContentDestinations
 import si.goat.mobile.features.settingssuite.registerSettingsSuite
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -97,6 +98,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             ) { navigator.goBack() }
         }
     }
+    registerRichContentDestinations(coreClient)
 }
 
 /**

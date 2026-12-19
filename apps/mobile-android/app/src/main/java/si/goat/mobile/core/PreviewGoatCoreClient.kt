@@ -23,6 +23,7 @@ class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
 ) : GoatCoreClient,
     FleetHubClient,
+    GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(),
     GitHostCalls by PreviewGitHostCalls(),
     NotesHostCalls by PreviewNotesHostCalls(),

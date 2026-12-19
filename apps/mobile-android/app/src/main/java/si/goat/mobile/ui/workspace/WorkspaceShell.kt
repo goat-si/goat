@@ -44,6 +44,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -186,6 +187,8 @@ fun GoatWorkspaceApp(
             WorkspaceFleetSheet(fleetSheetOpen, { fleetSheetOpen = false }, snapshot, fleet, navigator)
             WorkspaceAccountMenu(menuOpen, { menuOpen = false }, navigator, snapshot, hooks)
         }
+        // Lane A12's save, restore, delete and share notices over the whole stack (RN Stack.tsx:587, pass-8 N9-303).
+        ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
 }
 
