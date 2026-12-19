@@ -405,7 +405,12 @@ public struct ThreadDetailView: View {
 
     private var navigationTitle: String {
         if case .loaded(let detail) = viewModel.loadState {
-            return ThreadHeaderLogic.title(snapshot: chrome.snapshot, threadTitle: detail.summary.title)
+            return ThreadHeaderLogic.title(
+                snapshot: chrome.snapshot,
+                threadTitle: detail.summary.title,
+                threadID: viewModel.threadID,
+                firstPrompt: ThreadHeaderLogic.firstPrompt(in: viewModel.messages)
+            )
         }
         return "Thread"
     }

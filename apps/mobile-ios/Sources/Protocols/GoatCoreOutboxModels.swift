@@ -44,3 +44,8 @@ public struct OutboxMessageEntry: Identifiable, Sendable, Equatable, Hashable {
         self.status = status
     }
 }
+
+public extension Notification.Name {
+    /// Posted whenever durable pending new-thread outbox entries change (enqueue, status/wait transition, retry, cancel, delivery).
+    static let goatPendingOutboxDidChange = Notification.Name("si.goat.native.pendingOutboxDidChange")
+}

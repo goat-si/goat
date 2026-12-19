@@ -45,6 +45,7 @@ public struct ThreadPendingRequestsView: View {
                                 set: { viewModel.pendingQuestionDrafts[question.decisionID] = $0 }
                             ),
                             dismissRequests: viewModel.keyboardDismissRequests,
+                            feedTapRequests: viewModel.composerBlurRequests,
                             onSubmit: { answers in
                                 Task { await viewModel.answerPendingQuestion(decisionID: question.decisionID, answers: answers) }
                             },

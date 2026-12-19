@@ -9,6 +9,11 @@ final class PreviewNewTaskBacking: @unchecked Sendable {
     var isAtRepositoryRootByCwd: [String: Bool?] = [:]
     var enqueuedByMessageID: [String: (GoatThreadRef, NewTaskEnqueueRequest)] = [:]
     var enqueueOrder: [String] = []
+    var pendingCreationsByEntryID: [String: NewTaskPendingCreation] = [:]
+    var pendingCreationOrder: [String] = []
+    var deliveredNewThreadEntryIDs: Set<String> = []
+    var retriedPendingCreationEntryIDs: [String] = []
+    var cancelledPendingCreationEntryIDs: [String] = []
     var switchedRefs: [String] = []
     var branchReads: [String] = []
     var contextLoadCount = 0
@@ -27,6 +32,10 @@ final class PreviewNewTaskBacking: @unchecked Sendable {
     var failNextEnqueueAfterCommit = false
     /// Test control: `newThreadEnqueueStatus` throws (the outbox cannot be asked).
     var enqueueStatusError: GoatCoreError?
+    /// Test control: whether this client lists pending creations, and a failure for that listing.
+    var pendingCreationsServed = true
+    var pendingCreationsError: GoatCoreError?
+    var pendingCreationsCalls = 0
     /// Test control: only the new-task snapshot load fails.
     var contextError: GoatCoreError?
 
@@ -155,21 +164,76 @@ extension PreviewGoatCoreClient {
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
         if let forcedError { throw forcedError }
-        let (ref, lostAnswer, isNew, projectTitle) = newTask.lock.withLock { () -> (GoatThreadRef, Bool, Bool, String?) in
-            if let existing = newTask.enqueuedByMessageID[request.messageId] { return (existing.0, false, false, nil) }
+        let snapshotOffline = lock.withLock { () -> Bool in
+            if simulateOfflineForThreadIDsUnsafe.contains(request.threadId) {
+                return true
+            }
+            if let machine = snapshot.machines.first(where: { $0.id == request.environmentId }) {
+                return !machine.status.countsAsOnline
+            }
+            return false
+        }
+        let entryID = NewTaskPendingDrafts.outboxEntryID(forMessageId: request.messageId)
+        let (ref, lostAnswer, isNew, isOffline, projectTitle, pendingCreation) = newTask.lock.withLock {
+            () -> (GoatThreadRef, Bool, Bool, Bool, String?, NewTaskPendingCreation?) in
+            if let existing = newTask.enqueuedByMessageID[request.messageId] {
+                return (existing.0, false, false, false, nil, nil)
+            }
             let ref = GoatThreadRef(environmentId: request.environmentId, threadId: request.threadId)
             newTask.enqueuedByMessageID[request.messageId] = (ref, request)
             newTask.enqueueOrder.append(request.messageId)
             let lost = newTask.failNextEnqueueAfterCommit
             newTask.failNextEnqueueAfterCommit = false
+            let env = newTask.context.environment(request.environmentId)
+            let offline = (env.map { !$0.isConnected || !$0.canOperate } ?? false) || snapshotOffline
             let title = newTask.context.projects.first {
                 $0.environmentId == request.environmentId && $0.id == request.projectId
             }?.title
-            return (ref, lost, true, title)
+            if offline {
+                let creation = NewTaskPendingCreation(
+                    messageId: request.messageId,
+                    outboxEntryID: entryID,
+                    threadRef: ref,
+                    environmentId: request.environmentId,
+                    projectId: request.projectId,
+                    projectTitle: title,
+                    cwd: request.cwd,
+                    branch: request.workspace.branch?.name ?? request.currentCheckoutBranch,
+                    text: request.text,
+                    attachmentCount: request.attachments.count,
+                    createdAt: request.createdAt,
+                    status: .queued,
+                    waitReason: .offline
+                )
+                newTask.pendingCreationsByEntryID[entryID] = creation
+                if !newTask.pendingCreationOrder.contains(entryID) {
+                    newTask.pendingCreationOrder.append(entryID)
+                }
+                return (ref, lost, true, true, title, creation)
+            }
+            newTask.deliveredNewThreadEntryIDs.insert(entryID)
+            return (ref, lost, true, false, title, nil)
         }
-        // The demo outbox delivers at once: the thread starts with the first message, so the Thread screen the draft
-        // opens loads it (keeper walk of 7e0363f550 found "Thread not found" there).
-        if isNew { startPreviewThread(request, projectTitle: projectTitle) }
+        if isNew {
+            if isOffline, let pendingCreation {
+                lock.withLock {
+                    outboxEntriesByID[entryID] = OutboxMessageEntry(
+                        id: entryID,
+                        threadID: request.threadId,
+                        text: request.text,
+                        attachments: request.attachments,
+                        createdAt: request.createdAt,
+                        waitReason: pendingCreation.waitReason,
+                        status: pendingCreation.status
+                    )
+                }
+            } else {
+                // Online demo outbox delivers at once: the thread starts with the first message, so the Thread screen
+                // the draft opens loads it (keeper walk of 7e0363f550 found "Thread not found" there).
+                startPreviewThread(request, projectTitle: projectTitle)
+            }
+            NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+        }
         if lostAnswer { throw GoatCoreError.rpcFailure(message: "The outbox did not answer.") }
         return ref
     }
@@ -219,17 +283,9 @@ extension PreviewGoatCoreClient {
         }
     }
 
-    /// RN `deriveUnsentThreadTitle` (`lib/projectThreadStartTurn.ts:91-108`, `threadTitle.ts:13-31`): the prompt with
-    /// its whitespace collapsed, at most 72 characters, or the attachment count for an attachment-only start.
+    /// RN `deriveUnsentThreadTitle`, through the one shared rule (`ThreadUnsentTitle`: 72 UTF-16 units).
     static func unsentThreadTitle(text: String, attachmentCount: Int) -> String {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty && attachmentCount > 0 {
-            return attachmentCount == 1 ? "1 attachment" : "\(attachmentCount) attachments"
-        }
-        let collapsed = trimmed.split(whereSeparator: \.isWhitespace).joined(separator: " ").precomposedStringWithCanonicalMapping
-        let title = collapsed.isEmpty ? "New thread" : collapsed
-        guard title.count > 72 else { return title }
-        return String(title.prefix(69)).trimmingCharacters(in: .whitespaces) + "..."
+        ThreadUnsentTitle.derive(ThreadUnsentTitle.Prompt(text: text, attachmentCount: attachmentCount))
     }
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
@@ -238,11 +294,151 @@ extension PreviewGoatCoreClient {
         return newTask.lock.withLock { newTask.enqueuedByMessageID[messageId]?.0 }
     }
 
+    public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
+        if let forcedError { throw forcedError }
+        if let error = newTask.lock.withLock({ () -> GoatCoreError? in
+            newTask.pendingCreationsCalls += 1
+            return newTask.pendingCreationsError
+        }) { throw error }
+        return newTask.lock.withLock {
+            newTask.pendingCreationOrder.compactMap { newTask.pendingCreationsByEntryID[$0] }
+        }
+    }
+
+    public var servesPendingNewThreadCreations: Bool { newTask.lock.withLock { newTask.pendingCreationsServed } }
+
+    func retryPendingNewThreadCreation(entryID: String) async throws -> ThreadMessageItem? {
+        let lookup = newTask.lock.withLock { () -> (NewTaskPendingCreation, NewTaskEnqueueRequest?, Bool)? in
+            guard let creation = newTask.pendingCreationsByEntryID[entryID] else { return nil }
+            let env = newTask.context.environment(creation.environmentId)
+            let envOffline = env.map { !$0.isConnected || !$0.canOperate } ?? false
+            return (creation, newTask.enqueuedByMessageID[creation.messageId]?.1, envOffline)
+        }
+        guard let (creation, request, envOffline) = lookup else { return nil }
+        try lock.withLock {
+            guard !inFlightOutboxRetryIDs.contains(entryID) else {
+                throw GoatCoreError.rpcFailure(message: "Outbox item \(entryID) is already being retried.")
+            }
+            if envOffline || simulateOfflineForThreadIDsUnsafe.contains(creation.threadRef.threadId) {
+                throw GoatCoreError.environmentOffline(environmentID: creation.environmentId)
+            }
+            inFlightOutboxRetryIDs.insert(entryID)
+        }
+        defer {
+            lock.withLock { _ = inFlightOutboxRetryIDs.remove(entryID) }
+        }
+        newTask.lock.withLock {
+            newTask.retriedPendingCreationEntryIDs.append(entryID)
+            newTask.pendingCreationsByEntryID.removeValue(forKey: entryID)
+            newTask.pendingCreationOrder.removeAll { $0 == entryID }
+            newTask.deliveredNewThreadEntryIDs.insert(entryID)
+        }
+        lock.withLock {
+            _ = outboxEntriesByID.removeValue(forKey: entryID)
+        }
+        if let request {
+            startPreviewThread(request, projectTitle: creation.projectTitle)
+        }
+        NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+        let now = Date()
+        return ThreadMessageItem(
+            id: "msg-\(creation.messageId)",
+            role: .user,
+            authorLabel: "You",
+            body: creation.text.trimmingCharacters(in: .whitespacesAndNewlines),
+            timestampLabel: "",
+            isStreaming: false,
+            createdAt: creation.createdAt,
+            updatedAt: now
+        )
+    }
+
+    func cancelPendingNewThreadCreation(entryID: String) throws -> Bool {
+        let inFlight = lock.withLock { inFlightOutboxRetryIDs.contains(entryID) }
+        if inFlight {
+            throw GoatCoreError.rpcFailure(message: "Cannot cancel outbox item \(entryID) while retry is in flight.")
+        }
+        let handled: Bool = try newTask.lock.withLock {
+            if let creation = newTask.pendingCreationsByEntryID[entryID] {
+                if creation.status == .sending {
+                    throw GoatCoreError.rpcFailure(message: "The pending task is already being sent and cannot be deleted.")
+                }
+                newTask.pendingCreationsByEntryID.removeValue(forKey: entryID)
+                newTask.pendingCreationOrder.removeAll { $0 == entryID }
+                newTask.enqueuedByMessageID.removeValue(forKey: creation.messageId)
+                newTask.enqueueOrder.removeAll { $0 == creation.messageId }
+                newTask.cancelledPendingCreationEntryIDs.append(entryID)
+                return true
+            }
+            if newTask.deliveredNewThreadEntryIDs.contains(entryID) {
+                throw GoatCoreError.rpcFailure(message: "The pending task was already sent.")
+            }
+            return false
+        }
+        if handled {
+            lock.withLock { _ = outboxEntriesByID.removeValue(forKey: entryID) }
+            NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+        }
+        return handled
+    }
+
     public var projectsManagerClient: (any ProjectsManagerClient)? {
         newTask.lock.withLock { newTask.projectsClient }
     }
 
     // MARK: Test and preview controls
+
+    public var retriedPendingCreationEntryIDs: [String] {
+        newTask.lock.withLock { newTask.retriedPendingCreationEntryIDs }
+    }
+
+    public var cancelledPendingCreationEntryIDs: [String] {
+        newTask.lock.withLock { newTask.cancelledPendingCreationEntryIDs }
+    }
+
+    public func setPendingNewThreadCreationState(
+        entryID: String,
+        status: OutboxEntryStatus,
+        waitReason: OutboxMessageWaitReason?
+    ) {
+        let updated: NewTaskPendingCreation? = newTask.lock.withLock {
+            guard var entry = newTask.pendingCreationsByEntryID[entryID] else { return nil }
+            entry.status = status
+            entry.waitReason = waitReason
+            newTask.pendingCreationsByEntryID[entryID] = entry
+            return entry
+        }
+        guard let updated else { return }
+        lock.withLock {
+            if let existing = outboxEntriesByID[entryID] {
+                outboxEntriesByID[entryID] = OutboxMessageEntry(
+                    id: existing.id,
+                    threadID: existing.threadID,
+                    text: existing.text,
+                    attachments: existing.attachments,
+                    createdAt: existing.createdAt,
+                    waitReason: updated.waitReason,
+                    status: updated.status
+                )
+            }
+        }
+        NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+    }
+
+    public func deliverPendingNewThreadCreation(entryID: String) {
+        let delivered: (NewTaskPendingCreation, NewTaskEnqueueRequest?)? = newTask.lock.withLock {
+            guard let creation = newTask.pendingCreationsByEntryID.removeValue(forKey: entryID) else { return nil }
+            newTask.pendingCreationOrder.removeAll { $0 == entryID }
+            newTask.deliveredNewThreadEntryIDs.insert(entryID)
+            return (creation, newTask.enqueuedByMessageID[creation.messageId]?.1)
+        }
+        guard let (creation, request) = delivered else { return }
+        lock.withLock { _ = outboxEntriesByID.removeValue(forKey: entryID) }
+        if let request {
+            startPreviewThread(request, projectTitle: creation.projectTitle)
+        }
+        NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: self)
+    }
 
     public var newTaskContext: NewTaskContextSnapshot {
         get { newTask.lock.withLock { newTask.context } }
@@ -281,6 +477,16 @@ extension PreviewGoatCoreClient {
     public func setNewThreadEnqueueStatusError(_ error: GoatCoreError?) {
         newTask.lock.withLock { newTask.enqueueStatusError = error }
     }
+
+    public func setPendingNewThreadCreationsServed(_ served: Bool) {
+        newTask.lock.withLock { newTask.pendingCreationsServed = served }
+    }
+
+    public func setPendingNewThreadCreationsError(_ error: GoatCoreError?) {
+        newTask.lock.withLock { newTask.pendingCreationsError = error }
+    }
+
+    public var pendingNewThreadCreationsCallCount: Int { newTask.lock.withLock { newTask.pendingCreationsCalls } }
 
     public func setNewTaskContextLoadError(_ error: GoatCoreError?) {
         newTask.lock.withLock { newTask.contextError = error }

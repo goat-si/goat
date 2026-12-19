@@ -246,6 +246,9 @@ extension PreviewGoatCoreClient {
 
     public func retryOutboxMessage(entryID: String) async throws -> ThreadMessageItem {
         try checkForcedError()
+        if let sent = try await retryPendingNewThreadCreation(entryID: entryID) {
+            return sent
+        }
         let entry = try lock.withLock { () -> OutboxMessageEntry in
             guard !inFlightOutboxRetryIDs.contains(entryID) else {
                 throw GoatCoreError.rpcFailure(message: "Outbox item \(entryID) is already being retried.")
@@ -278,6 +281,9 @@ extension PreviewGoatCoreClient {
 
     public func cancelOutboxMessage(entryID: String) async throws {
         try checkForcedError()
+        if try cancelPendingNewThreadCreation(entryID: entryID) {
+            return
+        }
         try lock.withLock {
             guard !inFlightOutboxRetryIDs.contains(entryID) else {
                 throw GoatCoreError.rpcFailure(message: "Cannot cancel outbox item \(entryID) while retry is in flight.")

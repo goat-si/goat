@@ -12,8 +12,10 @@ struct ThreadPendingQuestionCard: View {
     @Binding var isCollapsed: Bool
     let isResponding: Bool
     @Binding var drafts: [String: ThreadUserInputDraftAnswer]
-    /// The thread's keyboard dismissal requests (a feed tap, a submit, a send): each one takes focus off the answer.
+    /// A submit or send dismisses the keyboard. Feed taps use the separate reveal path below.
     var dismissRequests = 0
+    /// The thread's feed taps (they leave this card's keyboard up, RN collapseComposer blurs only the composer).
+    var feedTapRequests = 0
     let onSubmit: ([String: ThreadUserInputAnswer]) -> Void
     let onDismiss: () -> Void
     /// The tap targets (tests read them); nil keeps the card's own.
@@ -49,7 +51,7 @@ struct ThreadPendingQuestionCard: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Expand user input, \(questionCountLabel)")
         } else {
-            card
+            card.questionAnswerFocus(dismissRequests: dismissRequests) { focusedQuestionID = nil }
         }
     }
 
@@ -86,6 +88,7 @@ struct ThreadPendingQuestionCard: View {
                             Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
                                 .font(.subheadline)
                                 .foregroundStyle(palette.foregroundMuted.color)
+                                .questionTextTap(onCloseKeyboard)
                         }
                         ForEach(request.questions) { question in
                             questionBlock(question, disabled: disabled)
@@ -96,6 +99,11 @@ struct ThreadPendingQuestionCard: View {
                     // box scrolls to the field and the card slot to Submit, on focus and again once the keyboard is up.
                     .onChange(of: focusedQuestionID) { _, focused in
                         revealFocusedAnswer(focused, in: reader)
+                    }
+                    // A feed tap leaves this card's keyboard up (RN blurs only the composer) and must not leave the
+                    // focused answer under it: whatever moved the cards meanwhile, bring the field and Submit back.
+                    .onChange(of: feedTapRequests) { _, _ in
+                        revealFocusedAnswer(focusedQuestionID, in: reader)
                     }
                     #if canImport(UIKit)
                     .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
@@ -146,10 +154,7 @@ struct ThreadPendingQuestionCard: View {
 
     private func questionBlock(_ question: ThreadUserInputQuestion, disabled: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if !question.header.isEmpty {
-                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
-            }
-            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+            ThreadQuestionPrompt(question: question, onCloseKeyboard: onCloseKeyboard)
             ForEach(question.options, id: \.submitValue) { option in
                 optionRow(option, question: question, disabled: disabled)
             }
@@ -179,7 +184,6 @@ struct ThreadPendingQuestionCard: View {
             }
         }
         .padding(.top, 4)
-        .onChange(of: dismissRequests) { _, _ in focusedQuestionID = nil }
     }
 
     static func customAnswerID(_ questionID: String) -> String { "custom-answer-\(questionID)" }
@@ -235,5 +239,37 @@ struct ThreadPendingQuestionCard: View {
         .disabled(disabled)
         .accessibilityValue(question.multiSelect ? (selected ? "checked" : "unchecked") : "")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension View {
+    func questionAnswerFocus(dismissRequests: Int, clear: @escaping () -> Void) -> some View {
+        onChange(of: dismissRequests) { _, _ in clear() }
+            .onDisappear(perform: clear)
+    }
+}
+
+/// Put the gesture inside the questions scroll, separate from the options and answer pill.
+struct ThreadQuestionPrompt: View {
+    @Environment(\.goatPalette) private var palette
+    let question: ThreadUserInputQuestion
+    let onCloseKeyboard: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !question.header.isEmpty {
+                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
+            }
+            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+        }
+        .questionTextTap(onCloseKeyboard)
+    }
+}
+
+private extension View {
+    func questionTextTap(_ close: @escaping () -> Void) -> some View {
+        frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onTapGesture(perform: close)
     }
 }

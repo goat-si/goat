@@ -94,6 +94,10 @@ struct ThreadComposerColumn<Feed: View, Pending: View, Composer: View>: View {
                         available: proxy.size.height, composerHeight: composerHeight, topReserve: pendingTopReserve
                     )
                 ))
+                // P17D-04: the cards never draw outside the slot, so with the keyboard up a card scrolled to its
+                // focused answer stays below the header and the floating band's reserve. The feed above is clipped
+                // by the thread chrome lane (S6), which places the band.
+                .clipped()
                 VStack(spacing: 0) { composer() }
                     .fixedSize(horizontal: false, vertical: true)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }

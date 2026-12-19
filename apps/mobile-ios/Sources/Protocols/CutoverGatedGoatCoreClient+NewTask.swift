@@ -47,6 +47,13 @@ extension CutoverGatedGoatCoreClient: GoatCoreNewTaskFleetClient {
         return try await underlying.newThreadEnqueueStatus(messageId: messageId)
     }
 
+    public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
+        try await ensureCutoverAllowed(operation: "pendingNewThreadCreations")
+        return try await underlying.pendingNewThreadCreations()
+    }
+
+    public var servesPendingNewThreadCreations: Bool { underlying.servesPendingNewThreadCreations }
+
     public var projectsManagerClient: (any ProjectsManagerClient)? {
         guard cutoverGate.allowsClientStartupSync else { return nil }
         return CutoverGatedProjectsManagerClient(gatedClient: self)

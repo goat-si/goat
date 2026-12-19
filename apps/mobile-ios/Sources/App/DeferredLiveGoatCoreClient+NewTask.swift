@@ -45,6 +45,13 @@ extension DeferredLiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         try await resolveForPenPairing().newThreadEnqueueStatus(messageId: messageId)
     }
 
+    func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
+        try await resolveForPenPairing().pendingNewThreadCreations()
+    }
+
+    /// Read from the client already resolved, never by resolving one.
+    var servesPendingNewThreadCreations: Bool { resolvedClientIfReady()?.servesPendingNewThreadCreations ?? false }
+
     var projectsManagerClient: (any ProjectsManagerClient)? {
         resolvedClientIfReady()?.projectsManagerClient
     }
