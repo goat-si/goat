@@ -178,8 +178,14 @@ class UnboundGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
+    @Suppress("DEPRECATION")
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        updatePreferences { it.withThemeId(themeId) }
+        val systemDark = preferencesStore?.isSystemDarkTheme() == true
+        updatePreferences { it.withThemeId(themeId, systemDarkTheme = systemDark) }
         return CoreActionResult.Accepted
     }
 
