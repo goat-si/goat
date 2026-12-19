@@ -90,6 +90,18 @@ data class LiveDecisionError(
 )
 
 /**
+ * Summary of the live pending decision inbox for entry rows.
+ * RN truth: packages/client-runtime/src/state/decisionInbox.ts:454-460.
+ *
+ * @property count Items the person should act on now.
+ * @property total Everything listed, including items a parent agent is handling first.
+ */
+data class DecisionInboxSummary(
+    val count: Int = 0,
+    val total: Int = 0,
+)
+
+/**
  * Live pending decision queue across connected environments.
  * RN truth: apps/mobile/src/features/decisions/DecisionsRouteScreen.tsx:87-204.
  */
@@ -140,6 +152,17 @@ interface Wave12GReviewCoreCalls {
     fun observeLiveDecisionInbox(): StateFlow<CoreValueResult<LiveDecisionInboxSnapshot>> =
         LIVE_DECISION_INBOX_NOT_ATTACHED_FLOW
 
+    /**
+     * Observable summary of the live pending decision inbox (`count` awaiting the person, `total`
+     * including parent-handled items). Default emits an empty summary so entry rows stay hidden on
+     * a live client until transport binds it.
+     *
+     * RN truth: packages/client-runtime/src/state/decisionInbox.ts:454-460,
+     * apps/mobile/src/features/decisions/DecisionInboxRow.tsx:7-15.
+     */
+    fun observeDecisionInboxSummary(): StateFlow<DecisionInboxSummary> =
+        DECISION_INBOX_SUMMARY_NOT_ATTACHED_FLOW
+
     /** RN: apps/mobile/src/features/decisions/DecisionsRouteScreen.tsx:100,270. */
     suspend fun answerLiveDecision(
         environmentId: String,
@@ -175,6 +198,9 @@ private fun reviewNotAttached(): CoreValueResult<Nothing> =
 
 private val LIVE_DECISION_INBOX_NOT_ATTACHED_FLOW: StateFlow<CoreValueResult<LiveDecisionInboxSnapshot>> =
     MutableStateFlow<CoreValueResult<LiveDecisionInboxSnapshot>>(reviewNotAttached()).asStateFlow()
+
+private val DECISION_INBOX_SUMMARY_NOT_ATTACHED_FLOW: StateFlow<DecisionInboxSummary> =
+    MutableStateFlow(DecisionInboxSummary()).asStateFlow()
 
 private fun reviewActionNotAttached(): CoreActionResult =
     CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)

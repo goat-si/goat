@@ -39,6 +39,23 @@ internal class PreviewWave12GReview(
         CoreValueResult.Success(buildSampleLiveSnapshot()),
     )
 
+    private val _decisionInboxSummary = MutableStateFlow(summarizeLiveInbox(_liveDecisionInbox.value))
+
+    private fun summarizeLiveInbox(
+        result: CoreValueResult<LiveDecisionInboxSnapshot>,
+    ): DecisionInboxSummary = when (result) {
+        is CoreValueResult.Success -> DecisionInboxSummary(
+            count = result.value.items.count { !it.routedToParent },
+            total = result.value.items.size,
+        )
+        is CoreValueResult.Failure -> DecisionInboxSummary()
+    }
+
+    private fun setLiveDecisionInbox(result: CoreValueResult<LiveDecisionInboxSnapshot>) {
+        _liveDecisionInbox.value = result
+        _decisionInboxSummary.value = summarizeLiveInbox(result)
+    }
+
     private fun buildSampleLiveSnapshot(): LiveDecisionInboxSnapshot {
         val sample = PreviewReviewDecisionsRepository.samplePage().items
             .filter { it.status == DecisionStatus.OPEN }
@@ -61,17 +78,17 @@ internal class PreviewWave12GReview(
 
     /** Pushes a new snapshot onto the preview live decision stream (for demos and tests). */
     fun updateLiveDecisionInbox(snapshot: LiveDecisionInboxSnapshot) {
-        _liveDecisionInbox.value = CoreValueResult.Success(snapshot)
+        setLiveDecisionInbox(CoreValueResult.Success(snapshot))
     }
 
     /** Pushes any [CoreValueResult] onto the preview live decision stream (for demos and tests). */
     fun publishLiveDecisionInbox(result: CoreValueResult<LiveDecisionInboxSnapshot>) {
-        _liveDecisionInbox.value = result
+        setLiveDecisionInbox(result)
     }
 
     private fun removeLiveItem(idOrRequestId: String) {
         _liveDecisionInbox.update { current ->
-            when (current) {
+            val next = when (current) {
                 is CoreValueResult.Success -> CoreValueResult.Success(
                     current.value.copy(
                         items = current.value.items.filterNot { item ->
@@ -83,6 +100,8 @@ internal class PreviewWave12GReview(
                 )
                 is CoreValueResult.Failure -> current
             }
+            _decisionInboxSummary.value = summarizeLiveInbox(next)
+            next
         }
     }
 
@@ -103,6 +122,9 @@ internal class PreviewWave12GReview(
 
     override fun observeLiveDecisionInbox(): StateFlow<CoreValueResult<LiveDecisionInboxSnapshot>> =
         _liveDecisionInbox.asStateFlow()
+
+    override fun observeDecisionInboxSummary(): StateFlow<DecisionInboxSummary> =
+        _decisionInboxSummary.asStateFlow()
 
     override suspend fun answerLiveDecision(
         environmentId: String,
