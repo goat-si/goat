@@ -161,4 +161,41 @@ struct SettingsMemoryPreviewTests {
         let recreated = try await client.readMemoryFile(environmentID: environment, path: original.path, includeHistory: true)
         #expect(recreated.history?.contains { $0.content == original.content || $0.content == "Updated body" } == false)
     }
+
+    @Test func previewRejectsUnknownRetentionWithoutChangingSettings() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        do {
+            try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryEpisodicRetention: "unknown"))
+            Issue.record("Unknown retention must be rejected")
+        } catch { }
+        let stream = try await client.subscribeMemorySettings(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        let state = try #require(try await iterator.next())
+        #expect(state.settings.episodicRetention == "90d")
+    }
+
+    @Test func previewDreamConsentUsesAvailableProviders() async throws {
+        let client = PreviewGoatCoreClient()
+        let environment = "synthetic-selected-tunnel"
+        let providers = try await client.loadMemoryDreamProviders(environmentID: environment)
+        #expect(providers.contains { $0.instanceId == "codex" && $0.canAuthorize })
+        #expect(providers.contains { $0.instanceId == "cursor" && !$0.canAuthorize })
+        try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: ["codex", " codex "]))
+        do {
+            try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: ["bad id"]))
+            Issue.record("Invalid provider IDs must be rejected")
+        } catch { }
+        do {
+            try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: Array(repeating: "codex", count: 129)))
+            Issue.record("Oversized provider lists must be rejected before deduplication")
+        } catch { }
+        let stream = try await client.subscribeMemorySettings(environmentID: environment)
+        var iterator = stream.makeAsyncIterator()
+        let current = try #require(try await iterator.next())
+        #expect(current.settings.dreamAuthorizedProviders == ["codex"])
+        try await client.updateMemorySettings(environmentID: environment, patch: .init(memoryDreamAuthorizedProviders: []))
+        let revoked = try #require(try await iterator.next())
+        #expect(revoked.settings.dreamAuthorizedProviders.isEmpty)
+    }
 }
