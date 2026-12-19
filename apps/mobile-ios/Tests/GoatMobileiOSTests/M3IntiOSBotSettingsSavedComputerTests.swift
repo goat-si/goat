@@ -27,7 +27,16 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
     /// Alpha Mac sorts first by label; Zeta Mac is the device's saved or picked bot computer.
     private func makeClient(
         selection: GoatBotDeviceSelection,
-        connectZeta: Bool
+        connectZeta: Bool,
+        poolBrain: [String: Any]? = nil
+    ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, [String: String]) {
+        try await makeClient(selectionProvider: { selection }, connectZeta: connectZeta, poolBrain: poolBrain)
+    }
+
+    private func makeClient(
+        selectionProvider: @escaping @Sendable () -> GoatBotDeviceSelection,
+        connectZeta: Bool,
+        poolBrain: [String: Any]? = nil
     ) async throws -> (LiveGoatCoreClient, FakeNativeClientBridge, [String: String]) {
         let bridge = FakeNativeClientBridge()
         if !connectZeta { bridge.failingConnectEnvironments.insert("env-zeta") }
@@ -43,7 +52,7 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
             machineStore: store,
             botSettingsHostStatusWaitTimeoutNanoseconds: 50_000_000,
             enableNetworkMonitor: false,
-            goatBotSelection: { selection }
+            goatBotSelection: selectionProvider
         )
         _ = try await client.loadWorkspaceSnapshot()
         var sockets: [String: String] = [:]
@@ -55,9 +64,11 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
                 "type": "phone_hello", "environmentId": envID, "label": label, "phoneId": "phone-1",
                 "scopes": ["settings:write", "orchestration:operate"], "hello": ["capabilities": ["host_memory"]],
             ]))
-            bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode([
+            var status: [String: Any] = [
                 "type": "host_status", "subId": "sub-hs", "botChannels": true, "slackChannel": false, "botModelPolicy": true,
-            ]))
+            ]
+            if let poolBrain { status["poolBrain"] = poolBrain }
+            bridge.emitInboundFrame(environmentID: envID, socketID: socketID, rawJSON: encode(status))
         }
         client.drainQueue.sync {}
         return (client, bridge, sockets)
@@ -95,6 +106,46 @@ final class M3IntiOSBotSettingsSavedComputerTests: XCTestCase {
         guard case let .available(computer, _) = snap else { return XCTFail("Expected .available, got \(snap)") }
         XCTAssertEqual(computer, "Alpha Mac")
         XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "bot_channel" }.map(\.environmentID), ["env-alpha"])
+    }
+
+    func testPoolWithoutPrimaryKeepsHomeSupportedAndTargetsTheDeviceChoice() async throws {
+        let (client, bridge, _) = try await makeClient(
+            selection: GoatBotDeviceSelection(botEnvironmentID: nil, pickedEnvironmentID: "env-zeta"),
+            connectZeta: true,
+            poolBrain: ["answering": "env-alpha"]
+        )
+        let home = try await client.loadBotSettingsHome()
+        XCTAssertTrue(home.supported, "A Pool without a primary keeps its Home picker with a device choice")
+        let snap = try await client.loadBotSettingsChannels()
+        guard case let .available(computer, _) = snap else { return XCTFail("Expected .available, got \(snap)") }
+        XCTAssertEqual(computer, "Zeta Mac", "The device choice comes before the answering brain")
+        XCTAssertEqual(bridge.recordedRPCs.filter { $0.method == "bot_channel" }.map(\.environmentID), ["env-zeta"])
+    }
+
+    func testAnUnpairedChoiceShowsNoComputerAndNeverFallsOver() async throws {
+        let (client, bridge, _) = try await makeClient(
+            selection: GoatBotDeviceSelection(botEnvironmentID: "env-gone", pickedEnvironmentID: nil),
+            connectZeta: true
+        )
+        let snap = try await client.loadBotSettingsChannels()
+        XCTAssertEqual(snap, .noComputer, "RN pickMobileGoatBotEnvironment returns null for an unknown computer")
+        XCTAssertTrue(bridge.recordedRPCs.filter { $0.method == "bot_channel" }.isEmpty)
+    }
+
+    func testAChoiceSavedThroughPreferencesSurvivesARestartAndKeepsTheOfflineComputer() async throws {
+        let saved: Data? = await MainActor.run {
+            let storage = MemoryPreferenceStorage()
+            SettingsPreferences(storage: storage).update { $0.goatBotEnvironmentId = "env-zeta" }
+            return storage.data
+        }
+        let savedData = try XCTUnwrap(saved)
+        let (client, bridge, _) = try await makeClient(
+            selectionProvider: { GoatBotDeviceSelection.read(from: MemoryPreferenceStorage(data: savedData)) },
+            connectZeta: false
+        )
+        let channels = try await client.loadBotSettingsChannels()
+        XCTAssertEqual(channels, .offline(computer: "Zeta Mac"))
+        XCTAssertTrue(bridge.recordedRPCs.filter { $0.method == "bot_channel" }.isEmpty)
     }
 
     @MainActor
