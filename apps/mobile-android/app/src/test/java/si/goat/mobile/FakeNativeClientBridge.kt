@@ -69,6 +69,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     var newIdentityCount: Int = 0
     var pairOpenError: Throwable? = null
     var openManagedSocketError: Throwable? = null
+    var identityFromNoiseKeyError: Throwable? = null
     var metrics: FfiBoundaryMetricsSnapshot = FfiBoundaryMetricsSnapshot(
         rustInternalEventsTotal = 42L,
         ffiCallsTotal = 4L,
@@ -230,7 +231,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
     }
 
     override fun identityFromNoiseKey(noiseKeyB64: String): PenPhoneIdentityRecord =
-        PenPhoneIdentityRecord(
+        identityFromNoiseKeyError?.let { throw it } ?: PenPhoneIdentityRecord(
             nodeId = "aaaaaaaaaaaaaaaaaaaaaaaaaa",
             noisePubB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
             signPubB64 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",

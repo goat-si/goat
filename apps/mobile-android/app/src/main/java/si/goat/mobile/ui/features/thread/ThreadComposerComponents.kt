@@ -192,6 +192,8 @@ internal fun ThreadComposerBar(
     onRemoveAttachment: (String) -> Unit,
     attachButton: (@Composable () -> Unit)? = null,
     attachmentsStrip: (@Composable () -> Unit)? = null,
+    dictation: (@Composable (Modifier) -> Unit)? = null, // Hook for Wave 11F (N5-201): RN ThreadComposer.tsx:1150-1197
+    dictationActive: Boolean = false, // Hook for Wave 11F (N5-201): active dictation takes over the toolbar row
     // Lane A9 hook: the new-thread draft's own send guards (RN ThreadComposer canSend with draftMode.sendBlockedReason
     // and canOperateThread, ThreadComposer.tsx:433-444, 1081-1091). False or a reason disables Send; the reason is
     // the button's label.
@@ -236,6 +238,7 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (dictation != null && dictationActive) dictation(Modifier.weight(1f)) else { // Hook for Wave 11F (N5-201)
             if (state.hasSnapshot && state.availableModels.isNotEmpty()) {
                 ComposerModelChip(
                     selection = state.composerSelection,
@@ -251,6 +254,7 @@ internal fun ThreadComposerBar(
                     contentColor = colors.warning,
                 )
             }
+            if (dictation != null) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)); dictation(Modifier) } } // Hook for Wave 11F (N5-201)
         }
 
         Row(

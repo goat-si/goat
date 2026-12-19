@@ -69,6 +69,7 @@ fun VoiceInputBar(
     isFocused: Boolean = true,
     unregisterDraftOnDispose: Boolean = false,
     registry: GlobalVoiceInputRegistry = LocalGlobalVoiceInputRegistry.current,
+    embedded: Boolean = false,
 ) {
     // A new onSend lambda on recomposition must not recreate the controller: that detaches the owner and drops a
     // pending Stop and send (RN useVoiceInputController.ts:42-50 clears it on real focus loss only).
@@ -120,6 +121,7 @@ fun VoiceInputBar(
         } else {
             null
         },
+        embedded = embedded,
         modifier = modifier,
     )
 }
@@ -190,6 +192,7 @@ private fun VoiceInputBarContent(
     onCancel: () -> Unit,
     onConfirm: () -> Unit,
     onStopAndSend: (() -> Unit)?,
+    embedded: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val presentation = voicePresentation(
@@ -201,6 +204,81 @@ private fun VoiceInputBarContent(
     val context = LocalContext.current
 
     if (state.phase == VoicePhase.IDLE && !presentation.showMic && !(showIdleSend && onSend != null)) {
+        return
+    }
+
+    // Embedded in the composer's toolbar row (RN ComposerDictationPrimaryAction and ComposerDictationToolbar,
+    // ThreadComposer.tsx:1150-1197): idle is the mic button among the trailing actions, and an active dictation takes
+    // over the row, both with no card of their own.
+    if (embedded && state.phase == VoicePhase.IDLE) {
+        if (presentation.showMic) {
+            Box(modifier = modifier) {
+                VoiceIconButton(
+                    onClick = onStart,
+                    icon = Icons.Rounded.Mic,
+                    contentDescription = stringResource(R.string.w11f_voice_start_dictation),
+                    variant = VoiceButtonVariant.PLAIN,
+                    enabled = !disabled,
+                )
+            }
+        }
+        return
+    }
+
+    val rows: @Composable () -> Unit = {
+        when (state.phase) {
+            VoicePhase.IDLE -> IdleVoiceRow(
+                showMic = presentation.showMic,
+                showSend = showIdleSend && presentation.showSend && onSend != null,
+                disabled = disabled,
+                onSend = onSend,
+                onStart = onStart,
+            )
+            VoicePhase.PREPARING -> {
+                val statusText = presentation.resolveStatus()
+                ActiveStatusVoiceRow(
+                    label = statusText ?: stringResource(R.string.w11f_voice_preparing),
+                    confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
+                    onCancel = onCancel,
+                    onConfirm = onConfirm,
+                )
+            }
+            VoicePhase.RECORDING -> RecordingVoiceRow(
+                state = state,
+                presentation = presentation,
+                onCancel = onCancel,
+                onConfirm = onConfirm,
+                onStopAndSend = if (presentation.showStopAndSend) onStopAndSend else null,
+            )
+            VoicePhase.TRANSCRIBING -> {
+                val statusText = presentation.resolveStatus()
+                ActiveStatusVoiceRow(
+                    label = statusText ?: stringResource(R.string.w11f_voice_transcribing),
+                    confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
+                    onCancel = onCancel,
+                    onConfirm = onConfirm,
+                )
+            }
+            VoicePhase.ERROR -> ErrorVoiceRow(
+                state = state,
+                presentation = presentation,
+                showSend = showIdleSend && presentation.showSend && onSend != null,
+                onSend = onSend,
+                onRetry = onStart,
+                onOpenSettings = {
+                    onCancel()
+                    openApplicationDetailsSettings(context)
+                },
+                onDismiss = onCancel,
+            )
+        }
+    }
+
+    if (embedded) {
+        Box(
+            modifier = modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
+            contentAlignment = Alignment.CenterStart,
+        ) { rows() }
         return
     }
 
@@ -216,54 +294,7 @@ private fun VoiceInputBarContent(
                 .heightIn(min = GoatTokens.MinTouchTarget)
                 .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.CenterStart,
-        ) {
-            when (state.phase) {
-                VoicePhase.IDLE -> IdleVoiceRow(
-                    showMic = presentation.showMic,
-                    showSend = showIdleSend && presentation.showSend && onSend != null,
-                    disabled = disabled,
-                    onSend = onSend,
-                    onStart = onStart,
-                )
-                VoicePhase.PREPARING -> {
-                    val statusText = presentation.resolveStatus()
-                    ActiveStatusVoiceRow(
-                        label = statusText ?: stringResource(R.string.w11f_voice_preparing),
-                        confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
-                        onCancel = onCancel,
-                        onConfirm = onConfirm,
-                    )
-                }
-                VoicePhase.RECORDING -> RecordingVoiceRow(
-                    state = state,
-                    presentation = presentation,
-                    onCancel = onCancel,
-                    onConfirm = onConfirm,
-                    onStopAndSend = if (presentation.showStopAndSend) onStopAndSend else null,
-                )
-                VoicePhase.TRANSCRIBING -> {
-                    val statusText = presentation.resolveStatus()
-                    ActiveStatusVoiceRow(
-                        label = statusText ?: stringResource(R.string.w11f_voice_transcribing),
-                        confirmLabel = statusText ?: stringResource(R.string.w11f_voice_preparing_voice_input),
-                        onCancel = onCancel,
-                        onConfirm = onConfirm,
-                    )
-                }
-                VoicePhase.ERROR -> ErrorVoiceRow(
-                    state = state,
-                    presentation = presentation,
-                    showSend = showIdleSend && presentation.showSend && onSend != null,
-                    onSend = onSend,
-                    onRetry = onStart,
-                    onOpenSettings = {
-                        onCancel()
-                        openApplicationDetailsSettings(context)
-                    },
-                    onDismiss = onCancel,
-                )
-            }
-        }
+        ) { rows() }
     }
 }
 

@@ -39,6 +39,9 @@ class LiveGoatCoreClient(
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     private val streamingDeltaFlows = ConcurrentHashMap<String, MutableStateFlow<String>>()
 
+    /** Machines restored from the RN app whose migrated key is unusable, with the message to show. */
+    private val phoneKeyProblems = ConcurrentHashMap<String, String>()
+
     @Volatile
     private var lastForegroundSurface: NativeClientSurface = NativeClientSurface.Workspace
 
@@ -79,7 +82,7 @@ class LiveGoatCoreClient(
         streamingDeltaFlows = streamingDeltaFlows,
         hostLookup = { pairingController.getHost(it) },
         allHostsProvider = { pairingController.allHosts() },
-        reconnectHostCallback = { host -> pairingController.openManagedSocketForHost(host) },
+        reconnectHostCallback = { host -> dialHost(host) },
         ioDispatcher = ioDispatcher,
         clockMs = clockMs,
     )
@@ -106,7 +109,11 @@ class LiveGoatCoreClient(
             secretStore = secretStore,
             onPairingState = { _pairingState.value = it },
             onHostPaired = { host ->
+                // A native (re-)pairing replaces any unusable migrated key for this machine.
+                phoneKeyProblems.remove(host.environmentId)
+                runtime.clearUserDisconnected(host.environmentId)
                 runtime.activeEnvironmentId = host.environmentId
+                pairingController.saveActiveHostId(host.environmentId)
                 runtime.rebuildHostList()
             },
             onOpenManagedSocket = { host, identity -> runtime.openManagedSocket(host, identity) },
@@ -116,14 +123,19 @@ class LiveGoatCoreClient(
         runCatching { bridge.subscribeWake { _, _ -> runtime.scheduleDrain() } }
         runtime.paintHotShellFromCache()
         runtime.scope.launch {
-            val hosts = pairingController.loadPersistedHosts()
-            if (hosts.isEmpty()) return@launch
+            val loaded = pairingController.loadPersistedHosts()
+            if (loaded.isEmpty()) return@launch
+            // Boot on the saved machine (RN one-hop-boot-order.ts:35-44), dialing it first.
+            val saved = pairingController.loadSavedActiveHostId()
+            val hosts = loaded.sortedByDescending { it.environmentId == saved }
             if (runtime.activeEnvironmentId == null) {
                 runtime.activeEnvironmentId = hosts.first().environmentId
             }
             runtime.rebuildHostList()
-            hosts.firstOrNull()?.let { host ->
-                runCatching { pairingController.openManagedSocketForHost(host) }
+            // Dial every paired machine, each with the identity it knows (iOS dials all offline machines).
+            for (host in hosts) {
+                runCatching { dialHost(host) }
+                    .onFailure { GoatCoreLog.w("Startup dial skipped env=${host.environmentId}", it) }
             }
         }
         runtime.scheduleDrain()
@@ -147,11 +159,26 @@ class LiveGoatCoreClient(
         val host = pairingController.getHost(envId) ?: return CoreActionResult.Unavailable("Host metadata not found.")
         runtime.clearUserDisconnected(envId)
         return try {
-            pairingController.openManagedSocketForHost(host)
-            CoreActionResult.Accepted
+            dialHost(host)?.let { CoreActionResult.Unavailable(it) } ?: CoreActionResult.Accepted
         } catch (error: Throwable) {
             CoreActionResult.Unavailable("Reconnect failed (${error::class.simpleName}).")
         }
+    }
+
+    /**
+     * Dials [host] with the identity it knows. A restored machine whose migrated key is unusable is
+     * marked as needing pairing again (no automatic retries) and its message is returned; any other
+     * failure propagates to the caller.
+     */
+    private fun dialHost(host: PersistedPairedHost): String? = try {
+        pairingController.openManagedSocketForHost(host)
+        phoneKeyProblems.remove(host.environmentId)
+        null
+    } catch (error: MissingMigratedPhoneKeyException) {
+        val message = error.message.orEmpty()
+        phoneKeyProblems[host.environmentId] = message
+        runtime.markPhoneKeyMissing(host, message)
+        message
     }
 
     fun ffiMetricsSnapshot(): FfiBoundaryMetricsSnapshot =
@@ -200,11 +227,16 @@ class LiveGoatCoreClient(
         val host = pairingController.getHost(hostId)
             ?: return CoreActionResult.Rejected("Unknown host '$hostId'.")
         runtime.activeEnvironmentId = host.environmentId
+        pairingController.saveActiveHostId(host.environmentId)
         runtime.rebuildHostList()
-        if (!runtime.isConnected(host.environmentId) && !runtime.reconnect.isRevoked(host.environmentId)) {
-            runCatching { pairingController.openManagedSocketForHost(host) }
+        if (runtime.projectConnectedActiveHost(host)) return CoreActionResult.Accepted
+        if (runtime.reconnect.isRevoked(host.environmentId)) {
+            val problem = phoneKeyProblems[host.environmentId] ?: return CoreActionResult.Accepted
+            runtime.markPhoneKeyMissing(host, problem)
+            return CoreActionResult.Unavailable(problem)
         }
-        return CoreActionResult.Accepted
+        val problem = runCatching { dialHost(host) }.getOrNull()
+        return problem?.let { CoreActionResult.Unavailable(it) } ?: CoreActionResult.Accepted
     }
 
     override suspend fun reconnectActiveHost(): CoreActionResult {

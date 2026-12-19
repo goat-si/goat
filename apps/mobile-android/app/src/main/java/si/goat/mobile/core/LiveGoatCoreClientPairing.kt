@@ -10,6 +10,7 @@ import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.pairing.PenPairingOutcome
 import si.goat.mobile.core.pairing.PenPairingView
+import si.goat.mobile.cutover.CutoverPairedMachineStore
 import si.goat.mobile.cutover.SecureSecretStore
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
@@ -17,6 +18,10 @@ import kotlin.coroutines.coroutineContext
 /**
  * Durable record for a Pen-paired GOAT 2 host machine persisted inside [SecureSecretStore]
  * (hardware-backed `EncryptedSharedPreferences`, excluded from Android Auto Backup).
+ *
+ * [phoneKeyRef] is set only for machines restored from the RN app by the cutover hydrator: it names
+ * the migrated Noise key the host knows this phone by. Natively paired machines leave it null and
+ * dial with the shared identity ([LiveGoatCoreClientPairing.KEY_PHONE_NOISE_KEY]).
  */
 internal data class PersistedPairedHost(
     val environmentId: String,
@@ -27,6 +32,7 @@ internal data class PersistedPairedHost(
     val relays: List<String>,
     val direct: List<String>,
     val routeKind: ConnectionRouteKind,
+    val phoneKeyRef: String? = null,
 )
 
 /**
@@ -61,6 +67,8 @@ internal class LiveGoatCoreClientPairing(
     @Volatile
     private var cachedIdentity: PenPhoneIdentityRecord? = null
 
+    private val migratedIdentities = MigratedPhoneIdentities(bridge, secretStore)
+
     fun loadPersistedHosts(): List<PersistedPairedHost> {
         val raw = secretStore?.getString(KEY_PAIRED_HOSTS) ?: return emptyList()
         val parsed = runCatching {
@@ -89,6 +97,13 @@ internal class LiveGoatCoreClientPairing(
                             relays = relays.ifEmpty { penChannel.compiledDefaultRelays() },
                             direct = direct,
                             routeKind = route,
+                            // Absent means natively paired. Present but blank, null or not a string stays
+                            // unusable ("") so the machine fails closed and never takes the shared key.
+                            phoneKeyRef = if (o.has("phoneKeyRef")) {
+                                (o.opt("phoneKeyRef") as? String)?.trim().orEmpty()
+                            } else {
+                                null
+                            },
                         ),
                     )
                 }
@@ -103,6 +118,14 @@ internal class LiveGoatCoreClientPairing(
 
     fun getHost(environmentId: String): PersistedPairedHost? =
         synchronized(lock) { hostsByEnvId[environmentId] }
+
+    /** The machine the person last chose (the RN hub after cutover), saved as `goat.native.active-host-id.v1`. */
+    fun loadSavedActiveHostId(): String? =
+        secretStore?.getString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun saveActiveHostId(environmentId: String) {
+        secretStore?.putString(CutoverPairedMachineStore.KEY_ACTIVE_HOST_ID, environmentId)
+    }
 
     fun allHosts(): List<PersistedPairedHost> =
         synchronized(lock) { hostsByEnvId.values.toList() }
@@ -462,8 +485,19 @@ internal class LiveGoatCoreClientPairing(
     }
 
     fun openManagedSocketForHost(host: PersistedPairedHost) {
-        val identity = getOrCreatePhoneIdentity()
+        val identity = phoneIdentityFor(host)
         onOpenManagedSocket(host, identity)
+    }
+
+    /**
+     * The phone identity [host] knows: the migrated key named by [PersistedPairedHost.phoneKeyRef]
+     * for a restored machine (failing closed with [MissingMigratedPhoneKeyException], never falling
+     * back to another key), else the shared native identity. Mirrors iOS
+     * `LiveGoatCoreClientPairing.loadPhoneIdentity(for:)`.
+     */
+    fun phoneIdentityFor(host: PersistedPairedHost): PenPhoneIdentityRecord {
+        val ref = host.phoneKeyRef ?: return getOrCreatePhoneIdentity()
+        return migratedIdentities.resolve(host.label, ref)
     }
 
     private fun persistHostsLocked() {
@@ -479,6 +513,7 @@ internal class LiveGoatCoreClientPairing(
                     put("deviceId", host.deviceId)
                     put("relays", JSONArray(host.relays))
                     put("direct", JSONArray(host.direct))
+                    host.phoneKeyRef?.let { put("phoneKeyRef", it) }
                 },
             )
         }
