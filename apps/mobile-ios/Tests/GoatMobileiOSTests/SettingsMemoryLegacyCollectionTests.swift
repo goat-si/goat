@@ -22,7 +22,7 @@ struct SettingsMemoryLegacyCollectionTests {
             Issue.record("A request ID cannot be reused for another memory")
         } catch let error as GoatCoreLegacyMemoryError { #expect(error.code == .operationIdReused) }
     }
-    @Test func paginationCursorExpiresWhenCollectionChanges() async throws {
+    @Test func paginationCursorContinuesAfterCollectionChanges() async throws {
         let client = PreviewGoatCoreClient()
         let memory = "00000000-0000-4000-8000-000000000051"
         let created = try await client.upsertLegacyMemory(environmentID: environment,
@@ -35,10 +35,10 @@ struct SettingsMemoryLegacyCollectionTests {
         #expect(first.items.first?.memoryId != second.items.first?.memoryId)
         _ = try await client.forgetLegacyMemory(environmentID: environment, input: .init(memorySpaceId: space,
             operationId: "00000000-0000-4000-8000-000000000053", memoryId: memory, expectedHeads: [try #require(created.revisionId)]))
-        do {
-            _ = try await client.listLegacyMemory(environmentID: environment,
-                input: .init(memorySpaceId: space, limit: 1, cursor: cursor, includeQuarantined: true))
-            Issue.record("A cursor must expire when the collection changes")
-        } catch let error as GoatCoreLegacyMemoryError { #expect(error.code == .cursorExpired) }
+        #expect(cursor == first.items.first?.memoryId)
+        let after = try await client.listLegacyMemory(environmentID: environment,
+            input: .init(memorySpaceId: space, limit: 1, cursor: cursor, includeQuarantined: true))
+        #expect(after.items.first?.memoryId == memory)
+        #expect(after.items.first?.status == "forgotten")
     }
 }
