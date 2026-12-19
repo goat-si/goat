@@ -129,6 +129,34 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
 
     // Host work per draft ("models:<requestId>", ...). Not state: a job that died with its scope must not block a retry.
     private val jobs = HashMap<String, Job>()
+    private var nextFleetOpenToken = 0L
+    private val fleetOpenTokens = HashMap<String, Long>()
+
+    @Synchronized
+    fun beginFleetOpen(requestId: String): Long {
+        val token = ++nextFleetOpenToken
+        fleetOpenTokens[requestId] = token
+        return token
+    }
+
+    @Synchronized
+    fun completeFleetOpen(requestId: String, token: Long, outcome: FleetOpen?): Boolean {
+        if (fleetOpenTokens[requestId] != token) return false
+        fleetOpenTokens.remove(requestId)
+        update(requestId) { it.copy(fleetOpen = outcome) }
+        return true
+    }
+
+    fun invalidateFleetOpen(requestId: String) {
+        val activeJob = synchronized(this) {
+            fleetOpenTokens[requestId] = ++nextFleetOpenToken
+            jobs.remove("fleet-open:$requestId")
+        }
+        activeJob?.cancel()
+        if (get(requestId).fleetOpen != null) {
+            update(requestId) { it.copy(fleetOpen = null) }
+        }
+    }
 
     @Synchronized
     fun track(key: String, job: Job) {
@@ -173,7 +201,10 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
     /** A sent draft leaves the store, like RN clearComposerDraftContent after the send. */
     fun remove(requestId: String) {
         drafts.update { it - requestId }
-        synchronized(this) { order.remove(requestId) }
+        synchronized(this) {
+            order.remove(requestId)
+            fleetOpenTokens.remove(requestId)
+        }
         persistence.remove(requestId)
         if (activeRequestId == requestId) activeRequestId = null
     }
@@ -185,8 +216,15 @@ class NewTaskFlowStore(private val persistence: NewTaskDraftPersistence = NewTas
 
     /** RN setProject: the draft moves to another project and its branch and workspace start over. */
     fun resetWorkspace(requestId: String) {
+        invalidateFleetOpen(requestId)
         update(requestId) {
-            it.copy(workspaceMode = NewTaskWorkspaceMode.LOCAL, selectedBranch = null, worktreePath = null, pullRequestReference = null)
+            it.copy(
+                workspaceMode = NewTaskWorkspaceMode.LOCAL,
+                selectedBranch = null,
+                worktreePath = null,
+                pullRequestReference = null,
+                fleetOpen = null,
+            )
         }
     }
 

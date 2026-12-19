@@ -237,18 +237,30 @@ class NewTaskDraftController(
     fun openFleetMachine(requestId: String, machine: si.goat.mobile.core.NewTaskEnvironment) {
         val fleet = machine.fleet ?: return
         if (isOpeningFleetMachine(requestId) || !fleet.status.selectable) return
+        val token = store.beginFleetOpen(requestId)
         store.update(requestId) { it.copy(fleetOpen = FleetOpen.Running(machine.environmentId)) }
         store.track(fleetOpenKey(requestId), scope.launch {
-            val outcome = when (val result = coreClient.openNewTaskFleetMachine(fleet.transportEnvironmentId, machine.environmentId)) {
-                is CoreValueResult.Success -> FleetOpen.Done(machine.environmentId)
-                is CoreValueResult.Failure -> FleetOpen.Failed(
-                    machine.environmentId,
-                    "Could not open ${machine.label}",
-                    result.message.trim().ifEmpty { "${machine.label} did not answer. Try again." },
-                )
+            var completed = false
+            try {
+                val outcome = when (val result = coreClient.openNewTaskFleetMachine(fleet.transportEnvironmentId, machine.environmentId)) {
+                    is CoreValueResult.Success -> FleetOpen.Done(machine.environmentId)
+                    is CoreValueResult.Failure -> FleetOpen.Failed(
+                        machine.environmentId,
+                        "Could not open ${machine.label}",
+                        result.message.trim().ifEmpty { "${machine.label} did not answer. Try again." },
+                    )
+                }
+                completed = true
+                store.completeFleetOpen(requestId, token, outcome)
+            } finally {
+                if (!completed) store.completeFleetOpen(requestId, token, null)
             }
-            store.update(requestId) { it.copy(fleetOpen = outcome) }
         })
+    }
+
+    /** RN cancelPendingSwitch: abandons any in-flight fleet open so its late result is ignored. */
+    fun cancelFleetOpen(requestId: String) {
+        store.invalidateFleetOpen(requestId)
     }
 
     fun consumeFleetOpen(requestId: String) {

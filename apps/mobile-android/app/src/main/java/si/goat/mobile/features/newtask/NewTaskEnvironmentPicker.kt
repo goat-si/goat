@@ -22,6 +22,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,8 +70,13 @@ fun NewTaskEnvironmentScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
     val state = draft?.let { drafts[it.requestId] ?: store.get(it.requestId) }
     var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
     var expanded by remember { mutableStateOf(emptySet<String>()) }
-    val switching = (state?.fleetOpen as? FleetOpen.Running)?.environmentId
-        ?.takeIf { draft != null && controller.isOpeningFleetMachine(draft.requestId) }
+    val switching = draft?.let { active ->
+        (state?.fleetOpen as? FleetOpen.Running)?.environmentId?.takeIf { controller.isOpeningFleetMachine(active.requestId) }
+    }
+
+    DisposableEffect(draft?.requestId) {
+        onDispose { draft?.requestId?.let(controller::cancelFleetOpen) }
+    }
 
     fun moveDraft(target: NewTaskProject) {
         val current = draft ?: return
