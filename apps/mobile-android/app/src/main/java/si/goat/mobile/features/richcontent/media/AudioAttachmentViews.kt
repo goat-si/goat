@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -113,6 +112,12 @@ internal fun AudioFilePreviewBody(
         }
     }
 
+    DisposableEffect(controller) {
+        onDispose {
+            controller.release()
+        }
+    }
+
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -122,7 +127,6 @@ internal fun AudioFilePreviewBody(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            controller.release()
         }
     }
 
@@ -240,6 +244,7 @@ internal fun ThreadInlineFilePreviewCard(
     val context = LocalContext.current
     val navigator = LocalGoatNavigator.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val dispatchers = LocalAttachmentDispatchers.current
     val coroutineScope = rememberCoroutineScope()
 
     val controller = remember(context, attachment.attachmentId) {
@@ -256,6 +261,12 @@ internal fun ThreadInlineFilePreviewCard(
         }
     }
 
+    DisposableEffect(controller) {
+        onDispose {
+            controller.release()
+        }
+    }
+
     DisposableEffect(lifecycleOwner, controller) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
@@ -265,7 +276,6 @@ internal fun ThreadInlineFilePreviewCard(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            controller.release()
         }
     }
 
@@ -297,7 +307,7 @@ internal fun ThreadInlineFilePreviewCard(
             sharing = true
             coroutineScope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) {
+                    val result = withContext(dispatchers.io) {
                         activeScope.host.loadThreadAttachment(
                             activeScope.environmentId,
                             activeScope.threadId,
@@ -311,7 +321,7 @@ internal fun ThreadInlineFilePreviewCard(
                         }
                         is HostCallResult.Success -> {
                             val payload = result.value
-                            val shared = withContext(Dispatchers.IO) {
+                            val shared = withContext(dispatchers.io) {
                                 RichContentSharing.shareBytes(
                                     context = context,
                                     fileName = payload.name.ifBlank { attachment.name },
@@ -336,10 +346,11 @@ internal fun ThreadInlineFilePreviewCard(
         when {
             current.isPlaying || current.playRequested -> controller.pause()
             current.isLoaded -> controller.play()
+            current.phase == AudioPlaybackPhase.LOADING -> controller.play()
             scope != null -> {
                 controller.markExternalLoading(playRequested = true)
                 coroutineScope.launch {
-                    val result = withContext(Dispatchers.IO) {
+                    val result = withContext(dispatchers.io) {
                         scope.host.loadThreadAttachment(
                             scope.environmentId,
                             scope.threadId,
@@ -350,11 +361,11 @@ internal fun ThreadInlineFilePreviewCard(
                         is HostCallResult.Failure -> controller.markExternalError()
                         is HostCallResult.Success -> {
                             val payload = result.value
-                            withContext(Dispatchers.IO) {
+                            withContext(dispatchers.io) {
                                 controller.loadBytes(
                                     bytes = payload.bytes,
                                     fileName = payload.name.ifBlank { attachment.name },
-                                    autoPlay = true,
+                                    autoPlay = controller.state.value.playRequested,
                                 )
                             }
                         }

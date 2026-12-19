@@ -50,7 +50,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,7 +63,6 @@ import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTokens
 import java.io.File
-import java.util.UUID
 import kotlin.math.roundToInt
 
 internal const val VIDEO_CACHE_FOLDER: String = "rich-content-video"
@@ -103,61 +102,165 @@ data class InlineVideoState(
     val aspectRatio: Float = DEFAULT_INLINE_VIDEO_ASPECT_RATIO,
 )
 
-/** Manages temp video file preparation and cleanup for [ThreadInlineVideoCard]. */
-internal class InlineVideoController(private val cacheDir: File) {
+/**
+ * Manages temp video file preparation and cleanup for [ThreadInlineVideoCard].
+ *
+ * File creation owns its candidate temp file in `try`/`finally` until ownership is atomically
+ * handed over under [stateLock]. All state transitions and [release] serialize on [stateLock], so
+ * a concurrent [release] during write or metadata probe can never publish `PLAYING` or leak the
+ * temp file.
+ */
+internal class InlineVideoController(
+    private val cacheDir: File,
+    private val fileWriter: MediaTempFileWriter? = null,
+    private val aspectRatioProber: ((File) -> Float?)? = null,
+) {
+    private val stateLock = Any()
     private val _state = MutableStateFlow(InlineVideoState())
     val state: StateFlow<InlineVideoState> = _state.asStateFlow()
 
-    private var released = false
+    @Volatile
+    private var released: Boolean = false
+    @Volatile
+    private var loadGeneration: Int = 0
+    private var ownedVideoFile: File? = null
+
+    fun tryMarkLoading(): Boolean {
+        val (started, staleFile) = synchronized(stateLock) {
+            if (released || _state.value.phase == InlineVideoPhase.LOADING) {
+                return@synchronized false to null
+            }
+            loadGeneration++
+            val previous = takeOwnedFileLocked()
+            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null)
+            true to previous
+        }
+        staleFile?.let { runCatching { it.delete() } }
+        return started
+    }
 
     fun markLoading() {
-        if (released) return
-        _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING)
+        val staleFile = synchronized(stateLock) {
+            if (released) return
+            loadGeneration++
+            val previous = takeOwnedFileLocked()
+            _state.value = _state.value.copy(phase = InlineVideoPhase.LOADING, videoFile = null)
+            previous
+        }
+        staleFile?.let { runCatching { it.delete() } }
     }
 
     fun onBytesLoaded(bytes: ByteArray, fileName: String, probedAspectRatio: Float? = null) {
-        if (released) return
-        if (bytes.isEmpty()) {
-            markError()
-            return
+        val (generation, staleFile) = synchronized(stateLock) {
+            if (released) return
+            val nextGen = ++loadGeneration
+            val previous = takeOwnedFileLocked()
+            if (bytes.isEmpty()) {
+                _state.value = _state.value.copy(
+                    phase = InlineVideoPhase.ERROR,
+                    videoFile = null,
+                )
+                return@synchronized -1 to previous
+            }
+            nextGen to previous
         }
-        deleteCurrentFile()
-        val file = try {
-            val folder = File(cacheDir, VIDEO_CACHE_FOLDER).apply { mkdirs() }
-            val safeName = RichContentSharing.safeFileName(fileName.ifBlank { "video.mp4" })
-            File(folder, "${UUID.randomUUID()}-$safeName").apply { writeBytes(bytes) }
-        } catch (_: Exception) {
-            markError()
-            return
+        staleFile?.let { runCatching { it.delete() } }
+        if (generation < 0) return
+
+        var ownedFile: File? = null
+        var replacedFile: File? = null
+        try {
+            val candidate = createMediaTempFilePath(
+                cacheDir = cacheDir,
+                folderName = VIDEO_CACHE_FOLDER,
+                fileName = fileName,
+                fallbackName = "video.mp4",
+            )
+            ownedFile = candidate
+            val writeCompleted = if (fileWriter != null) {
+                fileWriter.invoke(candidate, bytes)
+                true
+            } else {
+                writeMediaTempBytes(
+                    target = candidate,
+                    bytes = bytes,
+                    isAborted = { released || generation != loadGeneration },
+                )
+            }
+            if (!writeCompleted) return
+
+            val stillCurrent = synchronized(stateLock) { !released && generation == loadGeneration }
+            if (!stillCurrent) return
+
+            val probed = probedAspectRatio ?: try {
+                aspectRatioProber?.invoke(candidate) ?: probeVideoAspectRatio(candidate)
+            } catch (t: Throwable) {
+                if (t is CancellationException || t is Error) throw t
+                null
+            }
+            val aspect = clampVideoAspectRatio(probed)
+
+            synchronized(stateLock) {
+                if (released || generation != loadGeneration) {
+                    return
+                }
+                replacedFile = takeOwnedFileLocked()
+                ownedVideoFile = candidate
+                ownedFile = null
+                _state.value = InlineVideoState(
+                    phase = InlineVideoPhase.PLAYING,
+                    videoFile = candidate,
+                    aspectRatio = aspect,
+                )
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException || t is Error) {
+                throw t
+            }
+            synchronized(stateLock) {
+                if (!released && generation == loadGeneration) {
+                    _state.value = _state.value.copy(
+                        phase = InlineVideoPhase.ERROR,
+                        videoFile = null,
+                    )
+                }
+            }
+        } finally {
+            ownedFile?.let { orphan -> runCatching { orphan.delete() } }
+            replacedFile?.let { old -> runCatching { old.delete() } }
         }
-        val aspect = clampVideoAspectRatio(probedAspectRatio ?: probeVideoAspectRatio(file))
-        _state.value = InlineVideoState(
-            phase = InlineVideoPhase.PLAYING,
-            videoFile = file,
-            aspectRatio = aspect,
-        )
     }
 
     fun markError() {
-        if (released) return
-        deleteCurrentFile()
-        _state.value = _state.value.copy(
-            phase = InlineVideoPhase.ERROR,
-            videoFile = null,
-        )
+        val staleFile = synchronized(stateLock) {
+            if (released) return
+            loadGeneration++
+            val previous = takeOwnedFileLocked()
+            _state.value = _state.value.copy(
+                phase = InlineVideoPhase.ERROR,
+                videoFile = null,
+            )
+            previous
+        }
+        staleFile?.let { runCatching { it.delete() } }
     }
 
     fun release() {
-        released = true
-        deleteCurrentFile()
-        _state.value = InlineVideoState(phase = InlineVideoPhase.POSTER, videoFile = null)
+        val staleFile = synchronized(stateLock) {
+            if (released) return
+            released = true
+            loadGeneration++
+            val previous = takeOwnedFileLocked()
+            _state.value = InlineVideoState(phase = InlineVideoPhase.POSTER, videoFile = null)
+            previous
+        }
+        staleFile?.let { runCatching { it.delete() } }
     }
 
-    private fun deleteCurrentFile() {
-        val current = _state.value.videoFile
-        if (current != null) {
-            runCatching { current.delete() }
-        }
+    private fun takeOwnedFileLocked(): File? {
+        val current = ownedVideoFile
+        ownedVideoFile = null
+        return current
     }
 
     private fun probeVideoAspectRatio(file: File): Float? = runCatching {
@@ -195,6 +298,7 @@ internal fun ThreadInlineVideoCard(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val dispatchers = LocalAttachmentDispatchers.current
     val coroutineScope = rememberCoroutineScope()
 
     val controller = remember(context, attachment.attachmentId) {
@@ -205,7 +309,15 @@ internal fun ThreadInlineVideoCard(
     var sharing by remember(attachment.attachmentId) { mutableStateOf(false) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
 
-    DisposableEffect(lifecycleOwner, controller) {
+    DisposableEffect(controller) {
+        onDispose {
+            runCatching { videoViewRef?.stopPlayback() }
+            videoViewRef = null
+            controller.release()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 runCatching {
@@ -219,18 +331,14 @@ internal fun ThreadInlineVideoCard(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            runCatching { videoViewRef?.stopPlayback() }
-            videoViewRef = null
-            controller.release()
         }
     }
 
     val startPlayback: () -> Unit = {
         val activeScope = scope
-        if (activeScope != null && state.phase != InlineVideoPhase.LOADING) {
-            controller.markLoading()
+        if (activeScope != null && controller.tryMarkLoading()) {
             coroutineScope.launch {
-                val result = withContext(Dispatchers.IO) {
+                val result = withContext(dispatchers.io) {
                     activeScope.host.loadThreadAttachment(
                         activeScope.environmentId,
                         activeScope.threadId,
@@ -241,7 +349,7 @@ internal fun ThreadInlineVideoCard(
                     is HostCallResult.Failure -> controller.markError()
                     is HostCallResult.Success -> {
                         val payload = result.value
-                        withContext(Dispatchers.IO) {
+                        withContext(dispatchers.io) {
                             controller.onBytesLoaded(
                                 bytes = payload.bytes,
                                 fileName = payload.name.ifBlank { attachment.name },
@@ -261,7 +369,7 @@ internal fun ThreadInlineVideoCard(
             sharing = true
             coroutineScope.launch {
                 try {
-                    val result = withContext(Dispatchers.IO) {
+                    val result = withContext(dispatchers.io) {
                         activeScope.host.loadThreadAttachment(
                             activeScope.environmentId,
                             activeScope.threadId,
@@ -275,7 +383,7 @@ internal fun ThreadInlineVideoCard(
                         }
                         is HostCallResult.Success -> {
                             val payload = result.value
-                            val shared = withContext(Dispatchers.IO) {
+                            val shared = withContext(dispatchers.io) {
                                 RichContentSharing.shareBytes(
                                     context = context,
                                     fileName = payload.name.ifBlank { attachment.name },
