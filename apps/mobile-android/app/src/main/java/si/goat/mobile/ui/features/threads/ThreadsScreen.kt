@@ -133,7 +133,9 @@ fun ThreadsScreen(
 
         if (state.allThreads.isEmpty()) {
             item(key = "threads-empty-card", contentType = "empty") {
-                ThreadsEmptyCard(
+                ThreadsEmptyState(
+                    feedbackMessage = null,
+                    onDismissFeedback = activeViewModel::dismissFeedback,
                     connectionState = state.connectionState,
                     isLoading = state.isLoading,
                     onOpenPairing = onOpenPairing,
