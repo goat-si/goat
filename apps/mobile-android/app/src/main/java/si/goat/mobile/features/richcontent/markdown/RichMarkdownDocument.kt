@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.math.NativeMathBlock
+import si.goat.mobile.features.richcontent.math.rememberInlineMathContent
 import si.goat.mobile.features.richcontent.media.MarkdownImageRef
 import si.goat.mobile.features.richcontent.media.RichMarkdownImage
 import si.goat.mobile.navigation.GoatDeepLink
@@ -225,17 +226,23 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
     val navigator = LocalGoatNavigator.current
     val scope = LocalRichContentScope.current
     val allowFileLinks = canOpenMarkdownFileLinks(navigator, scope)
-    val annotated = remember(text, colors, allowFileLinks, navigator, scope) {
+    val mathEnabled = scope?.mathRenderingEnabled ?: true
+    val annotated = remember(text, colors, allowFileLinks, navigator, scope, mathEnabled) {
         val parsed = inlineMarkdown(
             text = text,
             colors = InlineMarkdownColors(colors.link, colors.foreground, colors.groupedCard),
             allowFileLinks = allowFileLinks,
             canOpenAppLink = navigator::canOpenLink,
             canOpenThreadLink = { threadId -> navigator.canOpenThreadLink(threadId, scope?.environmentId) },
+            mathEnabled = mathEnabled,
         )
         withClickableLinks(parsed) { href -> openMarkdownLink(context, navigator, scope, href) }
     }
-    SelectionContainer(modifier) { Text(annotated, style = style) }
+    val formulas = remember(annotated) {
+        annotated.getStringAnnotations(INLINE_MATH_TAG, 0, annotated.length).map { it.item }
+    }
+    val inlineMath = rememberInlineMathContent(formulas, style.fontSize, colors.foreground)
+    SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineMath) }
 }
 
 internal fun canOpenMarkdownFileLinks(navigator: GoatNavigator, scope: RichContentScope?): Boolean =
