@@ -100,7 +100,9 @@ final class SettingsScheduledTaskCrudSnapshotTests: XCTestCase {
 
         for (name, root) in cases {
             for scheme in [ColorScheme.light, .dark] {
-                let view = root.environment(\.goatPalette, GoatColorPalette.resolved(for: scheme))
+                // The app tints its root with the palette's focus color (GoatAppRootView), so toolbar items render as in the app.
+                let palette = GoatColorPalette.resolved(for: scheme)
+                let view = root.environment(\.goatPalette, palette).tint(palette.focus.color)
                 let controller = UIHostingController(rootView: view)
                 controller.overrideUserInterfaceStyle = scheme == .dark ? .dark : .light
                 let size = CGSize(width: 402, height: 1000)
