@@ -43,6 +43,8 @@ fun ThreadsScreen(
     val activeViewModel = viewModel ?: rememberLocalThreadsViewModel(coreClient)
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    // Lane A9 hook (lane A2 owns this file): saved new-thread drafts (RN pending drafts, pass 6 N7-204).
+    val pendingDrafts = si.goat.mobile.features.newtask.rememberNewTaskPendingDrafts(coreClient)
 
     if (state.allThreads.isEmpty()) {
         ThreadsEmptyState(
@@ -73,6 +75,12 @@ fun ThreadsScreen(
                 onSelectMachine = activeViewModel::selectMachine,
                 onToggleOwnedOnly = activeViewModel::toggleOwnedAgentsOnly,
             )
+        }
+
+        if (pendingDrafts.isNotEmpty()) {
+            item(key = "threads-pending-drafts", contentType = "pending-drafts") {
+                si.goat.mobile.features.newtask.NewTaskPendingDraftSection(coreClient, pendingDrafts)
+            }
         }
 
         val connectionBanner = resolveThreadsConnectionBanner(state.connectionState)
