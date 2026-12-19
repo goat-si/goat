@@ -1,7 +1,8 @@
 import Foundation
 import Observation
 
-/// Route selection follows SettingsMemoryRouteScreen.tsx:145-266 and its logic.ts:25-46.
+/// Route selection follows apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:145-266
+/// and SettingsMemoryRouteScreen.logic.ts:25-46 in that directory.
 @Observable @MainActor
 public final class SettingsMemoryRouteViewModel {
     public enum State: Equatable { case chooser, invalidLink, offline, loading, connected, failure }

@@ -1,6 +1,6 @@
 import Foundation
 
-// SettingsMemoryRouteScreen.test.tsx:1508-1545: project binding with versioned changes.
+// apps/mobile/src/features/settings/SettingsMemoryRouteScreen.test.tsx:1508-1545: versioned project binding.
 final class PreviewLegacyMemoryProjectBacking: @unchecked Sendable {
     private let lock = NSLock()
     private let environment = "synthetic-selected-tunnel"

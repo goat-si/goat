@@ -1,7 +1,9 @@
 import Foundation
 
-// memoryNativeHarness.tsx:495-521 and MemoryRouteFixtures.ts:176-185.
+// apps/mobile/src/testing/memoryNativeHarness.tsx:495-521 and
+// apps/mobile/src/features/settings/MemoryRouteFixtures.ts:176-185.
 final class PreviewLegacyMemoryBacking: @unchecked Sendable {
+    private typealias ChangeContinuation = AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error>.Continuation
     private enum Completed {
         case forget(GoatCoreLegacyMemoryForgetInput, GoatCoreLegacyMemoryMutationReceipt)
         case upsert(GoatCoreLegacyMemoryUpsertInput, GoatCoreLegacyMemoryMutationReceipt)
@@ -18,6 +20,28 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private var deleteOperationId: String?
     private var payload: GoatCoreLegacyMemoryPayload? = .init(text: "Synthetic memory body", evidence: [.init(origin: "user", messageIds: [])], derivedFromMemoryRevisions: [])
     private var completed: [String: Completed] = [:]
+    private var changeSubscribers: [UUID: ChangeContinuation] = [:]
+
+    func subscribe(environmentID: String, memorySpaceID: String) throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
+        guard environmentID == "synthetic-selected-tunnel", memorySpaceID == "00000000-0000-4000-8000-000000000001" else {
+            throw GoatCoreError.rpcFailure(message: "Unknown Preview memory space")
+        }
+        let id = UUID()
+        return AsyncThrowingStream { continuation in
+            lock.withLock { changeSubscribers[id] = continuation }
+            continuation.onTermination = { [weak self] _ in self?.removeSubscriber(id) }
+        }
+    }
+
+    private func removeSubscriber(_ id: UUID) {
+        lock.withLock { _ = changeSubscribers.removeValue(forKey: id) }
+    }
+
+    private func emit(kind: String, memorySpaceID: String, memoryID: String) {
+        let signal = GoatCoreLegacyMemoryChangeSignal(memorySpaceId: memorySpaceID, projectionWatermark: projectionWatermark,
+            kind: kind, memoryId: memoryID)
+        for continuation in changeSubscribers.values { continuation.yield(signal) }
+    }
 
     func read(environmentID: String, input: GoatCoreLegacyMemoryReadInput) throws -> GoatCoreLegacyMemoryItem {
         try lock.withLock { try readLocked(environmentID: environmentID, input: input) }
@@ -111,6 +135,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             let result = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId,
                 memoryId: input.memoryId, outcome: "deleted", revisionId: nil, pendingSync: true)
             completed[input.operationId] = .forget(input, result)
+            emit(kind: "forget", memorySpaceID: input.memorySpaceId, memoryID: input.memoryId)
             return result
         }
     }
@@ -135,6 +160,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             let result = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId,
                 memoryId: input.memoryId, outcome: "accepted", revisionId: revision, pendingSync: true)
             completed[input.operationId] = .upsert(input, result)
+            emit(kind: "upsert", memorySpaceID: input.memorySpaceId, memoryID: input.memoryId)
             return result
         }
     }
@@ -166,6 +192,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             let result = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId,
                 memoryId: input.memoryId, outcome: "accepted", revisionId: nil, pendingSync: false)
             completed[input.operationId] = .move(input, result)
+            emit(kind: "invalidate", memorySpaceID: input.memorySpaceId, memoryID: input.memoryId)
             return result
         }
     }

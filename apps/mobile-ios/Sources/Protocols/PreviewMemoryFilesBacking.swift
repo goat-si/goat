@@ -1,6 +1,6 @@
 import Foundation
 
-/// Preview file mutations follow Goat2Memory.ts:20-32, including empty-revision restore.
+/// Preview file mutations follow apps/mobile/src/features/settings/Goat2Memory.ts:20-32, including empty-revision restore.
 final class PreviewMemoryFilesBacking: @unchecked Sendable {
     private static let botPath = "bots/ops-bot/MEMORY.md"
     private let lock = NSLock()
@@ -114,7 +114,7 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
         }
     }
 
-    // MemoryV2Screen.test.tsx:311-324 supplies the ops-bot path; no Preview session uses that bot.
+    // apps/mobile/src/features/settings/MemoryV2Screen.test.tsx:311-324 supplies the bot path; no Preview session uses that bot.
     func resetBot(environmentID: String, botID: String) throws -> GoatCoreMemoryBotResetResult {
         try lock.withLock {
             guard botID == "ops-bot" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview bot") }

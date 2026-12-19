@@ -78,6 +78,8 @@ public protocol GoatCoreClientProtocol: Sendable {
 
     // Host Memory library (Settings lane)
     func loadHostMemorySnapshot(environmentID: String) async throws -> GoatCoreMemorySnapshot
+    /// Per environment, legacy Memory protocol support or a GOAT 2 Pen session advertising host_memory
+    /// (apps/mobile/src/features/settings/memoryReachability.logic.ts:15-31).
     func loadMemoryReachability() async throws -> [String: Bool]
     func readHostMemoryFile(environmentID: String, path: String) async throws -> GoatCoreMemoryFileDocument
     func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>
@@ -104,6 +106,9 @@ public protocol GoatCoreClientProtocol: Sendable {
     func listLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage
     func searchLegacyMemory(environmentID: String, input: GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage
     func moveLegacyMemory(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) async throws -> GoatCoreLegacyMemoryMutationReceipt
+    func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error>
+    func loadLegacyMemoryHubDiagnostics(environmentID: String) async throws -> GoatCoreLegacyMemoryHubDiagnostics
+    func reconcileLegacyMemoryHub(environmentID: String, input: GoatCoreLegacyMemoryHubReconcileInput) async throws -> GoatCoreLegacyMemoryHubReconcileResult
 }
 
 public extension GoatCoreClientProtocol {

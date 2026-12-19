@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// RN SettingsMemoryRouteScreen.tsx:198-310, MemoryV2Screen.tsx:260-262,974-991.
+/// apps/mobile/src/features/settings/SettingsMemoryRouteScreen.tsx:198-310 and MemoryV2Screen.tsx:260-262,974-991.
 public struct SettingsMemoryRouteView: View {
     @Bindable var model: SettingsMemoryRouteViewModel
     let canOpen: @MainActor (SettingsRouteName) -> Bool
@@ -19,7 +19,9 @@ public struct SettingsMemoryRouteView: View {
             case .chooser:
                 Section {
                     ForEach(model.chooserMachines) { machine in
-                        Button("Memory · \(machine.label)") { onOpen(SettingsRouteRequest(.settingsMemory, params: ["environmentId": machine.id])) }
+                        Button { onOpen(SettingsRouteRequest(.settingsMemory, params: ["environmentId": machine.id])) } label: {
+                            Label("Memory · \(machine.label)", systemImage: "book")
+                        }
                     }
                     if let message = model.errorMessage {
                         Text(message)
@@ -35,10 +37,14 @@ public struct SettingsMemoryRouteView: View {
             case .offline:
                 Text("Reconnect this environment to manage its memory.")
                 if let id = model.environmentID, canOpen(.settingsEnvironmentDetail) {
-                    Button("Open environment connection") { onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": id])) }
+                    Button { onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": id])) } label: {
+                        Label("Open environment connection", systemImage: "desktopcomputer")
+                    }
                 }
                 if canOpen(.settingsEnvironments) {
-                    Button("Saved environments") { onOpen(SettingsRouteRequest(.settingsEnvironments)) }
+                    Button { onOpen(SettingsRouteRequest(.settingsEnvironments)) } label: {
+                        Label("Saved environments", systemImage: "desktopcomputer")
+                    }
                 }
             case .loading:
                 ProgressView("Loading memory from \(model.deviceLabel)…")

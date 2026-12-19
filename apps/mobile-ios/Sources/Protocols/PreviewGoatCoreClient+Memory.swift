@@ -1,7 +1,7 @@
 import Foundation
 
-// Preview only. The synthetic body comes from RN memoryNativeHarness.tsx:494-521;
-// the USER.md file shape comes from MemoryV2Screen.test.tsx:290-302.
+// Preview only. The synthetic body comes from apps/mobile/src/testing/memoryNativeHarness.tsx:494-521;
+// the USER.md shape comes from apps/mobile/src/features/settings/MemoryV2Screen.test.tsx:290-302.
 enum PreviewMemoryFixture {
     static let path = "USER.md"
     static let content = "Synthetic memory body"
@@ -21,6 +21,27 @@ enum PreviewMemoryFixture {
 }
 
 public extension PreviewGoatCoreClient {
+    func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
+        try checkForcedError()
+        return try legacyMemory.subscribe(environmentID: environmentID, memorySpaceID: memorySpaceID)
+    }
+
+    // apps/mobile/src/features/settings/MemorySyncDiagnostics.test.tsx:37-55; rearming does not establish sync.
+    func loadLegacyMemoryHubDiagnostics(environmentID: String) async throws -> GoatCoreLegacyMemoryHubDiagnostics {
+        try checkForcedError()
+        guard environmentID == "synthetic-selected-tunnel" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview memory environment") }
+        return .init(version: 7, publication: .init(state: "last_valid"), readiness: "ready", connection: "unreachable",
+            recoverableHolds: ["availability"], permanentHolds: [], reconcile: "available")
+    }
+
+    func reconcileLegacyMemoryHub(environmentID: String, input: GoatCoreLegacyMemoryHubReconcileInput) async throws -> GoatCoreLegacyMemoryHubReconcileResult {
+        try checkForcedError()
+        guard environmentID == "synthetic-selected-tunnel", input.environmentId == environmentID,
+              input.memorySpaceId == "00000000-0000-4000-8000-000000000001", input.expectedVersion == 7 else {
+            throw GoatCoreError.rpcFailure(message: "Preview memory diagnostics changed")
+        }
+        return .init(version: 7, rearmedClasses: ["availability"])
+    }
     func moveLegacyMemory(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) async throws -> GoatCoreLegacyMemoryMutationReceipt {
         try checkForcedError()
         return try legacyMemory.move(environmentID: environmentID, request: request)
@@ -53,7 +74,7 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return try legacyMemoryProjects.update(environmentID: environmentID, input: input)
     }
-    // SettingsMemoryRouteScreen.test.tsx:1591-1630: one exhausted report remains unchanged.
+    // apps/mobile/src/features/settings/SettingsMemoryRouteScreen.test.tsx:1591-1630: one report remains unchanged.
     func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
         try checkForcedError()
         guard environmentID == "synthetic-selected-tunnel", input.environmentId == environmentID,
@@ -73,7 +94,7 @@ public extension PreviewGoatCoreClient {
         memorySettings.update(environmentID: environmentID, patch: patch)
     }
 
-    // GOAT 2 snapshot inputs: Goat2Memory.test.ts:12-65.
+    // GOAT 2 snapshot inputs: apps/mobile/src/features/settings/Goat2Memory.test.ts:12-65.
     func subscribeMemoryStatus(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error> {
         try checkForcedError()
         return memorySettings.subscribeStatus(environmentID: environmentID)
@@ -108,7 +129,7 @@ public extension PreviewGoatCoreClient {
         try checkForcedError()
         return GoatCoreMemoryExternalSources(sources: [], supported: true)
     }
-    // memoryNativeHarness.tsx:495,649-675 advertises the legacy Memory protocol for this environment.
+    // apps/mobile/src/testing/memoryNativeHarness.tsx:495,649-675 advertises legacy Memory for this environment.
     func loadMemoryReachability() async throws -> [String: Bool] {
         try checkForcedError()
         return ["synthetic-selected-tunnel": true]

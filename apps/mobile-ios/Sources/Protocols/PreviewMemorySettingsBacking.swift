@@ -1,6 +1,6 @@
 import Foundation
 
-/// Preview-only settings feed; values follow MemoryV2Screen.test.tsx:247-256.
+/// Preview-only settings feed; values follow apps/mobile/src/features/settings/MemoryV2Screen.test.tsx:247-256.
 final class PreviewMemorySettingsBacking: @unchecked Sendable {
     typealias Continuation = AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>.Continuation
     typealias StatusContinuation = AsyncThrowingStream<GoatCoreMemoryLiveStatus, any Error>.Continuation
@@ -13,7 +13,7 @@ final class PreviewMemorySettingsBacking: @unchecked Sendable {
     private static let initial = GoatCoreMemorySettings(memoryEnabled: true, episodicRetention: "90d", dreamEnabled: true,
         dreamRequireL1Approval: true, dreamAuthorizedProviders: [])
 
-    // Goat2Memory.test.ts:12-38; settings values track the Preview feed.
+    // apps/mobile/src/features/settings/Goat2Memory.test.ts:12-38; settings values track the Preview feed.
     private static func status(_ settings: GoatCoreMemorySettings, tombstones: Int) -> GoatCoreMemoryLiveStatus {
         GoatCoreMemoryLiveStatus(enabled: settings.memoryEnabled, syncEnabled: true, deviceId: "device-1",
             tombstoneCount: tombstones, indexError: nil,
