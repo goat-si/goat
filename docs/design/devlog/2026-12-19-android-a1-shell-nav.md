@@ -74,3 +74,31 @@ shared components.
   shared fleet store (A2 #6663), New terminal (A2's Terminals filter and the terminal lane's launcher), the QR
   approval launcher (12G mount), host stream sources for the 11F preview routes (live client).
 - NOT RUN: emulator capture (no Android emulator on the lane machine; evidence is headless Robolectric).
+
+## B1 isolated recovery, 2026-12-20
+
+Recovered eb80045514 on Android e04c94bd3f without merging trunks. The activity and Compose share the same
+navigator and destination registry. Cold and warm links use one queue (RN 262794c8b540 App.tsx:263-296).
+The legacy activity fallback runs after the tab and destination handlers (WorkspaceRootScreen.android.tsx:84-94).
+The split host supplies entry keys and guards for sheets and opaque entries. The QR provider and Android signer
+come from 12G 9daf1813f9, with repository adapters limited to the baseline's operations. The live client must
+implement the cloud approval calls before a real approval can complete.
+
+A09 477247343b owns the catalog and draft screens. The shared dock, rail and keyboard action checks capability
+on every tap and passes the Threads machine filter and current thread to the catalog action
+(AdaptiveWorkspaceLayout.tsx:504-566). Only clients without catalog support use createThread.
+A02 c6ceb5f237 provides fleet selection before tab state creation. A02 owns tab titles, filters and trailing actions.
+Stage 13's live transport stays on its own branch.
+
+At 944cc2e67b the two focused root and split test classes had four failures in five tests. The absent QR launcher,
+split card and sheet guards and API 30 Back were reproduced. The combined run exposed a missed tablet
+dismissal during composition. The split router now checks the guard during Back dispatch.
+
+At e5955d7db4 the focused :app:testPreviewDebugUnitTest selection passed 33 tests across ten classes with
+zero errors, failures or skips. This includes the workspace root, split router, QR launcher, registration,
+fleet scope, shell rules, Usage navigation, catalog capability, list filters and M3 link guard case.
+The discipline check against e04c94bd3f reported zero findings.
+
+NOT RUN: Full gate, contact sheets and emulator. Central QA should cold-launch Light on Android 15, open
+M3-B and the linked PR 6537, compare header clearance after Dark recreation, and verify both layouts for
+pairing cancellation, QR presentation, new-thread routing, fleet filters, and link delivery.
