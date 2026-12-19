@@ -13,28 +13,14 @@ public struct SettingsMemoryPermissions: Equatable, Sendable {
             serverUpdateScope: serverUpdateScope, proxiedByHub: proxiedByHub, isGoat2Pen: isGoat2Pen)
     }
 
-    private func grants(_ scope: String) -> Bool {
-        guard snapshot.authenticated else { return false }
-        if let permissions = snapshot.permissions { return permissions.contains(scope) }
-        if snapshot.scopes?.contains(scope) == true { return true }
-        guard snapshot.serverUpdateScope == nil else { return false }
-        let parent: String?
-        switch scope {
-        case "settings:write": parent = "orchestration:operate"
-        case "filesystem:read": parent = "orchestration:read"
-        default: parent = nil
-        }
-        return parent.map { snapshot.scopes?.contains($0) == true } ?? false
-    }
-
-    public var canRead: Bool { !snapshot.proxiedByHub && grants("memory:read") }
-    public var canWrite: Bool { !snapshot.proxiedByHub && grants("memory:write") }
-    public var canReadSource: Bool { canRead && grants("orchestration:read") }
+    public var canRead: Bool { snapshot.allows(.read) }
+    public var canWrite: Bool { snapshot.allows(.write) }
+    public var canReadSource: Bool { snapshot.allows(.readSource) }
     /// Covers legacy hub settings, owner policy, reconciliation and report retry. GOAT 2 phone frames
     /// expose these legacy RPCs only to the local UI or desktop (phonePolicy.ts:84-90,130-139).
-    public var canAdminister: Bool { !snapshot.proxiedByHub && !snapshot.isGoat2Pen && grants("settings:write") }
-    public var canImport: Bool { canWrite && !snapshot.isGoat2Pen && grants("filesystem:read") }
-    public var canCompareImports: Bool { canImport && grants("memory:read") }
-    public var canRevert: Bool { canWrite && !snapshot.isGoat2Pen }
-    public var canMutateSuggestions: Bool { canWrite && !snapshot.isGoat2Pen }
+    public var canAdminister: Bool { snapshot.allows(.administer) }
+    public var canImport: Bool { snapshot.allows(.importProvider) }
+    public var canCompareImports: Bool { snapshot.allows(.compareImports) }
+    public var canRevert: Bool { snapshot.allows(.revert) }
+    public var canMutateSuggestions: Bool { snapshot.allows(.mutateSuggestions) }
 }

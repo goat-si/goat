@@ -58,6 +58,15 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
         lock.withLock { _ = changeSubscribers.removeValue(forKey: id) }
     }
 
+    func finishChangeSubscriptions() {
+        let continuations = lock.withLock {
+            let current = Array(changeSubscribers.values)
+            changeSubscribers.removeAll()
+            return current
+        }
+        for continuation in continuations { continuation.finish() }
+    }
+
     private func emit(kind: String, memorySpaceID: String, memoryID: String) {
         let signal = GoatCoreLegacyMemoryChangeSignal(memorySpaceId: memorySpaceID, projectionWatermark: projectionWatermark,
             kind: kind, memoryId: memoryID)

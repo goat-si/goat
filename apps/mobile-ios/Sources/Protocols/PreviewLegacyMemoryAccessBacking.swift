@@ -30,5 +30,15 @@ final class PreviewLegacyMemoryAccessBacking: @unchecked Sendable {
         }
     }
 
+    /// Keep the grant stable until the synthetic operation completes.
+    func withAuthorization<Value>(environmentID: String, operation: GoatCoreLegacyMemoryOperation,
+                                  _ body: () throws -> Value) throws -> Value {
+        try validate(environmentID)
+        return try lock.withLock {
+            guard snapshot.allows(operation) else { throw GoatCoreError.rpcFailure(message: "Preview memory permission denied") }
+            return try body()
+        }
+    }
+
     private func remove(_ id: UUID) { lock.withLock { _ = subscribers.removeValue(forKey: id) } }
 }

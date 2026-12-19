@@ -29,82 +29,109 @@ public extension PreviewGoatCoreClient {
     /// Changes only the synthetic Preview session; production grants come from the host.
     func setPreviewLegacyMemoryAccess(environmentID: String, snapshot: GoatCoreLegacyMemoryAccessSnapshot) throws {
         try legacyMemoryAccess.set(environmentID: environmentID, snapshot: snapshot)
+        if !snapshot.allows(.read) { legacyMemory.finishChangeSubscriptions() }
     }
     func readLegacyMemorySource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) async throws -> GoatCoreLegacyMemorySourcePage {
         try checkForcedError()
-        return try legacyMemory.readSource(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .readSource) {
+            try legacyMemory.readSource(environmentID: environmentID, input: input)
+        }
     }
     func loadLegacyMemoryHistory(environmentID: String, input: GoatCoreLegacyMemoryHistoryInput) async throws -> GoatCoreLegacyMemoryHistoryPage {
         try checkForcedError()
-        return try legacyMemory.history(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemory.history(environmentID: environmentID, input: input)
+        }
     }
     func loadLegacyMemorySyncStatus(environmentID: String, input: GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus {
         try checkForcedError()
-        let pending = try legacyMemory.pendingCount(environmentID: environmentID)
-        return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending, includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            let pending = try legacyMemory.pendingCount(environmentID: environmentID)
+            return try PreviewLegacyMemoryStatusFixture.make(pendingSync: pending, includeRetainedLocalSpaceId: input.includeRetainedLocalSpaceId)
+        }
     }
     func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
         try checkForcedError()
-        return try legacyMemory.subscribe(environmentID: environmentID, memorySpaceID: memorySpaceID)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemory.subscribe(environmentID: environmentID, memorySpaceID: memorySpaceID)
+        }
     }
 
     // apps/mobile/src/features/settings/MemorySyncDiagnostics.test.tsx:37-55; rearming does not establish sync.
     func loadLegacyMemoryHubDiagnostics(environmentID: String) async throws -> GoatCoreLegacyMemoryHubDiagnostics {
         try checkForcedError()
-        guard environmentID == "synthetic-selected-tunnel" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview memory environment") }
-        return .init(version: 7, publication: .init(state: "last_valid"), readiness: "ready", connection: "unreachable",
-            recoverableHolds: ["availability"], permanentHolds: [], reconcile: "available")
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            GoatCoreLegacyMemoryHubDiagnostics(version: 7, publication: .init(state: "last_valid"), readiness: "ready", connection: "unreachable",
+                recoverableHolds: ["availability"], permanentHolds: [], reconcile: "available")
+        }
     }
 
     func reconcileLegacyMemoryHub(environmentID: String, input: GoatCoreLegacyMemoryHubReconcileInput) async throws -> GoatCoreLegacyMemoryHubReconcileResult {
         try checkForcedError()
-        guard environmentID == "synthetic-selected-tunnel", input.environmentId == environmentID,
-              input.memorySpaceId == "00000000-0000-4000-8000-000000000001", input.expectedVersion == 7 else {
-            throw GoatCoreError.rpcFailure(message: "Preview memory diagnostics changed")
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            guard input.environmentId == environmentID, input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+                  input.expectedVersion == 7 else { throw GoatCoreError.rpcFailure(message: "Preview memory diagnostics changed") }
+            return GoatCoreLegacyMemoryHubReconcileResult(version: 7, rearmedClasses: ["availability"])
         }
-        return .init(version: 7, rearmedClasses: ["availability"])
     }
     func moveLegacyMemory(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) async throws -> GoatCoreLegacyMemoryMutationReceipt {
         try checkForcedError()
-        return try legacyMemory.move(environmentID: environmentID, request: request)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemory.move(environmentID: environmentID, request: request)
+        }
     }
     func searchLegacyMemory(environmentID: String, input: GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage {
         try checkForcedError()
-        return try legacyMemory.search(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemory.search(environmentID: environmentID, input: input)
+        }
     }
     func listLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage {
         try checkForcedError()
-        return try legacyMemory.list(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemory.list(environmentID: environmentID, input: input)
+        }
     }
     func readLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryReadInput) async throws -> GoatCoreLegacyMemoryItem {
         try checkForcedError()
-        return try legacyMemory.read(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .read) {
+            try legacyMemory.read(environmentID: environmentID, input: input)
+        }
     }
     func upsertLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryUpsertInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
         try checkForcedError()
-        return try legacyMemory.upsert(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemory.upsert(environmentID: environmentID, input: input)
+        }
     }
     func forgetLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
         try checkForcedError()
-        return try legacyMemory.forget(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemory.forget(environmentID: environmentID, input: input)
+        }
     }
     func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding {
         try checkForcedError()
-        return try legacyMemoryProjects.get(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemoryProjects.get(environmentID: environmentID, input: input)
+        }
     }
     func updateLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingUpdateInput) async throws -> GoatCoreLegacyMemoryProjectBindingUpdateResult {
         try checkForcedError()
-        return try legacyMemoryProjects.update(environmentID: environmentID, input: input)
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .write) {
+            try legacyMemoryProjects.update(environmentID: environmentID, input: input)
+        }
     }
     // apps/mobile/src/features/settings/SettingsMemoryRouteScreen.test.tsx:1591-1630: one report remains unchanged.
     func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
         try checkForcedError()
-        guard environmentID == "synthetic-selected-tunnel", input.environmentId == environmentID,
-              input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-              input.reportIds == [String(repeating: "a", count: 64)] else {
-            throw GoatCoreError.rpcFailure(message: "Unknown Preview memory report")
+        return try legacyMemoryAccess.withAuthorization(environmentID: environmentID, operation: .administer) {
+            guard input.environmentId == environmentID, input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+                  input.reportIds == [String(repeating: "a", count: 64)] else {
+                throw GoatCoreError.rpcFailure(message: "Unknown Preview memory report")
+            }
+            return GoatCoreLegacyMemoryReportResetResult(resetCount: 0, unchangedCount: 1)
         }
-        return GoatCoreLegacyMemoryReportResetResult(resetCount: 0, unchangedCount: 1)
     }
     func subscribeMemorySettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreMemorySettingsState, any Error> {
         try checkForcedError()
