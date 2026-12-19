@@ -1,10 +1,17 @@
 import Foundation
 
-/// Mounts the Pull request routing section on the Environments sheet (`ConnectionsSheetModel.pullRequestRouting`)
-/// and on Settings > Machines (`SettingsPageRegistry.machinesBuilder`). Enabled once the native PR screens read
-/// `DevicePullRequestRoutingStore` via `PullRequestRoutingClient` (`PullRequestsDestinations.register`).
+/// Controls mounting the Pull request routing section on the Environments sheet (`ConnectionsSheetModel.pullRequestRouting`)
+/// and on Settings > Machines (`SettingsPageRegistry.machinesBuilder`).
+///
+/// Native PR screens read `DevicePullRequestRoutingStore` via `PullRequestRoutingClient`, so the section mounts whenever
+/// the active client supports verified PR routing (`PreviewGoatCoreClient` today, and `LiveGoatCoreClient` automatically
+/// once M3-INT attaches live PR V2 and host routing identity RPCs). Unbacked clients stay unmounted (`showsSection == false`).
 public enum PullRequestRoutingSwitch {
-    public static let showsSection = true
+    public static let showsSection = false
+
+    public static func showsSection(for client: any GoatCoreClientProtocol) -> Bool {
+        (client as? any PullRequestRoutingVerifying)?.supportsPullRequestRoutingVerification == true
+    }
 }
 
 /// The pull request routing choice per environment, kept on this device (RN `pullRequestRoutingPermissions.ts`). Trust

@@ -37,32 +37,32 @@ final class S12PullRequestRoutingTests: XCTestCase {
         )
     }
 
-    /// Suspends cleanly until the enclosing task is cancelled by `PullRequestRoutingClient`'s timeout,
-    /// avoiding any fixed sleep in tests.
-    private final class CancellationGate: @unchecked Sendable {
+    /// Deliberately non-cooperative gate that ignores Swift task cancellation until explicitly released,
+    /// verifying that `PullRequestRoutingClient` timeouts never hang waiting on a stuck child task.
+    private final class NonCooperativeGate: @unchecked Sendable {
         private let lock = NSLock()
-        private var continuation: CheckedContinuation<Void, any Error>?
-        private var cancelled = false
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
 
-        func waitUntilCancelled() async throws {
-            try await withTaskCancellationHandler {
-                try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
-                    let alreadyCancelled = lock.withLock { () -> Bool in
-                        if cancelled { return true }
-                        continuation = cont
-                        return false
-                    }
-                    if alreadyCancelled { cont.resume(throwing: CancellationError()) }
+        func waitIgnoringCancellation() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let alreadyReleased = lock.withLock { () -> Bool in
+                    if released { return true }
+                    continuation = cont
+                    return false
                 }
-            } onCancel: {
-                let pending = lock.withLock { () -> CheckedContinuation<Void, any Error>? in
-                    cancelled = true
-                    let c = continuation
-                    continuation = nil
-                    return c
-                }
-                pending?.resume(throwing: CancellationError())
+                if alreadyReleased { cont.resume() }
             }
+        }
+
+        func release() {
+            let pending = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                released = true
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            pending?.resume()
         }
     }
 
@@ -87,8 +87,10 @@ final class S12PullRequestRoutingTests: XCTestCase {
         ]
         private var _failDetailEnvs: Set<String> = []
         private var _failActionByEnv: [String: any Error] = [:]
-        private var _hangDetailEnvs: Set<String> = []
-        private var _hangProbeEnvs: Set<String> = []
+        private var _hangDetailGates: [String: NonCooperativeGate] = [:]
+        private var _hangProbeGates: [String: NonCooperativeGate] = [:]
+        private var _probeStartedContinuation: CheckedContinuation<Void, Never>?
+        private var _probeStarted = false
 
         var detailCalls: [String] { lock.withLock { _detailCalls } }
         var detailExpectedAccounts: [String?] { lock.withLock { _detailExpectedAccounts } }
@@ -110,14 +112,20 @@ final class S12PullRequestRoutingTests: XCTestCase {
         func setFailAction(_ error: (any Error)?, for envID: String) {
             lock.withLock { _failActionByEnv[envID] = error }
         }
-        func setHangDetail(_ hanging: Bool, for envID: String) {
-            lock.withLock {
-                if hanging { _hangDetailEnvs.insert(envID) } else { _hangDetailEnvs.remove(envID) }
-            }
+        func setHangDetail(_ gate: NonCooperativeGate?, for envID: String) {
+            lock.withLock { _hangDetailGates[envID] = gate }
         }
-        func setHangProbe(_ hanging: Bool, for envID: String) {
-            lock.withLock {
-                if hanging { _hangProbeEnvs.insert(envID) } else { _hangProbeEnvs.remove(envID) }
+        func setHangProbe(_ gate: NonCooperativeGate?, for envID: String) {
+            lock.withLock { _hangProbeGates[envID] = gate }
+        }
+        func waitForProbeStart() async {
+            await withCheckedContinuation { cont in
+                let started = lock.withLock { () -> Bool in
+                    if _probeStarted { return true }
+                    _probeStartedContinuation = cont
+                    return false
+                }
+                if started { cont.resume() }
             }
         }
         func resetCalls() {
@@ -129,19 +137,47 @@ final class S12PullRequestRoutingTests: XCTestCase {
                 _guideCalls = []
                 _invalidationCalls = []
                 _reportedStates = []
+                _probeStarted = false
+                _probeStartedContinuation = nil
+            }
+        }
+
+        private func baseTarget(strippingExpectedAccountFrom target: GoatPullRequestTarget) -> GoatPullRequestTarget {
+            GoatPullRequestTarget(
+                environmentId: target.environmentId,
+                projectId: target.projectId,
+                repository: target.repository,
+                number: target.number,
+                host: target.host,
+                threadId: target.threadId,
+                navigationUrl: target.navigationUrl,
+                navigationId: target.navigationId
+            )
+        }
+
+        private func verifySpyExpectedAccount(for target: GoatPullRequestTarget) throws {
+            guard let expected = target.expectedAccountId else { return }
+            let actual = lock.withLock { _identitiesByEnv[target.environmentId]?.accountId }
+            if actual != expected {
+                throw GoatCoreError.rpcFailure(message: "Spy routing account mismatch.")
             }
         }
 
         func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
-            if lock.withLock({ _hangProbeEnvs.contains(target.environmentId) }) {
-                try await CancellationGate().waitUntilCancelled()
+            let (gate, startCont) = lock.withLock { () -> (NonCooperativeGate?, CheckedContinuation<Void, Never>?) in
+                _probeStarted = true
+                let cont = _probeStartedContinuation
+                _probeStartedContinuation = nil
+                return (_hangProbeGates[target.environmentId], cont)
             }
+            startCont?.resume()
+            if let gate { await gate.waitIgnoringCancellation() }
             return lock.withLock { _originIdentity }
         }
 
         func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity? {
-            if lock.withLock({ _hangProbeEnvs.contains(environmentID) }) {
-                try await CancellationGate().waitUntilCancelled()
+            if let gate = lock.withLock({ _hangProbeGates[environmentID] }) {
+                await gate.waitIgnoringCancellation()
             }
             return lock.withLock { _identitiesByEnv[environmentID] }
         }
@@ -151,14 +187,15 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
 
         func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
-            let (shouldFail, shouldHang) = lock.withLock { () -> (Bool, Bool) in
+            let (shouldFail, gate) = lock.withLock { () -> (Bool, NonCooperativeGate?) in
                 _detailCalls.append(target.environmentId)
                 _detailExpectedAccounts.append(target.expectedAccountId)
-                return (_failDetailEnvs.contains(target.environmentId), _hangDetailEnvs.contains(target.environmentId))
+                return (_failDetailEnvs.contains(target.environmentId), _hangDetailGates[target.environmentId])
             }
-            if shouldHang { try await CancellationGate().waitUntilCancelled() }
+            if let gate { await gate.waitIgnoringCancellation() }
+            try verifySpyExpectedAccount(for: target)
             if shouldFail { throw GoatCoreError.environmentOffline(environmentID: target.environmentId) }
-            let sample = try await base.loadPullRequestDetailV2(target: target)
+            let sample = try await base.loadPullRequestDetailV2(target: baseTarget(strippingExpectedAccountFrom: target))
             let entry = PullRequestListEntry(
                 environmentId: target.environmentId,
                 environmentLabel: target.environmentId,
@@ -184,8 +221,9 @@ final class S12PullRequestRoutingTests: XCTestCase {
                 _actionExpectedAccounts.append(target.expectedAccountId)
                 return _failActionByEnv[target.environmentId]
             }
+            try verifySpyExpectedAccount(for: target)
             if let errorToThrow { throw errorToThrow }
-            return try await base.runPullRequestAction(target: target, action: action)
+            return try await base.runPullRequestAction(target: baseTarget(strippingExpectedAccountFrom: target), action: action)
         }
 
         func loadPullRequestReviewGuide(target: GoatPullRequestTarget) async throws -> PullRequestReviewGuideEnvelope {
@@ -322,7 +360,7 @@ final class S12PullRequestRoutingTests: XCTestCase {
         XCTAssertEqual(spy.actionExpectedAccounts, ["acct-42", "acct-42"])
     }
 
-    func testTimeoutsBoundIdentityProbesAndCandidateReads() async throws {
+    func testTimeoutsBoundNonCooperativeProbesAndCandidateReads() async throws {
         let box = MachineBox([Self.remoteMachine("remote-box"), Self.lanMachine("local-mac")])
         let store = DevicePullRequestRoutingStore(defaults: defaults) { box.list }
         _ = try await store.load()
@@ -337,20 +375,51 @@ final class S12PullRequestRoutingTests: XCTestCase {
             readTimeoutNs: 50_000_000
         )
 
-        // Hung candidate read times out and falls back to origin.
-        spy.setHangDetail(true, for: "local-mac")
+        // Non-cooperative stuck candidate read (ignores Task cancellation) still times out and falls back to origin.
+        let readGate = NonCooperativeGate()
+        defer { readGate.release() }
+        spy.setHangDetail(readGate, for: "local-mac")
         _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
         XCTAssertEqual(spy.detailCalls, ["local-mac", "remote-box"])
 
-        // Hung destination identity probe times out and skips candidate to origin.
+        // Non-cooperative stuck destination identity probe times out and skips candidate to origin.
         spy.resetCalls()
-        spy.setHangDetail(false, for: "local-mac")
-        spy.setHangProbe(true, for: "local-mac")
+        spy.setHangDetail(nil, for: "local-mac")
+        let probeGate = NonCooperativeGate()
+        defer { probeGate.release() }
+        spy.setHangProbe(probeGate, for: "local-mac")
         _ = try await router.loadPullRequestDetailV2(target: Self.sampleTarget())
         XCTAssertEqual(spy.detailCalls, ["remote-box"])
     }
 
-    func testPreviewClientRejectsMismatchedExpectedAccountId() async {
+    func testCancellationDuringOriginProbePropagatesWithoutDispatchingWrite() async throws {
+        let box = MachineBox([Self.remoteMachine("remote-box"), Self.lanMachine("local-mac")])
+        let store = DevicePullRequestRoutingStore(defaults: defaults) { box.list }
+        _ = try await store.load()
+        try await store.save(environmentID: "remote-box", permission: .readWrite)
+        try await store.save(environmentID: "local-mac", permission: .readWrite)
+
+        let spy = RoutingSpyClient()
+        let probeGate = NonCooperativeGate()
+        defer { probeGate.release() }
+        spy.setHangProbe(probeGate, for: "remote-box")
+        let router = PullRequestRoutingClient(underlying: spy, routingStore: store)
+
+        let writeTask = Task {
+            try await router.runPullRequestAction(target: Self.sampleTarget(), action: .reopen)
+        }
+        await spy.waitForProbeStart()
+        writeTask.cancel()
+        do {
+            _ = try await writeTask.value
+            XCTFail("expected CancellationError when cancelled during identity probe")
+        } catch is CancellationError {
+            // Expected
+        }
+        XCTAssertTrue(spy.actionCalls.isEmpty, "cancelled write must never fall back to dispatch on origin")
+    }
+
+    func testPreviewClientRejectsMismatchedExpectedAccountIdAcrossReadsAndMutations() async {
         let preview = PreviewGoatCoreClient()
         let badTarget = GoatPullRequestTarget(
             environmentId: "mac-studio",
@@ -362,7 +431,28 @@ final class S12PullRequestRoutingTests: XCTestCase {
         )
         do {
             _ = try await preview.loadPullRequestDetailV2(target: badTarget)
-            XCTFail("expected account mismatch failure")
+            XCTFail("expected detail account mismatch failure")
+        } catch let error as GoatCoreError {
+            XCTAssertEqual(error, .rpcFailure(message: "Pull request routing account mismatch."))
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        do {
+            try await preview.postPullRequestComment(target: badTarget, body: "should fail")
+            XCTFail("expected comment account mismatch failure")
+        } catch let error as GoatCoreError {
+            XCTAssertEqual(error, .rpcFailure(message: "Pull request routing account mismatch."))
+        } catch {
+            XCTFail("unexpected error: \(error)")
+        }
+
+        do {
+            try await preview.submitPullRequestReview(
+                target: badTarget,
+                submission: PRReviewSubmission(verdict: .comment, body: "should fail", comments: [], expectedHeadSHA: "4f1c2a9")
+            )
+            XCTFail("expected review account mismatch failure")
         } catch let error as GoatCoreError {
             XCTAssertEqual(error, .rpcFailure(message: "Pull request routing account mismatch."))
         } catch {
@@ -370,21 +460,18 @@ final class S12PullRequestRoutingTests: XCTestCase {
         }
     }
 
-    func testLiveProductionWrapperChainConformsToPullRequestRoutingVerifying() {
-        func requireVerifying<T: PullRequestRoutingVerifying>(_: T.Type) {}
-        requireVerifying(LiveGoatCoreClient.self)
-        requireVerifying(CutoverGatedGoatCoreClient.self)
-        requireVerifying(DeferredLiveGoatCoreClient.self)
-        requireVerifying(PreviewGoatCoreClient.self)
-        let types: [any GoatCoreClientProtocol.Type] = [
-            LiveGoatCoreClient.self,
-            CutoverGatedGoatCoreClient.self,
-            DeferredLiveGoatCoreClient.self,
-            PreviewGoatCoreClient.self,
-        ]
-        for clientType in types {
-            XCTAssertTrue(clientType is any PullRequestRoutingVerifying.Type)
-        }
+    func testProductionWrappersStayFailClosedUntilLiveClientConforms() {
+        let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let reader = LegacyExpoSecureStoreReader(
+            accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
+            backend: InMemoryKeychainBackend(),
+            protectedDataGate: protectedData
+        )
+        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
+        let unbackedCutover = CutoverGatedGoatCoreClient(underlying: UnconfiguredGoatCoreClient(), cutoverGate: gate)
+        XCTAssertFalse(PullRequestRoutingSwitch.showsSection(for: unbackedCutover))
+        let previewCutover = CutoverGatedGoatCoreClient(underlying: PreviewGoatCoreClient(), cutoverGate: gate)
+        XCTAssertTrue(PullRequestRoutingSwitch.showsSection(for: previewCutover))
     }
 
     func testAccountIdentityMismatchAndUnroutableEndpointsFailClosedToOrigin() async throws {

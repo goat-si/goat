@@ -88,6 +88,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestActivity(target: GoatPullRequestTarget) async throws -> PullRequestActivityRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             return prV2State.activitiesByKey[key] ?? prV2State.activitiesByKey.values.first ?? PullRequestActivityRecord()
@@ -96,6 +97,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestDiff(target: GoatPullRequestTarget, commit: String?, cursor: String?) async throws -> PullRequestDiffPage {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             let pages = prV2State.diffsByKey[key] ?? prV2State.diffsByKey.values.first ?? []
@@ -106,6 +108,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestWithheldDiff(target: GoatPullRequestTarget, path: String, revision: String?) async throws -> DiffFileDetail {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             if let file = prV2State.withheldByKey[key]?[path] { return file }
@@ -115,6 +118,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestChangeBreakdown(target: GoatPullRequestTarget) async throws -> [PullRequestChangeBreakdownItem] {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return [
             PullRequestChangeBreakdownItem(label: "Code", additions: 342, deletions: 78),
             PullRequestChangeBreakdownItem(label: "Tests", additions: 60, deletions: 11),
@@ -124,11 +128,13 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestFilesViewed(target: GoatPullRequestTarget) async throws -> Set<String> {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock { prV2State.viewedByKey[prV2State.canonicalKey(for: target)] ?? [] }
     }
 
     public func setPullRequestFilesViewed(target: GoatPullRequestTarget, updates: [String: Bool]) async throws -> Set<String> {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             var set = prV2State.viewedByKey[key] ?? []
@@ -142,6 +148,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestStack(target: GoatPullRequestTarget) async throws -> PullRequestStackRecord? {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.ensureDemoGitCreatedPullRequest(for: target, reviewAndGit: reviewAndGit)
             return prV2State.stacksByKey[key]

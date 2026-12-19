@@ -168,6 +168,10 @@ extension CutoverGatedGoatCoreClient {
 }
 
 extension CutoverGatedGoatCoreClient: PullRequestRoutingVerifying {
+    public var supportsPullRequestRoutingVerification: Bool {
+        (underlying as? any PullRequestRoutingVerifying)?.supportsPullRequestRoutingVerification == true
+    }
+
     public func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
         try await ensureCutoverAllowed(operation: "verifying pull request routing origin")
         guard let verifier = underlying as? any PullRequestRoutingVerifying else { return nil }

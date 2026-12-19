@@ -402,6 +402,10 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLif
 }
 
 extension DeferredLiveGoatCoreClient: PullRequestRoutingVerifying {
+    var supportsPullRequestRoutingVerification: Bool {
+        (resolvedClientIfReady() as? any PullRequestRoutingVerifying)?.supportsPullRequestRoutingVerification == true
+    }
+
     func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity? {
         guard let verifier = resolve() as? any PullRequestRoutingVerifying else { return nil }
         return try await verifier.loadPullRequestRoutingOrigin(target: target)

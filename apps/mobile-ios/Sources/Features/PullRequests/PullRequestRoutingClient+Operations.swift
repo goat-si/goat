@@ -208,4 +208,61 @@ extension PullRequestRoutingClient {
             try await self.underlying.requestPullRequestReviewers(target: dispatched, reviewers: reviewers, requested: requested)
         }
     }
+
+    /// Preserves the origin environment/project identity on routed PR detail answers (`pullRequestRouting.ts:375-384`).
+    static func normalizeDetail(
+        _ detail: PullRequestDetailRecord,
+        for originTarget: GoatPullRequestTarget,
+        identity: PullRequestRoutingOriginIdentity
+    ) -> PullRequestDetailRecord {
+        let e = detail.entry
+        let entry = PullRequestListEntry(
+            environmentId: originTarget.environmentId,
+            environmentLabel: e.environmentLabel,
+            projectId: originTarget.projectId,
+            projectName: identity.projectTitle ?? e.projectName,
+            repository: e.repository,
+            number: e.number,
+            host: e.host ?? identity.host,
+            providerName: e.providerName,
+            changeRequestSingular: e.changeRequestSingular,
+            changeRequestPlural: e.changeRequestPlural,
+            shortLabel: e.shortLabel,
+            title: e.title,
+            url: e.url,
+            state: e.state,
+            isDraft: e.isDraft,
+            mergeability: e.mergeability,
+            author: e.author,
+            headBranch: e.headBranch,
+            baseBranch: e.baseBranch,
+            headSha: e.headSha,
+            labels: e.labels,
+            checksState: e.checksState,
+            reviewDecision: e.reviewDecision,
+            viewerReviewRequested: e.viewerReviewRequested,
+            viewerIsAuthor: e.viewerIsAuthor,
+            additions: e.additions,
+            deletions: e.deletions,
+            changedFiles: e.changedFiles,
+            stack: e.stack,
+            createdAtMs: e.createdAtMs,
+            updatedAtMs: e.updatedAtMs,
+            canWrite: e.canWrite
+        )
+        return PullRequestDetailRecord(
+            entry: entry,
+            body: detail.body,
+            checks: detail.checks,
+            checksUrl: detail.checksUrl,
+            reviewers: detail.reviewers,
+            maintainerCanModify: detail.maintainerCanModify,
+            autoMergeMethod: detail.autoMergeMethod,
+            mergeBlockedReason: detail.mergeBlockedReason,
+            behindBy: detail.behindBy,
+            reactions: detail.reactions,
+            capabilities: detail.capabilities,
+            isConnected: detail.isConnected
+        )
+    }
 }

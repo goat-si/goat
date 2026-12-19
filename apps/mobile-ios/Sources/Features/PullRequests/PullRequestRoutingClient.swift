@@ -39,12 +39,17 @@ public struct PullRequestRoutingAccountIdentity: Sendable, Equatable {
 }
 
 /// Optional host-identity verification hook implemented by clients capable of verified cross-environment
-/// pull request routing. Clients that do not conform fail closed to the origin environment
-/// (RN `pullRequestRouting.ts:207, 294`).
+/// pull request routing. Clients that do not conform (or report `supportsPullRequestRoutingVerification == false`)
+/// fail closed to the origin environment (RN `pullRequestRouting.ts:207, 294`).
 public protocol PullRequestRoutingVerifying: Sendable {
+    var supportsPullRequestRoutingVerification: Bool { get }
     func loadPullRequestRoutingOrigin(target: GoatPullRequestTarget) async throws -> PullRequestRoutingOriginIdentity?
     func loadPullRequestRoutingIdentity(environmentID: String, host: String) async throws -> PullRequestRoutingAccountIdentity?
     func reportPullRequestRoutedState(target: GoatPullRequestTarget, state: PrState, isDraft: Bool) async
+}
+
+public extension PullRequestRoutingVerifying {
+    var supportsPullRequestRoutingVerification: Bool { true }
 }
 
 /// Pull-request client decorator that reads `DevicePullRequestRoutingStore` before dispatching PR reads
@@ -57,6 +62,55 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
     }
 
     typealias RoutedOutcome<T> = (result: T, routedFrom: (destinationID: String, identity: PullRequestRoutingOriginIdentity)?)
+
+    private struct RoutingTimeoutError: Error {}
+
+    /// One-shot race state between an unstructured operation task and a timeout timer so even a stuck,
+    /// non-cooperative operation cannot delay timeout or caller cancellation.
+    private final class TimeoutRaceState<T: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<T, any Error>?
+        private var earlyResult: Result<T, any Error>?
+        private var settled = false
+        private var opTask: Task<Void, Never>?
+        private var timerTask: Task<Void, Never>?
+
+        func attach(continuation: CheckedContinuation<T, any Error>, opTask: Task<Void, Never>, timerTask: Task<Void, Never>) {
+            let immediate: Result<T, any Error>? = lock.withLock {
+                if let early = earlyResult {
+                    earlyResult = nil
+                    return early
+                }
+                self.continuation = continuation
+                self.opTask = opTask
+                self.timerTask = timerTask
+                return nil
+            }
+            if let immediate {
+                opTask.cancel()
+                timerTask.cancel()
+                continuation.resume(with: immediate)
+            }
+        }
+
+        func finish(_ result: Result<T, any Error>) {
+            let (cont, op, timer) = lock.withLock { () -> (CheckedContinuation<T, any Error>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard !settled else { return (nil, nil, nil) }
+                settled = true
+                let c = continuation
+                continuation = nil
+                if c == nil { earlyResult = result }
+                let o = opTask
+                opTask = nil
+                let t = timerTask
+                timerTask = nil
+                return (c, o, t)
+            }
+            op?.cancel()
+            timer?.cancel()
+            cont?.resume(with: result)
+        }
+    }
 
     private static let maxRecordedReads = 256
     /// RN timeouts (`pullRequestRouting.ts:68-78, 204, 289, 349`): 2s identity probe, 30s read, 5s state report.
@@ -93,6 +147,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         target: GoatPullRequestTarget,
         operation: @escaping @Sendable (GoatPullRequestTarget) async throws -> T
     ) async throws -> RoutedOutcome<T> {
+        try Task.checkCancellation()
         guard canConsiderRouting(target: target),
               let plan = await routingPlan(for: target.environmentId, isWrite: false) else {
             return (try await operation(target), nil)
@@ -105,12 +160,14 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 let value = try await runTimedRead(environmentID: target.environmentId) { try await operation(target) }
                 return (value, nil)
             } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 originError = error
             }
         }
 
-        guard let verifier = underlying as? any PullRequestRoutingVerifying,
-              let identity = await probeOriginIdentity(verifier: verifier, target: target) else {
+        guard let verifier = activeVerifier(),
+              let identity = try await probeOriginIdentity(verifier: verifier, target: target) else {
+            try Task.checkCancellation()
             if let originError { throw originError }
             return (try await operation(target), nil)
         }
@@ -118,6 +175,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         var lastError: (any Error)? = originError
         let candidates = plan.originIsLocal ? plan.alternatives : plan.alternatives + [target.environmentId]
         for candidateID in candidates {
+            try Task.checkCancellation()
             if candidateID == target.environmentId {
                 let guardedOrigin = Self.routedTarget(
                     from: target, environmentID: target.environmentId, host: identity.host, expectedAccountId: identity.accountId
@@ -126,11 +184,12 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                     let value = try await runTimedRead(environmentID: target.environmentId) { try await operation(guardedOrigin) }
                     return (value, nil)
                 } catch {
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     lastError = error
                     continue
                 }
             }
-            guard await verifyDestination(
+            guard try await verifyDestination(
                 originID: target.environmentId,
                 destinationID: candidateID,
                 isWrite: false,
@@ -145,11 +204,13 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
                 return (value, (candidateID, identity))
             } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 lastError = error
             }
         }
 
         if let lastError { throw lastError }
+        try Task.checkCancellation()
         return (try await operation(target), nil)
     }
 
@@ -164,7 +225,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 await invalidateReaders(for: target)
                 return outcome
             } catch {
-                await invalidateReaders(for: target)
+                if !(error is CancellationError) { await invalidateReaders(for: target) }
                 throw error
             }
         } else {
@@ -178,10 +239,12 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         target: GoatPullRequestTarget,
         operation: @escaping @Sendable (GoatPullRequestTarget) async throws -> T
     ) async throws -> RoutedOutcome<T> {
+        try Task.checkCancellation()
         guard canConsiderRouting(target: target),
               let plan = await routingPlan(for: target.environmentId, isWrite: true),
-              let verifier = underlying as? any PullRequestRoutingVerifying,
-              let identity = await probeOriginIdentity(verifier: verifier, target: target) else {
+              let verifier = activeVerifier(),
+              let identity = try await probeOriginIdentity(verifier: verifier, target: target) else {
+            try Task.checkCancellation()
             return (try await operation(target), nil)
         }
 
@@ -193,6 +256,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
 
         var lastError: (any Error)?
         for (index, candidateID) in candidates.enumerated() {
+            try Task.checkCancellation()
             let isLast = index == candidates.count - 1
             if candidateID == target.environmentId {
                 let guardedOrigin = Self.routedTarget(
@@ -201,6 +265,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 do {
                     return (try await operation(guardedOrigin), nil)
                 } catch {
+                    if error is CancellationError || Task.isCancelled { throw CancellationError() }
                     if !isLast && Self.isRejectedBeforeDispatch(error) {
                         lastError = error
                         continue
@@ -208,7 +273,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                     throw error
                 }
             }
-            guard await verifyDestination(
+            guard try await verifyDestination(
                 originID: target.environmentId,
                 destinationID: candidateID,
                 isWrite: true,
@@ -223,6 +288,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
                 recordRoutedRead(origin: target.environmentId, target: target, host: identity.host, destinationID: candidateID)
                 return (value, (candidateID, identity))
             } catch {
+                if error is CancellationError || Task.isCancelled { throw CancellationError() }
                 if !isLast && Self.isRejectedBeforeDispatch(error) {
                     lastError = error
                     continue
@@ -231,6 +297,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
             }
         }
         if let lastError { throw lastError }
+        try Task.checkCancellation()
         return (try await operation(target), nil)
     }
 
@@ -240,10 +307,7 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         state: PrState,
         isDraft: Bool
     ) async {
-        _ = try? await Self.withTimeout(
-            nanoseconds: reportTimeoutNs,
-            timeoutError: GoatCoreError.rpcFailure(message: "Timed out reporting routed PR state.")
-        ) {
+        _ = try? await Self.withTimeout(nanoseconds: reportTimeoutNs, timeoutError: RoutingTimeoutError()) {
             await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
         }
     }
@@ -273,29 +337,49 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         }
     }
 
+    private func activeVerifier() -> (any PullRequestRoutingVerifying)? {
+        guard let verifier = underlying as? any PullRequestRoutingVerifying,
+              verifier.supportsPullRequestRoutingVerification else {
+            return nil
+        }
+        return verifier
+    }
+
     private func probeOriginIdentity(
         verifier: any PullRequestRoutingVerifying,
         target: GoatPullRequestTarget
-    ) async -> PullRequestRoutingOriginIdentity? {
-        (try? await Self.withTimeout(
-            nanoseconds: probeTimeoutNs,
-            timeoutError: GoatCoreError.rpcFailure(message: "Pull request routing origin probe timed out.")
-        ) {
-            try await verifier.loadPullRequestRoutingOrigin(target: target)
-        }) ?? nil
+    ) async throws -> PullRequestRoutingOriginIdentity? {
+        do {
+            return try await Self.withTimeout(nanoseconds: probeTimeoutNs, timeoutError: RoutingTimeoutError()) {
+                try await verifier.loadPullRequestRoutingOrigin(target: target)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch is RoutingTimeoutError {
+            return nil
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            return nil
+        }
     }
 
     private func probeDestinationIdentity(
         verifier: any PullRequestRoutingVerifying,
         destinationID: String,
         host: String
-    ) async -> PullRequestRoutingAccountIdentity? {
-        (try? await Self.withTimeout(
-            nanoseconds: probeTimeoutNs,
-            timeoutError: GoatCoreError.rpcFailure(message: "Pull request routing identity probe timed out.")
-        ) {
-            try await verifier.loadPullRequestRoutingIdentity(environmentID: destinationID, host: host)
-        }) ?? nil
+    ) async throws -> PullRequestRoutingAccountIdentity? {
+        do {
+            return try await Self.withTimeout(nanoseconds: probeTimeoutNs, timeoutError: RoutingTimeoutError()) {
+                try await verifier.loadPullRequestRoutingIdentity(environmentID: destinationID, host: host)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch is RoutingTimeoutError {
+            return nil
+        } catch {
+            if Task.isCancelled { throw CancellationError() }
+            return nil
+        }
     }
 
     private func runTimedRead<T: Sendable>(
@@ -315,17 +399,29 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         timeoutError: @autoclosure @escaping @Sendable () -> any Error,
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
-        try await withThrowingTaskGroup(of: T.self) { group in
-            group.addTask { try await operation() }
-            group.addTask {
-                try await Task.sleep(nanoseconds: nanoseconds)
-                throw timeoutError()
+        try Task.checkCancellation()
+        let state = TimeoutRaceState<T>()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                let opTask = Task {
+                    do {
+                        state.finish(.success(try await operation()))
+                    } catch {
+                        state.finish(.failure(error))
+                    }
+                }
+                let timerTask = Task {
+                    do {
+                        try await Task.sleep(nanoseconds: nanoseconds)
+                        state.finish(.failure(timeoutError()))
+                    } catch {
+                        // Cancelled when operation finished first or caller cancelled.
+                    }
+                }
+                state.attach(continuation: continuation, opTask: opTask, timerTask: timerTask)
             }
-            guard let first = try await group.next() else {
-                throw timeoutError()
-            }
-            group.cancelAll()
-            return first
+        } onCancel: {
+            state.finish(.failure(CancellationError()))
         }
     }
 
@@ -375,9 +471,9 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
         isWrite: Bool,
         identity: PullRequestRoutingOriginIdentity,
         verifier: any PullRequestRoutingVerifying
-    ) async -> Bool {
+    ) async throws -> Bool {
         guard await isRoutingAllowed(originID: originID, destinationID: destinationID, isWrite: isWrite),
-              let alternate = await probeDestinationIdentity(
+              let alternate = try await probeDestinationIdentity(
                   verifier: verifier,
                   destinationID: destinationID,
                   host: identity.host
@@ -488,63 +584,6 @@ public final class PullRequestRoutingClient: @unchecked Sendable {
             navigationUrl: target.navigationUrl,
             navigationId: target.navigationId,
             expectedAccountId: expectedAccountId
-        )
-    }
-
-    /// Preserves the origin environment/project identity on routed PR detail answers (`pullRequestRouting.ts:375-384`).
-    static func normalizeDetail(
-        _ detail: PullRequestDetailRecord,
-        for originTarget: GoatPullRequestTarget,
-        identity: PullRequestRoutingOriginIdentity
-    ) -> PullRequestDetailRecord {
-        let e = detail.entry
-        let entry = PullRequestListEntry(
-            environmentId: originTarget.environmentId,
-            environmentLabel: e.environmentLabel,
-            projectId: originTarget.projectId,
-            projectName: identity.projectTitle ?? e.projectName,
-            repository: e.repository,
-            number: e.number,
-            host: e.host ?? identity.host,
-            providerName: e.providerName,
-            changeRequestSingular: e.changeRequestSingular,
-            changeRequestPlural: e.changeRequestPlural,
-            shortLabel: e.shortLabel,
-            title: e.title,
-            url: e.url,
-            state: e.state,
-            isDraft: e.isDraft,
-            mergeability: e.mergeability,
-            author: e.author,
-            headBranch: e.headBranch,
-            baseBranch: e.baseBranch,
-            headSha: e.headSha,
-            labels: e.labels,
-            checksState: e.checksState,
-            reviewDecision: e.reviewDecision,
-            viewerReviewRequested: e.viewerReviewRequested,
-            viewerIsAuthor: e.viewerIsAuthor,
-            additions: e.additions,
-            deletions: e.deletions,
-            changedFiles: e.changedFiles,
-            stack: e.stack,
-            createdAtMs: e.createdAtMs,
-            updatedAtMs: e.updatedAtMs,
-            canWrite: e.canWrite
-        )
-        return PullRequestDetailRecord(
-            entry: entry,
-            body: detail.body,
-            checks: detail.checks,
-            checksUrl: detail.checksUrl,
-            reviewers: detail.reviewers,
-            maintainerCanModify: detail.maintainerCanModify,
-            autoMergeMethod: detail.autoMergeMethod,
-            mergeBlockedReason: detail.mergeBlockedReason,
-            behindBy: detail.behindBy,
-            reactions: detail.reactions,
-            capabilities: detail.capabilities,
-            isConnected: detail.isConnected
         )
     }
 }
