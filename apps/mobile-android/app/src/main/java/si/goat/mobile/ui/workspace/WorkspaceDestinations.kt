@@ -23,6 +23,7 @@ import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
 import si.goat.mobile.features.settingssuite.SettingsHubScreen
 import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
 import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -69,6 +70,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
     }
     registerNewTaskDestinations(coreClient)
     registerPairingDestinations(coreClient)
+    registerUsageDestinations(coreClient)
     register(GoatRouteName.PullRequests) {
         PullRequestsDestination(coreClient, lastOpenedThreadId)
     }

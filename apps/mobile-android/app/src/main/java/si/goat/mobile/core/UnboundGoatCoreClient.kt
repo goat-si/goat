@@ -176,8 +176,26 @@ class UnboundGoatCoreClient(
         return CoreActionResult.Accepted
     }
 
+    override suspend fun setThemeId(themeId: String): CoreActionResult {
+        val normalized = AppPreferences.normalizeThemeId(themeId)
+        _preferences.update {
+            it.copy(
+                themeId = normalized,
+                dynamicColorEnabled = normalized == AppPreferences.MATERIAL_YOU_THEME_ID,
+            )
+        }
+        return CoreActionResult.Accepted
+    }
+
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { it.copy(dynamicColorEnabled = enabled) }
+        _preferences.update { current ->
+            val nextThemeId = when {
+                enabled -> AppPreferences.MATERIAL_YOU_THEME_ID
+                current.themeId == AppPreferences.MATERIAL_YOU_THEME_ID -> AppPreferences.DEFAULT_THEME_ID
+                else -> current.themeId
+            }
+            current.copy(themeId = nextThemeId, dynamicColorEnabled = enabled)
+        }
         return CoreActionResult.Accepted
     }
 
