@@ -136,6 +136,12 @@ fun PullRequestsScreen(
             }
     }
 
+    LoadMoreOnEndReached(
+        listState = listState,
+        canLoadMore = uiState.hasMore && !uiState.loadingMore && uiState.loadMoreError == null,
+        onEndReached = { holder.loadMore() },
+    )
+
     val openFilterSearch: (PullRequestFilterOptionKind) -> Unit = { kind ->
         val suggestions = if (kind == PullRequestFilterOptionKind.LABELS) uiState.knownLabels else uiState.knownAuthors
         val route = PullRequestRoutes.filterSearch(
