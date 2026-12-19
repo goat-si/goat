@@ -37,7 +37,7 @@ An XML/key/format-argument check covers the matching keys in each catalog.
 The standalone Robolectric run of the pre-change screen failed on the missing
 Focus position, absent question options, and absent approval button. The
 preview's blank-answer check and a changed-options-at-commit regression also
-failed before their fixes; the standalone Kotlin/JUnit follow-up passed 24
+failed before their fixes; the standalone Kotlin/JUnit follow-up passed 25
 queue, action, preview and localization tests. The standalone Kotlin UI compilation uses a generated
 resource-symbol stub and does not replace Android resource compilation.
 
@@ -62,6 +62,8 @@ Approval options wrap as in `InboxTabScreen.tsx:1395-1447`, so long provider
 labels remain visible without a separate horizontal scroll.
 Focused option checks also cover permission, computer-use, sign-in and custom
 provider labels; non-approval kinds have no default approval choices.
+Focus titles for command, file, elicitation and permission approvals follow
+`PendingApprovalCard.tsx:78-85`; their title regression failed before the fix.
 Selected question options use the checked treatment from
 `PendingUserInputBody.tsx:145-181`; headless visual proof is still pending.
 The Focus thread and machine label truncates on one line, as at

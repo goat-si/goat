@@ -175,6 +175,19 @@ class InboxQueueActionsTest {
             approvalOptions = listOf(InboxApprovalOption("accept", "Provider choice")))).map { it.label })
     }
 
+    @Test fun focusApprovalTitleUsesProviderRequestKind() {
+        val expected = mapOf(
+            InboxApprovalRequestKind.COMMAND to "Run a command",
+            InboxApprovalRequestKind.FILE_READ to "Read a file",
+            InboxApprovalRequestKind.FILE_CHANGE to "Change files",
+            InboxApprovalRequestKind.MCP_ELICITATION to "App access",
+            InboxApprovalRequestKind.PERMISSION to "App permission",
+        )
+        for ((kind, title) in expected) {
+            assertEquals(title, inboxFocusApprovalHeading(approval.copy(approvalRequestKind = kind)).second)
+        }
+    }
+
     @Test fun focusApprovalSendsImmediatelyOnlyWithLiveCapability() = runTest {
         val client = Client(listOf(approval.copy(responseCapability = null)))
         val actions = InboxQueueViewModel(client, backgroundScope)

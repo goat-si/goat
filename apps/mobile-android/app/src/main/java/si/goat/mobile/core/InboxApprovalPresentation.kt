@@ -34,6 +34,15 @@ fun inboxFocusApprovalHeading(item: InboxQueueItem): Pair<String, String> {
         else -> if (app.startsWith("Computer use") || item.requestId?.startsWith("cua_") == true) {
             val target = if (app.startsWith("Computer use:")) app.removePrefix("Computer use:").trim() else app
             "Computer use approval" to target.ifEmpty { "Computer use" }
-        } else "Approval needed" to app.ifEmpty { item.title }
+        } else "Approval needed" to app.ifEmpty {
+            when (item.approvalRequestKind) {
+                InboxApprovalRequestKind.COMMAND -> "Run a command"
+                InboxApprovalRequestKind.FILE_READ -> "Read a file"
+                InboxApprovalRequestKind.FILE_CHANGE -> "Change files"
+                InboxApprovalRequestKind.MCP_ELICITATION -> "App access"
+                InboxApprovalRequestKind.PERMISSION -> "App permission"
+                null -> item.title
+            }
+        }
     }
 }

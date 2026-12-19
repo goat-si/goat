@@ -10,6 +10,7 @@ internal fun previewInboxQueue(): InboxQueueSnapshot {
         InboxQueueItem("approval", InboxQueueKind.APPROVAL, first, office, "Release checks", "Run release checks",
             requestId = "approval",
             responseCapability = InboxResponseCapability.LIVE,
+            approvalRequestKind = InboxApprovalRequestKind.COMMAND,
             threadId = "thread-m3b",
             detail = "Run the release verification command.",
             canOperate = true,

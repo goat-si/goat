@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.StateFlow
 /** RN state/threads/decisionInbox, presented by features/workspace/InboxTabScreen.tsx:745-768. */
 enum class InboxQueueKind { APPROVAL, QUESTION, DECISION, HANDOFF, SECRET }
 enum class InboxResponseCapability { LIVE, NOT_RESUMABLE, OTHER }
+enum class InboxApprovalRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICITATION, PERMISSION }
 
 data class InboxApprovalOption(val decision: String, val label: String)
 data class InboxQuestionOption(val label: String, val value: String? = null, val description: String? = null)
@@ -38,6 +39,7 @@ data class InboxQueueItem(
     val approvalOptions: List<InboxApprovalOption>? = null,
     val approvalAppName: String? = null,
     val approvalReason: String? = null,
+    val approvalRequestKind: InboxApprovalRequestKind? = null,
     val questions: List<InboxQuestion> = emptyList(),
     val routedToAgent: Boolean = false,
     val desktopHandoff: Boolean = false,
