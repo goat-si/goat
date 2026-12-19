@@ -44,6 +44,12 @@ data class TurnRun(
     val rolledBack: Boolean = false,
 )
 
+enum class SubagentOrigin {
+    APP_OWNED,
+    PROVIDER_NATIVE,
+    UNKNOWN,
+}
+
 data class SubagentEntry(
     val id: String,
     val label: String,
@@ -53,6 +59,22 @@ data class SubagentEntry(
     val updatedAtMs: Long,
     val workflow: String? = null,
     val childThreadId: String? = null,
+    val completedAtMs: Long? = null,
+    val prompt: String = "",
+    val detail: String? = null,
+    val modelLabel: String? = null,
+    val providerName: String? = null,
+    val effortLabel: String? = null,
+    val branchName: String? = null,
+    val folderName: String? = null,
+    val memoryAccessLabel: String? = null,
+    val origin: SubagentOrigin = SubagentOrigin.APP_OWNED,
+    val driver: String? = null,
+    val nativeTaskId: String? = null,
+    val nativeTaskStrong: Boolean = false,
+    val remoteHost: String? = null,
+    val remoteEnvironmentId: String? = null,
+    val remoteThreadId: String? = null,
 )
 
 data class ThreadTurnSubagents(
@@ -194,4 +216,9 @@ data class SlashCommandContext(
     val offersClear: Boolean = false,
     val offersSideChat: Boolean = false,
     val providerCommands: List<ProviderSlashCommand> = emptyList(),
+    val hasThread: Boolean = true,
+    val hasCompactableConversation: Boolean = false,
+    val offersUsageLimits: Boolean = false,
+    val reservesFork: Boolean = offersFork,
+    val providerDriver: String? = null,
 )

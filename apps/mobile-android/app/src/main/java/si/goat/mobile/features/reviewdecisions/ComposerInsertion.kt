@@ -20,6 +20,7 @@ data class ComposerContextRecord(
 data class ComposerInsertion(
     val text: String = "",
     val records: List<ComposerContextRecord> = emptyList(),
+    val attachments: List<ReviewCommentImageAttachment> = emptyList(),
 )
 
 /** packages/contracts/src/composerContext.ts:346. All kinds share the limit. */

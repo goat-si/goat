@@ -4,14 +4,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -20,6 +20,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -42,46 +45,29 @@ data class GoatAccountCallbacks(
     val onCancelSignIn: () -> Unit,
 )
 
+/**
+ * Standalone GOAT Account card mounted on the Connections surface (lane A1/A5).
+ * RN truth: `apps/mobile/src/features/connection/MobileAccountSignInCard.tsx:570-770` (no Apple sign-in on Android).
+ */
 @Composable
-fun CloudWorkspacesScreen(
+fun GoatAccountCard(
     viewModel: CloudAndProjectsViewModel,
-    onOpenUrl: (String) -> Unit,
     modifier: Modifier = Modifier,
-    threadId: String = "",
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     LaunchedEffect(viewModel) { viewModel.refreshAccount() }
-    LaunchedEffect(viewModel, threadId) {
-        if (threadId.isNotBlank()) viewModel.loadCloudRun(threadId)
-    }
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        GoatAccountCard(
-            snapshot = state.account,
-            callbacks = GoatAccountCallbacks(
-                onSignIn = viewModel::signIn,
-                onSignOut = viewModel::signOut,
-                onRequestMachine = viewModel::requestMachineApproval,
-                onContinueSignIn = viewModel::continueSignIn,
-                onTryAgain = viewModel::signIn,
-                onCancelSignIn = viewModel::cancelSignIn,
-            ),
-        )
-        val card = state.cloudRun?.takeIf { state.cloudThreadId == threadId }
-        if (card != null) {
-            CloudRunStatusCard(
-                card = state.cloudRetryError?.let { card.copy(message = it) } ?: card,
-                canRetry = state.canRetryCloudRun(threadId),
-                onRetry = { viewModel.retryCloudRun(threadId) },
-                onOpenUrl = onOpenUrl,
-            )
-        }
-    }
+    GoatAccountCard(
+        snapshot = state.account,
+        callbacks = GoatAccountCallbacks(
+            onSignIn = viewModel::signIn,
+            onSignOut = viewModel::signOut,
+            onRequestMachine = viewModel::requestMachineApproval,
+            onContinueSignIn = viewModel::continueSignIn,
+            onTryAgain = viewModel::signIn,
+            onCancelSignIn = viewModel::cancelSignIn,
+        ),
+        modifier = modifier,
+    )
 }
 
 /** GOAT Account card. MobileAccountSignInCard.tsx:570-770. No Apple sign-in on Android. */
@@ -314,7 +300,38 @@ private fun SignInPanel(snapshot: CloudAccountSnapshot, callbacks: GoatAccountCa
     }
 }
 
-/** Latest cloud run. CloudTaskStatus.tsx:8-61. No launch, stop, or archive controls. */
+/**
+ * Standalone VM-wired latest cloud run card mounted on `ThreadDetailScreen` (lane A3).
+ * RN truth: `apps/mobile/src/features/threads/CloudTaskStatus.tsx:7-61`.
+ */
+@Composable
+fun ThreadCloudRunStatusCard(
+    threadId: String,
+    viewModel: CloudAndProjectsViewModel,
+    onOpenUrl: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(viewModel, threadId) {
+        if (threadId.isNotBlank()) viewModel.loadCloudRun(threadId)
+    }
+    val card = state.cloudRun?.takeIf { state.cloudThreadId == threadId } ?: return
+    CloudRunStatusCard(
+        card = state.cloudRetryError?.let { card.copy(message = it) } ?: card,
+        canRetry = state.canRetryCloudRun(threadId),
+        onRetry = { viewModel.retryCloudRun(threadId) },
+        onOpenUrl = onOpenUrl,
+        modifier = modifier,
+    )
+}
+
+/**
+ * Latest cloud run card. Wraps actions in a [FlowRow] and shows RN's `"Could not open link"` alert
+ * if opening a URL throws.
+ *
+ * RN truth: `apps/mobile/src/features/threads/CloudTaskStatus.tsx:7-61`. No launch, stop, or archive controls.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CloudRunStatusCard(
     card: CloudRunCard,
@@ -326,6 +343,33 @@ fun CloudRunStatusCard(
     val colors = GoatTheme.colors
     val shape = RoundedCornerShape(GoatTokens.CardRadius)
     val description = card.provider + " run"
+    var linkErrorVisible by remember { mutableStateOf(false) }
+
+    if (linkErrorVisible) {
+        AlertDialog(
+            onDismissRequest = { linkErrorVisible = false },
+            containerColor = colors.card,
+            title = {
+                Text("Could not open link", color = colors.foreground, style = MaterialTheme.typography.titleMedium)
+            },
+            text = {
+                Text(
+                    "Try opening the task from your browser.",
+                    color = colors.foreground,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { linkErrorVisible = false },
+                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "OK" },
+                ) {
+                    Text("OK", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+                }
+            },
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -357,7 +401,10 @@ fun CloudRunStatusCard(
         }
         val actions = CloudRunPresenter.actions(card, canRetry)
         if (actions.isNotEmpty()) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 actions.forEach { action ->
                     TextButton(
                         onClick = {
@@ -365,7 +412,13 @@ fun CloudRunStatusCard(
                                 onRetry()
                             } else {
                                 val url = action.url
-                                if (!url.isNullOrBlank()) onOpenUrl(url)
+                                if (!url.isNullOrBlank()) {
+                                    try {
+                                        onOpenUrl(url)
+                                    } catch (_: Exception) {
+                                        linkErrorVisible = true
+                                    }
+                                }
                             }
                         },
                         modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = action.label },

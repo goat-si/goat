@@ -111,18 +111,45 @@ object CapsuleStopPolicy {
 
     private val pullRequestWatchLabel = Regex("^Watching pull request (#\\d+)$", RegexOption.IGNORE_CASE)
 
+    /** apps/mobile/src/features/threads/floating-working-status.ts:159-165. */
+    fun isPullRequestWatchTaskId(taskId: String): Boolean = taskId.startsWith("pull-request-watch:")
+
+    /** packages/client-runtime/src/state/threadExecution.ts:792-841. */
+    data class BackgroundPresentation(
+        val title: String,
+        val items: List<BackgroundTask>,
+        val waiting: Boolean,
+    )
+
+    fun presentBackground(tasks: List<BackgroundTask>, waiting: Boolean): BackgroundPresentation {
+        val sorted = tasks.map { task ->
+            val trimmed = task.label.trim()
+            val normalizedLabel = if (trimmed.isEmpty()) noun(task.kind).singular else trimmed
+            if (normalizedLabel == task.label) task else task.copy(label = normalizedLabel)
+        }.sortedWith(compareBy { noun(it.kind).order })
+        return BackgroundPresentation(
+            title = presentationTitle(sorted, waiting),
+            items = sorted,
+            waiting = waiting,
+        )
+    }
+
+    /** apps/mobile/src/features/threads/floating-working-status.ts:219-227. */
+    fun primaryBackgroundTask(items: List<BackgroundTask>): BackgroundTask? =
+        items.firstOrNull { it.kind == "subagent" }
+            ?: items.firstOrNull { isPullRequestWatchTaskId(it.id) }
+            ?: items.firstOrNull()
+
     private fun compactBackgroundLabel(label: String): String {
         val match = pullRequestWatchLabel.matchEntire(label) ?: return label
         return "PR ${match.groupValues[1]}"
     }
 
     /** threadExecution.ts:794-842 plus floating-working-status.ts:211-248. */
-    private fun backgroundLabel(tasks: List<BackgroundTask>, waiting: Boolean): String {
+    internal fun backgroundLabel(tasks: List<BackgroundTask>, waiting: Boolean): String {
         val items = tasks.sortedWith(compareBy { noun(it.kind).order })
         val title = presentationTitle(items, waiting)
-        val primary = items.firstOrNull { it.kind == "subagent" }
-            ?: items.firstOrNull { it.id.startsWith("pull-request-watch:") }
-            ?: items.first()
+        val primary = primaryBackgroundTask(items) ?: return title
         val primaryLabel = compactBackgroundLabel(primary.label)
         val unnamed = primaryLabel == primary.kind ||
             (primary.kind == "background_task" && primaryLabel == "background task")
@@ -156,7 +183,7 @@ object CapsuleStopPolicy {
     }
 
     /** orchestrationTiming.ts:51-69. */
-    private fun formatDuration(durationMs: Long): String {
+    fun formatDuration(durationMs: Long): String {
         if (durationMs < 0) return "0ms"
         if (durationMs < 1_000) return "${max(1L, round(durationMs.toDouble()).toLong())}ms"
         if (durationMs < 10_000) {

@@ -21,7 +21,12 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, PullRequestCoreCalls by PreviewPullRequestCalls() {
+) : GoatCoreClient,
+    PullRequestCoreCalls by PreviewPullRequestCalls(),
+    Wave12GAgentCoreCalls by PreviewWave12GAgent(),
+    Wave12GReviewCoreCalls by PreviewWave12GReview(),
+    Wave12GCloudCoreCalls by PreviewWave12GCloud(),
+    Wave12GAddProjectCoreCalls by PreviewWave12GAddProject() {
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
@@ -90,6 +95,35 @@ class PreviewGoatCoreClient(
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
+
+    private val newTaskStore = PreviewNewTaskStore(
+        hosts = PreviewFixtures.initialHosts,
+        createThread = { title -> createThread(title = title).second },
+        sendFirstMessage = { request, threadId -> sendMessageWithOptions(threadId, request.text, request.selection, request.attachments) },
+        placeThread = { threadId, environmentId, environmentName, projectName ->
+            _workspace.update { ws ->
+                ws.copy(
+                    threads = ws.threads.map {
+                        if (it.id == threadId) it.copy(environmentId = environmentId, environmentName = environmentName, projectName = projectName) else it
+                    },
+                )
+            }
+        },
+    )
+
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = newTaskStore.catalog
+
+    override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = newTaskStore.models(environmentId, projectId)
+
+    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String) =
+        newTaskStore.branches(environmentId, projectId)
+
+    override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String) =
+        newTaskStore.checkout(environmentId, projectId, branch)
+
+    override suspend fun startNewTask(request: NewTaskStartRequest) = newTaskStore.start(request)
+
+    override suspend fun rememberNewTaskProject(ref: NewTaskProjectRef) = newTaskStore.remember(ref)
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)

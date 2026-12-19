@@ -4,9 +4,14 @@ import java.text.DateFormat
 import java.util.Date
 
 /**
- * Decision inbox rows and copy.
- * Anchors: apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:24-240,
- * packages/contracts/src/decisions.ts:9-60.
+ * Decision inbox rows, Settings environment/project filter state, and error formatting.
+ *
+ * RN truth:
+ * - apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:24-245
+ * - apps/mobile/src/features/settings/components/SettingsEnvironmentFilterHeader.tsx:128-229
+ * - apps/mobile/src/features/settings/components/settingsErrorCopy.ts:9-39
+ * - apps/mobile/src/features/settings/settings-environment-filter.tsx:28-38,123-159
+ * - packages/contracts/src/decisions.ts:9-60
  */
 enum class DecisionStatus(val label: String) {
     OPEN("Open"),
@@ -44,6 +49,18 @@ data class DecisionRecord(
  */
 data class DecisionEnvironment(val environmentId: String, val label: String, val connected: Boolean = true)
 
+/**
+ * Project group selectable in the Settings scope filter submenu.
+ * apps/mobile/src/features/settings/settings-environment-filter.tsx:131-139,
+ * apps/mobile/src/features/settings/components/SettingsEnvironmentFilterHeader.tsx:175-190,226-229.
+ */
+data class DecisionProjectScope(
+    val key: String,
+    val label: String,
+    val environmentIds: Set<String>,
+    val archived: Boolean = false,
+)
+
 /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:131-136.
  * A null status is omitted from the decision-list input.
  */
@@ -70,15 +87,44 @@ data class DecisionHistorySection(
     internal val generation: Long = 0,
 )
 
-/** apps/mobile/src/features/settings/settings-environment-filter.logic.ts:3-19.
+/** apps/mobile/src/features/settings/settings-environment-filter.logic.ts:3-19,
+ * settings-environment-filter.tsx:131-159, SettingsEnvironmentFilterHeader.tsx:140-191.
  * Null selects all, including future connections. An empty set explicitly selects none.
  */
 data class DecisionHistoryUiState(
     val environments: List<DecisionEnvironment> = emptyList(),
     val selectedIds: Set<String>? = null,
+    val projects: List<DecisionProjectScope> = emptyList(),
+    val selectedProjectKey: String? = null,
     val includeClosed: Boolean = false,
     val sections: List<DecisionHistorySection> = emptyList(),
 ) {
+    val selectedTargets: List<DecisionEnvironment>
+        get() = environments.filter { it.connected && (selectedIds == null || it.environmentId in selectedIds) }
+
+    val selectableProjects: List<DecisionProjectScope>
+        get() {
+            val activeIds = selectedTargets.map { it.environmentId }.toSet()
+            return projects.filter { group -> group.environmentIds.any { it in activeIds } }
+        }
+
+    /** RN: SettingsEnvironmentFilterHeader.tsx:140-143. */
+    val hasActiveFilter: Boolean
+        get() = selectedIds != null || selectedProjectKey != null
+
+    /** RN: SettingsEnvironmentFilterHeader.tsx:147-152. */
+    val environmentSummary: String
+        get() = when {
+            selectedIds == null -> "All environments"
+            selectedTargets.size == 1 -> "1 environment"
+            else -> "${selectedTargets.size} environments"
+        }
+
+    /** RN: SettingsEnvironmentFilterHeader.tsx:144-146. */
+    val selectedProjectLabel: String
+        get() = selectableProjects.firstOrNull { it.key == selectedProjectKey }?.label
+            ?: if (selectedProjectKey == null) "All projects" else "Unavailable project"
+
     fun withTargets(
         machines: List<DecisionEnvironment> = environments,
         selection: Set<String>? = selectedIds,
@@ -99,6 +145,40 @@ object DecisionHistoryFormat {
     const val SCREEN_TITLE = "Decision inbox"
     const val CLOCK_ACCESSIBILITY_LABEL = "Decision history"
     const val INTRO = "Decisions your agents asked for. Answer open decisions in the Inbox tab."
+    const val LOAD_ERROR_FALLBACK = "Could not load decisions. Try Refresh."
+
+    private val rawTechnicalDumpPattern = Regex(
+        """(?:^|\b)(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|AbortError|FetchError):|(?:JSON\s+Parse\s+error|Unexpected\s+token\s+.+\s+in\s+JSON|Unexpected\s+end\s+of\s+JSON|ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|Network\s+request\s+failed|Failed\s+to\s+fetch|Load\s+failed|Malformed\s+[\w\s-]+\s+response\s+from\s+host)|<!doctype\s+html|<html[\s>]""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val stackFrameLinePattern = Regex("""^\s*at\s+\S+\s+\(.+:\d+:\d+\)""", RegexOption.MULTILINE)
+    private val rawObjectStringPattern = Regex("""^\[object\s+\w+]$""")
+
+    /**
+     * Ports RN `formatSettingsError` (apps/mobile/src/features/settings/components/settingsErrorCopy.ts:16-39):
+     * keeps clean server/domain error sentences and replaces raw technical dumps with [fallback].
+     */
+    fun formatSettingsError(error: Throwable?, fallback: String = LOAD_ERROR_FALLBACK): String =
+        formatSettingsError(error?.message, fallback)
+
+    fun formatSettingsError(raw: String?, fallback: String = LOAD_ERROR_FALLBACK): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return fallback
+        if (rawObjectStringPattern.matches(trimmed)) return fallback
+        val candidate = if (stackFrameLinePattern.containsMatchIn(trimmed)) {
+            trimmed.split(Regex("\r?\n")).firstOrNull()?.trim().orEmpty()
+        } else {
+            trimmed
+        }
+        if (candidate.isEmpty()) return fallback
+        if (stackFrameLinePattern.containsMatchIn(candidate)) return fallback
+        if (rawTechnicalDumpPattern.containsMatchIn(candidate)) return fallback
+        return candidate
+    }
+
+    /** RN: SettingsEnvironmentFilterHeader.tsx:226-229. */
+    fun projectMenuLabel(project: DecisionProjectScope): String =
+        if (project.archived) "${project.label} \u00b7 Archived" else project.label
 
     fun toggleLabel(includeClosed: Boolean): String =
         if (includeClosed) "Show open only" else "Show answered and expired"

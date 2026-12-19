@@ -1,12 +1,12 @@
 package si.goat.mobile.features.reviewdecisions
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,24 +15,23 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
@@ -44,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
@@ -56,19 +56,22 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 /**
- * Inline review. ReviewCommentComposerSheet.tsx:148-388 and useReviewCommentSelectionController.ts:69-132.
- * Line numbers follow getReviewUnifiedLineNumber (reviewCommentSelection.ts:181-183):
- * newLineNumber ?: oldLineNumber. Add Comment is a Material 3 sheet; system back dismisses it.
- * Contiguous rows follow apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx:55-86.
- * Add and delete rows use the diff surfaces (reviewDiffRendering.tsx:22-26). Word-diff ranges stay
- * on top of that tint (reviewDiffRendering.tsx:35-40, highlightReviewSelectedLines.ts:68-80).
+ * Inline review surface for lane A6 (`ThreadReview` / `ThreadReviewComment`).
+ *
+ * RN truth:
+ * - apps/mobile/src/features/review/useReviewCommentSelectionController.ts:73-138
+ * - apps/mobile/src/features/review/ReviewSheet.tsx:203-260,978-983 (sticky range bar + clear)
+ * - apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx:55-86,148-395
+ * - apps/mobile/src/features/review/reviewDiffRendering.tsx:22-40
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PRInlineReviewScreen(
     viewModel: ReviewAndDecisionsViewModel,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    remember(context) { AppOwnedReviewAttachmentReleaser.registerAppDirectories(context) }
     val state by viewModel.uiState.collectAsState()
     PRInlineReviewContent(
         state = state,
@@ -76,15 +79,19 @@ fun PRInlineReviewScreen(
         onTapLine = viewModel::tapLine,
         onRevealFile = viewModel::revealFile,
         onOpenComposer = viewModel::openComposer,
+        onClearSelection = viewModel::clearSelection,
         onDismissComposer = viewModel::dismissComposer,
         onCommentChange = viewModel::updateComment,
+        onPickImages = viewModel::addPickedCommentImages,
+        onPasteImages = viewModel::pasteCommentImages,
+        onRemoveAttachment = viewModel::removeCommentAttachment,
         onSubmit = viewModel::submitComment,
         onDismissAlert = viewModel::dismissAlert,
         modifier = modifier,
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PRInlineReviewContent(
     state: ReviewDecisionsUiState,
@@ -92,49 +99,79 @@ fun PRInlineReviewContent(
     onTapLine: (String, Int) -> Unit,
     onRevealFile: (String) -> Unit,
     onOpenComposer: () -> Unit,
+    onClearSelection: () -> Unit,
     onDismissComposer: () -> Unit,
     onCommentChange: (String) -> Unit,
+    onPickImages: (List<ReviewCommentImageAttachment>) -> Unit,
+    onPasteImages: (List<ReviewCommentImageAttachment>) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onSubmit: () -> Unit,
     onDismissAlert: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Column(
-        modifier = modifier.fillMaxSize().background(colors.screen).verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        state.files.forEach { file ->
-            Text(file.path, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
-            when (val preview = ReviewPreviewPolicy.previewState(file, revealed = file.id in state.revealedFileIds)) {
-                ReviewFilePreview.Render -> Column {
-                    var lineIndex = 0
-                    file.rows.forEachIndexed { rowIndex, row ->
-                        when (row) {
-                            is ReviewRow.Hunk -> {
-                                if (rowIndex > 0) Spacer(Modifier.height(12.dp))
-                                HunkHeader(row)
-                            }
-                            is ReviewRow.Line -> {
-                                val index = lineIndex++
-                                ReviewLineRow(
-                                    file = file,
-                                    line = row.line,
-                                    lineIndex = index,
-                                    selected = isLineSelected(state, file.path, index),
-                                    onClick = { onTapLine(file.path, index) },
-                                    onLongClick = { onLongPressLine(file.path, index) },
-                                )
+    val hasRangeTarget = state.target != null && state.target.startIndex != state.target.endIndex
+    val showRangeBar = hasRangeTarget || state.pendingRange != null
+    Box(modifier = modifier.fillMaxSize().background(colors.screen)) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+                .padding(bottom = if (showRangeBar) 76.dp else 0.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            state.files.forEach { file ->
+                Text(file.path, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                when (val preview = ReviewPreviewPolicy.previewState(file, revealed = file.id in state.revealedFileIds)) {
+                    ReviewFilePreview.Render -> Column {
+                        var lineIndex = 0
+                        file.rows.forEachIndexed { rowIndex, row ->
+                            when (row) {
+                                is ReviewRow.Hunk -> {
+                                    if (rowIndex > 0) Spacer(Modifier.height(12.dp))
+                                    HunkHeader(row)
+                                }
+                                is ReviewRow.Line -> {
+                                    val index = lineIndex++
+                                    ReviewLineRow(
+                                        file = file,
+                                        line = row.line,
+                                        lineIndex = index,
+                                        selected = isLineSelected(state, file.path, index),
+                                        onClick = { onTapLine(file.path, index) },
+                                        onLongClick = { onLongPressLine(file.path, index) },
+                                    )
+                                }
                             }
                         }
                     }
+                    is ReviewFilePreview.Suppressed -> SuppressedNotice(preview, onLoad = { onRevealFile(file.id) })
                 }
-                is ReviewFilePreview.Suppressed -> SuppressedNotice(preview, onLoad = { onRevealFile(file.id) })
             }
         }
-        RangeAction(state, onOpenComposer)
+        if (showRangeBar) {
+            StickyRangeActionBar(
+                state = state,
+                onOpenComposer = onOpenComposer,
+                onClearSelection = onClearSelection,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+            )
+        }
     }
     if (state.composerOpen) {
-        CommentSheet(state, onDismissComposer, onCommentChange, onSubmit)
+        CommentSheet(
+            state = state,
+            onDismiss = onDismissComposer,
+            onCommentChange = onCommentChange,
+            onPickImages = onPickImages,
+            onPasteImages = onPasteImages,
+            onRemoveAttachment = onRemoveAttachment,
+            onSubmit = onSubmit,
+        )
     }
     val alert = state.alert
     if (alert != null) {
@@ -196,7 +233,7 @@ private fun ReviewLineRow(
         ReviewChange.DELETE -> colors.diffRemoveForeground.copy(alpha = 0.28f)
         ReviewChange.CONTEXT -> colors.foreground.copy(alpha = 0.28f)
     }
-    val ranges = remember(file, line) { wordRanges(file, line) }
+    val ranges = remember(file, line) { wordRangesForLine(file.lines, line) }
     val content = buildAnnotatedString {
         if (ranges.isEmpty()) {
             append(line.content)
@@ -225,7 +262,6 @@ private fun ReviewLineRow(
             .background(rowSurface)
             .drawBehind {
                 if (!selected) return@drawBehind
-                // Marker sits on the tint. A full gray fill was hiding the add and delete surfaces.
                 drawRect(
                     color = colors.foreground,
                     size = Size(4.dp.toPx(), size.height),
@@ -277,94 +313,78 @@ private fun SuppressedNotice(preview: ReviewFilePreview.Suppressed, onLoad: () -
     }
 }
 
+/**
+ * Sticky bottom range selection bar matching RN `ReviewSelectionActionBar`
+ * (apps/mobile/src/features/review/ReviewSheet.tsx:203-260,978-983).
+ */
 @Composable
-private fun RangeAction(state: ReviewDecisionsUiState, onOpenComposer: () -> Unit) {
-    val colors = GoatTheme.colors
-    val target = state.target
-    if (target != null && target.startIndex != target.endIndex) {
-        val label = "Comment on ${ReviewCommentFormat.rangeLabel(target)}"
-        Button(
-            onClick = onOpenComposer,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = label },
-            shape = RoundedCornerShape(GoatTokens.CardRadius),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-        ) {
-            Text(label, fontSize = 14.sp)
-        }
-    } else if (state.pendingRange != null) {
-        Text(
-            text = "Select range end",
-            fontSize = 14.sp,
-            color = colors.foregroundMuted,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Select range end" },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CommentSheet(
+private fun StickyRangeActionBar(
     state: ReviewDecisionsUiState,
-    onDismiss: () -> Unit,
-    onCommentChange: (String) -> Unit,
-    onSubmit: () -> Unit,
+    onOpenComposer: () -> Unit,
+    onClearSelection: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = colors.card,
-        shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false),
+    val target = state.target
+    val hasRange = target != null && target.startIndex != target.endIndex
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        BackHandler { onDismiss() }
-        Column(
-            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Add Comment", style = MaterialTheme.typography.titleLarge, color = colors.foreground)
-                IconButton(onClick = onDismiss, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
-                    Icon(Icons.Outlined.Close, contentDescription = "Close", tint = colors.foreground)
-                }
-            }
-            val target = state.target
-            if (target == null) {
-                Text("No selection", fontSize = 16.sp, color = colors.foreground)
-                Text("Select a diff line or range first.", fontSize = 14.sp, color = colors.foregroundMuted)
-            } else {
-                Text(ReviewCommentFormat.selectionLabel(target), fontSize = 14.sp, color = colors.foregroundMuted)
-                Text(target.filePath, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 2)
-                Text("Comment", fontSize = 14.sp, color = colors.foreground)
-                OutlinedTextField(
-                    value = state.commentDraft,
-                    onValueChange = onCommentChange,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),
-                    placeholder = { Text("Leave a comment...", fontSize = 16.sp, color = colors.foregroundMuted) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = colors.focus,
-                        unfocusedBorderColor = colors.border,
-                        focusedContainerColor = colors.card,
-                        unfocusedContainerColor = colors.card,
-                        focusedTextColor = colors.foreground,
-                        unfocusedTextColor = colors.foreground,
-                    ),
+        if (hasRange && target != null) {
+            val label = "Comment on ${ReviewCommentFormat.rangeLabel(target)}"
+            Button(
+                onClick = onOpenComposer,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .semantics { contentDescription = label },
+                shape = RoundedCornerShape(24.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(16.dp),
                 )
-                Button(
-                    onClick = onSubmit,
-                    enabled = state.canSubmitComment,
-                    modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Comment" },
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                        disabledContainerColor = colors.secondarySurface,
-                        disabledContentColor = colors.foregroundMuted,
-                    ),
-                ) {
-                    Text("Comment", fontSize = 14.sp)
-                }
+                Spacer(Modifier.width(8.dp))
+                Text(label, fontSize = 15.sp, maxLines = 1)
             }
+        } else {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .background(colors.primary, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 20.dp)
+                    .semantics { contentDescription = "Select range end" },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.FilterList,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("Select range end", fontSize = 15.sp, color = colors.onPrimary, maxLines = 1)
+            }
+        }
+        IconButton(
+            onClick = onClearSelection,
+            modifier = Modifier
+                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                .background(colors.primary, CircleShape)
+                .semantics { contentDescription = "Cancel" },
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = "Cancel",
+                tint = colors.onPrimary,
+            )
         }
     }
 }
@@ -379,14 +399,4 @@ private fun isLineSelected(state: ReviewDecisionsUiState, filePath: String, inde
     }
     val pending = state.pendingRange ?: return false
     return pending.filePath == filePath && pending.lineIndex == index && (target == null || target.startIndex == target.endIndex)
-}
-
-private fun wordRanges(file: ReviewFile, line: ReviewLine): List<IntRange> {
-    val pairIndex = line.comparisonIndex ?: return emptyList()
-    val pair = file.lines.getOrNull(pairIndex) ?: return emptyList()
-    return when (line.change) {
-        ReviewChange.DELETE -> ReviewWordDiff.ranges(line.content, pair.content).first
-        ReviewChange.ADD -> ReviewWordDiff.ranges(pair.content, line.content).second
-        ReviewChange.CONTEXT -> emptyList()
-    }
 }

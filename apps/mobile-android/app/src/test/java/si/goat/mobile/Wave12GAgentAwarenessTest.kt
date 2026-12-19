@@ -15,6 +15,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import si.goat.mobile.core.ForceStopOutcome
+import si.goat.mobile.core.ForceStopResult
 import si.goat.mobile.features.agentawareness.AgentAwarenessRepository
 import si.goat.mobile.features.agentawareness.AgentAwarenessViewModel
 import si.goat.mobile.features.agentawareness.BackgroundTask
@@ -331,9 +333,9 @@ class Wave12GAgentAwarenessTest {
             interrupted += threadId
             return if (threadId in failIds) Result.failure(IllegalStateException("nope")) else Result.success(Unit)
         }
-        override suspend fun forceStop(runId: String): Result<Unit> {
+        override suspend fun forceStop(runId: String): Result<ForceStopResult> {
             forceStopped += runId
-            return Result.success(Unit)
+            return Result.success(ForceStopResult(ForceStopOutcome.STOPPED))
         }
     }
 
@@ -422,7 +424,8 @@ class Wave12GAgentAwarenessTest {
             override suspend fun mentionCandidates(query: MentionQuery) = emptyList<TriggerCandidate>()
             override suspend fun skillCandidates(query: String) = emptyList<TriggerCandidate>()
             override suspend fun interruptThread(threadId: String) = Result.success(Unit)
-            override suspend fun forceStop(runId: String) = Result.success(Unit)
+            override suspend fun forceStop(runId: String) =
+                Result.success(ForceStopResult(ForceStopOutcome.STOPPED))
             override suspend fun pullRequestCandidates(query: String) = listOf(
                 PullRequestCandidate(
                     id = "pr42", number = 42, title = "Fix capsule", description = "goat2_fix",

@@ -116,36 +116,76 @@ object ComposerTriggerMenuLogic {
         return buckets.map { (kind, rows) -> TriggerMenuSection(kind.sectionLabel, rows.map(::rowFor)) }
     }
 
-    /** use-composer-command-menu.ts:136-309. */
+    /**
+     * Builds the `/` command menu: built-in + provider commands in `"Commands"`, and slash skills
+     * in a separate `"Skills"` section labelled `"/skill:<name>"` with `skill:` prefix stripping
+     * and `"skill".startsWith(q)` expansion.
+     * RN truth: apps/mobile/src/features/threads/use-composer-command-menu.ts:136-314,693-741.
+     */
     fun slashCommands(
         query: String,
         context: SlashCommandContext,
         skills: List<TriggerCandidate> = emptyList(),
     ): List<TriggerMenuSection> {
-        val seeds = buildSlashSeeds(context) + skills.map { skill ->
-            SlashSeed(
-                name = skill.title,
-                title = skill.title,
-                description = skill.description.orEmpty(),
-                insertText = skill.insertText,
-                action = null,
-                id = skill.id,
-            )
-        }
-        val normalized = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
-        val shown = if (normalized.isEmpty()) {
-            seeds
+        val commandSeeds = buildSlashSeeds(context)
+        val q = ComposerTriggerScoring.normalizeQuery(query, leadingSlashes)
+        val shownCommands = if (q.isEmpty()) {
+            commandSeeds
         } else {
-            seeds.mapIndexedNotNull { index, seed ->
-                val score = scoreSlashName(seed.name, seed.description, normalized) ?: return@mapIndexedNotNull null
+            commandSeeds.mapIndexedNotNull { index, seed ->
+                val score = scoreSlashName(seed.name, seed.description, q) ?: return@mapIndexedNotNull null
                 IndexedSeed(seed, score, index)
             }.sortedWith(compareByDescending<IndexedSeed> { it.score }.thenBy { it.index })
                 .map { it.seed }
         }
-        if (shown.isEmpty()) return emptyList()
-        // ComposerCommandPopover.tsx:195
-        return listOf(TriggerMenuSection("Commands", shown.map { it.toRow() }))
+
+        val skillQuery = when {
+            q == "skill" -> ""
+            q.startsWith("skill:") -> q.removePrefix("skill:")
+            else -> q
+        }
+        val matchedSkills = if (skillQuery.isEmpty()) {
+            skills.map(::slashSkillRow)
+        } else {
+            skills.mapNotNull { skill ->
+                val textMatch = scoreText(skillQuery, skill.title, skill.aliases) ?: return@mapNotNull null
+                val score = 100.0 * textMatch + min(30.0, 6.0 + 20.0 * skill.frecency)
+                skill to score
+            }.sortedWith(
+                compareByDescending<Pair<TriggerCandidate, Double>> { it.second }.thenBy { it.first.sortKey },
+            ).map { slashSkillRow(it.first) }
+        }
+        // Typing a prefix of "skill" (e.g. `/sk`) also surfaces all visible skills (use-composer-command-menu.ts:727-739).
+        val shownSkills = if (
+            q.isNotEmpty() &&
+            q != "skill" &&
+            !q.startsWith("skill:") &&
+            "skill".startsWith(q)
+        ) {
+            val matchedIds = matchedSkills.mapTo(HashSet()) { it.id }
+            matchedSkills + skills.map(::slashSkillRow).filter { it.id !in matchedIds }
+        } else {
+            matchedSkills
+        }
+
+        return buildList {
+            if (shownCommands.isNotEmpty()) {
+                // ComposerCommandPopover.tsx:195
+                add(TriggerMenuSection("Commands", shownCommands.map { it.toRow() }))
+            }
+            if (shownSkills.isNotEmpty()) {
+                // use-composer-command-menu.ts:699
+                add(TriggerMenuSection("Skills", shownSkills))
+            }
+        }
     }
+
+    private fun slashSkillRow(skill: TriggerCandidate): TriggerMenuRow = TriggerMenuRow(
+        id = skill.id,
+        title = "/skill:${skill.title}",
+        description = skill.description?.takeIf { it.isNotBlank() },
+        insertText = skill.insertText,
+    )
 
     /** composerTriggerParity.ts:764-783. */
     fun emptyMessage(kind: ComposerTriggerKind, query: String, loading: Boolean): String {
@@ -240,13 +280,14 @@ object ComposerTriggerMenuLogic {
             if (context.offersClear) {
                 add("clear", "Clear context and start a fresh session", ComposerTriggerAction.CLEAR)
             }
-            val reserved = buildSet {
-                if (context.offersFork) add("fork")
-                if (context.offersClear) add("clear")
-                if (context.offersBoard) add("board")
-            }
+            // use-composer-command-menu.ts:273-300
             for (command in context.providerCommands) {
-                if (command.name in reserved) continue
+                if (command.name == "compact" && !context.hasCompactableConversation) continue
+                if (command.name == "fork" && context.reservesFork) continue
+                if (command.name == "clear" && context.offersClear) continue
+                if (command.name == "board" && context.offersBoard) continue
+                if (command.name == "usage-limits" && context.offersUsageLimits && !context.hasThread) continue
+                if (!context.hasThread && context.providerDriver == "codex" && command.name == "feedback") continue
                 add(
                     name = command.name,
                     description = command.description,

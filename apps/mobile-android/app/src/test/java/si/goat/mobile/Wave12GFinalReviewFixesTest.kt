@@ -11,6 +11,8 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
+import si.goat.mobile.core.ForceStopOutcome
+import si.goat.mobile.core.ForceStopResult
 import si.goat.mobile.features.agentawareness.*
 import si.goat.mobile.features.cloudprojects.*
 
@@ -145,7 +147,8 @@ class Wave12GFinalReviewFixesTest {
     private fun agent(stop: suspend () -> Result<Unit>) = AgentAwarenessViewModel(
         object : AgentAwarenessRepository by PreviewAgentAwarenessRepository() {
             override suspend fun interruptThread(threadId: String) = stop()
-            override suspend fun forceStop(runId: String) = stop()
+            override suspend fun forceStop(runId: String) =
+                stop().map { ForceStopResult(ForceStopOutcome.STOPPED) }
         }, "parent",
     ).apply { updateRoster(emptyList(), emptyList(), tasks, null, false) }
 

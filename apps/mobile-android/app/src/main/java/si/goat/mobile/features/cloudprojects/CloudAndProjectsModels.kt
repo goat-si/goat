@@ -1,5 +1,7 @@
 package si.goat.mobile.features.cloudprojects
 
+import si.goat.mobile.core.ProjectMetadataUpdate
+
 /**
  * Cloud account, cloud-run status, project removal, QR approval and the incoming share inbox.
  *
@@ -55,6 +57,18 @@ interface CloudProjectsRepository {
     /** Selected members scope the unloaded count too. SettingsProjectOverviewRouteScreen.tsx:254-256. */
     suspend fun projectThreads(groupId: String, members: Set<CheckoutKey>): Result<Pair<List<ProjectThreadRef>, Int?>>
     suspend fun deleteProject(environmentId: String, projectId: String, force: Boolean): Result<Unit>
+    /** Rename, pin, or archive a project checkout. SettingsProjectOverviewRouteScreen.tsx:169-220,307-322. */
+    suspend fun updateProject(
+        environmentId: String,
+        projectId: String,
+        update: ProjectMetadataUpdate,
+    ): Result<Unit> = Result.failure(IllegalStateException("Project updates are not available."))
+    /** Toggle repository/inherited setup actions for a checkout. ProjectActionsSettings.tsx:166-185. */
+    suspend fun setProjectActionsEnabled(
+        environmentId: String,
+        projectId: String,
+        enabled: Boolean,
+    ): Result<Unit> = Result.failure(IllegalStateException("Project action overrides are not available."))
     suspend fun inspectMeshJoin(payload: ApproveQrPayload.MeshJoin): Result<MeshInspect>
     suspend fun inspectTempWeb(payload: ApproveQrPayload.TempWeb): Result<WebInspect>
     suspend fun resolvePhoneApprovalContext(nodeId: String): Result<PhoneApprovalContext>
@@ -65,6 +79,15 @@ interface CloudProjectsRepository {
     /** apps/mobile/src/features/sharing/IncomingShareProvider.tsx:57-73. False reads persisted drafts only. */
     suspend fun pendingShares(ingestNative: Boolean): Result<List<IncomingShareDraft>>
     suspend fun consumeShare(id: String): Result<Unit>
+    /** apps/mobile/src/features/sharing/IncomingShareProvider.tsx:127-147. */
+    suspend fun reserveShare(
+        id: String,
+        destination: IncomingShareDestination,
+    ): Result<List<IncomingShareDraft>> = Result.failure(IllegalStateException("Share reservations are not available."))
+    suspend fun releaseShareReservation(
+        id: String,
+        expectedDestination: IncomingShareDestination,
+    ): Result<List<IncomingShareDraft>> = Result.failure(IllegalStateException("Share reservations are not available."))
 }
 
 /** In-memory sample used by previews. It does not talk to a live host. */
@@ -74,8 +97,29 @@ class PreviewCloudProjectsRepository(
             id = "group-goat",
             name = "goat",
             members = listOf(
-                ProjectCheckout("proj-mbp", "goat", "env-mbp", "MacBook Pro", "/src/goat"),
-                ProjectCheckout("proj-mini", "goat", "env-mini", "Mac mini", "/src/goat-mini"),
+                ProjectCheckout(
+                    projectId = "proj-mbp",
+                    title = "goat",
+                    environmentId = "env-mbp",
+                    environmentLabel = "MacBook Pro",
+                    workspaceRoot = "/src/goat",
+                    displayUrl = "macbook-pro.local",
+                    actions = ProjectCheckoutActions(
+                        scripts = listOf(
+                            ProjectActionScript("setup", "Setup worktree", "pnpm install"),
+                        ),
+                        source = ProjectActionSource.PROJECT_FILE,
+                    ),
+                ),
+                ProjectCheckout(
+                    projectId = "proj-mini",
+                    title = "goat",
+                    environmentId = "env-mini",
+                    environmentLabel = "Mac mini",
+                    workspaceRoot = "/src/goat-mini",
+                    displayUrl = "mac-mini.local",
+                    actions = ProjectCheckoutActions(noticeKind = ProjectActionNoticeKind.MISSING),
+                ),
             ),
         ),
     ),
@@ -196,6 +240,61 @@ class PreviewCloudProjectsRepository(
         return Result.success(Unit)
     }
 
+    override suspend fun updateProject(
+        environmentId: String,
+        projectId: String,
+        update: ProjectMetadataUpdate,
+    ): Result<Unit> {
+        val key = CheckoutKey(environmentId, projectId)
+        var matched = false
+        val next = groups.map { group ->
+            if (group.members.none { it.key == key }) {
+                group
+            } else {
+                matched = true
+                val trimmed = update.title?.trim()?.takeIf { it.isNotEmpty() }
+                val updatedMembers = group.members.map { member ->
+                    if (member.key == key && trimmed != null) member.copy(title = trimmed) else member
+                }
+                group.copy(
+                    name = trimmed ?: group.name,
+                    pinned = update.pinned ?: group.pinned,
+                    archived = update.archived ?: group.archived,
+                    members = updatedMembers,
+                )
+            }
+        }
+        if (!matched) return Result.failure(IllegalStateException("Project not found."))
+        groups.clear()
+        groups += next
+        return Result.success(Unit)
+    }
+
+    override suspend fun setProjectActionsEnabled(
+        environmentId: String,
+        projectId: String,
+        enabled: Boolean,
+    ): Result<Unit> {
+        val key = CheckoutKey(environmentId, projectId)
+        var matched = false
+        val next = groups.map { group ->
+            val updatedMembers = group.members.map { member ->
+                if (member.key == key) {
+                    matched = true
+                    val current = member.actions ?: ProjectCheckoutActions()
+                    member.copy(actions = current.copy(optedOut = !enabled))
+                } else {
+                    member
+                }
+            }
+            group.copy(members = updatedMembers)
+        }
+        if (!matched) return Result.failure(IllegalStateException("Project not found."))
+        groups.clear()
+        groups += next
+        return Result.success(Unit)
+    }
+
     // Public test vectors from biometricGate.test.ts. The preview never supplies a signing key.
     private val deviceSignPub = ApprovalCodec.encode(ByteArray(32) { 0x55 })
     private val deviceNoisePub = ApprovalCodec.encode(ByteArray(32) { 0x66 })
@@ -255,6 +354,23 @@ class PreviewCloudProjectsRepository(
             Result.success(Unit)
         }
     }
+
+    override suspend fun reserveShare(
+        id: String,
+        destination: IncomingShareDestination,
+    ): Result<List<IncomingShareDraft>> = IncomingShareModel.applyReserve(shares, id, destination).onSuccess { next ->
+        shares.clear()
+        shares += next
+    }
+
+    override suspend fun releaseShareReservation(
+        id: String,
+        expectedDestination: IncomingShareDestination,
+    ): Result<List<IncomingShareDraft>> =
+        IncomingShareModel.applyReleaseReservation(shares, id, expectedDestination).onSuccess { next ->
+            shares.clear()
+            shares += next
+        }
 
     override suspend fun cancelSignIn(): Result<CloudAccountSnapshot> {
         account = CloudAccountSnapshot()

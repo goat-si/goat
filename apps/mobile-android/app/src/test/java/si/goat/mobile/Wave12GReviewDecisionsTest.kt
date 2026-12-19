@@ -249,8 +249,11 @@ class Wave12GReviewDecisionsTest {
         assertEquals(DecisionHistoryQuery(environmentId = "e1", status = null, limit = 100), repo.queries.last())
         repo.result = Result.failure(IllegalStateException("boom"))
         vm.refreshHistory()
-        assertEquals("Could not load decisions. Try Refresh.", vm.uiState.value.history.sections.single().error)
+        assertEquals("boom", vm.uiState.value.history.sections.single().error)
         assertFalse(vm.uiState.value.history.sections.single().loading)
+        repo.result = Result.failure(IllegalStateException("ECONNRESET"))
+        vm.refreshHistory()
+        assertEquals("Could not load decisions. Try Refresh.", vm.uiState.value.history.sections.single().error)
     }
 
     @Test

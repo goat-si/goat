@@ -48,6 +48,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.cloudprojects.ProvideQrApprovalLauncher
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -202,7 +203,8 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
-    GoatNavigationHost(navigator = navigator, modifier = modifier) {
+    // N5-202: the pairing screen's QR scanner opens the 12G approval sheet (ConnectionsNewRouteScreen.tsx:554-567).
+    ProvideQrApprovalLauncher(coreClient) { GoatNavigationHost(navigator = navigator, modifier = modifier) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -310,7 +312,7 @@ fun GoatWorkspaceApp(
                 )
             }
         }
-    }
+    } }
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */

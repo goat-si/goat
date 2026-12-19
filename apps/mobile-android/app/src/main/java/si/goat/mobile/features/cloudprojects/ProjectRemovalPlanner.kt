@@ -3,6 +3,86 @@ package si.goat.mobile.features.cloudprojects
 /** packages/client-runtime/src/state/projectRemoval.ts:53-59. Project ids are local to a machine. */
 data class CheckoutKey(val environmentId: String, val projectId: String)
 
+/**
+ * Source of a checkout's effective setup actions.
+ * RN truth: apps/mobile/src/features/settings/ProjectActionsSettings.tsx:136-144.
+ */
+enum class ProjectActionSource { PROJECT_FILE, INHERITED, PROJECT }
+
+/**
+ * Empty-state notice for a checkout's repository action file.
+ * RN truth: apps/mobile/src/features/settings/ProjectActionsSettings.tsx:187-206.
+ */
+enum class ProjectActionNoticeKind { NONE, UNREADABLE, LOADING, MISSING, INVALID, NO_SETUP_ACTION }
+
+data class ProjectActionScript(
+    val id: String,
+    val label: String,
+    val command: String,
+)
+
+/**
+ * Effective action configuration for one project checkout.
+ * RN truth: apps/mobile/src/features/settings/ProjectActionsSettings.tsx:119-285.
+ */
+data class ProjectCheckoutActions(
+    val scripts: List<ProjectActionScript> = emptyList(),
+    val source: ProjectActionSource = ProjectActionSource.PROJECT,
+    val projectFilePath: String = "goat.json",
+    val optedOut: Boolean = false,
+    val noticeKind: ProjectActionNoticeKind = ProjectActionNoticeKind.NONE,
+    val supportsOverrides: Boolean = true,
+    val canWriteSettings: Boolean = true,
+) {
+    val canTurnOff: Boolean
+        get() = !optedOut && scripts.isNotEmpty() &&
+            (source == ProjectActionSource.PROJECT_FILE || source == ProjectActionSource.INHERITED)
+
+    /** ProjectActionsSettings.tsx:149-153. */
+    val refusal: String?
+        get() = when {
+            !supportsOverrides -> "Update this environment's server to change project actions."
+            !canWriteSettings -> "This connection cannot change environment settings."
+            else -> null
+        }
+
+    /** ProjectActionsSettings.tsx:136-141. */
+    val sourceLabel: String
+        get() = when (source) {
+            ProjectActionSource.PROJECT_FILE -> "Repository setup from $projectFilePath"
+            ProjectActionSource.INHERITED -> "Inherited from environment defaults"
+            ProjectActionSource.PROJECT -> "Project"
+        }
+
+    /** ProjectActionsSettings.tsx:187-206. */
+    val emptyNotice: String
+        get() = when (noticeKind) {
+            ProjectActionNoticeKind.UNREADABLE ->
+                "This connection cannot read this checkout's repository actions."
+            ProjectActionNoticeKind.LOADING -> "Loading repository actions\u2026"
+            ProjectActionNoticeKind.MISSING ->
+                "No actions. This checkout has no goat.json or t3.json."
+            ProjectActionNoticeKind.INVALID ->
+                "$projectFilePath is invalid, so its actions are ignored. Check the JSON syntax and icon values."
+            ProjectActionNoticeKind.NO_SETUP_ACTION ->
+                "No actions. $projectFilePath declares no worktree setup action."
+            ProjectActionNoticeKind.NONE -> "No actions."
+        }
+}
+
+/**
+ * Hook for lane A9 (`features/newtask/NewTaskFlowStore`) to clear new-task drafts referencing a
+ * removed project checkout.
+ *
+ * Lane A9 hook: `NewTaskFlowStore` must index drafts by environment and project and expose
+ * `removeDraftsFor(environmentId, projectId)`.
+ *
+ * RN truth: apps/mobile/src/features/settings/SettingsProjectOverviewRouteScreen.tsx:284-298.
+ */
+fun interface RemovedProjectDraftCleaner {
+    suspend fun clearDraftsForProject(environmentId: String, projectId: String)
+}
+
 data class ProjectCheckout(
     val projectId: String,
     val title: String,
@@ -10,6 +90,10 @@ data class ProjectCheckout(
     val environmentLabel: String?,
     val workspaceRoot: String,
     val canOperate: Boolean = true,
+    val displayUrl: String? = null,
+    val online: Boolean = true,
+    val supportsOrganization: Boolean = true,
+    val actions: ProjectCheckoutActions? = null,
 ) {
     val key get() = CheckoutKey(environmentId, projectId)
 }
@@ -19,7 +103,17 @@ data class ProjectGroup(
     val name: String,
     val members: List<ProjectCheckout>,
     val hasOtherMembers: Boolean = false,
-)
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+) {
+    /** SettingsProjectOverviewRouteScreen.tsx:181. */
+    val hasOfflineMember: Boolean get() = members.any { !it.online }
+
+    /** SettingsProjectOverviewRouteScreen.tsx:184-193. */
+    val canOrganize: Boolean
+        get() = members.isNotEmpty() &&
+            members.all { !it.online || (it.canOperate && it.supportsOrganization) }
+}
 
 data class ProjectThreadRef(
     val id: String,

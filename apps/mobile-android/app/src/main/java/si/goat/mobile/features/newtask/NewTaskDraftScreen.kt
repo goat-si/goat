@@ -1,0 +1,332 @@
+package si.goat.mobile.features.newtask
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.launch
+import si.goat.mobile.core.ComposerSelection
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.NewTaskConnectionPhase
+import si.goat.mobile.core.NewTaskProject
+import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadDraft
+import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.thread.ComposerAttachPickerSheet
+import si.goat.mobile.ui.features.thread.ComposerModelPickerSheet
+import si.goat.mobile.ui.features.thread.ThreadComposerBar
+import si.goat.mobile.ui.features.thread.ThreadUiState
+import si.goat.mobile.ui.theme.GoatTheme
+
+/**
+ * RN `Thread` with draft params (NewTaskDraftRouteScreen.tsx, NewTaskDraftScreen.tsx): the new-thread draft the
+ * dock's New thread pushes. The hero names the project and machine, the workspace row picks Local or a new
+ * worktree and the branch, and the thread composer sends the first message, which creates the thread; the
+ * draft then becomes that thread in place.
+ */
+@Composable
+fun NewTaskDraftScreen(draft: GoatThreadDraft, coreClient: GoatCoreClient, store: NewTaskFlowStore, isPreviewDemoActive: Boolean) {
+    val navigator = LocalGoatNavigator.current
+    val colors = GoatTheme.colors
+    val requestId = draft.requestId
+    val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
+    val drafts by store.all.collectAsStateWithLifecycle()
+    val state = drafts[requestId] ?: store.get(requestId)
+    val scope = rememberCoroutineScope()
+    val controller = remember(coreClient, store, scope) { NewTaskDraftController(coreClient, store, scope) }
+    val project = draft.projectRef()?.let { resolveDraftProject(catalog, it) }
+    var alert by remember { mutableStateOf<NewTaskAlert?>(null) }
+    var showModelPicker by rememberSaveable { mutableStateOf(false) }
+    var showAttachPicker by rememberSaveable { mutableStateOf(false) }
+    val isTop = (navigator.topRoute as? GoatRoute.Thread)?.target == GoatThreadTarget.Draft(draft)
+
+    DisposableEffect(requestId) {
+        store.activeRequestId = requestId
+        onDispose { if (store.activeRequestId == requestId) store.activeRequestId = null }
+    }
+    // RN useInitialNewTaskProject: a draft whose project is gone returns to the project chooser.
+    LaunchedEffect(project == null, catalog.hasLoadedProjects, isTop) {
+        if (project == null && catalog.attached && catalog.hasLoadedProjects && isTop) {
+            navigator.replace(GoatRoute.NewTaskProject())
+        }
+    }
+    LaunchedEffect(project?.ref) {
+        val ready = project ?: return@LaunchedEffect
+        controller.ensureLoaded(requestId, ready)
+        // RN useRememberThreadProject: a registered project becomes the next New thread's default.
+        if (catalog.project(ready.ref) != null) coreClient.rememberNewTaskProject(ready.ref)
+    }
+    LaunchedEffect(state.pendingNotice) {
+        val notice = state.pendingNotice?.takeIf { it.isReady } ?: return@LaunchedEffect
+        alert = NewTaskAlert("Prompt from a link", notice.text)
+        controller.consumeNotice(requestId)
+    }
+    // RN usePreventRemove while the first message is being saved.
+    BackHandler(enabled = state.submitting) {}
+
+    Column(Modifier.fillMaxSize().background(colors.screen).navigationBarsPadding().imePadding()) {
+        NewTaskScreenHeader(title = "New thread", onBack = { if (!state.submitting) navigator.goBack() })
+        if (project == null) {
+            // RN keeps the surface empty until the draft's project is known.
+            Spacer(Modifier.weight(1f))
+            return@Column
+        }
+        val environment = catalog.environment(project.environmentId)
+        val environmentLabel = environment?.label ?: "Environment"
+        val connected = environment?.phase == NewTaskConnectionPhase.CONNECTED
+        val chooseProject = { if (!state.submitting) navigator.navigate(GoatRoute.NewTaskProject()) }
+        val environmentControl: @Composable () -> Unit = {
+            NewTaskInlineControl(
+                label = "on $environmentLabel",
+                accessibilityLabel = draftEnvironmentAccessibilityLabel(environmentLabel, environment?.phase),
+                icon = Icons.Outlined.Computer,
+                enabled = !state.submitting && navigator.canOpen(GoatRouteName.NewTaskEnvironment),
+                onClick = { navigator.navigate(GoatRoute.NewTaskEnvironment) },
+                trailing = if (connected) null else ({ NewTaskStatusDot(connected = false) }),
+            )
+        }
+        val modelsSettled = state.models is NewTaskLoad.Loaded || state.models is NewTaskLoad.Failed
+        if (state.selection == null && modelsSettled) {
+            NoModelDraft(state.text, newTaskModelUnavailableMessage(connected, environmentLabel), environmentControl) {
+                controller.setText(requestId, it)
+            }
+            return@Column
+        }
+        // RN draftContextPlacement: below 380dp the hero gives way to a compact row above the composer.
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            if (!draftContextIsCompact(maxHeight.value)) {
+                Column(Modifier.fillMaxSize().padding(vertical = 24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Spacer(Modifier.weight(1f))
+                    DraftHero(project, chooseProject, environmentControl)
+                    Spacer(Modifier.weight(2f))
+                }
+            } else {
+                Row(
+                    Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val label = if (project.isScratch) "No project" else project.title
+                    NewTaskInlineControl(
+                        label = label,
+                        accessibilityLabel = label,
+                        icon = Icons.Outlined.Folder,
+                        onClick = chooseProject,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    environmentControl()
+                }
+            }
+        }
+        if (project.isGitRepo && !project.isScratch) {
+            WorkspaceControls(state, connected, navigator.canOpen(GoatRouteName.NewTaskBranch), { controller.setWorkspaceMode(requestId, it) }) {
+                navigator.navigate(GoatRoute.NewTaskBranch)
+            }
+        }
+        newTaskSetupBlockReason(state.submitting, state.workspaceMode, state.effectiveBranch, project.isGitRepo)?.let { reason ->
+            Text(reason, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 20.dp))
+        }
+        ThreadComposerBar(
+            state = ThreadUiState(
+                threadId = "draft:$requestId",
+                title = "New thread",
+                environmentName = environmentLabel,
+                isOffline = !connected,
+                isSending = state.submitting,
+                draftText = state.text,
+                attachments = state.attachments,
+                composerSelection = state.selection ?: ComposerSelection(),
+                availableModels = state.availableModels,
+                hasSnapshot = state.selection != null,
+            ),
+            onDraftChange = { controller.setText(requestId, it) },
+            onSend = {
+                scope.launch {
+                    when (val outcome = controller.start(requestId, project)) {
+                        is NewTaskStartOutcome.Started ->
+                            navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(outcome.thread)))
+                        is NewTaskStartOutcome.Refused -> alert = NewTaskAlert(outcome.title, outcome.message)
+                        NewTaskStartOutcome.Ignored -> Unit
+                    }
+                }
+            },
+            onStop = {},
+            onOpenModelPicker = { showModelPicker = true },
+            onOpenAttachPicker = { showAttachPicker = true },
+            onRemoveAttachment = { controller.removeAttachment(requestId, it) },
+        )
+    }
+
+    val selection = state.selection
+    if (showModelPicker && selection != null) {
+        ComposerModelPickerSheet(
+            models = state.availableModels,
+            selection = selection,
+            onSelect = { controller.setSelection(requestId, it) },
+            onDismiss = { showModelPicker = false },
+        )
+    }
+    if (showAttachPicker) {
+        ComposerAttachPickerSheet(
+            isPreviewDemoActive = isPreviewDemoActive,
+            onAddAttachment = { name, kind, size -> controller.addAttachment(requestId, name, kind, size) },
+            onDismiss = { showAttachPicker = false },
+        )
+    }
+    alert?.let { NewTaskAlertDialog(it) { alert = null } }
+}
+
+/** RN hero (NewTaskDraftScreen.tsx:1052-1110): "What should we build in {project}?" or, with no project, "What should we work on?". */
+@Composable
+private fun DraftHero(project: NewTaskProject, onChooseProject: () -> Unit, environmentControl: @Composable () -> Unit) {
+    val colors = GoatTheme.colors
+    val heroStyle = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp, fontWeight = FontWeight.Medium)
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(if (project.isScratch) 8.dp else 24.dp),
+    ) {
+        if (project.isScratch) {
+            Text("What should we work on?", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, onClick = onChooseProject)
+                environmentControl()
+            }
+        } else {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("What should we build", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("in ", style = heroStyle, color = colors.foreground)
+                    Text(
+                        text = project.title,
+                        style = heroStyle.copy(textDecoration = TextDecoration.Underline),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .widthIn(max = 250.dp)
+                            .semantics { contentDescription = project.title }
+                            .clickable(role = Role.Button, onClickLabel = "Opens the project picker", onClick = onChooseProject),
+                    )
+                    Text("?", style = heroStyle, color = colors.foreground)
+                }
+            }
+            environmentControl()
+        }
+    }
+}
+
+/** RN workspaceControls (NewTaskDraftScreen.tsx:1146-1186): Local or New worktree, then the branch. */
+@Composable
+private fun WorkspaceControls(
+    state: NewTaskDraftState,
+    connected: Boolean,
+    canOpenBranches: Boolean,
+    onWorkspaceMode: (NewTaskWorkspaceMode) -> Unit,
+    onChooseBranch: () -> Unit,
+) {
+    val workspaceLabel = newTaskWorkspaceLabel(state.workspaceMode, state.worktreePath)
+    val loading = connected && state.branches is NewTaskLoad.Loading && state.availableBranches.isEmpty()
+    val branch = state.effectiveBranch
+    val branchLabel = when {
+        loading -> "Loading branches..."
+        branch == null -> "Choose branch"
+        else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode)
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        NewTaskInlineControl(
+            label = workspaceLabel,
+            accessibilityLabel = workspaceLabel,
+            icon = when (workspaceLabel) {
+                "New worktree" -> Icons.Outlined.CreateNewFolder
+                "Worktree" -> Icons.Outlined.Folder
+                else -> Icons.Outlined.Computer
+            },
+            showChevron = false,
+            enabled = !state.submitting,
+            onClick = {
+                onWorkspaceMode(if (state.workspaceMode == NewTaskWorkspaceMode.LOCAL) NewTaskWorkspaceMode.WORKTREE else NewTaskWorkspaceMode.LOCAL)
+            },
+        )
+        NewTaskInlineControl(
+            label = branchLabel,
+            accessibilityLabel = when {
+                loading -> branchLabel
+                state.workspaceMode == NewTaskWorkspaceMode.WORKTREE -> "Base branch: $branchLabel"
+                else -> "Branch: $branchLabel"
+            },
+            icon = Icons.AutoMirrored.Rounded.CallSplit,
+            enabled = !state.submitting && canOpenBranches,
+            onClick = onChooseBranch,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+    }
+}
+
+/** RN's draft without a model (NewTaskDraftScreen.tsx:1188-1220): the machine, why, and the text so far. */
+@Composable
+private fun NoModelDraft(text: String, message: String, environmentControl: @Composable () -> Unit, onTextChange: (String) -> Unit) {
+    val colors = GoatTheme.colors
+    Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)) {
+        Box { environmentControl() }
+        Text(message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+        OutlinedTextField(
+            value = text,
+            onValueChange = onTextChange,
+            placeholder = { Text("Ask anything") },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = colors.focus,
+                unfocusedBorderColor = colors.border,
+                focusedContainerColor = colors.card,
+                unfocusedContainerColor = colors.card,
+                focusedTextColor = colors.foreground,
+                unfocusedTextColor = colors.foreground,
+            ),
+        )
+    }
+}

@@ -15,7 +15,12 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : PullRequestCoreCalls {
+interface GoatCoreClient :
+    PullRequestCoreCalls,
+    Wave12GAgentCoreCalls,
+    Wave12GReviewCoreCalls,
+    Wave12GCloudCoreCalls,
+    Wave12GAddProjectCoreCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -174,6 +179,36 @@ interface GoatCoreClient : PullRequestCoreCalls {
     suspend fun setPullRequestWatched(prId: String, watched: Boolean): CoreValueResult<PrSummaryItem>
 
     suspend fun performPullRequestAction(prId: String, action: PrActionKind): CoreValueResult<PrDetailItem>
+
+    // New task (lane A9). Defaults fail as not attached; the live client (M3-INT) overrides them.
+
+    /** Projects, environments and new-thread preferences (RN useProjects, workspaceConnections, mobilePreferences). */
+    val newTaskCatalog: StateFlow<NewTaskCatalog> get() = NewTaskCatalog.notAttachedFlow
+
+    /** The models of a project's environment (RN serverConfig providers, new-task-flow-provider.tsx). */
+    suspend fun loadNewTaskModels(environmentId: String, projectId: String): CoreValueResult<NewTaskModelCatalog> =
+        newTaskNotAttached()
+
+    /** RN usePaginatedBranches / vcsEnvironment.readRefs for the project's workspace root. */
+    suspend fun loadNewTaskBranches(
+        environmentId: String,
+        projectId: String,
+        query: String,
+    ): CoreValueResult<List<NewTaskBranch>> = newTaskNotAttached()
+
+    /** RN checkoutNewTaskBranch: a local draft checks the chosen branch out in the project folder. */
+    suspend fun checkoutNewTaskBranch(
+        environmentId: String,
+        projectId: String,
+        branch: String,
+    ): CoreValueResult<NewTaskBranch> = newTaskNotAttached()
+
+    /** RN enqueueThreadOutboxMessage with creation metadata: creates the thread with its first message. */
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> = newTaskNotAttached()
+
+    /** RN useRememberThreadProject: saves the project a new thread last started in. */
+    suspend fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult =
+        CoreActionResult.Unavailable(UnboundGoatCoreClient.DEFAULT_UNBOUND_REASON)
 
     /**
      * Settings list and pages (RN SettingsRouteScreen and the Settings* route screens). Default: every call fails

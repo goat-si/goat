@@ -9,6 +9,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -31,6 +33,10 @@ fun IncomingShareHandoff(
     LaunchedEffect(viewModel, draftOpen, state.pendingShare?.id) {
         viewModel.handOffShare(draftOpen, onNewTaskDraft)
     }
+    IncomingShareUnavailableAlert(
+        visible = state.shareUnavailableAlert,
+        onDismiss = viewModel::dismissShareUnavailable,
+    )
     val message = state.shareImportError ?: return
     val colors = GoatTheme.colors
     AlertDialog(
@@ -48,6 +54,45 @@ fun IncomingShareHandoff(
         confirmButton = {
             TextButton(onClick = viewModel::retryShareImport, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text("Retry", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+            }
+        },
+    )
+}
+
+/**
+ * Alert shown when a share vanishes from the inbox while a new-task draft is open (lane A9 hook).
+ * RN truth: `apps/mobile/src/features/threads/NewTaskDraftScreen.tsx:516-525`.
+ */
+@Composable
+fun IncomingShareUnavailableAlert(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+) {
+    if (!visible) return
+    val colors = GoatTheme.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = {
+            Text(
+                IncomingShareModel.UNAVAILABLE_TITLE,
+                color = colors.foreground,
+                style = MaterialTheme.typography.titleMedium,
+            )
+        },
+        text = {
+            Text(
+                IncomingShareModel.UNAVAILABLE_MESSAGE,
+                color = colors.foreground,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "OK" },
+            ) {
+                Text("OK", color = colors.foreground, style = MaterialTheme.typography.labelMedium)
             }
         },
     )

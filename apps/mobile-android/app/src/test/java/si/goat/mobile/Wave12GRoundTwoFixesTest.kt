@@ -26,6 +26,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.core.ForceStopOutcome
+import si.goat.mobile.core.ForceStopResult
 import si.goat.mobile.features.agentawareness.*
 import si.goat.mobile.features.cloudprojects.*
 import si.goat.mobile.features.reviewdecisions.*
@@ -70,9 +72,9 @@ class Wave12GRoundTwoFixesTest {
     private val stopped = mutableListOf<String>()
     private fun agent(result: Result<Unit> = Result.success(Unit)): AgentAwarenessViewModel {
         val repo = object : AgentAwarenessRepository by PreviewAgentAwarenessRepository() {
-            override suspend fun forceStop(runId: String): Result<Unit> {
+            override suspend fun forceStop(runId: String): Result<ForceStopResult> {
                 stopped.add(runId)
-                return result
+                return result.map { ForceStopResult(ForceStopOutcome.STOPPED) }
             }
         }
         return AgentAwarenessViewModel(repo, "parent")
@@ -303,7 +305,7 @@ class Wave12GRoundTwoCardTest {
         try {
             controller.get().setContent {
                 root = LocalView.current as RootForTest
-                GoatNativeTheme { CloudWorkspacesScreen(vm, onOpenUrl = {}) }
+                GoatNativeTheme { GoatAccountCard(vm) }
             }
             idle()
             clickRetry()

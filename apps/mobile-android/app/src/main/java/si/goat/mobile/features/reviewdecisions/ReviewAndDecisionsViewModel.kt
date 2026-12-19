@@ -18,11 +18,11 @@ data class ReviewDecisionsUiState(
     val target: ReviewCommentTarget? = null,
     val composerOpen: Boolean = false,
     val commentDraft: String = "",
+    val commentAttachments: List<ReviewCommentImageAttachment> = emptyList(),
     val composer: ComposerInsertion = ComposerInsertion(),
     val cursor: Int = 0,
     val alert: ReviewAlert? = null,
     val history: DecisionHistoryUiState = DecisionHistoryUiState(),
-    val linkResult: PromptLinkParse? = null,
 ) {
     val contextRecordCount get() = composer.records.size
 
@@ -37,7 +37,8 @@ data class ReviewDecisionsUiState(
 }
 
 /**
- * Selection gestures follow useReviewCommentSelectionController.ts:81-132.
+ * Selection gestures follow useReviewCommentSelectionController.ts:73-138.
+ * Comment attachments follow ReviewCommentComposerSheet.tsx:116-220 and thread-draft-review.ts:17-44.
  * Draft insertion follows use-composer-drafts.ts:299-318 and thread-draft-review.ts:19-34.
  * History follows apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:61-165.
  * Context records stop at 200, matching COMPOSER_CONTEXT_MAX_RECORDS.
@@ -45,13 +46,19 @@ data class ReviewDecisionsUiState(
 class ReviewAndDecisionsViewModel(
     private val repository: ReviewDecisionsRepository,
     environments: List<DecisionEnvironment> = emptyList(),
+    projects: List<DecisionProjectScope> = emptyList(),
+    private val attachmentReleaser: ReviewCommentAttachmentReleaser =
+        AppOwnedReviewAttachmentReleaser.forRegisteredAppDirectories(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
-        ReviewDecisionsUiState(history = DecisionHistoryUiState().withTargets(environments)),
+        ReviewDecisionsUiState(
+            history = DecisionHistoryUiState(projects = projects).withTargets(environments),
+        ),
     )
     val uiState: StateFlow<ReviewDecisionsUiState> = _uiState.asStateFlow()
 
     fun loadReview(sectionId: String, sectionTitle: String, files: List<ReviewFile>) {
+        releaseCommentAttachments(_uiState.value.commentAttachments)
         _uiState.value = _uiState.value.copy(
             sectionId = sectionId,
             sectionTitle = sectionTitle,
@@ -59,6 +66,7 @@ class ReviewAndDecisionsViewModel(
             revealedFileIds = emptySet(),
             pendingRange = null,
             target = null,
+            commentAttachments = emptyList(),
         )
     }
 
@@ -80,11 +88,32 @@ class ReviewAndDecisionsViewModel(
         )
     }
 
+    /**
+     * RN `onPressLine` (useReviewCommentSelectionController.ts:82-131):
+     * tapping another line in the same file completes the range while keeping the anchor;
+     * tapping the anchor line itself opens the single-line composer and clears `pendingRange`
+     * so `"Select range end"` can never stay trapped.
+     */
     fun tapLine(filePath: String, lineIndex: Int) {
         val located = locate(filePath, lineIndex) ?: return
         val state = _uiState.value
         val pending = state.pendingRange
         if (pending != null && pending.filePath == filePath) {
+            if (pending.lineIndex == lineIndex) {
+                _uiState.value = state.copy(
+                    target = ReviewCommentTarget(
+                        sectionId = state.sectionId,
+                        sectionTitle = state.sectionTitle,
+                        filePath = filePath,
+                        lines = located.lines,
+                        startIndex = lineIndex,
+                        endIndex = lineIndex,
+                    ),
+                    pendingRange = null,
+                    composerOpen = true,
+                )
+                return
+            }
             _uiState.value = state.copy(
                 target = ReviewCommentTarget(
                     sectionId = state.sectionId,
@@ -112,16 +141,28 @@ class ReviewAndDecisionsViewModel(
         )
     }
 
+    /** RN `clearSelection` (`clearReviewCommentTarget`, useReviewCommentSelectionController.ts:137). */
+    fun clearSelection() {
+        _uiState.value = _uiState.value.copy(
+            pendingRange = null,
+            target = null,
+        )
+    }
+
     fun openComposer() {
         _uiState.value = _uiState.value.copy(composerOpen = true)
     }
 
+    /** RN `dismissComposer` + unmount release (ReviewCommentComposerSheet.tsx:105-114,170-173). */
     fun dismissComposer() {
-        _uiState.value = _uiState.value.copy(
+        val state = _uiState.value
+        releaseCommentAttachments(state.commentAttachments)
+        _uiState.value = state.copy(
             composerOpen = false,
             target = null,
             pendingRange = null,
             commentDraft = "",
+            commentAttachments = emptyList(),
         )
     }
 
@@ -129,18 +170,58 @@ class ReviewAndDecisionsViewModel(
         _uiState.value = _uiState.value.copy(commentDraft = text)
     }
 
+    /** RN `handlePickImages` (ReviewCommentComposerSheet.tsx:193-203, composerImages.ts:1038-1234). */
+    fun addPickedCommentImages(candidates: List<ReviewCommentImageAttachment>) {
+        val state = _uiState.value
+        val validation = ReviewCommentAttachmentPolicy.validatePickedImages(
+            candidates = candidates,
+            existingCount = state.commentAttachments.size,
+        )
+        releaseCommentAttachments(validation.rejected)
+        _uiState.value = state.copy(
+            commentAttachments = state.commentAttachments + validation.accepted,
+            alert = validation.error?.let { ReviewAlert("Could not add image", it) } ?: state.alert,
+        )
+    }
+
+    /** RN `handleNativePaste` (ReviewCommentComposerSheet.tsx:174-191, composerImages.ts:1389-1492). */
+    fun pasteCommentImages(candidates: List<ReviewCommentImageAttachment>) {
+        val state = _uiState.value
+        val validation = ReviewCommentAttachmentPolicy.validatePastedImages(
+            candidates = candidates,
+            existingCount = state.commentAttachments.size,
+        )
+        releaseCommentAttachments(validation.rejected)
+        _uiState.value = state.copy(
+            commentAttachments = state.commentAttachments + validation.accepted,
+            alert = validation.error?.let { ReviewAlert(REVIEW_COMMENT_PASTE_ALERT_TITLE, it) } ?: state.alert,
+        )
+    }
+
+    /** RN `ComposerAttachmentStrip.onRemove` (ReviewCommentComposerSheet.tsx:336-342). */
+    fun removeCommentAttachment(attachmentId: String) {
+        val state = _uiState.value
+        val removed = state.commentAttachments.filter { it.id == attachmentId }
+        if (removed.isEmpty()) return
+        releaseCommentAttachments(removed)
+        _uiState.value = state.copy(
+            commentAttachments = state.commentAttachments.filterNot { it.id == attachmentId },
+        )
+    }
+
     fun setComposerDraft(
         text: String,
         caret: Int = text.length,
         records: List<ComposerContextRecord> = _uiState.value.composer.records,
+        attachments: List<ReviewCommentImageAttachment> = _uiState.value.composer.attachments,
     ) {
         _uiState.value = _uiState.value.copy(
-            composer = referencedComposer(text, records),
+            composer = referencedComposer(text, records).copy(attachments = attachments),
             cursor = caret.coerceIn(0, text.length),
         )
     }
 
-    /** apps/mobile/src/state/thread-draft-review.ts:23-31 and state/use-composer-drafts.ts:299-318. */
+    /** apps/mobile/src/state/thread-draft-review.ts:17-44 and state/use-composer-drafts.ts:299-318. */
     fun submitComment() {
         val state = _uiState.value
         val target = state.target
@@ -162,19 +243,29 @@ class ReviewAndDecisionsViewModel(
             )
             return
         }
+        val attachmentCommit = ReviewCommentAttachmentPolicy.appendToComposer(
+            existing = state.composer.attachments,
+            incoming = state.commentAttachments,
+        )
+        releaseCommentAttachments(attachmentCommit.rejected)
         _uiState.value = state.copy(
-            composer = next,
+            composer = next.copy(attachments = attachmentCommit.attachments),
             cursor = before.length + insertion.length,
             target = null,
             pendingRange = null,
             commentDraft = "",
+            commentAttachments = emptyList(),
             composerOpen = false,
-            alert = null,
+            alert = attachmentCommit.overflowError?.let { ReviewAlert("Attachment limit reached", it) },
         )
     }
 
     fun dismissAlert() {
         _uiState.value = _uiState.value.copy(alert = null)
+    }
+
+    private fun releaseCommentAttachments(attachments: List<ReviewCommentImageAttachment>) {
+        if (attachments.isNotEmpty()) attachmentReleaser.release(attachments)
     }
 
     private var history: DecisionHistoryUiState
@@ -193,8 +284,6 @@ class ReviewAndDecisionsViewModel(
         historyVisible = false
     }
 
-    // A disconnect and reconnect can happen between frames. Start new sections here so
-    // loading never depends on Compose observing the intermediate, disconnected state.
     private fun updateHistoryTargets(next: DecisionHistoryUiState) {
         history = next
         if (!historyVisible) return
@@ -205,6 +294,15 @@ class ReviewAndDecisionsViewModel(
 
     fun setHistoryEnvironments(environments: List<DecisionEnvironment>) {
         updateHistoryTargets(history.withTargets(machines = environments))
+    }
+
+    fun setHistoryProjects(projects: List<DecisionProjectScope>) {
+        history = history.copy(projects = projects)
+    }
+
+    /** RN `selectProject` (settings-environment-filter.tsx:91-94, SettingsEnvironmentFilterHeader.tsx:176-205). */
+    fun selectHistoryProject(projectKey: String?) {
+        history = history.copy(selectedProjectKey = projectKey)
     }
 
     fun selectAllHistoryEnvironments() {
@@ -237,7 +335,7 @@ class ReviewAndDecisionsViewModel(
     private var historyGeneration = 0L
 
     /** apps/mobile/src/features/settings/SettingsDecisionInboxRouteScreen.tsx:120-165.
-     * Keep prior data on refresh. Each section owns its latest request, even across reconnection.
+     * Keep prior data on refresh and preserve server errors via `formatSettingsError` before fallback.
      */
     fun refreshHistory(environmentId: String) {
         val section = history.sections.firstOrNull { it.environment.environmentId == environmentId } ?: return
@@ -247,11 +345,14 @@ class ReviewAndDecisionsViewModel(
         viewModelScope.launch {
             val result = repository.loadDecisions(query)
             val current = history.sections.firstOrNull { it.generation == generation } ?: return@launch
+            val formattedError = result.exceptionOrNull()?.let { cause ->
+                DecisionHistoryFormat.formatSettingsError(cause, DecisionHistoryFormat.LOAD_ERROR_FALLBACK)
+            }
             replaceSection(
                 current.copy(
                     loading = false,
                     page = result.getOrNull() ?: current.page,
-                    error = if (result.isFailure) "Could not load decisions. Try Refresh." else null,
+                    error = formattedError,
                 ),
             )
         }
@@ -263,8 +364,9 @@ class ReviewAndDecisionsViewModel(
         })
     }
 
-    fun resolvePromptLink(url: String) {
-        _uiState.value = _uiState.value.copy(linkResult = PromptLinksResolver.resolve(url))
+    override fun onCleared() {
+        releaseCommentAttachments(_uiState.value.commentAttachments)
+        super.onCleared()
     }
 
     private fun locate(filePath: String, lineIndex: Int): LocatedLine? {

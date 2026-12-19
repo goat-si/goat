@@ -89,10 +89,11 @@ internal object GoatLinkMatcher {
             GoatRouteName.GoatBot -> GoatRoute.GoatBot(query["botId"], query["rosterEnvironmentId"])
             // `new/draft` links are rebuilt by GoatDeepLink before matching.
             GoatRouteName.Thread -> ref()?.let { GoatRoute.Thread(GoatThreadTarget.Existing(it)) }
-            GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(defaultMachine = query["defaultMachine"] == "1")
+            // The link's other params (prompt, repo, pr, provider, model, ...) ride along (NewTaskRouteScreen.tsx:56-70).
+            GoatRouteName.NewTaskProject -> GoatRoute.NewTaskProject(query["defaultMachine"] == "1", GoatRouteParams(query - "defaultMachine"))
             GoatRouteName.NewTaskEnvironment -> GoatRoute.NewTaskEnvironment
             GoatRouteName.NewTaskBranch -> GoatRoute.NewTaskBranch
-            GoatRouteName.AddProject -> GoatRoute.AddProject
+            GoatRouteName.AddProject -> GoatRoute.AddProject(bag)
             GoatRouteName.AddProjectRepository -> GoatRoute.AddProjectRepository(bag)
             GoatRouteName.AddProjectDestination -> GoatRoute.AddProjectDestination(bag)
             GoatRouteName.AddProjectLocal -> GoatRoute.AddProjectLocal(bag)

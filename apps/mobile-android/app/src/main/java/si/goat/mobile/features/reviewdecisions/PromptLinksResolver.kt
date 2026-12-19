@@ -3,11 +3,27 @@ package si.goat.mobile.features.reviewdecisions
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URLDecoder
+import java.net.URLEncoder
+import si.goat.mobile.features.newtask.NewThreadLink
+import si.goat.mobile.features.newtask.PROMPT_LINK_MAX_PROMPT_LENGTH
+import si.goat.mobile.features.newtask.PROMPT_LINK_PARAM_KEYS
+import si.goat.mobile.features.newtask.PromptLinkRepository
+import si.goat.mobile.features.newtask.PromptLinkResult
+import si.goat.mobile.features.newtask.parseNewThreadLink as parseNewTaskThreadLink
+import si.goat.mobile.features.newtask.parsePromptLinkRepository
+import si.goat.mobile.features.newtask.promptLinkNotice
+import si.goat.mobile.features.newtask.sanitizeLinkedPrompt
 
 /**
- * Prompt links. packages/shared/src/promptLinks.ts:50-211,
- * apps/mobile/src/features/prompt-links/prompt-link-model.ts:28-47,
- * apps/mobile/src/features/prompt-links/usePromptLinkResolver.ts:281-336.
+ * Prompt link helpers that complement lane A9 (`features/newtask/NewTaskPromptLink.kt`).
+ *
+ * New-thread link parsing, repository validation, hidden-character sanitization, and notice text
+ * delegate directly to A9 (`NewTaskPromptLink.kt`) so no parsing logic is duplicated.
+ * This file retains only what A9 does not provide:
+ * - app-scheme + hosted-origin path extraction (`packages/shared/src/promptLinks.ts:193-217`)
+ * - `withoutPromptLinkParams` and `buildNewThreadLink` (`packages/shared/src/promptLinks.ts:162-187`)
+ * - existing-thread `?prompt=` parsing (`packages/shared/src/promptLinks.ts:158-160`)
+ * - `linkedDraftAction` (`apps/mobile/src/features/prompt-links/prompt-link-model.ts:44-47`)
  */
 data class PromptLinkAppPath(
     val path: String,
@@ -24,6 +40,11 @@ data class PullRequestRef(
     val name: String,
     val number: Int,
 )
+
+sealed interface ThreadPromptParse {
+    data class Ready(val prompt: SanitizedPrompt?) : ThreadPromptParse
+    data class Refused(val message: String) : ThreadPromptParse
+}
 
 sealed interface PromptLinkParse {
     data class NewThread(
@@ -61,25 +82,14 @@ sealed interface PromptLinkParse {
 enum class LinkedDraftAction { FILL, KEEP, ASK }
 
 object PromptLinksResolver {
-    const val MAX_PROMPT_CHARS = 8_000
+    const val MAX_PROMPT_CHARS = PROMPT_LINK_MAX_PROMPT_LENGTH
+    const val PRODUCTION_SCHEME = "goat2"
     const val LEGACY_HOSTED_ORIGIN = "https://app.t3.codes"
 
     private val appScheme = Regex("^(?:t3code|goat2?)(?:-[a-z]+)?$", RegexOption.IGNORE_CASE)
     private val threadPath = Regex("^/([^/]+)/([^/]+)/?$")
-    private val ownerPattern = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
-    private val namePattern = Regex("^[A-Za-z0-9._-]{1,100}$")
-    private val dotsOnly = Regex("^\\.+$" )
-    private val githubRepo = Regex(
-        "^https?://(?:www\\.)?github\\.com/([^/?#]+)/([^/?#]+)/?$",
-        RegexOption.IGNORE_CASE,
-    )
-    private val shortRepo = Regex("^([^/\\s]+)/([^/\\s]+)$")
-    private val githubPull = Regex(
-        "^https?://(?:www\\.)?github\\.com/([^/?#]+)/([^/?#]+)/pull/(\\d+)(?:[/?#].*)?$",
-        RegexOption.IGNORE_CASE,
-    )
-    private val shortPull = Regex("^([^/\\s#]+)/([^/\\s#]+)(?:/|#)(\\d+)$" )
 
+    /** RN `promptLinkAppPath` (packages/shared/src/promptLinks.ts:193-211). */
     fun appPath(url: String, hostedOrigins: Set<String> = setOf(LEGACY_HOSTED_ORIGIN)): PromptLinkAppPath? {
         val uri = parseUri(url) ?: return null
         val scheme = uri.scheme ?: return null
@@ -106,83 +116,114 @@ object PromptLinksResolver {
         return null
     }
 
+    /** Delegates to A9 `sanitizeLinkedPrompt` (features/newtask/NewTaskPromptLink.kt:51-68). */
     fun sanitizePrompt(raw: String): SanitizedPrompt {
-        var hidden = 0
-        val normalized = StringBuilder()
-        var index = 0
-        while (index < raw.length) {
-            if (raw.startsWith("\r\n", index) || raw[index] == '\r' || raw[index] == '\u2028' || raw[index] == '\u2029') {
-                normalized.append('\n')
-                index += if (raw.startsWith("\r\n", index)) 2 else 1
-                continue
-            }
-            val codePoint = raw.codePointAt(index)
-            index += Character.charCount(codePoint)
-            if (isHidden(codePoint)) hidden += 1 else normalized.appendCodePoint(codePoint)
-        }
-        val points = ArrayList<Int>()
-        var cursor = 0
-        val visible = normalized.toString()
-        while (cursor < visible.length) {
-            val codePoint = visible.codePointAt(cursor)
-            points += codePoint
-            cursor += Character.charCount(codePoint)
-        }
-        val kept = StringBuilder()
-        for (pointIndex in points.indices) {
-            val codePoint = points[pointIndex]
-            if (codePoint == 0x200D) {
-                val previous = points.getOrNull(pointIndex - 1)
-                val next = points.getOrNull(pointIndex + 1)
-                if (previous != null && next != null && isEmojiPart(previous) && isEmojiPart(next)) {
-                    kept.appendCodePoint(codePoint)
-                } else {
-                    hidden += 1
-                }
-            } else {
-                kept.appendCodePoint(codePoint)
+        val sanitized = sanitizeLinkedPrompt(raw)
+        return SanitizedPrompt(text = sanitized.text, removedHiddenCount = sanitized.hiddenCharacters)
+    }
+
+    /** Delegates to A9 `parsePromptLinkRepository` (features/newtask/NewTaskPromptLink.kt:80-86). */
+    fun parseRepository(raw: String): String? = parsePromptLinkRepository(raw)?.fullName
+
+    /** Delegates to A9 `parseNewThreadLink` (features/newtask/NewTaskPromptLink.kt:121-145). */
+    fun parseNewThreadLink(query: Map<String, String>): PromptLinkParse =
+        when (val result = parseNewTaskThreadLink(query)) {
+            is PromptLinkResult.Error -> PromptLinkParse.Refused("Could not open link", result.message)
+            is PromptLinkResult.Ok -> when (val link = result.link) {
+                is NewThreadLink.New -> PromptLinkParse.NewThread(
+                    prompt = SanitizedPrompt(link.prompt.text, link.prompt.hiddenCharacters),
+                    repository = link.repository?.fullName,
+                    provider = link.provider,
+                    model = link.model,
+                )
+                is NewThreadLink.PullRequest -> PromptLinkParse.PullRequest(
+                    pullRequest = PullRequestRef(link.repository.owner, link.repository.name, link.number),
+                    prompt = link.prompt?.let { SanitizedPrompt(it.text, it.hiddenCharacters) },
+                )
             }
         }
-        return SanitizedPrompt(kept.toString().trim(), hidden)
-    }
 
-    fun parseRepository(raw: String): String? {
-        val trimmed = raw.trim()
-        val match = githubRepo.matchEntire(trimmed) ?: shortRepo.matchEntire(trimmed) ?: return null
-        return repositoryOf(match.groupValues[1], match.groupValues[2])?.let { "${it.first}/${it.second}" }
-    }
-
-    fun parsePullRequest(raw: String): PullRequestRef? {
-        val trimmed = raw.trim()
-        val match = githubPull.matchEntire(trimmed) ?: shortPull.matchEntire(trimmed) ?: return null
-        val repository = repositoryOf(match.groupValues[1], match.groupValues[2]) ?: return null
-        val number = match.groupValues[3].toLongOrNull() ?: return null
-        if (number <= 0L || number > Int.MAX_VALUE) return null
-        return PullRequestRef(repository.first, repository.second, number.toInt())
-    }
-
-    fun parseNewThreadLink(query: Map<String, String>): PromptLinkParse {
-        val read = readPrompt(query)
-        if (read is PromptRead.Bad) return PromptLinkParse.Refused("Could not open link", read.message)
-        val prompt = (read as PromptRead.Ready).prompt
-        val pullRaw = query["pr"]
-        if (pullRaw != null) {
-            val pullRequest = parsePullRequest(pullRaw)
-                ?: return PromptLinkParse.Refused("Could not open link", "This link names a pull request GOAT cannot read.")
-            return PromptLinkParse.PullRequest(pullRequest, prompt)
+    /**
+     * Parses `?prompt=` on an existing thread link.
+     * RN `parseThreadLinkPrompt` (packages/shared/src/promptLinks.ts:158-160).
+     */
+    fun parseThreadLinkPrompt(query: Map<String, String>): ThreadPromptParse {
+        val raw = query["prompt"] ?: return ThreadPromptParse.Ready(null)
+        if (raw.length > PROMPT_LINK_MAX_PROMPT_LENGTH) {
+            return ThreadPromptParse.Refused(
+                "This prompt is longer than 8,000 characters, so GOAT did not open it.",
+            )
         }
-        if (prompt == null) return PromptLinkParse.Refused("Could not open link", "This link has no prompt.")
-        val repoRaw = query["repo"]
-        val repository = if (repoRaw == null) null else parseRepository(repoRaw)
-        if (repoRaw != null && repository == null) {
-            return PromptLinkParse.Refused("Could not open link", "This link names a repository GOAT cannot read.")
+        val prompt = sanitizePrompt(raw)
+        if (prompt.text.isEmpty() && prompt.removedHiddenCount > 0) {
+            return ThreadPromptParse.Refused(
+                "This prompt had only hidden characters, so it may be malicious. GOAT did not open it.",
+            )
         }
-        return PromptLinkParse.NewThread(
-            prompt = prompt,
-            repository = repository,
-            provider = query["provider"]?.trim()?.ifEmpty { null }?.lowercase(),
-            model = query["model"]?.trim()?.ifEmpty { null },
-        )
+        return ThreadPromptParse.Ready(prompt.takeIf { it.text.isNotEmpty() })
+    }
+
+    /** Query-string overload of [parseThreadLinkPrompt]. */
+    fun parseThreadLinkPrompt(search: String): ThreadPromptParse =
+        parseThreadLinkPrompt(parseQuery(search.removePrefix("?")))
+
+    /**
+     * Strips prompt-link params from a query string, keeping all other params intact.
+     * RN `withoutPromptLinkParams` (packages/shared/src/promptLinks.ts:162-167).
+     */
+    fun withoutPromptLinkParams(search: String): String {
+        val raw = search.removePrefix("?")
+        if (raw.isEmpty()) return ""
+        val kept = mutableListOf<String>()
+        for (part in raw.split('&')) {
+            if (part.isEmpty()) continue
+            val split = part.indexOf('=')
+            val key = decode(if (split < 0) part else part.substring(0, split))
+            if (key in PROMPT_LINK_PARAM_KEYS) continue
+            val value = decode(if (split < 0) "" else part.substring(split + 1))
+            kept += "${encode(key)}=${encode(value)}"
+        }
+        return if (kept.isEmpty()) "" else "?${kept.joinToString("&")}"
+    }
+
+    /** Map overload of [withoutPromptLinkParams]. */
+    fun withoutPromptLinkParams(params: Map<String, String>): Map<String, String> =
+        params.filterKeys { it !in PROMPT_LINK_PARAM_KEYS }
+
+    /**
+     * Builds a shareable new-thread link. Without [origin], returns a `goat2://new?...` deep link.
+     * RN `buildNewThreadLink` (packages/shared/src/promptLinks.ts:169-187).
+     */
+    fun buildNewThreadLink(
+        prompt: String,
+        repository: PromptLinkRepository? = null,
+        provider: String? = null,
+        model: String? = null,
+        origin: String? = null,
+    ): String {
+        val params = ArrayList<Pair<String, String>>(4)
+        params += "prompt" to prompt
+        if (repository != null) params += "repo" to repository.fullName
+        if (!provider.isNullOrEmpty()) params += "provider" to provider
+        if (!provider.isNullOrEmpty() && !model.isNullOrEmpty()) params += "model" to model
+        val search = "?" + params.joinToString("&") { (k, v) -> "${encode(k)}=${encode(v)}" }
+        return if (origin == null) {
+            promptLinkDeepLink("/new$search", PRODUCTION_SCHEME)
+        } else {
+            "${origin.trimEnd('/')}/new$search"
+        }
+    }
+
+    /**
+     * Converts an in-app path (`/new?...` or `/env/thread?...`) to an app-scheme deep link.
+     * RN `promptLinkDeepLink` (packages/shared/src/promptLinks.ts:213-217).
+     */
+    fun promptLinkDeepLink(appPath: String, scheme: String = PRODUCTION_SCHEME): String {
+        val queryIndex = appPath.indexOf('?')
+        val path = if (queryIndex < 0) appPath else appPath.substring(0, queryIndex)
+        val search = if (queryIndex < 0) "" else appPath.substring(queryIndex)
+        val host = if (path == "/new") "new" else "threads$path"
+        return "$scheme://$host$search"
     }
 
     fun resolve(url: String, hasRepository: (String) -> Boolean = { true }): PromptLinkParse? {
@@ -200,38 +241,31 @@ object PromptLinksResolver {
         }
         val thread = threadPath.matchEntire(app.path) ?: return null
         if ("prompt" !in app.query) return null
-        val read = readPrompt(app.query)
-        return when (read) {
-            is PromptRead.Bad -> PromptLinkParse.Refused("Could not open link", read.message)
-            is PromptRead.Ready -> read.prompt?.let { prompt ->
+        return when (val read = parseThreadLinkPrompt(app.query)) {
+            is ThreadPromptParse.Refused -> PromptLinkParse.Refused("Could not open link", read.message)
+            is ThreadPromptParse.Ready -> read.prompt?.let { prompt ->
                 PromptLinkParse.ThreadPrompt(thread.groupValues[1], thread.groupValues[2], prompt)
             }
         }
     }
 
+    /** RN `linkedThreadDraftAction` (apps/mobile/src/features/prompt-links/prompt-link-model.ts:44-47). */
     fun linkedDraftAction(currentDraft: String, prompt: String): LinkedDraftAction = when {
         currentDraft.trim().isEmpty() -> LinkedDraftAction.FILL
         currentDraft == prompt -> LinkedDraftAction.KEEP
         else -> LinkedDraftAction.ASK
     }
 
+    /** Delegates to A9 `promptLinkNotice` (features/newtask/NewTaskPromptLink.kt:148-159). */
     fun promptNotice(
         prompt: SanitizedPrompt,
         modelUnavailable: Boolean = false,
         pullRequestUnavailable: Int? = null,
-    ): String {
-        val lines = mutableListOf<String>()
-        lines += if (prompt.removedHiddenCount > 0) {
-            "This prompt had hidden characters, it may be malicious. They were removed. Read it before you send."
-        } else {
-            "This prompt came from a link. Read it before you send."
-        }
-        if (modelUnavailable) lines += "The requested model is not available, so your default is used."
-        if (pullRequestUnavailable != null) {
-            lines += "Pull request #$pullRequestUnavailable could not be loaded, so this task starts from your default branch."
-        }
-        return lines.joinToString("\n\n")
-    }
+    ): String = promptLinkNotice(
+        hiddenCharacters = prompt.removedHiddenCount,
+        modelUnavailable = modelUnavailable,
+        pullRequestUnavailable = pullRequestUnavailable,
+    )
 
     private fun missingRepository(
         repository: String?,
@@ -257,29 +291,6 @@ object PromptLinksResolver {
         )
     }
 
-    private sealed interface PromptRead {
-        data class Ready(val prompt: SanitizedPrompt?) : PromptRead
-        data class Bad(val message: String) : PromptRead
-    }
-
-    private fun readPrompt(query: Map<String, String>): PromptRead {
-        val raw = query["prompt"] ?: return PromptRead.Ready(null)
-        if (raw.length > MAX_PROMPT_CHARS) {
-            return PromptRead.Bad("This prompt is longer than 8,000 characters, so GOAT did not open it.")
-        }
-        val prompt = sanitizePrompt(raw)
-        if (prompt.text.isEmpty() && prompt.removedHiddenCount > 0) {
-            return PromptRead.Bad("This prompt had only hidden characters, so it may be malicious. GOAT did not open it.")
-        }
-        return PromptRead.Ready(if (prompt.text.isEmpty()) null else prompt)
-    }
-
-    private fun repositoryOf(owner: String, name: String): Pair<String, String>? {
-        val trimmedName = name.replace(Regex("\\.git$", RegexOption.IGNORE_CASE), "")
-        if (!ownerPattern.matches(owner) || !namePattern.matches(trimmedName) || dotsOnly.matches(trimmedName)) return null
-        return owner to trimmedName
-    }
-
     private fun parseUri(value: String): URI? = try {
         URI(value)
     } catch (_: URISyntaxException) {
@@ -301,7 +312,7 @@ object PromptLinksResolver {
         return if (uri.port == -1) "$scheme://$host" else "$scheme://$host:${uri.port}"
     }
 
-    private fun parseQuery(raw: String?): Map<String, String> {
+    internal fun parseQuery(raw: String?): Map<String, String> {
         if (raw.isNullOrEmpty()) return emptyMap()
         val values = linkedMapOf<String, String>()
         for (part in raw.split('&')) {
@@ -320,27 +331,5 @@ object PromptLinksResolver {
         value
     }
 
-    private fun isEmojiPart(codePoint: Int): Boolean =
-        codePoint in 0x1F000..0x1FAFF || codePoint in 0x2190..0x2BFF || codePoint == 0xFE0F
-
-    private fun isHidden(codePoint: Int): Boolean = when {
-        codePoint in 0x0000..0x0008 -> true
-        codePoint == 0x000B || codePoint == 0x000C -> true
-        codePoint in 0x000E..0x001F -> true
-        codePoint in 0x007F..0x009F -> true
-        codePoint == 0x00AD || codePoint == 0x034F || codePoint == 0x061C -> true
-        codePoint == 0x115F || codePoint == 0x1160 || codePoint == 0x17B4 || codePoint == 0x17B5 -> true
-        codePoint in 0x180B..0x180F -> true
-        codePoint == 0x200B || codePoint == 0x200C || codePoint == 0x200E || codePoint == 0x200F -> true
-        codePoint in 0x202A..0x202E -> true
-        codePoint in 0x2060..0x206F -> true
-        codePoint == 0x3164 -> true
-        codePoint in 0xFE00..0xFE0D -> true
-        codePoint == 0xFEFF || codePoint == 0xFFA0 -> true
-        codePoint in 0xFFF0..0xFFFB -> true
-        codePoint in 0x1BCA0..0x1BCA3 -> true
-        codePoint in 0x1D173..0x1D17A -> true
-        codePoint in 0xE0000..0xE0FFF -> true
-        else -> false
-    }
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
 }
