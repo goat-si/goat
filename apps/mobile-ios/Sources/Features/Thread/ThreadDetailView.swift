@@ -213,17 +213,16 @@ public struct ThreadDetailView: View {
             chrome.updateFindEntries(messages)
         }
         .task(id: viewModel.loadTaskKey) {
-            // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread
-            // refreshes in place, so the feed keeps its rows and scroll position; RN keeps the thread screen mounted
-            // under the pushed page and loads it once.
-            if viewModel.isDetailLoaded {
-                await viewModel.refreshSilently()
-                return
-            }
+            // Uncovering this screen (Back from Files, a file, a sheet's push) runs the task again. A loaded thread is not
+            // loaded again: RN keeps the thread screen mounted under the pushed page and loads it once. The focus effects
+            // refresh it in place on the return, so the feed keeps its rows and scroll position.
+            if viewModel.isDetailLoaded { return }
             await viewModel.load()
             scrolledMessageID = viewModel.messages.last?.id
             viewModel.markJumpedToBottom()
         }
+        // Shell hook (S1): visit, Pen active scope and return landing while the screen is focused (P14B-01, P14B-08).
+        .threadScreenFocusEffects(viewModel: viewModel, isDraft: chrome.snapshot.isDraft)
         .task(id: ThreadChromeReloadKey(threadID: viewModel.threadID, thread: gitActionThread, store: .shared)) {
             await chrome.load()
         }
