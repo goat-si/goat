@@ -2,6 +2,7 @@ import Foundation
 
 /// Preview file mutations follow Goat2Memory.ts:20-32, including empty-revision restore.
 final class PreviewMemoryFilesBacking: @unchecked Sendable {
+    private static let botPath = "bots/ops-bot/MEMORY.md"
     private let lock = NSLock()
     private var files: [String: [String: GoatCoreMemoryFileDocument]] = [:]
     private var forgotten: [String: Set<String>] = [:]
@@ -65,12 +66,13 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
         try lock.withLock {
             var current = documents(environmentID)
             let old = current[path]
-            guard (old?.revision ?? "") == baseRevision, path == PreviewMemoryFixture.path else {
+            guard (old?.revision ?? "") == baseRevision, path == PreviewMemoryFixture.path || path == Self.botPath else {
                 throw GoatCoreError.rpcFailure(message: "Memory revision conflict")
             }
             if let old { remember(old, environmentID: environmentID) }
             let revision = UUID().uuidString
-            let updated = GoatCoreMemoryFileDocument(path: path, kind: old?.kind ?? PreviewMemoryFixture.document.kind,
+            let kind = old?.kind ?? (path == Self.botPath ? "bot" : PreviewMemoryFixture.document.kind)
+            let updated = GoatCoreMemoryFileDocument(path: path, kind: kind,
                 content: content, revision: revision, bytes: content.utf8.count,
                 updatedAt: ISO8601DateFormatter().string(from: Date()), synced: true, virtualMerged: false, conflicts: [])
             current[path] = updated
@@ -109,6 +111,25 @@ final class PreviewMemoryFilesBacking: @unchecked Sendable {
             return GoatCoreMemoryForgetResult(tombstoneId: UUID().uuidString,
                 removedFiles: existed ? [path] : [], updatedFiles: [], scrubbedHistoryEntries: scrubbed,
                 purgedOps: 0, removedConflicts: 0, noop: !existed && scrubbed == 0, externalUntouched: nil)
+        }
+    }
+
+    // MemoryV2Screen.test.tsx:311-324 supplies the ops-bot path; no Preview session uses that bot.
+    func resetBot(environmentID: String, botID: String) throws -> GoatCoreMemoryBotResetResult {
+        try lock.withLock {
+            guard botID == "ops-bot" else { throw GoatCoreError.rpcFailure(message: "Unknown Preview bot") }
+            var current = documents(environmentID)
+            let prefix = "bots/\(botID)/"
+            let removed = current.keys.filter { $0.hasPrefix(prefix) }.sorted()
+            for path in removed { current.removeValue(forKey: path) }
+            var priorHistory = histories[environmentID] ?? [:]
+            let historyPaths = priorHistory.keys.filter { $0.hasPrefix(prefix) }
+            var scrubbed = 0
+            for path in historyPaths { scrubbed += priorHistory.removeValue(forKey: path)?.count ?? 0 }
+            files[environmentID] = current
+            histories[environmentID] = priorHistory
+            return GoatCoreMemoryBotResetResult(botId: botID, removedFiles: removed, removedCount: removed.count,
+                scrubbedHistoryEntries: scrubbed, sessionsInvalidated: 0)
         }
     }
 }

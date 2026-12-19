@@ -158,4 +158,11 @@ public extension PreviewGoatCoreClient {
         memorySettings.notifyFileChange(environmentID: environmentID, newTombstone: !result.noop)
         return result
     }
+
+    func resetBotMemory(environmentID: String, botID: String) async throws -> GoatCoreMemoryBotResetResult {
+        try checkForcedError()
+        let result = try memoryFiles.resetBot(environmentID: environmentID, botID: botID)
+        memorySettings.notifyFileChange(environmentID: environmentID)
+        return result
+    }
 }
