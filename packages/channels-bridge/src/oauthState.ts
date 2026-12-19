@@ -18,10 +18,14 @@ import {
   type Platform,
 } from "./types.ts";
 
-const CUSTOM_SCHEME_ALLOWLIST = new Set([
+// Must stay identical to `CONNECTOR_MOBILE_SCHEMES` in `crates/goat2-contracts/src/connector.rs`
+// formatted as `<scheme>://oauth/callback` (verified by `src/oauth.test.ts`).
+export const CUSTOM_SCHEME_ALLOWLIST: ReadonlySet<string> = new Set([
   "goat2://oauth/callback",
   "goat2-dev://oauth/callback",
   "goat2-preview://oauth/callback",
+  "goat2-native://oauth/callback",
+  "goat2-native-dev://oauth/callback",
 ]);
 
 const HOSTED_WEB_ALLOWLIST = new Set([

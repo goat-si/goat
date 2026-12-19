@@ -274,6 +274,12 @@ impl PhoneEngine for RoutingPhoneEngine {
         let _ = self.remote.set(transport);
     }
 
+    fn attach_state_change_notifier(&self, notifier: Arc<dyn Fn() + Send + Sync>) {
+        if let Some(local) = self.local.as_ref() {
+            local.attach_state_change_notifier(notifier);
+        }
+    }
+
     async fn pause_device(&self, device_id: &str) {
         if let Some(local) = self.local.as_ref() {
             local.pause_device(device_id).await;

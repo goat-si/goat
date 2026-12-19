@@ -16,6 +16,7 @@ import { useSafeGT } from "../../i18n/safeGT";
 import { useNowMinuteMs } from "../../lib/clock";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironments } from "../../state/environments";
+import { useHostRoutineCrud } from "../../state/hostRoutineCrud";
 import { serverEnvironment } from "../../state/server";
 import {
   buildRoutineRunConfirmationCopy,
@@ -23,6 +24,7 @@ import {
 } from "../routines/operationalRoutines";
 import { MobileBotCheckInForm } from "./MobileBotCheckInForm";
 import type { MobileCheckInDraft, MobileCheckInDraftUpdate } from "./mobileCheckInDraft";
+import type { MobileBotSettingsPage } from "./mobileBotSuggestions";
 import { MobileBotCardDivider } from "./mobileBotHomeLayout";
 import { MobileBotPanelEmpty } from "./MobileBotPanelEmpty";
 import { mobileBotRoutineEntry } from "./mobileBotRoutineEntry";
@@ -48,12 +50,22 @@ export function MobileBotRoutines(props: {
   /** The check-in being set up, kept by the Home list across its cell unmounting. */
   readonly checkInDraft: MobileCheckInDraft;
   readonly onCheckInDraftChange: MobileCheckInDraftUpdate;
+  /** Opens a Settings page over the chat (Back returns to this bot); absent while it cannot. */
+  readonly onOpenSettings?: ((page: MobileBotSettingsPage) => void) | undefined;
 }) {
   const { environmentId, botName } = props;
   const gt = useSafeGT();
   const { presentationById } = useEnvironments();
   const environmentPresentation = environmentId ? presentationById?.get(environmentId) : undefined;
   const isGoat2Phone = isGoat2PairedPhonePresentation(environmentPresentation);
+  const mobileRoutineCrud = useHostRoutineCrud(environmentId);
+  const canWrite = useAtomValue(
+    environmentId === null
+      ? NO_ROUTINE_WRITE
+      : serverEnvironment.upsertScheduledTask.permissionAtom(environmentId),
+  );
+  const supportsRoutineCrud = isGoat2Phone && mobileRoutineCrud === true;
+  const canManage = supportsRoutineCrud && canWrite;
   // One decision for the form, the empty card's next step and the desktop note; the section
   // header's New routine (MobileBotWork) follows the same rule: it shows whenever the chat can draft.
   const entry = mobileBotRoutineEntry(
@@ -75,10 +87,25 @@ export function MobileBotRoutines(props: {
     props.tasks && props.botThreadId ? botRoutineRows(props.tasks, props.botThreadId, now) : [];
   const shown = props.showAll ? rows : rows.slice(0, 5);
   const listed = props.connected && !props.error && props.tasks !== null;
-  const footnote = listed ? entry.footnote : null;
+  const footnote = listed
+    ? supportsRoutineCrud
+      ? canWrite
+        ? null
+        : gt("Settings write permission is required on this device.")
+      : entry.footnote
+    : null;
+  // Editing happens in Settings > Scheduled tasks, which Home opens over the chat (onOpenSettings).
+  const editRoutine = (_task: ScheduledTask) => {
+    if (!canManage || environmentId === null) return;
+    props.onOpenSettings?.("SettingsScheduledTasks");
+  };
   return (
     <>
-      {entry.checkInForm && props.connected && props.tasks && environmentId && props.botThreadId ? (
+      {(supportsRoutineCrud ? canWrite : entry.checkInForm) &&
+      props.connected &&
+      props.tasks &&
+      environmentId &&
+      props.botThreadId ? (
         <MobileBotCheckInForm
           environmentId={environmentId}
           botThreadId={props.botThreadId}
@@ -114,6 +141,9 @@ export function MobileBotRoutines(props: {
               botName={botName}
               machineLabel={machineLabel}
               confirmRunOnMachine={isGoat2Phone}
+              showCrudControls={supportsRoutineCrud}
+              canManage={canManage}
+              onEdit={editRoutine}
               onLayout={
                 routine.id === props.focusRoutineId && props.onFocusedRowLayout
                   ? (y) => props.onFocusedRowLayout?.(y)
@@ -144,6 +174,7 @@ export function MobileBotRoutines(props: {
 }
 
 const TIMER_ROUTINE = Atom.make(true);
+const NO_ROUTINE_WRITE = Atom.make(false);
 
 function MobileRoutineRow(props: {
   readonly environmentId: EnvironmentId;
@@ -153,6 +184,9 @@ function MobileRoutineRow(props: {
   readonly botName: string;
   readonly machineLabel: string;
   readonly confirmRunOnMachine: boolean;
+  readonly showCrudControls: boolean;
+  readonly canManage: boolean;
+  readonly onEdit: (task: ScheduledTask) => void;
   readonly onLayout?: ((y: number) => void) | undefined;
 }) {
   const { environmentId, row, machineLabel, confirmRunOnMachine } = props;
@@ -175,6 +209,7 @@ function MobileRoutineRow(props: {
   const runInFlight = useRef(false);
   const [running, setRunning] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
   const runNow = async () => {
     if (!showRun || runInFlight.current) return;
@@ -230,6 +265,33 @@ function MobileRoutineRow(props: {
       const failure = squashAtomCommandFailure(result);
       setError(failure instanceof Error ? failure.message : String(failure));
     }
+  };
+  const deleteRoutine = async () => {
+    if (busy || !props.canManage) return;
+    setBusy(true);
+    setDeleteError(null);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.deleteScheduledTask,
+      { environmentId, input: { id: row.id } },
+      { label: "GOAT Bot routine delete", reportFailure: false },
+    );
+    setBusy(false);
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const failure = squashAtomCommandFailure(result);
+      setDeleteError(failure instanceof Error ? failure.message : String(failure));
+    }
+  };
+  const requestDelete = () => {
+    if (!props.canManage || busy) return;
+    Dialog.confirm({
+      title: gt("Delete routine?"),
+      message: row.title,
+      confirmText: gt("Delete"),
+      cancelText: gt("Cancel"),
+      destructive: true,
+      onConfirm: () => void deleteRoutine(),
+    });
   };
   return (
     <View
@@ -293,16 +355,30 @@ function MobileRoutineRow(props: {
               : gt("Deliveries to the webhook URL start this routine.")
             : gt("Resume this trigger to run it on incoming deliveries.")}{" "}
           {row.workTrigger
-            ? gt("Manage the URL and signing secret on web or desktop.")
+            ? props.showCrudControls && props.canManage
+              ? gt("Rotate its signing secret from Edit.")
+              : gt("Manage the URL and signing secret on web or desktop.")
             : null}
         </Text>
       ) : null}
+      {props.showCrudControls && props.task ? (
+        <View className="flex-row flex-wrap gap-2">
+          <MobileBotActionChip
+            label={gt("Edit")}
+            disabled={!props.canManage || busy}
+            onPress={() => {
+              if (props.task) props.onEdit(props.task);
+            }}
+          />
+          <MobileBotActionChip
+            label={gt("Delete")}
+            disabled={!props.canManage || busy}
+            onPress={requestDelete}
+          />
+        </View>
+      ) : null}
       {showRun ? (
-        <MobileBotActionChip
-          label={gt("Run now")}
-          disabled={running}
-          onPress={requestRunNow}
-        />
+        <MobileBotActionChip label={gt("Run now")} disabled={running} onPress={requestRunNow} />
       ) : null}
       {error !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
@@ -314,6 +390,11 @@ function MobileRoutineRow(props: {
       {runError !== null ? (
         <Text accessibilityRole="alert" className="text-danger-foreground">
           {gt("Couldn't run this routine: {error}", { error: runError })}
+        </Text>
+      ) : null}
+      {deleteError !== null ? (
+        <Text accessibilityRole="alert" className="text-danger-foreground">
+          {gt("Couldn't delete this routine: {error}", { error: deleteError })}
         </Text>
       ) : null}
     </View>

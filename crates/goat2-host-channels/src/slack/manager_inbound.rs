@@ -6,6 +6,43 @@
 use super::*;
 
 impl SlackChannelManager {
+    /// Authorizes an app-event-only message or reaction without consuming chat dedup keys or a
+    /// DM link code. `false` covers stale leases, bot messages, denied senders and link-code DMs.
+    pub fn authorize_app_event(
+        &self,
+        event: &SlackInboundEvent,
+        now_ms: u64,
+    ) -> Result<bool, SlackManagerError> {
+        let cfg = self
+            .get_connection(&event.connection_id, now_ms)?
+            .ok_or_else(|| SlackManagerError::ConnectionNotFound(event.connection_id.clone()))?;
+        if self
+            .leases
+            .verify_fence(
+                &event.connection_id,
+                &event.holder_machine_id,
+                event.lease_seq,
+                now_ms,
+            )
+            .is_err()
+            || is_own_or_app_message(&cfg, event)
+            || (event.is_direct_message && parse_dm_link_code(&event.text).is_some())
+        {
+            return Ok(false);
+        }
+        let auth_req = SlackAuthRequest {
+            team_id: &event.team_id,
+            channel_id: &event.channel_id,
+            slack_user_id: &event.user_id,
+            is_direct_message: event.is_direct_message,
+            requested_runtime_mode: event.requested_runtime_mode.clone(),
+        };
+        Ok(matches!(
+            self.auth.authorize(&cfg, &auth_req)?,
+            SlackAuthDecision::Allowed { .. }
+        ))
+    }
+
     /// Processes an inbound Slack event through:
     /// 1. Monotonic lease fencing (`verify_fence`)
     /// 2. DM `link <CODE>` redemption OR read-only `SlackAuthGuard::authorize`

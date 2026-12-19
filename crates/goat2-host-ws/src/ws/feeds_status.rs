@@ -448,6 +448,8 @@ pub(super) async fn host_status(
                         codex_hooks: host.codex_hooks_served(),
                         board_ws: host.board().is_some(),
                         board_ws_v2: host.board().is_some(),
+                        // W2-B09: owner phones create, edit, delete and rotate routines (phone_policy.rs OwnerScopes).
+                        mobile_routine_crud: true,
                         board_resolve: host.board().is_some(),
                         // docs/design/pen-lan-off.md: connections on this network, where the host drives Pen's switch.
                         lan_connections: lan_connections.clone(),

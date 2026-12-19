@@ -2510,6 +2510,12 @@ fn webhook_outbox_verifies_hmac_then_redacts_credentials_before_persisting() {
         saved.query,
         "api_key=[redacted]&Token=[redacted]&repo=goat2"
     );
+    // B-05: the delivery carries its own proof that a signature scheme verified it.
+    assert!(
+        store
+            .delivery_signature_verified(&saved.delivery_id)
+            .unwrap()
+    );
     drop(store);
 
     // Defense in depth: none of the raw credential values or signature hex may exist at rest.
@@ -2599,4 +2605,25 @@ fn gateway_store_configures_incremental_auto_vacuum_and_journal_size_limit() {
         freelist_before - freelist_after >= 20,
         "expected maintain() to reclaim >= 20 freelist pages (before={freelist_before}, after={freelist_after})"
     );
+}
+
+/// B-05: a delivery put in the outbox without ingress verification (an owner test send) has no
+/// signature proof, and completing a delivery removes its proof.
+#[test]
+fn owner_queued_deliveries_carry_no_signature_proof() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = GatewayStore::open(dir.path().join("gateway-proof.sqlite")).unwrap();
+    let pending = crate::gateway::store::PendingWebhook {
+        delivery_id: "owner-1".into(),
+        webhook_id: "relay-1".into(),
+        body: b"{}".to_vec(),
+        headers: std::collections::BTreeMap::new(),
+        path: "/v1/hooks/relay-1".into(),
+        query: String::new(),
+        received_at_ms: 1_000,
+    };
+    assert!(store.enqueue_webhook(&pending, &[], 1_000, 1_000).unwrap());
+    assert!(!store.delivery_signature_verified("owner-1").unwrap());
+    store.complete_webhook("owner-1").unwrap();
+    assert!(!store.delivery_signature_verified("owner-1").unwrap());
 }

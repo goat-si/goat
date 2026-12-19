@@ -100,6 +100,57 @@ function makeClient(
 }
 
 describe("createHostRoutinesStore", () => {
+  it("parses an app_event view and creates, lists, and deletes it through the host", async () => {
+    let tasks: ScheduledTaskView[] = [];
+    const { client, command } = makeClient(async (body) => {
+      if (body.type === "create_scheduled_task") {
+        const created = makeTaskView({
+          scheduledTaskId: "task-app",
+          title: body.title ?? "Repository events",
+          prompt: body.prompt,
+          schedule: body.schedule,
+          notificationPolicy: body.notificationPolicy ?? "all_runs",
+          nextRunAt: null,
+        });
+        tasks = [created];
+        return { ok: true, value: { scheduledTask: created } };
+      }
+      if (body.type === "list_scheduled_tasks") return { ok: true, value: { scheduledTasks: tasks } };
+      if (body.type === "delete_scheduled_task") {
+        tasks = tasks.filter((task) => task.scheduledTaskId !== body.scheduledTaskId);
+        return { ok: true, value: {} };
+      }
+      return { ok: false, error: { code: "invalid_request", reason: "invalid_request", message: "Unexpected test frame", retryable: false } };
+    });
+    const store = createHostRoutinesStore(client);
+    const schedule = {
+      type: "app_event" as const,
+      provider: "github" as const,
+      connectionId: "github-1",
+      accountId: "account-1",
+      eventType: "pull_request",
+      config: { repositories: ["goat-si/goat"], transport: "push" as const },
+      coalesceWindowSeconds: 10,
+      sameConversation: true,
+    };
+    const created = await store.createRoutine({
+      title: "Repository events",
+      prompt: "Review the event",
+      enabled: true,
+      schedule,
+      notificationPolicy: "all_runs",
+    });
+    expect(created).toMatchObject({ ok: true, routine: { id: "task-app", schedule } });
+
+    const listed = await store.listRoutines();
+    expect(listed).toMatchObject({ ok: true, routines: [{ id: "task-app", schedule }] });
+    expect(await store.deleteRoutine("task-app")).toEqual({ ok: true });
+    expect(await store.listRoutines()).toMatchObject({ ok: true, routines: [] });
+    expect(command.mock.calls.map(([body]) => body.type)).toEqual([
+      "create_scheduled_task", "list_scheduled_tasks", "delete_scheduled_task", "list_scheduled_tasks",
+    ]);
+  });
+
   it("lists routines from CommandValue.scheduledTasks including webhook metadata", async () => {
     const fixedTask = makeTaskView();
     const webhookTask = makeTaskView({

@@ -201,6 +201,12 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ScheduledTaskRunResult")]
             pub scheduled_task_run: Option<Box<crate::ScheduledTaskRunResult>>,
+            /// Result of `rotate_scheduled_task_webhook_token`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            #[schemars(with = "crate::scheduled_task::RotateWebhookTokenResult")]
+            pub scheduled_task_webhook_rotation:
+                Option<Box<crate::scheduled_task::RotateWebhookTokenResult>>,
             /// Result of `list_webhook_deliveries`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -209,6 +215,18 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub webhook_delivery_id: Option<String>,
+            /// Result of `list_app_event_catalog`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_catalog: Option<Vec<crate::AppEventCatalogItem>>,
+            /// Result of `list_app_event_attempts`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempts: Option<Vec<crate::AppEventAttemptView>>,
+            /// Result of `test_app_event_task`: the attempt the test event produced.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempt: Option<Box<crate::AppEventAttemptView>>,
             /// Result of `list_bot_waits`.
             #[serde(
                 default,
