@@ -12,12 +12,14 @@ public struct LibraryTabView: View {
     private struct CapabilityKey: Equatable {
         let machineID: String?
         let connected: Bool
+        let accessRevision: Int
     }
 
     @Environment(\.goatPalette) private var palette
     @Bindable public var workspace: WorkspaceViewModel
     @State private var model: LibraryTabModel
     @State private var artifactRefreshKey = 0
+    @State private var memoryAccessRevision = 0
     private let notices = ArtifactNoticeCenter.shared
 
     public init(
@@ -116,13 +118,16 @@ public struct LibraryTabView: View {
             // RN reloads the list when Library regains focus (`LibraryTabScreen.tsx:136-137`).
             if wasOpen, !isOpen { artifactRefreshKey += 1 }
         }
-        .task(id: machine?.id) {
-            guard let machine else { return }
-            await model.loadProjects(machineID: machine.id, client: libraryClient)
+        .onReceive(NotificationCenter.default.publisher(for: .goatLiveMemoryAccessDidChange)) { event in
+            guard let id = event.object as? String, id == machine?.id else { return }
+            memoryAccessRevision &+= 1
         }
-        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false)) {
+        .task(id: CapabilityKey(machineID: machine?.id, connected: machine.map(LibraryTabModel.isConnected) ?? false,
+                                accessRevision: memoryAccessRevision)) {
             guard let machine else { return }
             await model.loadCapabilities(machineID: machine.id, connected: LibraryTabModel.isConnected(machine), client: libraryClient)
+            guard !Task.isCancelled else { return }
+            await model.loadProjects(machineID: machine.id, client: libraryClient)
         }
         .task(id: notices.message) {
             guard notices.message != nil else { return }
