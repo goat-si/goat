@@ -63,4 +63,64 @@ final class PenPairingAwaitedCancelTests: XCTestCase {
         pen.release()
         model.teardown()
     }
+
+    /// Cancel discards a stuck machine only after the cancel finished (:513-519).
+    func testCancelDiscardsOnlyAfterTheCancelFinished() async throws {
+        let pen = SpyPenPairingService(script: [.requesting], hold: true)
+        let model = await model(pen)
+        model.penLinkChanged(first)
+        await pen.waitUntilHolding()
+
+        pen.holdCancel = true
+        model.penCancel()
+        await pen.waitForCancel()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(pen.cancelLog, ["cancel"], "no discard while the cancel runs")
+        pen.releaseCancel()
+        await model.pendingPenCancel?.value
+        XCTAssertEqual(pen.cancelLog, ["cancel", "cancelled", "discard"])
+        pen.release()
+    }
+
+    /// Two links in quick succession while an attempt runs: one cancel of the running attempt, and only the last link
+    /// dials (:409-417).
+    func testOnlyTheLastOfTwoQuickLinksDials() async throws {
+        let pen = SpyPenPairingService(script: [.requesting], hold: true)
+        let model = await model(pen)
+        let third = "goat2://pair?pen=" + String(repeating: "C", count: 120)
+        model.penLinkChanged(first)
+        await pen.waitUntilHolding()
+
+        pen.holdCancel = true
+        model.penLinkChanged(second)
+        model.penLinkChanged(third)
+        await pen.waitForCancel()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(pen.pairCalls.count, 1, "nothing dials while the running attempt is being cancelled")
+        pen.releaseCancel()
+        for _ in 0..<200 where pen.pairCalls.count < 2 { await Task.yield() }
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(pen.cancelCalls.count, 1, "the running attempt is cancelled once")
+        XCTAssertEqual(pen.pairCalls.count, 2)
+        XCTAssertEqual(pen.pairCalls.last, third, "only the last link dials")
+        pen.release()
+        model.teardown()
+    }
+
+    /// Leaving during a held cancel ends the waiting attempt without dialling it.
+    func testLeavingWhileACancelRunsNeverDialsTheWaitingAttempt() async throws {
+        let pen = SpyPenPairingService(script: [.requesting], hold: true)
+        let model = await model(pen)
+        model.penLinkChanged(first)
+        await pen.waitUntilHolding()
+
+        pen.holdCancel = true
+        model.penLinkChanged(second)
+        await pen.waitForCancel()
+        model.teardown()
+        pen.releaseCancel()
+        await model.activePenTask?.value
+        XCTAssertEqual(pen.pairCalls.count, 1, "the attempt that waited for the cancel is stale after leaving")
+        pen.release()
+    }
 }

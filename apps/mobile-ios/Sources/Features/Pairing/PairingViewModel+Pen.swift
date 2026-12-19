@@ -47,6 +47,9 @@ extension PairingViewModel {
         confirmedMachine = machine
         penView = .dialling(replacing: false)
         revealPairingCard()
+        // RN starts the cancel of the running attempt here, before the new attempt waits for it (:409-411), so a
+        // queued older attempt can never cancel a newer one.
+        cancelRunningPen(discardPending: !resumingPen)
 
         activePenTask = Task { [weak self] in
             await self?.runPenAttempt(input, attempt: current)
@@ -61,7 +64,6 @@ extension PairingViewModel {
 
     private func runPenAttempt(_ input: PenInput, attempt: UInt64) async {
         let pen = services.pen
-        cancelRunningPen(discardPending: !resumingPen)
         await pendingPenCancel?.value
         guard isCurrentPen(attempt) else { return }
 

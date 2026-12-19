@@ -48,6 +48,8 @@ final class SpyPenPairingService: PenPairingService {
     private(set) var pairCalls: [String] = []
     private(set) var resumeCalls: [String] = []
     private(set) var cancelCalls: [Bool] = []
+    /// Every `cancelActivePairing` and `discardPending` call, in order.
+    private(set) var cancelLog: [String] = []
     private var holdContinuation: CheckedContinuation<Void, Never>?
     private var holdingWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
@@ -93,12 +95,14 @@ final class SpyPenPairingService: PenPairingService {
 
     func cancelActivePairing(discardPending: Bool) async {
         cancelCalls.append(discardPending)
+        cancelLog.append("cancel")
         cancelled = true
         cancelWaiters.forEach { $0.resume() }
         cancelWaiters.removeAll()
         if holdCancel {
             await withCheckedContinuation { cancelGate = $0 }
         }
+        cancelLog.append("cancelled")
     }
 
     func releaseCancel() {
@@ -107,7 +111,9 @@ final class SpyPenPairingService: PenPairingService {
         cancelGate = nil
     }
 
-    func discardPending(nodeId: String?) async {}
+    func discardPending(nodeId: String?) async {
+        cancelLog.append("discard")
+    }
     func identified() async throws -> PenIdentityOutcome? { .completed }
     func pairedMachines() async throws -> [PenPairedMachine] { [] }
     func pendingNodeIds() async -> [String] { [] }
