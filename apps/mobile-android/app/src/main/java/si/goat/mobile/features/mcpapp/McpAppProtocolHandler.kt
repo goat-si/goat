@@ -8,6 +8,7 @@ import org.json.JSONTokener
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.core.McpAppHostDisplayMode
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
@@ -16,6 +17,12 @@ import si.goat.mobile.navigation.GoatThreadRef
 internal enum class McpAppDisplayMode(val wireValue: String) {
     INLINE("inline"),
     FULLSCREEN("fullscreen"),
+    ;
+
+    fun toHostDisplayMode(): McpAppHostDisplayMode = when (this) {
+        INLINE -> McpAppHostDisplayMode.INLINE
+        FULLSCREEN -> McpAppHostDisplayMode.FULLSCREEN
+    }
 }
 
 internal data class McpAppFullscreenResolution(
@@ -136,12 +143,12 @@ internal class McpAppInlinePresentationController(
     fun tryEnterFullscreen(
         awaitingUser: Boolean,
         userActivated: Boolean,
-        onBeforeNavigate: () -> Unit = {},
+        onBeforeNavigate: (() -> Unit)? = null,
     ): Boolean {
         if (!userActivated || awaitingUser || !isHostFocused) return false
         val target = buildFullscreenRoute()
         if (!navigator.canDraw(target)) return false
-        onBeforeNavigate()
+        onBeforeNavigate?.invoke()
         if (!navigator.navigate(target)) return false
         presentedFullscreen = true
         return true
@@ -166,10 +173,10 @@ internal class McpAppProtocolHandler(
     private val postToApp: (String) -> Unit,
     private val isAwaitingUser: () -> Boolean,
     private val isFocused: () -> Boolean,
-    private val onInlineHeightChanged: (Int) -> Unit = {},
-    private val onEnterFullscreen: () -> Boolean = { false },
-    private val onExitFullscreen: () -> Unit = {},
-    private val onRequestTeardown: () -> Unit = {},
+    private val onInlineHeightChanged: ((Int) -> Unit)? = null,
+    private val onEnterFullscreen: (() -> Boolean)? = null,
+    private val onExitFullscreen: (() -> Unit)? = null,
+    private val onRequestTeardown: (() -> Unit)? = null,
     private val forwardToSession: (messageJson: String, userActivated: Boolean) -> Unit,
 ) {
     private var declaredDisplayModes: Set<String>? = null
@@ -202,13 +209,13 @@ internal class McpAppProtocolHandler(
                     val rawHeight = (params.opt("height") as? Number)?.toDouble()
                     val clamped = mcpAppInlineHeight(rawHeight)
                     if (clamped != null) {
-                        onInlineHeightChanged(clamped)
+                        onInlineHeightChanged?.invoke(clamped)
                     }
                 }
                 forwardToSession(messageJson, userActivated)
             }
             !hasId && method == "ui/notifications/request-teardown" -> {
-                onRequestTeardown()
+                onRequestTeardown?.invoke()
             }
             else -> {
                 forwardToSession(messageJson, userActivated)
@@ -246,7 +253,7 @@ internal class McpAppProtocolHandler(
                 respondDisplayMode(id, McpAppDisplayMode.INLINE.wireValue)
                 return
             }
-            val entered = onEnterFullscreen()
+            val entered = onEnterFullscreen?.invoke() == true
             if (!entered) {
                 respondDisplayMode(id, McpAppDisplayMode.INLINE.wireValue)
             }
@@ -255,7 +262,7 @@ internal class McpAppProtocolHandler(
 
         if (requested == McpAppDisplayMode.INLINE.wireValue && displayMode == McpAppDisplayMode.FULLSCREEN) {
             respondDisplayMode(id, McpAppDisplayMode.INLINE.wireValue)
-            onExitFullscreen()
+            onExitFullscreen?.invoke()
             return
         }
 

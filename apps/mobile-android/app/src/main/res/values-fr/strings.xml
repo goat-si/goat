@@ -529,6 +529,8 @@
     <string name="mcp_app_unable_to_load">Impossible de charger l\'application %1$s</string>
     <string name="mcp_app_closed">L\'application %1$s a été fermée</string>
     <string name="mcp_app_open_fullscreen">L\'application %1$s est ouverte en plein écran</string>
+    <string name="mcp_app_restore_a11y">Restaurer l\'application %1$s</string>
+    <string name="mcp_app_restore_hint">Touchez ou faites défiler pour restaurer l\'application</string>
     <string name="mcp_app_navigated_away">L\'application %1$s a quitté sa page et a été arrêtée</string>
     <string name="mcp_app_webview_label">Application %1$s</string>
     <string name="mcp_app_confirm_open_link_title">Ouvrir un lien provenant de %1$s ?</string>

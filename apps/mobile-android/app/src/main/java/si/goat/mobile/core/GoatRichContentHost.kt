@@ -112,10 +112,14 @@ interface GoatRichContentHost {
     /**
      * Opens the MCP Apps host protocol for one app document. RN builds it with `makeMcpAppHost`
      * (McpAppWebView.tsx:480-650): tool calls, links, messages and downloads go through [McpAppBridge].
+     * [conversationThreadId] is the validated conversation the app's model-context updates go to (RN passes
+     * `conversationThreadId` into `updateModelContext`, McpAppWebView.tsx:555-563); the bridge supplies the
+     * current display through [McpAppBridge.hostContext].
      */
     suspend fun openMcpAppSession(
         environmentId: String,
         threadId: String,
+        conversationThreadId: String,
         itemId: String,
         bridge: McpAppBridge,
     ): HostCallResult<McpAppSession> = notAttached()
@@ -159,6 +163,12 @@ interface McpAppBridge {
 
     /** RN `onExitFullscreen` when the app asks for inline display. */
     fun exitFullscreen()
+
+    /**
+     * The app's host context as it is now (RN `hostContext()`, McpAppWebView.tsx:452-470): read on each request,
+     * so a switch between inline and full screen reaches the app.
+     */
+    fun hostContext(): McpAppHostContext
 }
 
 /** One open MCP app host session. */

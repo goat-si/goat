@@ -72,6 +72,50 @@ internal class McpAppWebViewController {
         }
     }
 
+    fun release() {
+        val view = synchronized(lock) {
+            val current = webView
+            webView = null
+            pageReady = false
+            pendingScripts.clear()
+            current
+        } ?: return
+        destroyWebView(view)
+    }
+
+    fun releaseView(view: WebView) {
+        val shouldDestroy = synchronized(lock) {
+            if (webView === view) {
+                webView = null
+                pageReady = false
+                pendingScripts.clear()
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldDestroy) {
+            destroyWebView(view)
+        }
+    }
+
+    private fun destroyWebView(view: WebView) {
+        val teardown = {
+            runCatching {
+                view.removeJavascriptInterface(MCP_APP_ANDROID_BRIDGE_NAME)
+                view.stopLoading()
+                view.loadUrl("about:blank")
+                view.clearHistory()
+                view.destroy()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            teardown()
+        } else {
+            mainHandler.post { teardown() }
+        }
+    }
+
     fun postToApp(message: String) {
         val script = buildMcpAppReceiveScript(message)
         val target = synchronized(lock) {
@@ -263,14 +307,7 @@ internal fun McpAppWebViewHost(
         },
         onRelease = { view ->
             relay.deactivate()
-            controller.detach(view)
-            runCatching {
-                view.removeJavascriptInterface(MCP_APP_ANDROID_BRIDGE_NAME)
-                view.stopLoading()
-                view.loadUrl("about:blank")
-                view.clearHistory()
-                view.destroy()
-            }
+            controller.releaseView(view)
         },
     )
 }

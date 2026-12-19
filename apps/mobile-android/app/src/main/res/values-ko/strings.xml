@@ -529,6 +529,8 @@
     <string name="mcp_app_unable_to_load">%1$s 앱을 불러올 수 없어요</string>
     <string name="mcp_app_closed">%1$s 앱이 닫혔어요</string>
     <string name="mcp_app_open_fullscreen">%1$s 앱이 전체 화면으로 열려 있어요</string>
+    <string name="mcp_app_restore_a11y">%1$s 앱 복원</string>
+    <string name="mcp_app_restore_hint">탭하거나 스크롤하여 앱 복원</string>
     <string name="mcp_app_navigated_away">%1$s 앱이 페이지를 벗어나 중지되었어요</string>
     <string name="mcp_app_webview_label">%1$s 앱</string>
     <string name="mcp_app_confirm_open_link_title">%1$s의 링크를 열까요?</string>

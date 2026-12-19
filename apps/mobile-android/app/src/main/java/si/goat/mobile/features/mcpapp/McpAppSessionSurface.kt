@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,8 +34,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
@@ -42,10 +52,57 @@ import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppBridge
 import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.core.McpAppHostContext
 import si.goat.mobile.core.McpAppSession
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+
+private val RestorePlaceholderShape = RoundedCornerShape(12.dp)
+
+/** Allows [ThreadMcpAppInline] to release the active session and WebView synchronously on `ON_STOP`. */
+internal class McpAppReleaseHandle {
+    private var action: (() -> Unit)? = null
+
+    fun bind(onRelease: () -> Unit) {
+        action = onRelease
+    }
+
+    fun clear() {
+        action = null
+    }
+
+    fun releaseNow() {
+        action?.invoke()
+    }
+}
+
+/**
+ * Mode-specific surface contract for [McpAppActiveSessionBody]. Every callback is required for its
+ * surface mode with no empty defaults.
+ */
+internal sealed interface McpAppSurfaceMode {
+    val displayMode: McpAppDisplayMode
+    val containerWidthDp: Int
+
+    data class Inline(
+        override val containerWidthDp: Int,
+        val onInlineHeightChanged: (Int) -> Unit,
+        val onEnterFullscreen: (onBeforeNavigate: () -> Unit) -> Boolean,
+        val onClosed: () -> Unit,
+        val releaseHandle: McpAppReleaseHandle,
+    ) : McpAppSurfaceMode {
+        override val displayMode: McpAppDisplayMode = McpAppDisplayMode.INLINE
+    }
+
+    data class Fullscreen(
+        override val containerWidthDp: Int,
+        val containerHeightDp: Int,
+        val onExitFullscreen: () -> Unit,
+    ) : McpAppSurfaceMode {
+        override val displayMode: McpAppDisplayMode = McpAppDisplayMode.FULLSCREEN
+    }
+}
 
 /**
  * Shared live MCP app WebView + host session surface used by both [McpAppFullscreenScreen] and
@@ -55,20 +112,17 @@ import si.goat.mobile.ui.theme.GoatTokens
 internal fun McpAppActiveSessionBody(
     environmentId: String,
     threadId: String,
+    conversationThreadId: String,
     itemId: String,
     document: McpAppDocument,
     loaded: Boolean,
-    displayMode: McpAppDisplayMode,
+    surfaceMode: McpAppSurfaceMode,
     host: GoatRichContentHost,
     context: Context,
     mainHandler: Handler,
     confirmController: McpAppConfirmController,
     isAwaitingUser: () -> Boolean,
     isFocused: () -> Boolean,
-    onInlineHeightChanged: (Int) -> Unit = {},
-    onEnterFullscreen: (onBeforeNavigate: () -> Unit) -> Boolean = { false },
-    onExitFullscreen: () -> Unit = {},
-    onClosed: () -> Unit = {},
     onPageLoaded: () -> Unit,
     onLoadError: () -> Unit,
     onRenderProcessGone: () -> Unit,
@@ -79,12 +133,13 @@ internal fun McpAppActiveSessionBody(
     val webViewController = remember { McpAppWebViewController() }
     var session by remember { mutableStateOf<ManagedMcpAppSession?>(null) }
 
+    val colors = GoatTheme.colors
+    val fontScale = LocalDensity.current.fontScale
+    val latestColors = rememberUpdatedState(colors)
+    val latestFontScale = rememberUpdatedState(fontScale)
+    val latestSurfaceMode = rememberUpdatedState(surfaceMode)
     val latestIsAwaitingUser = rememberUpdatedState(isAwaitingUser)
     val latestIsFocused = rememberUpdatedState(isFocused)
-    val latestOnInlineHeightChanged = rememberUpdatedState(onInlineHeightChanged)
-    val latestOnEnterFullscreen = rememberUpdatedState(onEnterFullscreen)
-    val latestOnExitFullscreen = rememberUpdatedState(onExitFullscreen)
-    val latestOnClosed = rememberUpdatedState(onClosed)
 
     val bridge = remember(context, confirmController, webViewController, mainHandler) {
         object : McpAppBridge {
@@ -103,13 +158,34 @@ internal fun McpAppActiveSessionBody(
             }
 
             override fun exitFullscreen() {
-                mainHandler.post { latestOnExitFullscreen.value() }
+                val fullscreenMode = latestSurfaceMode.value as? McpAppSurfaceMode.Fullscreen ?: return
+                mainHandler.post { fullscreenMode.onExitFullscreen() }
+            }
+
+            override fun hostContext(): McpAppHostContext {
+                val currentMode = latestSurfaceMode.value
+                val heightDp = (currentMode as? McpAppSurfaceMode.Fullscreen)?.containerHeightDp
+                return buildMcpAppHostContext(
+                    displayMode = currentMode.displayMode.toHostDisplayMode(),
+                    containerWidthDp = currentMode.containerWidthDp,
+                    containerHeightDp = heightDp,
+                    colors = latestColors.value,
+                    fontScale = latestFontScale.value,
+                )
             }
         }
     }
 
-    LaunchedEffect(environmentId, threadId, itemId, bridge) {
-        when (val opened = host.openMcpAppSession(environmentId, threadId, itemId, bridge)) {
+    LaunchedEffect(environmentId, threadId, conversationThreadId, itemId, bridge) {
+        when (
+            val opened = host.openMcpAppSession(
+                environmentId = environmentId,
+                threadId = threadId,
+                conversationThreadId = conversationThreadId,
+                itemId = itemId,
+                bridge = bridge,
+            )
+        ) {
             is HostCallResult.Success -> {
                 if (isActive) {
                     session = ManagedMcpAppSession(opened.value)
@@ -117,18 +193,37 @@ internal fun McpAppActiveSessionBody(
                     opened.value.close()
                 }
             }
-            is HostCallResult.Failure -> onSessionFailed()
+            is HostCallResult.Failure -> {
+                if (isActive) {
+                    onSessionFailed()
+                }
+            }
         }
     }
 
-    DisposableEffect(session) {
-        val currentSession = session
+    val currentSession = session
+    DisposableEffect(currentSession) {
         onDispose {
             confirmController.dismissAll()
             currentSession?.closeOnce()
         }
     }
 
+    val releaseHandle = (surfaceMode as? McpAppSurfaceMode.Inline)?.releaseHandle
+    DisposableEffect(releaseHandle, currentSession, webViewController, confirmController) {
+        if (releaseHandle != null) {
+            releaseHandle.bind {
+                confirmController.dismissAll()
+                session?.closeOnce()
+                webViewController.release()
+            }
+        }
+        onDispose {
+            releaseHandle?.clear()
+        }
+    }
+
+    val displayMode = surfaceMode.displayMode
     val protocolHandler = remember(session, displayMode, webViewController, confirmController) {
         session?.let { activeSession ->
             McpAppProtocolHandler(
@@ -136,25 +231,43 @@ internal fun McpAppActiveSessionBody(
                 postToApp = { message -> webViewController.postToApp(message) },
                 isAwaitingUser = { latestIsAwaitingUser.value() },
                 isFocused = { latestIsFocused.value() },
-                onInlineHeightChanged = { clampedDp -> latestOnInlineHeightChanged.value(clampedDp) },
-                onEnterFullscreen = {
-                    latestOnEnterFullscreen.value {
+                onInlineHeightChanged = if (displayMode == McpAppDisplayMode.INLINE) {
+                    { clampedDp ->
+                        (latestSurfaceMode.value as? McpAppSurfaceMode.Inline)
+                            ?.onInlineHeightChanged
+                            ?.invoke(clampedDp)
+                    }
+                } else {
+                    null
+                },
+                onEnterFullscreen = if (displayMode == McpAppDisplayMode.INLINE) {
+                    {
+                        val inline = latestSurfaceMode.value as? McpAppSurfaceMode.Inline
+                        inline?.onEnterFullscreen?.invoke {
+                            confirmController.dismissAll()
+                            activeSession.closeOnce()
+                        } == true
+                    }
+                } else {
+                    null
+                },
+                onExitFullscreen = if (displayMode == McpAppDisplayMode.FULLSCREEN) {
+                    {
                         confirmController.dismissAll()
                         activeSession.closeOnce()
+                        (latestSurfaceMode.value as? McpAppSurfaceMode.Fullscreen)
+                            ?.onExitFullscreen
+                            ?.invoke()
                     }
-                },
-                onExitFullscreen = {
-                    confirmController.dismissAll()
-                    activeSession.closeOnce()
-                    latestOnExitFullscreen.value()
+                } else {
+                    null
                 },
                 onRequestTeardown = {
                     confirmController.dismissAll()
                     activeSession.closeOnce()
-                    if (displayMode == McpAppDisplayMode.FULLSCREEN) {
-                        latestOnExitFullscreen.value()
-                    } else {
-                        latestOnClosed.value()
+                    when (val current = latestSurfaceMode.value) {
+                        is McpAppSurfaceMode.Fullscreen -> current.onExitFullscreen()
+                        is McpAppSurfaceMode.Inline -> current.onClosed()
                     }
                 },
                 forwardToSession = { messageJson, userActivated ->
@@ -244,6 +357,48 @@ internal fun McpAppCenteredStatusMessage(text: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = GoatTheme.colors.foregroundMuted,
             textAlign = TextAlign.Center,
+        )
+    }
+}
+
+/**
+ * Restore placeholder shown for an inactive/evicted inline MCP app slot (`McpAppWebView.tsx:718-730`).
+ */
+@Composable
+internal fun McpAppRestorePlaceholder(
+    server: String,
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GoatTheme.colors
+    val restoreDescription = stringResource(R.string.mcp_app_restore_a11y, server)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .heightIn(min = GoatTokens.MinTouchTarget)
+            .clip(RestorePlaceholderShape)
+            .background(colors.card)
+            .border(GoatTokens.BorderWidth, colors.border, RestorePlaceholderShape)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = restoreDescription
+            }
+            .clickable(onClick = onRestore)
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Text(
+            text = server,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foreground,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = stringResource(R.string.mcp_app_restore_hint),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
         )
     }
 }

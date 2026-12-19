@@ -20,6 +20,8 @@ interface McpAppStrings {
     fun unableToLoad(server: String): String
     fun closed(server: String): String
     fun openFullscreen(server: String): String
+    fun restoreA11y(server: String): String
+    fun restoreHint(): String
     fun navigatedAway(server: String): String
     fun webViewLabel(server: String): String
     fun confirmOpenLinkTitle(server: String): String
@@ -46,6 +48,11 @@ class ResourcesMcpAppStrings(private val res: Resources) : McpAppStrings {
 
     override fun openFullscreen(server: String): String =
         res.getString(R.string.mcp_app_open_fullscreen, server)
+
+    override fun restoreA11y(server: String): String =
+        res.getString(R.string.mcp_app_restore_a11y, server)
+
+    override fun restoreHint(): String = res.getString(R.string.mcp_app_restore_hint)
 
     override fun navigatedAway(server: String): String =
         res.getString(R.string.mcp_app_navigated_away, server)

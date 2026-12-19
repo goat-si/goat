@@ -181,3 +181,27 @@ data class McpAppDocument(
     val allow: String,
     val frameDomains: List<String> = emptyList(),
 )
+
+/** How an MCP app is shown (RN `displayMode`). */
+enum class McpAppHostDisplayMode(val wire: String) { INLINE("inline"), FULLSCREEN("fullscreen") }
+
+/**
+ * RN `McpAppHostContext` (McpAppWebView.tsx:452-470): display mode and the modes on offer, the container size
+ * (full screen: width and height; inline: width and the inline max height), theme and style variables, and the
+ * mobile platform facts RN reports.
+ */
+data class McpAppHostContext(
+    val displayMode: McpAppHostDisplayMode,
+    val availableDisplayModes: List<McpAppHostDisplayMode> = listOf(McpAppHostDisplayMode.INLINE, McpAppHostDisplayMode.FULLSCREEN),
+    val containerWidth: Int,
+    val containerHeight: Int?,
+    val containerMaxHeight: Int?,
+    val theme: String,
+    val styleVariables: Map<String, String>,
+    val locale: String,
+    val timeZone: String,
+    val userAgent: String,
+    val platform: String = "mobile",
+    val touch: Boolean = true,
+    val hover: Boolean = false,
+)

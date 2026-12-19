@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
@@ -118,6 +120,7 @@ fun McpAppFullscreenScreen(
 
     McpAppFullscreenContent(
         route = route,
+        conversationThreadId = conversationThreadId,
         host = host,
         awaitingUser = awaitingUser,
         isTopRoute = isTopRoute,
@@ -200,6 +203,7 @@ private fun McpAppHeader(
 @Composable
 private fun McpAppFullscreenContent(
     route: GoatRoute.ThreadMcpApp,
+    conversationThreadId: String,
     host: GoatRichContentHost,
     awaitingUser: Boolean,
     isTopRoute: Boolean,
@@ -277,12 +281,14 @@ private fun McpAppFullscreenContent(
             .statusBarsPadding(),
     ) {
         McpAppHeader(title = headerTitle, onClose = onClose)
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .navigationBarsPadding(),
         ) {
+            val containerWidthDp = maxWidth.value.roundToInt()
+            val containerHeightDp = maxHeight.value.roundToInt()
             when (val current = phase) {
                 McpAppBodyPhase.Resolving -> McpAppLoadingOverlay()
                 McpAppBodyPhase.Unavailable -> {
@@ -298,17 +304,21 @@ private fun McpAppFullscreenContent(
                         McpAppActiveSessionBody(
                             environmentId = environmentId,
                             threadId = threadId,
+                            conversationThreadId = conversationThreadId,
                             itemId = itemId,
                             document = current.document,
                             loaded = current.loaded,
-                            displayMode = McpAppDisplayMode.FULLSCREEN,
+                            surfaceMode = McpAppSurfaceMode.Fullscreen(
+                                containerWidthDp = containerWidthDp,
+                                containerHeightDp = containerHeightDp,
+                                onExitFullscreen = { latestOnClose.value() },
+                            ),
                             host = host,
                             context = context,
                             mainHandler = mainHandler,
                             confirmController = confirmController,
                             isAwaitingUser = { latestAwaitingUser.value },
                             isFocused = { latestIsTopRoute.value },
-                            onExitFullscreen = { latestOnClose.value() },
                             onPageLoaded = { phase = McpAppStateMachine.onPageLoaded(phase) },
                             onLoadError = { phase = McpAppStateMachine.onLoadError(phase) },
                             onRenderProcessGone = {

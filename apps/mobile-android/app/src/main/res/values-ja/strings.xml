@@ -529,6 +529,8 @@
     <string name="mcp_app_unable_to_load">%1$s アプリを読み込めませんでした</string>
     <string name="mcp_app_closed">%1$s アプリは閉じられました</string>
     <string name="mcp_app_open_fullscreen">%1$s アプリは全画面で開いています</string>
+    <string name="mcp_app_restore_a11y">%1$s アプリを復元</string>
+    <string name="mcp_app_restore_hint">タップまたはスクロールしてアプリを復元</string>
     <string name="mcp_app_navigated_away">%1$s アプリはページを離れたため停止されました</string>
     <string name="mcp_app_webview_label">%1$s アプリ</string>
     <string name="mcp_app_confirm_open_link_title">%1$s からのリンクを開きますか？</string>

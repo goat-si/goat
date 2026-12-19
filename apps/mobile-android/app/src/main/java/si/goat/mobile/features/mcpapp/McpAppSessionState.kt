@@ -52,6 +52,10 @@ object McpAppStateMachine {
     fun onPageLoaded(phase: McpAppBodyPhase): McpAppBodyPhase =
         if (phase is McpAppBodyPhase.Active) phase.copy(loaded = true) else phase
 
+    /** Resets loaded state when an active inline WebView is evicted, scrolled offscreen, or backgrounded. */
+    fun onDeactivated(phase: McpAppBodyPhase): McpAppBodyPhase =
+        if (phase is McpAppBodyPhase.Active && phase.loaded) phase.copy(loaded = false) else phase
+
     /**
      * RN `restart` (`McpAppWebView.tsx:293-303`): restart once when the render process crashes
      * (`generation == 0 -> 1`), then transition to the crashed/unable-to-load state.

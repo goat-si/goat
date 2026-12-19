@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -24,10 +25,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.math.roundToInt
 import si.goat.mobile.R
 import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.McpAppDocument
+import si.goat.mobile.features.richcontent.livehtml.LocalThreadWidgetVisibility
+import si.goat.mobile.features.richcontent.livehtml.MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS
+import si.goat.mobile.features.richcontent.livehtml.WidgetWebViewLruPool
+import si.goat.mobile.features.richcontent.livehtml.WidgetWebViewSlotRegistration
+import si.goat.mobile.features.richcontent.livehtml.mobileWidgetWebViewLru
+import si.goat.mobile.features.richcontent.livehtml.rememberWidgetWebViewSlot
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -38,10 +49,11 @@ private val InlinePlaceholderShape = RoundedCornerShape(8.dp)
  * Inline MCP app feed host (`features/threads/McpAppWebView.tsx` `ThreadMcpApp` with
  * `displayMode = "inline"`, mounted from `renderFeedEntry.tsx:211-224`).
  *
- * Uses the same sandboxed WebView policy as [McpAppFullscreenScreen], clamps app-reported heights
- * to RN's `[80, 420]` dp bounds, refuses `requestDisplayMode("fullscreen")` while
- * `awaitingUser`/unfocused/without user activation, navigates to [si.goat.mobile.navigation.GoatRoute.ThreadMcpApp]
- * with all five params on fullscreen entry, and recreates the inline WebView when fullscreen closes.
+ * Shares [mobileWidgetWebViewLru] with live-HTML cards to bound live WebViews, releases the
+ * WebView and session when evicted, scrolled away, or backgrounded, renders RN's restore
+ * placeholder for inactive slots, validates `conversationThreadId` through
+ * [GoatRichContentHost.conversationThreadFor], clamps app-reported heights to `[80, 420]` dp,
+ * and recreates the inline WebView when fullscreen closes.
  */
 @Composable
 fun ThreadMcpAppInline(
@@ -51,6 +63,29 @@ fun ThreadMcpAppInline(
     itemId: String,
     revision: String?,
     host: GoatRichContentHost,
+    modifier: Modifier = Modifier,
+) {
+    ThreadMcpAppInlineInternal(
+        environmentId = environmentId,
+        threadId = threadId,
+        conversationThreadId = conversationThreadId,
+        itemId = itemId,
+        revision = revision,
+        host = host,
+        pool = mobileWidgetWebViewLru,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun ThreadMcpAppInlineInternal(
+    environmentId: String,
+    threadId: String,
+    conversationThreadId: String,
+    itemId: String,
+    revision: String?,
+    host: GoatRichContentHost,
+    pool: WidgetWebViewLruPool,
     modifier: Modifier = Modifier,
 ) {
     if (
@@ -71,6 +106,7 @@ fun ThreadMcpAppInline(
     }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val cancelLabel = stringResource(R.string.action_cancel)
     val defaultTitle = stringResource(R.string.mcp_app_default_title)
     val navigator = LocalGoatNavigator.current
@@ -81,11 +117,16 @@ fun ThreadMcpAppInline(
     val hostEntryKey = remember(navigator, environmentId, threadId, itemId) {
         navigator.stack.lastOrNull()?.key
     }
+    val validatedConversationThreadId = host.conversationThreadFor(
+        environmentId = environmentId,
+        threadId = threadId,
+        requested = conversationThreadId,
+    )
     val latestRevision = rememberUpdatedState(revision)
     val presentationController = remember(
         environmentId,
         threadId,
-        conversationThreadId,
+        validatedConversationThreadId,
         itemId,
         navigator,
         hostEntryKey,
@@ -93,7 +134,7 @@ fun ThreadMcpAppInline(
         McpAppInlinePresentationController(
             environmentId = environmentId,
             threadId = threadId,
-            conversationThreadId = conversationThreadId,
+            conversationThreadId = validatedConversationThreadId,
             itemId = itemId,
             revisionProvider = { latestRevision.value },
             navigator = navigator,
@@ -101,7 +142,7 @@ fun ThreadMcpAppInline(
         )
     }
 
-    val awaitingUser by host.observeAwaitingUser(environmentId, conversationThreadId).collectAsState()
+    val awaitingUser by host.observeAwaitingUser(environmentId, validatedConversationThreadId).collectAsState()
     val latestAwaitingUser = rememberUpdatedState(awaitingUser)
     val isHostFocused = presentationController.isHostFocused
     val latestIsHostFocused = rememberUpdatedState(isHostFocused)
@@ -111,8 +152,12 @@ fun ThreadMcpAppInline(
     }
     val pendingConfirm by confirmController.pending.collectAsState()
 
-    var heightDp by remember(slotKey) {
-        mutableIntStateOf(McpAppInlineHeightCache.get(slotKey) ?: MCP_APP_INLINE_MAX_HEIGHT_DP)
+    var heightDp by remember(slotKey, pool) {
+        mutableIntStateOf(
+            pool.getCachedHeight(slotKey)
+                ?: McpAppInlineHeightCache.get(slotKey)
+                ?: MCP_APP_INLINE_MAX_HEIGHT_DP,
+        )
     }
     var presentedFullscreen by remember(presentationController) { mutableStateOf(false) }
     var phase by remember(environmentId, threadId, itemId) {
@@ -124,6 +169,82 @@ fun ThreadMcpAppInline(
     var documentKeyCounter by remember(environmentId, threadId, itemId) { mutableIntStateOf(0) }
     var restoreNonce by remember(environmentId, threadId, itemId) { mutableIntStateOf(0) }
     var lastRestoreNonce by remember(environmentId, threadId, itemId) { mutableIntStateOf(0) }
+    var sessionEpoch by remember(environmentId, threadId, itemId) { mutableIntStateOf(0) }
+    val releaseHandle = remember(environmentId, threadId, itemId) { McpAppReleaseHandle() }
+
+    var isActivityForeground by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    val feedVisibility = LocalThreadWidgetVisibility.current
+    val latestFeedVisibility = rememberUpdatedState(feedVisibility)
+    val slotState = computeMcpAppInlineSlotState(
+        phase = phase,
+        presentedFullscreen = presentedFullscreen,
+        routeFocused = isHostFocused,
+        activityForeground = isActivityForeground,
+        feedVisibility = feedVisibility,
+    )
+    val latestLruEnabled = rememberUpdatedState(slotState.enabled)
+
+    DisposableEffect(lifecycleOwner, pool, slotKey, releaseHandle) {
+        var wasForeground = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        val observer = LifecycleEventObserver { owner, event ->
+            val foreground = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            isActivityForeground = foreground
+            if (event == Lifecycle.Event.ON_STOP || !foreground) {
+                wasForeground = false
+                if (latestLruEnabled.value) {
+                    pool.updateSlot(
+                        id = slotKey,
+                        input = WidgetWebViewSlotRegistration(
+                            visible = false,
+                            streaming = false,
+                            sizeVisible = 0f,
+                        ),
+                    )
+                }
+                releaseHandle.releaseNow()
+                phase = McpAppStateMachine.onDeactivated(phase)
+                sessionEpoch += 1
+            } else if (!wasForeground && foreground) {
+                wasForeground = true
+                val visibleNow = latestLruEnabled.value &&
+                    latestIsHostFocused.value &&
+                    (latestFeedVisibility.value?.visible ?: true)
+                if (visibleNow) {
+                    pool.updateSlot(
+                        id = slotKey,
+                        input = WidgetWebViewSlotRegistration(
+                            visible = true,
+                            streaming = false,
+                            sizeVisible = latestFeedVisibility.value?.sizeVisible,
+                        ),
+                        debounceHydrationMs = MOBILE_WIDGET_HYDRATION_DEBOUNCE_MS,
+                    )
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    val slotActive = rememberWidgetWebViewSlot(
+        id = slotKey,
+        enabled = slotState.enabled,
+        visible = slotState.visible,
+        streaming = false,
+        sizeVisible = slotState.sizeVisible,
+        pool = pool,
+    )
+
+    LaunchedEffect(slotActive) {
+        if (!slotActive) {
+            phase = McpAppStateMachine.onDeactivated(phase)
+        }
+    }
 
     LaunchedEffect(presentedFullscreen, isHostFocused) {
         if (presentationController.checkReturnedFromFullscreen()) {
@@ -134,9 +255,10 @@ fun ThreadMcpAppInline(
         }
     }
 
-    LaunchedEffect(slotKey, heightDp, phase) {
+    LaunchedEffect(slotKey, pool, heightDp, phase) {
         val loaded = (phase as? McpAppBodyPhase.Active)?.loaded == true
         if (loaded || heightDp != MCP_APP_INLINE_MAX_HEIGHT_DP) {
+            pool.setCachedHeight(slotKey, heightDp)
             McpAppInlineHeightCache.put(slotKey, heightDp)
         }
     }
@@ -227,49 +349,62 @@ fun ThreadMcpAppInline(
                 }
             }
             is McpAppBodyPhase.Active -> {
-                Box(modifier = containerModifier) {
-                    key(current.documentKey, current.generation) {
-                        McpAppActiveSessionBody(
-                            environmentId = environmentId,
-                            threadId = threadId,
-                            itemId = itemId,
-                            document = current.document,
-                            loaded = current.loaded,
-                            displayMode = McpAppDisplayMode.INLINE,
-                            host = host,
-                            context = context,
-                            mainHandler = mainHandler,
-                            confirmController = confirmController,
-                            isAwaitingUser = { latestAwaitingUser.value },
-                            isFocused = { latestIsHostFocused.value },
-                            onInlineHeightChanged = { clampedDp -> heightDp = clampedDp },
-                            onEnterFullscreen = { onBeforeNavigate ->
-                                val entered = presentationController.tryEnterFullscreen(
-                                    awaitingUser = latestAwaitingUser.value,
-                                    userActivated = true,
-                                    onBeforeNavigate = onBeforeNavigate,
-                                )
-                                if (entered) {
-                                    presentedFullscreen = true
-                                }
-                                entered
-                            },
-                            onClosed = { phase = McpAppStateMachine.onClosed(phase) },
-                            onPageLoaded = { phase = McpAppStateMachine.onPageLoaded(phase) },
-                            onLoadError = { phase = McpAppStateMachine.onLoadError(phase) },
-                            onRenderProcessGone = {
-                                val next = McpAppStateMachine.onRenderProcessGone(phase)
-                                if (next is McpAppBodyPhase.Active) {
-                                    heightDp = MCP_APP_INLINE_MAX_HEIGHT_DP
-                                }
-                                phase = next
-                            },
-                            onNavigatedAway = {
-                                phase = McpAppStateMachine.onNavigatedAway(phase)
-                            },
-                            onSessionFailed = {
-                                phase = McpAppStateMachine.onSessionFailed(current.document.server)
-                            },
+                BoxWithConstraints(modifier = containerModifier) {
+                    val containerWidthDp = maxWidth.value.roundToInt()
+                    if (slotActive && isActivityForeground) {
+                        key(current.documentKey, current.generation, sessionEpoch) {
+                            McpAppActiveSessionBody(
+                                environmentId = environmentId,
+                                threadId = threadId,
+                                conversationThreadId = validatedConversationThreadId,
+                                itemId = itemId,
+                                document = current.document,
+                                loaded = current.loaded,
+                                surfaceMode = McpAppSurfaceMode.Inline(
+                                    containerWidthDp = containerWidthDp,
+                                    onInlineHeightChanged = { clampedDp -> heightDp = clampedDp },
+                                    onEnterFullscreen = { onBeforeNavigate ->
+                                        val entered = presentationController.tryEnterFullscreen(
+                                            awaitingUser = latestAwaitingUser.value,
+                                            userActivated = true,
+                                            onBeforeNavigate = onBeforeNavigate,
+                                        )
+                                        if (entered) {
+                                            presentedFullscreen = true
+                                        }
+                                        entered
+                                    },
+                                    onClosed = { phase = McpAppStateMachine.onClosed(phase) },
+                                    releaseHandle = releaseHandle,
+                                ),
+                                host = host,
+                                context = context,
+                                mainHandler = mainHandler,
+                                confirmController = confirmController,
+                                isAwaitingUser = { latestAwaitingUser.value },
+                                isFocused = { latestIsHostFocused.value },
+                                onPageLoaded = { phase = McpAppStateMachine.onPageLoaded(phase) },
+                                onLoadError = { phase = McpAppStateMachine.onLoadError(phase) },
+                                onRenderProcessGone = {
+                                    val next = McpAppStateMachine.onRenderProcessGone(phase)
+                                    if (next is McpAppBodyPhase.Active) {
+                                        heightDp = MCP_APP_INLINE_MAX_HEIGHT_DP
+                                    }
+                                    phase = next
+                                },
+                                onNavigatedAway = {
+                                    phase = McpAppStateMachine.onNavigatedAway(phase)
+                                },
+                                onSessionFailed = {
+                                    phase = McpAppStateMachine.onSessionFailed(current.document.server)
+                                },
+                            )
+                        }
+                    } else {
+                        val server = McpAppStateMachine.serverLabel(current.document.server, defaultTitle)
+                        McpAppRestorePlaceholder(
+                            server = server,
+                            onRestore = { pool.touchSlot(slotKey) },
                         )
                     }
                 }
