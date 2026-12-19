@@ -257,3 +257,32 @@ loading settles. The contact-sheet regression now also opens with a loading
 snapshot and expects `Loading decisions…`; it failed there before the fix
 (`DecisionsContactSheetTest.kt:48`). The route now defers its first selection
 while loading. NOT RUN: the green run of both loading and focus cases.
+The Decisions loading skeleton also needs its RN accessibility label rather
+than Inbox's `Loading requests…`; the focused Preview test compiled and failed
+at the semantics assertion (`DecisionsContactSheetTest.kt:66`) before the
+shared skeleton gained a label parameter. NOT RUN: its green verification.
+
+Android trunk subsequently merged M3-INT live client `5ea9daa551`; merged it
+cleanly. `LiveGoatCoreClient` and `CutoverGatedGoatCoreClient` do not implement
+`InboxQueueClient`, so the lane's preview-only queue does not expose live pending
+requests even when the live workspace has them. The older `InboxItem` projection
+does not retain the full scoped request and question/approval data needed by the
+new seam (`core/GoatModels.kt:129-145`); fabricating it would risk sending to the
+wrong request. Live queue projection and response wiring remain a release blocker,
+not a claim of completed live integration.
+
+After merging newer trunk `52f957cf26` and M3-INT `5ea9daa551`, the first
+three-flavor compile failed because M3's live and cutover clients still override
+the trunk `launchBotQuickPrompt` interface method that the Bots branch removed.
+Restored the trunk interface and its Preview/Unbound implementations without
+restoring the removed tab UI; extracted the Preview method to keep the client
+under 600 lines. NOT RUN: post-repair compile and gates.
+
+Trunk advanced through `52f957cf26` (pull requests), `5ea9daa551` (M3-INT),
+and `e04c94bd3f` (voice). The first merge retained both the Inbox/Bots preview
+seams and host-aware pull-request fixture, plus the adaptive shell's Inbox and
+pull-request hooks; the M3 merge was clean; the voice merge kept the global
+voice wrapper around the existing artifact overlay and tab hooks. Shared fleet
+files still match the Bots branch. The focused post-repair Preview test is
+queued. NOT RUN: compilation on this merge, skeleton-label red/green, final
+three-flavor gate, and final-head captures.

@@ -105,7 +105,7 @@ internal fun DecisionsRouteScreen(coreClient: GoatCoreClient) {
             }
             if (queue.isLoading) {
                 Text(stringResource(if (item == null) R.string.decisions_route_loading else R.string.decisions_route_checking_more), color = colors.foregroundMuted)
-                if (item == null) GoatInboxLoadingSkeleton()
+                if (item == null) GoatInboxLoadingSkeleton(stringResource(R.string.decisions_route_loading))
             }
             if (item == null && !queue.isLoading && queue.unreachable.isEmpty()) {
                 Text(stringResource(R.string.decisions_route_empty), style = MaterialTheme.typography.titleMedium, color = colors.foreground)

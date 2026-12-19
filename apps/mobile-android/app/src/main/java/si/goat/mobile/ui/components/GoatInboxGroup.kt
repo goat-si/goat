@@ -113,11 +113,10 @@ fun GoatInboxNoMatches() {
 
 /** Loading placeholders in RN features/workspace/InboxTabScreen.tsx:147-169. */
 @Composable
-fun GoatInboxLoadingSkeleton() {
+fun GoatInboxLoadingSkeleton(label: String = stringResource(R.string.inbox_queue_loading)) {
     val colors = GoatTheme.colors
-    val loading = stringResource(R.string.inbox_queue_loading)
     Column(Modifier.semantics(mergeDescendants = true) {
-        contentDescription = loading
+        contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo.Indeterminate
     }, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         repeat(3) {
