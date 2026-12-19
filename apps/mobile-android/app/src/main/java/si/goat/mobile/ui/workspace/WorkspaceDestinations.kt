@@ -47,6 +47,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             onNavigateBack = { navigator.goBack() },
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
+            routeEnvironmentId = checkNotNull(route.threadRef).environmentId,
             onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
                 .takeIf { navigator.canDraw(it) }
                 ?.let { sheet -> { navigator.navigate(sheet) } },

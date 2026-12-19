@@ -105,6 +105,8 @@ fun ThreadDetailScreen(
     modifier: Modifier = Modifier,
     /** Opens the thread's linked pull requests (RN ThreadPullRequests sheet); null hides the PRs pill. */
     onOpenPullRequests: (() -> Unit)? = null,
+    /** The thread route's environment (RN ThreadRouteScreen route params); null where no route carries one. */
+    routeEnvironmentId: String? = null,
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
@@ -124,7 +126,7 @@ fun ThreadDetailScreen(
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
-    val environmentId = workspace.threads.firstOrNull { it.id == threadId }
+    val environmentId = routeEnvironmentId?.takeIf { it.isNotBlank() } ?: workspace.threads.firstOrNull { it.id == threadId }
         ?.environmentId?.takeIf { it.isNotBlank() }
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
     val navigator = LocalGoatNavigator.current
