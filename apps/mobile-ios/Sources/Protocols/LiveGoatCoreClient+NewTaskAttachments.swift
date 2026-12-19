@@ -90,7 +90,8 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Host returned an invalid attachment upload target.")
         }
 
-        let phoneIdentity = try LiveGoatCoreClientPairing.loadOrCreatePhoneIdentity(
+        let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
+            for: machine,
             bridge: bridge,
             store: machineStore
         )

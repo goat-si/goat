@@ -52,6 +52,16 @@ final class S12PullRequestsPass14Tests: XCTestCase {
         )
         XCTAssertTrue(overview.contains("PullRequestNumberFormatting.stackLayerPrimaryTitle(title: layer.title, headBranch: layer.headBranch)"))
         XCTAssertTrue(overview.contains("PullRequestNumberFormatting.stackLayerDetail(number: layer.number, position: index + 1, total: stack.layers.count)"))
+        XCTAssertTrue(overview.contains("PullRequestNumberFormatting.stackLayerStatusLabel(state: layer.state, isDraft: layer.isDraft)"))
+    }
+
+    /// P15B-04: Non-current stack layers display their trailing status label (`Open`, `Draft`, `Merged`, `Closed`, RN `PullRequestStackCard.tsx:72`).
+    func testStackLayerStatusLabelCoversAllStates() {
+        XCTAssertEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .open, isDraft: false), "Open")
+        XCTAssertEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .open, isDraft: true), "Draft")
+        XCTAssertEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .draft, isDraft: false), "Draft")
+        XCTAssertEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .merged, isDraft: false), "Merged")
+        XCTAssertEqual(PullRequestNumberFormatting.stackLayerStatusLabel(state: .closed, isDraft: false), "Closed")
     }
 
     /// P14C-07: Submit review sheet subtitle falls back to `#number · repository` when `headSHA` is missing (RN `PullRequestReviewSheet.tsx:148`).
@@ -79,7 +89,7 @@ final class S12PullRequestsPass14Tests: XCTestCase {
             stackCount: 1
         )
         XCTAssertEqual(conflicting.title, "Resolve conflicts to merge")
-        XCTAssertEqual(conflicting.systemImage, "exclamationmark.triangle.fill")
+        XCTAssertEqual(conflicting.systemImage, "exclamationmark.triangle")
 
         // Conflicts also take precedence over pending auto-merge (matching RN `mergeControlStatus`).
         let conflictingWithAutoMerge = PullRequestMergeButtonPresentation.resolve(
