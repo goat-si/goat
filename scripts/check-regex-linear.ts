@@ -27,6 +27,7 @@ import {
   formatRegexLinearReport,
   formatTrustedBaseComparison,
   lowerBaseline,
+  readBaseBaseline,
   REGEX_LINEAR_BASELINE_FILE,
   scanRegexLinearRepo,
   type RegexLinearBaseline,
@@ -82,14 +83,12 @@ function trustedBaseBaseline(): { ref: string; baseline: RegexLinearBaseline | "
   // which is that merge commit's first parent.
   const mergeBase = git(["merge-base", "HEAD", ref]);
   const commit = mergeBase.ok && mergeBase.out ? mergeBase.out : git(["rev-parse", ref]).out;
-  const object = commit + ":" + REGEX_LINEAR_BASELINE_FILE;
-  if (!git(["cat-file", "-e", object]).ok) return { ref: ref + " (" + commit.slice(0, 11) + ")", baseline: "absent" };
-  const text = git(["show", object]);
-  if (!text.ok) {
-    console.error("check-regex-linear: cannot read " + object);
+  const read = readBaseBaseline(commit, git);
+  if (read.kind === "error") {
+    console.error("check-regex-linear: base baseline on " + ref + ": " + read.detail);
     process.exit(1);
   }
-  return { ref: ref + " (" + commit.slice(0, 11) + ")", baseline: JSON.parse(text.out) as RegexLinearBaseline };
+  return { ref: ref + " (" + commit.slice(0, 11) + ")", baseline: read.kind === "absent" ? "absent" : read.baseline };
 }
 
 const report = scanRegexLinearRepo(repoRoot);

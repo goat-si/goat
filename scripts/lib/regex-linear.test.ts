@@ -10,6 +10,7 @@ import {
   evaluateRegexLinear,
   isRegexLinearSource,
   lowerBaseline,
+  readBaseBaseline,
   regexLiteralParts,
   scanRegexLinearSource,
   type RegexLinearBaseline,
@@ -295,4 +296,22 @@ test("one allow comment exempts one finding", () => {
   assert.deepEqual(report.allowed.map((a) => a.source), ["[/\\\\]+$"]);
   assert.deepEqual(report.violations.map((v) => v.source), ["\\s+$"]);
   assert.deepEqual(report.badAllowComments, []);
+});
+
+test("the base baseline is absent only when git ls-tree succeeds and lists nothing", () => {
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const baselineText = JSON.stringify(baselineOf([["a.ts", "/\\s+$/", 1]]));
+  const runner = (lsTree: { ok: boolean; out: string }, show: { ok: boolean; out: string }) => (gitArgs: readonly string[]) =>
+    gitArgs[0] === "ls-tree" ? lsTree : show;
+  const listed = { ok: true, out: "100644 blob abc\tscripts/regex-linear-baseline.json" };
+  assert.deepEqual(readBaseBaseline(commit, runner({ ok: true, out: "" }, { ok: false, out: "" })), { kind: "absent" });
+  const read = readBaseBaseline(commit, runner(listed, { ok: true, out: baselineText }));
+  assert.equal(read.kind, "baseline");
+  // Every other outcome fails closed: a git error (status 128), an unreadable file, invalid JSON, a wrong shape, no commit.
+  assert.equal(readBaseBaseline(commit, runner({ ok: false, out: "" }, { ok: true, out: baselineText })).kind, "error");
+  assert.equal(readBaseBaseline(commit, runner(listed, { ok: false, out: "" })).kind, "error");
+  assert.equal(readBaseBaseline(commit, runner(listed, { ok: true, out: "{not json" })).kind, "error");
+  assert.equal(readBaseBaseline(commit, runner(listed, { ok: true, out: '{"findings":[{"file":1}]}' })).kind, "error");
+  assert.equal(readBaseBaseline(commit, runner(listed, { ok: true, out: "null" })).kind, "error");
+  assert.equal(readBaseBaseline("", runner({ ok: true, out: "" }, { ok: true, out: "" })).kind, "error");
 });

@@ -519,3 +519,41 @@ export function measureRegexLinearAllowComments(repoRoot: string): RatchetFindin
     })),
   );
 }
+
+export interface GitRunResult {
+  readonly ok: boolean;
+  readonly out: string;
+}
+
+export type BaseBaselineRead =
+  | { readonly kind: "absent" }
+  | { readonly kind: "baseline"; readonly baseline: RegexLinearBaseline }
+  | { readonly kind: "error"; readonly detail: string };
+
+/**
+ * Reads the baseline file at a base commit through git. Absent only when git ls-tree succeeds and lists nothing (the
+ * base predates the file); a git error, an unreadable file or a file that is not a baseline is an error (fail closed).
+ */
+export function readBaseBaseline(commit: string, run: (gitArgs: readonly string[]) => GitRunResult): BaseBaselineRead {
+  if (!/^[0-9a-f]{7,64}$/u.test(commit)) return { kind: "error", detail: "cannot resolve the base commit (" + JSON.stringify(commit) + ")" };
+  const listed = run(["ls-tree", commit, "--", REGEX_LINEAR_BASELINE_FILE]);
+  if (!listed.ok) return { kind: "error", detail: "git ls-tree " + commit + " failed" };
+  if (listed.out === "") return { kind: "absent" };
+  const shown = run(["show", commit + ":" + REGEX_LINEAR_BASELINE_FILE]);
+  if (!shown.ok) return { kind: "error", detail: "cannot read " + commit + ":" + REGEX_LINEAR_BASELINE_FILE };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(shown.out);
+  } catch (error) {
+    return { kind: "error", detail: REGEX_LINEAR_BASELINE_FILE + " at " + commit + " is not JSON: " + (error as Error).message };
+  }
+  const findings = (parsed as { findings?: unknown } | null)?.findings;
+  const valid =
+    Array.isArray(findings) &&
+    findings.every((e: unknown) => {
+      const entry = e as { file?: unknown; pattern?: unknown; count?: unknown } | null;
+      return typeof entry?.file === "string" && typeof entry.pattern === "string" && Number.isInteger(entry.count);
+    });
+  if (!valid) return { kind: "error", detail: REGEX_LINEAR_BASELINE_FILE + " at " + commit + " has no valid findings list" };
+  return { kind: "baseline", baseline: parsed as RegexLinearBaseline };
+}
