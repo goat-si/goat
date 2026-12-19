@@ -537,4 +537,65 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         XCTAssertEqual(bridgeCreatedCount.value, 1)
         XCTAssertEqual(snapshot.machines.map(\.id), ["env-alpha"])
     }
+
+    // MARK: - RN preferences cutover (LegacyPreferencesCutover)
+
+    @MainActor
+    func testPreferencesCutoverOpensNeitherTheRNDatabaseNorKeychainItemsBeforeTheGateCompletes() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("prefs-gate-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        FileManager.default.createFile(atPath: dir.appendingPathComponent("goat-client.db").path, contents: Data("db".utf8))
+        let database = AtomicCounter(), secure = AtomicCounter(), sentinel = AtomicCounter()
+        let cutover = LegacyPreferencesCutover(
+            databaseDirectory: dir,
+            readDatabaseRow: { _ in database.increment(); return nil },
+            readSecureString: { key in
+                secure.increment()
+                return key == LegacyPreferencesCutover.legacyKey ? #"{"language":"ko"}"# : nil
+            },
+            isDone: { sentinel.increment(); return false },
+            markDone: { sentinel.increment() }
+        )
+        let report = KeychainCutoverReport(
+            migratedKeys: [], preservedExistingNativeKeys: [], postponedKeys: ["k"], skippedNotPresentCount: 0, protectedDataReady: false
+        )
+        let storage = MemoryPreferenceStorage()
+        let preferences = SettingsPreferences(storage: storage)
+        for state: CutoverMigrationState in [.pending, .running, .incomplete(report), .failed("boom"), .noLegacyData] {
+            let outcome = await cutover.run(gateState: state, preferences: preferences)
+            XCTAssertEqual(outcome, .notAllowed, "\(state)")
+        }
+        XCTAssertEqual(database.value, 0)
+        XCTAssertEqual(secure.value, 0)
+        XCTAssertEqual(sentinel.value, 0)
+        XCTAssertNil(storage.data)
+
+        let done = await cutover.run(gateState: .completed(KeychainCutoverReport(
+            migratedKeys: ["k"], preservedExistingNativeKeys: [], postponedKeys: [], skippedNotPresentCount: 0, protectedDataReady: true
+        )), preferences: preferences)
+        XCTAssertEqual(done, .filled(source: .legacy, copiedKeys: 1, keptNativeKeys: 0), "The same spies are reached once the gate completes")
+        XCTAssertEqual(database.value, 1)
+    }
+
+    func testPostCutoverHookRunsWithTheCompletedStateAndNeverGatesStartup() async {
+        let identity = GoatAppIdentity.dev
+        let backend = SpyKeychainBackend()
+        seedSampleLegacyMachine(in: backend, identity: identity)
+        let gate = ProtectedDataGate(provider: MutableProtectedDataProvider(initial: true))
+        let fired = expectation(description: "post-cutover hook")
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: gate,
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: backend,
+            localCatalogMetadataProvider: SpyCatalogProvider(envelopeJSON: nil),
+            postCutoverHook: { state, _ in
+                if case .completed = state { fired.fulfill() }
+            }
+        )
+        let state = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+        XCTAssertTrue(state.allowsClientStartup, "Startup is allowed whatever the hook does")
+        await fulfillment(of: [fired], timeout: 5)
+    }
 }

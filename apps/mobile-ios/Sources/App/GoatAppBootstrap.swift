@@ -66,9 +66,15 @@ public actor BootstrapCutoverGate {
     private var state: CutoverMigrationState = .pending
     private var uiState: KeychainCutoverMigrationState = .idle
     private var inFlightMigration: Task<(CutoverMigrationState, KeychainCutoverMigrationState), Never>?
+    /// Runs after each `.completed` commit (the RN preferences cutover); it never changes the gate state.
+    private let onCompleted: (@Sendable (CutoverMigrationState) async -> Void)?
 
-    public init(migrator: LegacyExpoSecureStoreMigrator) {
+    public init(
+        migrator: LegacyExpoSecureStoreMigrator,
+        onCompleted: (@Sendable (CutoverMigrationState) async -> Void)? = nil
+    ) {
         self.migrator = migrator
+        self.onCompleted = onCompleted
     }
 
     /// Lock-backed synchronous snapshot of the cutover gate state for synchronous capability getters
@@ -100,6 +106,9 @@ public actor BootstrapCutoverGate {
         uiState = outcome
         stateBox.set(mapped)
         Self.logOutcome(mapped: mapped, uiState: outcome)
+        if case .completed = mapped, let onCompleted {
+            Task { await onCompleted(mapped) }
+        }
     }
 
     public func awaitMigration(waitForUnlock: Bool) async -> (bootstrapState: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
@@ -228,7 +237,8 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
         suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator(),
         cacheDirectoryOverride: URL? = nil,
-        bridgeFactory: NativeBridgeFactory? = nil
+        bridgeFactory: NativeBridgeFactory? = nil,
+        postCutoverHook: PostCutoverHook? = nil
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
@@ -249,12 +259,25 @@ public final class GoatAppBootstrap: @unchecked Sendable {
             localCatalogMetadataProvider: catalogProvider
         )
         self.legacySecureStoreMigrator = migrator
-        self.cutoverGate = BootstrapCutoverGate(migrator: migrator)
+        var onCompleted: (@Sendable (CutoverMigrationState) async -> Void)?
+        if let postCutoverHook {
+            onCompleted = { state in await postCutoverHook(state, reader) }
+        }
+        self.cutoverGate = BootstrapCutoverGate(migrator: migrator, onCompleted: onCompleted)
         self.suspensionCoordinator = suspensionCoordinator
         self.suspensionDriver = GoatSuspensionDriver(
             target: suspensionCoordinator,
             taskRunner: taskRunner
         )
+    }
+
+    /// Work that follows a `.completed` secure-store cutover and never gates startup.
+    public typealias PostCutoverHook = @Sendable (CutoverMigrationState, LegacyExpoSecureStoreReader) async -> Void
+
+    /// The app's hook: copies RN's goat.preferences into the native document (LegacyPreferencesCutover).
+    public static let rnPreferencesCutover: PostCutoverHook = { state, reader in
+        let preferences = await MainActor.run { SettingsPreferences.app }
+        await LegacyPreferencesCutover.production(reader: reader).run(gateState: state, preferences: preferences)
     }
 
     /// Memoized cutover-gated core client. Never opens SQLite before Keychain cutover completes;
