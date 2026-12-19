@@ -62,7 +62,9 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 private val EdgePillCollapsedWidth = 72.dp
 private val EdgePillExpandedMaxWidth = 280.dp
-private val EdgePillBottomClearance = 88.dp
+// RN clears the Android FAB: 16 + fabSize + 12 above the inset (EdgeDictationPill.tsx:68-71). The native shell's
+// 56 dp new-thread button sits 16 dp above an 80 dp Material tab bar, so the pill clears 80 + 16 + 56 + 12.
+private val EdgePillBottomClearance = 164.dp
 private val EdgePillCompactWaveformWidth = 34.dp
 private const val EdgePillCompactWaveformBars = 8
 private val EdgePillShape = RoundedCornerShape(topStart = 999.dp, bottomStart = 999.dp)

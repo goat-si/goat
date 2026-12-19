@@ -125,6 +125,11 @@ class Wave11FMountRobolectricTest {
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
         ui.assertShows("dictating into M3-B Android 4-screen interactive MVP")
+        // The pill floats above the shell's new-thread button and tab bar, never over them (RN EdgeDictationPill.tsx:68-71
+        // clears the Android FAB; the native shell also has an 80 dp tab bar below it).
+        val pill = boundsOf { it.contains("dictating into") }
+        val fab = boundsOf { it == "New thread" }
+        assertTrue("edge pill $pill must not cover the New thread button $fab", pill.bottom <= fab.top)
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Open Files")
         ui.click("Finish dictation")
@@ -151,4 +156,14 @@ class Wave11FMountRobolectricTest {
         owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
             .mapNotNull { it.config.getOrNull(SemanticsProperties.EditableText)?.text }
     }
+
+    /** Window bounds of the first node whose content description matches. */
+    @OptIn(ExperimentalComposeUiApi::class)
+    private fun boundsOf(matches: (String) -> Boolean): androidx.compose.ui.geometry.Rect =
+        ui.rootViews().flatMap(::composeRoots).flatMap { owner ->
+            owner.measureAndLayoutForTest()
+            owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+        }.firstOrNull { node -> node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().any(matches) }
+            ?.boundsInWindow
+            ?: throw AssertionError("no node matches")
 }
