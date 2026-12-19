@@ -25,6 +25,8 @@ public protocol GoatCoreNewTaskClient: Sendable {
     /// The thread a previously enqueued `messageId` created, or nil when the outbox never committed it (startup
     /// reconciliation after a crash between enqueue and draft cleanup).
     func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef?
+    /// Pending new-thread creations currently held in the durable outbox, independent of draft records.
+    func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation]
     /// The 12C Add project client, when this core can manage projects; nil hides Add new project.
     var projectsManagerClient: (any ProjectsManagerClient)? { get }
 }
@@ -62,6 +64,10 @@ extension GoatCoreNewTaskClient {
 
     public func newThreadEnqueueStatus(messageId: String) async throws -> GoatThreadRef? {
         throw GoatCoreError.coreBindingNotAttached(operation: "newThreadEnqueueStatus")
+    }
+
+    public func pendingNewThreadCreations() async throws -> [NewTaskPendingCreation] {
+        throw GoatCoreError.coreBindingNotAttached(operation: "pendingNewThreadCreations")
     }
 
     public var projectsManagerClient: (any ProjectsManagerClient)? { nil }

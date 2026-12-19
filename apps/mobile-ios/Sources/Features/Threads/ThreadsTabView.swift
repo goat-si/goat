@@ -131,8 +131,11 @@ public struct ThreadsTabView: View {
         .task {
             await viewModel.loadTerminals(client: workspace.client)
         }
-        .task(id: pendingStatusRefreshKey) {
+        .task(id: pendingMachineStatusKey) {
             await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
+            await workspace.pendingNewTaskDrafts?.loadMissingBranches()
+        }
+        .task(id: pendingMissingBranchKey) {
             await workspace.pendingNewTaskDrafts?.loadMissingBranches()
         }
     }
@@ -420,16 +423,24 @@ public struct ThreadsTabView: View {
 
     private func refreshAll() async {
         await workspace.refresh()
+        await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
         await viewModel.loadPage(fetch: hostFetch)
         await viewModel.refreshRowData(threads: threads, client: workspace.client)
         await viewModel.loadTerminals(client: workspace.client)
     }
 
-    /// Refreshes outbox/upload status whenever the saved drafts or machine connectivity change.
-    private var pendingStatusRefreshKey: String {
-        let machineKey = machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
-        let draftKey = (workspace.pendingNewTaskDrafts?.drafts ?? []).map(\.draftId).joined(separator: ",")
-        return "\(machineKey)|\(draftKey)"
+    /// Refreshes outbox-backed creations when machine connectivity changes; outbox, workspace, and draft live-state
+    /// changes drive `NewTaskPendingDraftList` directly (never gated on visible/filtered row IDs).
+    private var pendingMachineStatusKey: String {
+        machines.map { "\($0.id):\($0.status.rawValue)" }.joined(separator: ",")
+    }
+
+    /// Loads default/current fallback branches only when draft rows without a stored branch appear.
+    private var pendingMissingBranchKey: String {
+        (workspace.pendingNewTaskDrafts?.drafts ?? [])
+            .filter { !$0.isPendingCreation && ($0.branch ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map(\.draftId)
+            .joined(separator: ",")
     }
 
     /// Quiet connection subtitle shown only when connectivity is not healthy (`PHIL-02`).

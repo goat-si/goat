@@ -326,6 +326,7 @@ public enum NewTaskDestinations {
                 // older load that started before this change).
                 reloadOnWorkspaceChange(workspace, flow: flow)
                 _ = await flow.refreshContext()
+                await workspace.pendingNewTaskDrafts?.refreshSubmissionStates()
             }
         }
     }
