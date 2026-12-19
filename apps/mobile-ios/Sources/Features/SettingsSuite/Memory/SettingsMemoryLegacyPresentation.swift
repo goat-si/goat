@@ -178,7 +178,7 @@ public enum SettingsMemoryLegacyPresentation {
             }
         }
         let deadline = parseISO8601(resolution.revertDeadlineUtc)
-        let confirmationNeeded = deadline.map { now >= $0 } ?? true
+        let confirmationNeeded = deadline.map { !(now < $0) } ?? true // not >=: the iOS 27 runtime lacks Date.>=
         let reason: String?
         if item.memoryId != resolution.memoryId || item.memorySpaceId != resolution.memorySpaceId {
             reason = "Memory does not match"

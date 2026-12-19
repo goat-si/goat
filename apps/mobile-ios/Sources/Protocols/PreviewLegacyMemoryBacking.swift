@@ -382,7 +382,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             }
             let status: String
             if forgotten { status = "forgotten" }
-            else if now() >= deadline { status = "revert_expired" }
+            else if !(now() < deadline) { status = "revert_expired" } // not >=: the iOS 27 runtime lacks Date.>=
             else if input.expectedHeads != [revision] { status = "revision_changed" }
             else { status = "accepted" }
             if status != "accepted" {
