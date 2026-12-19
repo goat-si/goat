@@ -320,3 +320,10 @@ Evidence: headless Robolectric renders on the demo launch, Light and Dark, uploa
   up-to-date from the preceding run. Contact sheets ran 39 tests with no failures or skips,
   and Preview Debug assembly succeeded. All 20 regenerated images were inspected.
   NOT RUN: the six opt-in render tests per flavor, emulator/device and live-host tests.
+- 2026-12-20: merged Android trunk `e04c94bd3f` as `def950f6d8`, retaining its voice and
+  artifact overlays and delegated preview services while reapplying Bots hooks. Removed obsolete
+  quick-prompt overrides from the live and cutover clients; their integration test now checks bot
+  thread creation. Added a shell-scoped composition local for the fleet store in `29f6a11e0e`.
+  A red-first New bot capability test is queued through the lane Gradle wrapper.
+  NOT RUN: merged-head compilation, capability implementation, final flavor gates, discipline
+  check, refreshed screenshots, and live-host/device tests.
