@@ -12,7 +12,6 @@ import si.goat.mobile.features.goatbotfull.GoatBotFullService
 import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
 import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
-
 /**
  * Deterministic, purely in-memory [GoatCoreClient] strictly for automated tests and explicit
  * user-initiated Preview/Demo sessions.
@@ -29,9 +28,7 @@ class PreviewGoatCoreClient private constructor(
     NotesHostCalls by PreviewNotesHostCalls(),
     MediaHostCalls by PreviewMediaHostCalls(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
-
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
-
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())
@@ -90,14 +87,11 @@ class PreviewGoatCoreClient private constructor(
         _fleetHubId.value = id
         return CoreActionResult.Accepted
     }
-
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
     private val sequence = AtomicInteger(100)
-
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
     override val settingsSuite: SettingsSuiteService by lazy { PreviewSettingsSuiteService() }
     private val goatBotServices = HashMap<kotlin.Pair<String?, String?>, GoatBotFullService>()
-
     override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
         synchronized(goatBotServices) {
             goatBotServices.getOrPut(botId to rosterEnvironmentId) {
@@ -119,12 +113,10 @@ class PreviewGoatCoreClient private constructor(
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
     fun setPreviewWorkspace(snapshot: WorkspaceSnapshot) { _workspace.value = snapshot }
-
     init {
         // Pull request calls answer for this workspace's machines, online as the workspace says.
         pullRequestHosts.attach { _workspace.value.hosts }
     }
-
 
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
@@ -155,7 +147,6 @@ class PreviewGoatCoreClient private constructor(
         isOfflineProvider = { _workspace.value.isOffline },
     )
     private val usageStore = PreviewUsageStore(isOfflineProvider = { _workspace.value.isOffline })
-
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
@@ -163,25 +154,19 @@ class PreviewGoatCoreClient private constructor(
     fun emitStreamingDelta(threadId: String, delta: String) =
         threadStore.emitStreamingDelta(threadId, delta)
     fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
-
     fun simulateConnectionState(state: CoreConnectionState) = hostStore.simulateConnectionState(state)
-
     override suspend fun refreshWorkspace(): CoreActionResult =
         if (_workspace.value.isOffline) {
             CoreActionResult.Unavailable("Offline: showing cached workspace snapshot.")
         } else {
             CoreActionResult.Accepted
         }
-
     override suspend fun submitPairingLink(rawLink: String): CoreActionResult =
         hostStore.submitPairingLink(rawLink)
-
     override suspend fun switchActiveHost(hostId: String): CoreActionResult =
         hostStore.switchActiveHost(hostId)
-
     override suspend fun reconnectActiveHost(): CoreActionResult =
         hostStore.reconnectActiveHost()
-
     override suspend fun disconnectHost(hostId: String): CoreActionResult =
         hostStore.disconnectHost(hostId)
 
