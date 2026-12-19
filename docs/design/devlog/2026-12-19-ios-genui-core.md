@@ -140,6 +140,9 @@ Review round 6 (head `7544bfb0061`): serde reads every entry of a map before kee
 earlier values and the validator checks them (red: 3 failures in `testDuplicateKeysFollowTheContract`). Native applies its full
 rules to them, where serde checks only their shape. Two more places where native is stricter than serde, kept: a duplicated
 unknown field of a struct, and a number out of range (`1e400`) inside an unknown field, which serde skips without reading.
+The 128-level nesting cap also applies inside unknown fields, where serde_json's iterative skip has none: kept on purpose, it
+bounds the reader's recursion. Round 6 P3: `-0` is a float negative zero, as serde_json reads it (red: the sign test). Round 6
+P2: the fence scan counter now counts each loop iteration instead of adding the line length afterwards.
 
 ## Tests (59)
 - `GenUiValidatorTests` (21): every validator case in `genui.test.ts` (6) and every case in `tests.rs` (5), the boolean trap, the
