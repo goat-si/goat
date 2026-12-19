@@ -5,6 +5,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.ThreadFeedRun
 import si.goat.mobile.core.ThreadFeedRunStatus
+import si.goat.mobile.core.*
+import org.junit.Assert.assertEquals
 
 class ThreadFeedStateTest {
     @Test fun foldsStartClosedAndPreviousRunClosesWhenLatestChanges() {
@@ -32,5 +34,28 @@ class ThreadFeedStateTest {
         state.toggleWorkRow("row", "group")
         assertFalse(state.isWorkRowExpanded("row"))
         assertFalse(state.isWorkGroupExpanded("group"))
+    }
+
+    @Test fun presenterKeepsKeysWhenFoldOpensAndCachesIdenticalSnapshots() {
+        val activity = ThreadFeedActivity("a", 100, "r", kind = ThreadFeedItemKind.COMMAND_EXECUTION, lifecycle = ThreadFeedLifecycle.COMPLETED, label = "Ran command")
+        val message = ThreadFeedMessage(ThreadFeedItem("reply", ThreadMessageKind.ASSISTANT, "Bot", "Done", "now"), "r", createdAt = 200)
+        val source = ThreadFeedSource(listOf(ThreadFeedSourceEntry.Activity(activity), ThreadFeedSourceEntry.Message(message)), ThreadFeedRun("r", ThreadFeedRunStatus.COMPLETED, startedAt = 0, completedAt = 200))
+        val state = ThreadFeedState()
+        val collapsed = state.rows(source)
+        val count = state.presentationCount
+        assertEquals(collapsed, state.rows(source))
+        assertEquals(count, state.presentationCount)
+        state.toggleRunFold("r")
+        val expanded = state.rows(source)
+        assertTrue(collapsed.any { row -> expanded.any { it.key == row.key } })
+        assertTrue(expanded.size > collapsed.size)
+    }
+
+    @Test fun runlessSettledReplyShowsFooterAndStreamingReplyDoesNot() {
+        val prompt = ThreadFeedMessage(ThreadFeedItem("prompt", ThreadMessageKind.USER, "You", "Hi", "now"), null, createdAt = 1)
+        val reply = ThreadFeedMessage(ThreadFeedItem("reply", ThreadMessageKind.ASSISTANT, "Bot", "Hi", "now"), null, createdAt = 2)
+        fun rows(reply: ThreadFeedMessage) = ThreadFeedPresenter.rows(ThreadFeedSource(listOf(ThreadFeedSourceEntry.Message(prompt), ThreadFeedSourceEntry.Message(reply))), ThreadFeedDisclosure())
+        assertTrue((rows(reply).last() as ThreadFeedRow.Message).showsAssistantMeta)
+        assertFalse((rows(reply.copy(item = reply.item.copy(isStreaming = true))).last() as ThreadFeedRow.Message).showsAssistantMeta)
     }
 }

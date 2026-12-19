@@ -148,4 +148,9 @@ data class ThreadDetailSnapshot(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val suggestions: List<ComposerSuggestion> = emptyList(),
     val isOffline: Boolean = false,
+    val feed: ThreadFeedSource? = null,
+    val pendingApprovals: List<PendingApproval> = emptyList(),
+    val pendingUserInputs: List<PendingUserInput> = emptyList(),
+    val canOperateThread: Boolean = true,
+    val hasMoreHistory: Boolean = false,
 )
