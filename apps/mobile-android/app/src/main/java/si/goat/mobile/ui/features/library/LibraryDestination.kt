@@ -15,7 +15,10 @@ fun LibraryDestination(coreClient: GoatCoreClient, search: LibrarySearchState) {
         coreClient = coreClient,
         search = search,
         onOpenPairing = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
-            { navigator.navigate(checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))) }
+            {
+                val page = checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))
+                if (navigator.canOpen(GoatRouteName.Settings)) navigator.openSettings(page) else navigator.navigate(page)
+            }
         } else null,
         onOpenProjectFiles = if (navigator.canOpen(GoatRouteName.ProjectFiles)) {
             { project -> navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.projectId, project.workspaceRoot, project.projectName)) }

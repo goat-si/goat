@@ -42,9 +42,8 @@ import si.goat.mobile.ui.workspace.WorkspaceTab
 import si.goat.mobile.ui.workspace.resolveWorkspaceHeaderActionKind
 import java.io.File
 
-/** Presentation and accessibility checks split from the Wave 7C quality suite. */
+/** Visual quality checks for the core tabs. */
 class Wave7CCoreTabsPresentationTest {
-
     // ---- P1: 12sp floor, PHIL-01..07, touch targets, TalkBack ----
 
     @Test
@@ -61,8 +60,7 @@ class Wave7CCoreTabsPresentationTest {
             "ui/features/inbox/InboxScreen.kt",
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
-            "ui/features/pairing/PairingScreen.kt",
-            "ui/features/pairing/PairingComponents.kt",
+            "ui/components/GoatLibraryComponents.kt",
         )
         ownedFiles.forEach { path ->
             val content = source(path)
@@ -118,7 +116,7 @@ class Wave7CCoreTabsPresentationTest {
         val botsComponents = source("ui/features/bots/BotsComponents.kt")
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
-        val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
+        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Online' badge", botsComponents.contains("\"Online\""))
         assertFalse("P1/PHIL-02: BotsComponents must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
@@ -133,20 +131,18 @@ class Wave7CCoreTabsPresentationTest {
             threadsComponents.contains("prOpen") || threadsComponents.contains("prMerged") || threadsComponents.contains("prClosed"),
         )
         assertFalse("P1/PHIL-03: InboxComponents must not use green statusOnline", inboxComponents.contains("statusOnline"))
-        assertFalse("P1/PHIL-03: PairingComponents must not use green statusOnline", pairingComponents.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: LibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
     }
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val pairingComponents = source("ui/features/pairing/PairingComponents.kt")
+        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
         val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
 
-        // HostSwitcherRow: single mark (ink fill only — no border, no trailing Check icon).
-        val switcherRowBlock = functionBody(pairingComponents, "private fun HostSwitcherRow(")
-        assertFalse("P1/PHIL-01: HostSwitcherRow must not carry Check icon alongside fill", switcherRowBlock.contains("Icons.Rounded.Check"))
-        assertFalse("P1/PHIL-01: HostSwitcherRow must not carry nested card border", switcherRowBlock.contains("BorderStroke"))
-        assertTrue("HostSwitcherRow keeps >= 48dp touch target", switcherRowBlock.contains("GoatTokens.MinTouchTarget"))
+        // Library rows use one shared card, without another nested surface.
+        val libraryRowBlock = functionBody(libraryComponents, "fun GoatLibraryRow(")
+        assertFalse("P1/PHIL-01: Library rows must not nest a Surface", libraryRowBlock.contains("Surface("))
 
         // InboxItemCard commandPreview: recessed well without nested BorderStroke.
         val inboxCardBlock = functionBody(inboxComponents, "internal fun InboxItemCard(")
@@ -160,10 +156,7 @@ class Wave7CCoreTabsPresentationTest {
         assertTrue("WorkspaceTabHeader keeps 48dp touch targets", header.contains("GoatTokens.MinTouchTarget"))
         assertTrue("WorkspaceTabHeader merges semantics with contentDescription", header.contains("mergeDescendants = true"))
 
-        // C-Gate P2: PairingEntryCard renders inline borderless status strip (no nested bordered GoatFeedbackBanner).
-        val pairingScreen = source("ui/features/pairing/PairingScreen.kt")
-        val entryCard = functionBody(pairingScreen, "private fun PairingEntryCard(")
-        assertFalse("P1/PHIL-01: PairingEntryCard must not nest bordered GoatFeedbackBanner", entryCard.contains("GoatFeedbackBanner("))
+
     }
 
     private fun source(relativeUnderMobile: String): String {

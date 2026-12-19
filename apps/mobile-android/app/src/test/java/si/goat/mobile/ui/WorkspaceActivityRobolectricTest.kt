@@ -1,5 +1,6 @@
 package si.goat.mobile.ui
 
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -8,6 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.GoatNativeApplication
 import si.goat.mobile.MainActivity
@@ -34,6 +36,8 @@ class WorkspaceActivityRobolectricTest {
             app.coreClient.preferences.value.notificationPrivacy,
         )
         controller.pause().stop().destroy()
+        // Drain the destroyed composition's pending frame; see DemoLaunchDebugTest.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test
@@ -42,6 +46,8 @@ class WorkspaceActivityRobolectricTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(controller.get().window.decorView)
         controller.pause().stop().destroy()
+        // Drain the destroyed composition's pending frame; see DemoLaunchDebugTest.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     @Test
@@ -50,5 +56,7 @@ class WorkspaceActivityRobolectricTest {
         val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
         assertNotNull(controller.get().window.decorView)
         controller.pause().stop().destroy()
+        // Drain the destroyed composition's pending frame; see DemoLaunchDebugTest.
+        shadowOf(Looper.getMainLooper()).idle()
     }
 }

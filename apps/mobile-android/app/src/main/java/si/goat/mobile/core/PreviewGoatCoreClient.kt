@@ -14,29 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class PreviewGoatCoreClient(
     override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, GoatLibraryClient, GoatMemoryClient, FleetHubClient, GoatBotLibraryClient by PreviewBotLibraryStore(), GoatArtifactsClient by PreviewArtifactsStore() {
-
-    override val libraryProjects: StateFlow<List<LibraryProject>> = MutableStateFlow(listOf(
-        LibraryProject("host-mac-lan", "goat2", "goat2", "/work/goat2", 4),
-        LibraryProject("host-mac-lan", "notes", "notes", "/work/notes", 1),
-        LibraryProject("host-cc03-ts", "backend", "backend", "/work/backend", 3),
-    ))
-    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> = MutableStateFlow(mapOf("host-mac-lan" to LibraryPhoneCapabilities(supportsBotLibrary = true, supportsBotNotes = true, supportsHostMemory = true), "host-cc03-ts" to LibraryPhoneCapabilities(supportsHostMemory = true)))
-
-    private val memoryFiles = listOf(
-        MemoryFile("people/alice.md", 42, title = "Alice", summary = "Project notes"),
-        MemoryFile("people/bob.md", 31, hasConflict = true),
-        MemoryFile("projects/goat2.md", 27, title = "GOAT 2"),
-        MemoryFile("read-error.md", 20),
-    )
-    override suspend fun memoryStatus(environmentId: String) = MemoryStatus(memoryFiles.size, 1, true)
-    override suspend fun memoryListFiles(environmentId: String) = memoryFiles
-    override suspend fun memoryReadFile(environmentId: String, path: String): MemoryDocument {
-        if (path == "read-error.md") error("Could not read memory file.")
-        val file = memoryFiles.firstOrNull { it.path == path } ?: error("Memory file was not found.")
-        return MemoryDocument(path, "# ${file.title ?: path}\n\n- Saved memory for this machine.", file.bytes)
-    }
-    override suspend fun listBotNotes(environmentId: String) = BotNotes(listOf(BotNote(0, "Remember the project context.")))
+) : GoatCoreClient, FleetHubClient, GoatLibraryClient by PreviewLibraryStore(), GoatMemoryClient by PreviewLibraryStore(), GoatBotLibraryClient by PreviewBotLibraryStore(), GoatArtifactsClient by PreviewArtifactsStore() {
 
     private val _fleetHubId = MutableStateFlow(PreviewFixtures.initialHosts.firstOrNull { it.isActive }?.id)
     override val fleetHubId: StateFlow<String?> = _fleetHubId.asStateFlow()
@@ -46,6 +24,8 @@ class PreviewGoatCoreClient(
         _fleetHubId.value = id
         return CoreActionResult.Accepted
     }
+
+    override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
     private val sequence = AtomicInteger(100)
     private var loadedExtraPage = false
@@ -523,6 +503,15 @@ class PreviewGoatCoreClient(
         prId: String,
         action: PrActionKind,
     ): CoreValueResult<PrDetailItem> = devSurfaceStore.performPullRequestAction(prId, action)
+
+    override suspend fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> =
+        CoreValueResult.Success(PreviewPaletteData.projects(_workspace.value))
+
+    override suspend fun searchThreadMessages(
+        environmentIds: List<String>,
+        query: String,
+    ): CoreValueResult<List<ThreadMessageSearchMatch>> =
+        CoreValueResult.Success(PreviewPaletteData.searchMessages(_workspace.value, environmentIds, query))
 
     private fun resolveInboxDecision(itemId: String, threadId: String, resolvedLabel: String) {
         _workspace.update { current ->

@@ -151,6 +151,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.security.crypto)
+    // Fold and hinge posture for the adaptive workspace (ui/adaptive/WindowFoldObserver.kt only).
+    implementation(libs.androidx.window)
     implementation(libs.kotlinx.coroutines.android)
 
     // Pinned 16 KB page-aligned JNA runtime required for UniFFI Rust bindings (M1-INT).

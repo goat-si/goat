@@ -1,6 +1,5 @@
 package si.goat.mobile.ui.workspace
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -73,7 +72,7 @@ import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
 import si.goat.mobile.ui.features.library.LibraryDestination
 import si.goat.mobile.ui.features.library.LibraryViewModel
-import si.goat.mobile.ui.features.pairing.PairingScreen
+import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.threads.ThreadGroupingMode
@@ -81,11 +80,6 @@ import si.goat.mobile.ui.features.threads.ThreadsScreen
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
-
-private enum class ActiveOverlay {
-    NONE,
-    PAIRING,
-}
 
 internal enum class WorkspaceHeaderActionKind {
     REFRESH_BOTS,
@@ -145,7 +139,6 @@ fun GoatWorkspaceApp(
     val latestRetryCutover by rememberUpdatedState(onRetryCutover)
 
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.THREADS) }
-    var activeOverlay by rememberSaveable { mutableStateOf(ActiveOverlay.NONE) }
     // The thread the split pane shows on wide windows, and the one the pull request diff reads.
     var selectedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var workspaceNotice by remember(coreClient) { mutableStateOf<String?>(null) }
@@ -226,10 +219,6 @@ fun GoatWorkspaceApp(
         ) {
             val windowLayout = WorkspaceWindowLayout.fromWidth(maxWidth)
 
-            BackHandler(enabled = activeOverlay != ActiveOverlay.NONE) {
-                activeOverlay = ActiveOverlay.NONE
-            }
-
             val openThread: (String) -> Unit = { threadId ->
                 if (threadId.isNotBlank()) {
                     workspaceNotice = null
@@ -260,17 +249,6 @@ fun GoatWorkspaceApp(
                 }
             }
 
-            if (activeOverlay == ActiveOverlay.PAIRING) {
-                PairingScreen(
-                    coreClient = coreClient,
-                    cutoverStateFlow = cutoverStateFlow,
-                    onRetryCutover = onRetryCutover,
-                    onNavigateBack = { activeOverlay = ActiveOverlay.NONE },
-                    isPreviewDemoActive = isPreviewDemoActive,
-                    onTogglePreviewDemo = onTogglePreviewDemo,
-                )
-                return@BoxWithConstraints
-            }
 
             val showTopCutoverAlert = cutoverState is CutoverMigrationState.Incomplete ||
                 cutoverState is CutoverMigrationState.Failed
@@ -303,7 +281,7 @@ fun GoatWorkspaceApp(
                     isPreviewDemoActive = isPreviewDemoActive,
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onSelectTab = { tab -> selectedTab = tab },
-                    onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
+                    onOpenPairing = { navigator.openAddEnvironment() },
                     onOpenThread = openThread,
                     onCreateNewThread = createNewThread,
                     librarySearch = librarySearch,
@@ -324,7 +302,7 @@ fun GoatWorkspaceApp(
                     isPreviewDemoActive = isPreviewDemoActive,
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onSelectTab = { tab -> selectedTab = tab },
-                    onOpenPairing = { activeOverlay = ActiveOverlay.PAIRING },
+                    onOpenPairing = { navigator.openAddEnvironment() },
                     onOpenThread = openThread,
                     onCreateNewThread = createNewThread,
                     librarySearch = librarySearch,
