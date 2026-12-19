@@ -205,14 +205,7 @@ class A8MediaRenderTest {
             }
 
             // 4. Capsule disabled/enabled per mode
-            renderState(
-                name = "capsule-image-disabled",
-                darkTheme = dark,
-                client = PreviewGoatCoreClient(),
-                initialDraft = EMPTY_MEDIA_STUDIO_DRAFT.copy(mode = MediaStudioMode.IMAGE, prompt = ""),
-            ) {
-                ui.assertShows("Describe…")
-            }
+            // The empty-prompt (disabled Generate) capsule is the default screen: see grid-all.
             renderState(
                 name = "capsule-image-enabled",
                 darkTheme = dark,
