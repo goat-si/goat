@@ -6,6 +6,12 @@ import {
   createMemoryKvBackend,
   createSqliteSyncKvBackend,
 } from "./hotShellSqliteBackend";
+import type {
+  HotShellKvStore,
+  HotShellTrimOptions,
+  HotShellTrimResult,
+  SyncSqliteDatabaseLike,
+} from "./hotShellKvTypes";
 import {
   HOT_SHELL_MAX_BYTES,
   HOT_SHELL_MAX_CARDS,
@@ -51,61 +57,10 @@ export {
   type HotShellWriteResult,
 };
 export { planHotShellEviction, type HotShellEvictionCandidate } from "./hot-shell-eviction";
+export type { HotShellKvStore, HotShellTrimOptions, HotShellTrimResult, SyncSqliteDatabaseLike };
 
 export const HOT_SHELL_DATABASE_NAME = "goat-hot-shell.db";
 export const LEGACY_DB_MIGRATED_MARKER_KEY = "goat2:legacy-migrated-to-rust:v1";
-
-export interface HotShellKvStore {
-  readonly getStringSync: (key: string) => string | null;
-  readonly setStringSync: (key: string, value: string) => void;
-  readonly deleteKeySync: (key: string) => void;
-  readonly clearAllSync: () => void;
-  readonly getStringAsync?: (key: string) => Promise<string | null>;
-  readonly setStringAsync?: (key: string, value: string) => Promise<void>;
-  readonly deleteKeyAsync?: (key: string) => Promise<void>;
-  readonly flushBatchSync?: (
-    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
-  ) => void;
-  readonly flushBatchAsync?: (
-    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
-  ) => Promise<void>;
-  /** Keeps the store under its byte budget, returns free pages and empties the WAL (SQLite only). */
-  readonly trimSync?: (options?: HotShellTrimOptions) => HotShellTrimResult;
-}
-
-export interface HotShellTrimOptions {
-  /** Default HOT_SHELL_KV_MAX_BYTES. */
-  readonly maxBytes?: number;
-  /**
-   * Rebuild a file that predates incremental auto-vacuum once it holds enough free pages. One
-   * VACUUM of this small file on the JS thread: ask for it on the way to the background.
-   */
-  readonly convertAutoVacuum?: boolean;
-}
-
-export interface HotShellTrimResult {
-  readonly bytesBefore: number;
-  readonly evictedKeys: ReadonlyArray<string>;
-}
-
-export interface SyncSqliteDatabaseLike {
-  readonly execSync: (sql: string) => void;
-  readonly getFirstSync: <T>(sql: string, ...params: ReadonlyArray<string | number>) => T | null;
-  readonly getAllSync?: <T>(
-    sql: string,
-    ...params: ReadonlyArray<string | number>
-  ) => ReadonlyArray<T>;
-  readonly runSync: (sql: string, ...params: ReadonlyArray<string | number>) => unknown;
-  readonly runAsync?: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
-  readonly closeSync?: () => void;
-  readonly closeAsync?: () => Promise<void>;
-  readonly withTransactionAsync?: (task: () => Promise<void>) => Promise<void>;
-  readonly withExclusiveTransactionAsync?: (
-    task: (transaction: {
-      readonly runAsync: (sql: string, ...params: ReadonlyArray<string | number>) => Promise<unknown>;
-    }) => Promise<void>,
-  ) => Promise<void>;
-}
 
 export interface HotShellStore {
   readonly kv: HotShellKvStore;

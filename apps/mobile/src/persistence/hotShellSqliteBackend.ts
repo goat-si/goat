@@ -14,7 +14,7 @@ import type {
   HotShellTrimOptions,
   HotShellTrimResult,
   SyncSqliteDatabaseLike,
-} from "./hot-shell-store";
+} from "./hotShellKvTypes";
 
 /** WAL bytes SQLite keeps after a checkpoint resets the log. */
 export const HOT_SHELL_JOURNAL_SIZE_LIMIT_BYTES = 2 * 1024 * 1024;
