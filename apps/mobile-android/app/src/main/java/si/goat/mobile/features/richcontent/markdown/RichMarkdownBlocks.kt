@@ -128,6 +128,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
         lines += raw.removeSuffix("\r") to (baseOffset + offset)
         offset += raw.length + 1
     }
+    val closings = displayMathClosings(lines)
     var i = 0
     while (i < lines.size) {
         val (line, start) = lines[i]
@@ -150,7 +151,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
             blocks += RichBlock.Fence(fence.groupValues[2].trim(), body.joinToString("\n"), closed, start)
             continue
         }
-        val mathMatch = matchDisplayMathBlock(lines, i)
+        val mathMatch = matchDisplayMathBlock(lines, i, closings)
         if (mathMatch != null) {
             blocks += mathMatch.block
             i = mathMatch.nextIndex
@@ -216,7 +217,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
             val next = lines[i].first
             if (next.isBlank() || FENCE_OPEN.matches(next) || HEADING.matches(next) || RULE.matches(next) ||
                 QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
-                matchDisplayMathBlock(lines, i) != null
+                matchDisplayMathBlock(lines, i, closings) != null
             ) {
                 break
             }
@@ -232,7 +233,21 @@ private data class DisplayMathMatch(
     val nextIndex: Int,
 )
 
-private fun matchDisplayMathBlock(lines: List<Pair<String, Int>>, startIndex: Int): DisplayMathMatch? {
+/**
+ * For each line index, the first line at or after it that closes display math (`...$$`, not escaped), or -1.
+ * Computed once per parse, so an opening `$$` with no closing line fails at once instead of rescanning the rest
+ * of the document (many unclosed openers would otherwise make parsing quadratic).
+ */
+internal fun displayMathClosings(lines: List<Pair<String, Int>>): IntArray {
+    val closings = IntArray(lines.size + 1) { -1 }
+    for (index in lines.indices.reversed()) {
+        val trimmed = lines[index].first.trimEnd()
+        closings[index] = if (trimmed.endsWith("$$") && !isEscapedClosingDollars(trimmed)) index else closings[index + 1]
+    }
+    return closings
+}
+
+private fun matchDisplayMathBlock(lines: List<Pair<String, Int>>, startIndex: Int, closings: IntArray): DisplayMathMatch? {
     val (firstLine, startOffset) = lines[startIndex]
     val open = DISPLAY_MATH_START.matchEntire(firstLine) ?: return null
     val afterOpen = open.groupValues[1]
@@ -250,13 +265,15 @@ private fun matchDisplayMathBlock(lines: List<Pair<String, Int>>, startIndex: In
     }
 
     // Multi-line `$$ ... $$` — must find a closing `$$` line, otherwise stays plain paragraph.
+    val close = closings[startIndex + 1]
+    if (close < 0) return null
     val bodyLines = mutableListOf<String>()
     if (afterOpen.isNotBlank()) {
         bodyLines += afterOpen
     }
     val rawLines = mutableListOf(firstLine)
     var j = startIndex + 1
-    while (j < lines.size) {
+    while (j <= close) {
         val candidate = lines[j].first
         rawLines += candidate
         val trimmed = candidate.trimEnd()
