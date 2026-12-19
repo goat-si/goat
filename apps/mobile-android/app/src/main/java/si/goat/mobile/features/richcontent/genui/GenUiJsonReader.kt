@@ -382,7 +382,8 @@ private class StrictJsonCursor(
         }
         val token = input.substring(start, pos)
         val parsed = token.toDoubleOrNull()?.takeIf { it.isFinite() }
-        val exactInt = if (!isFloatSyntax) token.toLongOrNull() else null
+        // serde_json reads "-0" as the float -0.0 (de.rs parse_integer), so integer fields reject it like 1.0.
+        val exactInt = if (!isFloatSyntax && token != "-0") token.toLongOrNull() else null
         return GenUiJsonValue.Num(rawToken = token, value = parsed, exactInt = exactInt)
     }
 
