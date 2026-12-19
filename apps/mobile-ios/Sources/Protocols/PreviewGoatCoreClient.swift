@@ -5,6 +5,7 @@ import Foundation
 /// Production app launch (`GoatMobileiOSApp` / `GoatAppRootView`) ALWAYS defaults to `UnconfiguredGoatCoreClient`
 /// until `M3-INT` attaches live UniFFI + `GoatMobileKit` handles.
 public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendable {
+    var previewMcpStatus = "Ready"
     var previewBotProfiles: [SettingsBotProfile] = [
         .init(id: "main", name: "GOAT Bot", isMain: true, archived: false, sessionThreadID: "thr-ios-scaffold"),
         .init(id: "member", name: "Research", isMain: false, archived: false),

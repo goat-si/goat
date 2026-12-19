@@ -35,7 +35,7 @@ public struct PairingDiagnosis: Sendable, Equatable {
             switch error {
             case .environmentOffline: failed = .network
             case .authExpired: failed = .token
-            case .invalidPairingInput, .rpcFailure, .coreBindingNotAttached: failed = nil
+            case .invalidPairingInput, .rpcFailure, .coreBindingNotAttached, .mcpAppRefused, .remoteOutdated: failed = nil
             }
         }
         let order = Step.allCases

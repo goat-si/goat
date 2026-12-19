@@ -137,6 +137,19 @@ actor ScriptedGoatBotService: GoatBotFullServicing {
     }
 
     func runRoutineNow(botID: String, routineID: String) async throws { try await enter("runRoutineNow") }
+
+    private(set) var checkIns: [(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int])] = []
+    private(set) var deletedRoutines: [String] = []
+
+    func upsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
+        checkIns.append((botID, botThreadID, timeOfDay, weekdays))
+        try await enter("upsertCheckIn")
+    }
+
+    func deleteRoutine(botID: String, routineID: String) async throws {
+        deletedRoutines.append(routineID)
+        try await enter("deleteRoutine")
+    }
 }
 
 @MainActor
