@@ -73,6 +73,28 @@ public struct SettingsScheduledTaskEditorPage: View {
         } message: { guardKind in
             Text(guardKind.message)
         }
+        .alert(model.rotateConfirmationTitle, isPresented: $model.showRotateSecretConfirmation) {
+            Button("Rotate", role: .destructive) {
+                Task { await model.confirmRotateSigningSecret() }
+            }
+            Button("Cancel", role: .cancel) {
+                model.cancelRotateSigningSecret()
+            }
+        } message: {
+            Text(model.rotateConfirmationMessage)
+        }
+        .sheet(isPresented: Binding(
+            get: { model.webhookSecretOnce != nil },
+            set: { if !$0 { model.dismissWebhookSecret() } }
+        )) {
+            if let secret = model.webhookSecretOnce {
+                WebhookSecretOnceSheet(
+                    secret: secret,
+                    onCopy: { model.copyWebhookSecret() },
+                    onClose: { model.dismissWebhookSecret() }
+                )
+            }
+        }
     }
 
     private func performDismiss() {
@@ -185,9 +207,7 @@ public struct SettingsScheduledTaskEditorPage: View {
             case .interval:
                 intervalRows
             case .webhook:
-                Text(model.webhookScheduleReadOnlyNote)
-                    .font(.footnote)
-                    .foregroundStyle(palette.foregroundMuted.color)
+                SettingsScheduledTaskWebhookDetailsRows(model: model)
             }
 
             notificationPolicyRow

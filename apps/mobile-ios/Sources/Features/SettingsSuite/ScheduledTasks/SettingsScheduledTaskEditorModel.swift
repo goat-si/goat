@@ -142,17 +142,24 @@ public final class SettingsScheduledTaskEditorModel {
     public private(set) var canWrite: Bool
     public private(set) var isSaving = false
     public private(set) var didSave = false
+    public private(set) var isRotatingSecret = false
+    public var showRotateSecretConfirmation = false
+    /// Ephemeral one-time signing secret returned by a rotation (never persisted or logged; discarded on Done/close).
+    public private(set) var webhookSecretOnce: String?
+    public private(set) var secretAlreadyRevealed = false
     public var alertError: SettingsScheduledTaskAlertError?
     public var leaveGuardAlert: SettingsScheduledTaskLeaveGuardAlert?
 
     @ObservationIgnored private let createTask: @MainActor (String, GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask
     @ObservationIgnored private let updateTask: @MainActor (String, GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask
     @ObservationIgnored let rotateWebhookSecretCall: @MainActor (String, String) async throws -> GoatScheduledTaskWebhookRotationResult
+    @ObservationIgnored private let copyText: @MainActor (String) -> Bool
     @ObservationIgnored private let onDidMutate: (@MainActor (String) async -> Void)?
 
     public convenience init(
         session: SettingsScheduledTaskEditorSession,
         client: any GoatCoreClientProtocol,
+        copyText: (@MainActor (String) -> Bool)? = nil,
         onDidMutate: (@MainActor (String) async -> Void)? = nil
     ) {
         self.init(
@@ -160,6 +167,7 @@ public final class SettingsScheduledTaskEditorModel {
             createTask: { try await client.createScheduledTask(environmentID: $0, input: $1) },
             updateTask: { try await client.updateScheduledTask(environmentID: $0, input: $1) },
             rotateWebhookSecret: { try await client.rotateScheduledTaskWebhookSecret(environmentID: $0, taskID: $1) },
+            copyText: copyText ?? { SystemReportCopier().copy($0) },
             onDidMutate: onDidMutate
         )
     }
@@ -169,6 +177,7 @@ public final class SettingsScheduledTaskEditorModel {
         createTask: @escaping @MainActor (String, GoatScheduledTaskCreateInput) async throws -> GoatScheduledTask,
         updateTask: @escaping @MainActor (String, GoatScheduledTaskUpdateInput) async throws -> GoatScheduledTask,
         rotateWebhookSecret: @escaping @MainActor (String, String) async throws -> GoatScheduledTaskWebhookRotationResult,
+        copyText: @escaping @MainActor (String) -> Bool = { SystemReportCopier().copy($0) },
         onDidMutate: (@MainActor (String) async -> Void)? = nil
     ) {
         self.baselineTask = session.task
@@ -189,6 +198,7 @@ public final class SettingsScheduledTaskEditorModel {
         self.createTask = createTask
         self.updateTask = updateTask
         self.rotateWebhookSecretCall = rotateWebhookSecret
+        self.copyText = copyText
         self.onDidMutate = onDidMutate
     }
 
@@ -207,6 +217,28 @@ public final class SettingsScheduledTaskEditorModel {
     public var isGoatBotRoutine: Bool { baselineTask?.goatBotRoutine == true }
     public var fixedContextNote: String { GoatL10n.string(.scheduledTasksFixedContextNote) }
     public var webhookScheduleReadOnlyNote: String { GoatL10n.string(.scheduledTasksWebhookScheduleReadOnly) }
+    public var isWebhookSignatureConfigured: Bool { baselineTask?.webhook?.signatureConfigured == true }
+    public var webhookAddressDisplay: (label: String, address: String, copyable: Bool)? {
+        guard let webhook = baselineTask?.webhook else { return nil }
+        if let url = webhook.url, !url.isEmpty {
+            return ("Webhook URL", url, true)
+        }
+        if let path = webhook.path, !path.isEmpty {
+            return ("Webhook path", path, false)
+        }
+        return nil
+    }
+    /// RN SettingsScheduledTasksRouteScreen.tsx:1080,1118-1128: GOAT 2 phones show Rotate signing secret only when signed.
+    public var showsRotateSigningSecret: Bool { isWebhookReadOnly && isWebhookSignatureConfigured }
+    public var canRotateSigningSecret: Bool {
+        showsRotateSigningSecret && canManage && !isSaving && !environmentUnavailable && !isRotatingSecret
+    }
+    public var rotateSigningSecretLabel: String {
+        isRotatingSecret ? "Rotating…" : GoatL10n.string(.scheduledTasksRotateSigningSecret)
+    }
+    public var rotateConfirmationTitle: String { GoatL10n.string(.scheduledTasksRotateSigningSecretTitle) }
+    public var rotateConfirmationMessage: String { GoatL10n.string(.scheduledTasksRotateSigningSecretDetail) }
+    public var secretAlreadyRevealedNote: String { GoatL10n.string(.scheduledTasksRotateSigningSecretAlreadyRevealed) }
     public var environmentUnavailable: Bool {
         !availableEnvironments.isEmpty && !availableEnvironments.contains { $0.id == draft.environmentID }
     }
@@ -319,6 +351,54 @@ public final class SettingsScheduledTaskEditorModel {
     public func confirmDiscard(onDismiss: () -> Void) {
         leaveGuardAlert = nil
         onDismiss()
+    }
+
+    public func copyWebhookAddress() {
+        guard let address = webhookAddressDisplay, address.copyable else { return }
+        _ = copyText(address.address)
+    }
+
+    public func requestRotateSigningSecret() {
+        guard canRotateSigningSecret else { return }
+        showRotateSecretConfirmation = true
+    }
+
+    public func cancelRotateSigningSecret() {
+        showRotateSecretConfirmation = false
+    }
+
+    /// RN SettingsScheduledTasksRouteScreen.tsx:1140-1171: executes only after user confirmation.
+    public func confirmRotateSigningSecret() async {
+        showRotateSecretConfirmation = false
+        guard canRotateSigningSecret, let task = baselineTask else { return }
+        isRotatingSecret = true
+        secretAlreadyRevealed = false
+        defer { isRotatingSecret = false }
+        do {
+            let result = try await rotateWebhookSecretCall(draft.environmentID, task.id)
+            baselineTask = result.task
+            if let once = result.webhookSecretOnce, !once.isEmpty {
+                webhookSecretOnce = once
+            } else if result.secretAlreadyRevealed {
+                secretAlreadyRevealed = true
+            }
+            await onDidMutate?(draft.environmentID)
+        } catch {
+            alertError = SettingsScheduledTaskAlertError(
+                title: GoatL10n.string(.scheduledTasksRotateSigningSecretFailed),
+                message: error.localizedDescription
+            )
+        }
+    }
+
+    public func copyWebhookSecret() {
+        guard let secret = webhookSecretOnce else { return }
+        _ = copyText(secret)
+    }
+
+    /// Discards the ephemeral signing secret immediately (RN WebhookSecretOnceSheet.tsx:9-37, :1195).
+    public func dismissWebhookSecret() {
+        webhookSecretOnce = nil
     }
 
     /// Saves create or changed-fields-only edit (RN SettingsScheduledTasksRouteScreen.tsx:619-725,
