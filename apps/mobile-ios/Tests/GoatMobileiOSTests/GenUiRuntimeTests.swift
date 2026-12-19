@@ -131,6 +131,26 @@ final class GenUiRuntimeTests: XCTestCase {
         XCTAssertTrue(GenUiRuntime.jsNumber("0xG").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("-0x10").isNaN)
         XCTAssertTrue(GenUiRuntime.jsNumber("0b102").isNaN)
+        // Review round 2 P2: JavaScript reads only ASCII digits after a radix prefix.
+        XCTAssertTrue(GenUiRuntime.jsNumber("0x\u{FF26}\u{FF26}").isNaN, "full-width F")
+        XCTAssertTrue(GenUiRuntime.jsNumber("0b\u{FF11}").isNaN, "full-width 1")
+        XCTAssertTrue(GenUiRuntime.jsNumber("0o\u{FF17}").isNaN, "full-width 7")
+    }
+
+    /// Review round 2 P2: the 8,192-unit cut keeps every whole Unicode scalar that fits, as RN's `slice(0, 8192)` in UTF-16 units
+    /// does (runtime.ts:73), instead of dropping a whole grapheme. Only a surrogate pair across the limit is left out.
+    func testTheLimitCutsByScalarNotByGrapheme() throws {
+        let accented = String(repeating: "a", count: 8_191) + "e\u{301}"
+        XCTAssertEqual(GenUiRuntime.interpolate("{{t}}", ["t": .string(accented)]).utf16.count, 8_192)
+        let emoji = String(repeating: "a", count: 8_191) + "\u{1F600}"
+        XCTAssertEqual(GenUiRuntime.interpolate("{{t}}", ["t": .string(emoji)]), String(repeating: "a", count: 8_191))
+        let raw = #"{"version":1,"cardId":"cut","initialState":{"a":"\#(String(repeating: "a", count: 4_096))","b":"\#(String(repeating: "b", count: 4_095))","c":"e\u0301"},"bindings":[{"kind":"computed","targetKey":"j","op":"join","sourceKeys":["a","b","c"],"separator":""}],"root":{"type":"divider","id":"d"}}"#
+        let spec = try GenUiValidator.parse(raw).get()
+        guard case .string(let joined)? = GenUiRuntime.evaluate(spec, GenUiRuntime.initialState(spec)).values["j"] else {
+            return XCTFail("join result")
+        }
+        XCTAssertEqual(joined.utf16.count, 8_192)
+        XCTAssertTrue(joined.unicodeScalars.last == "e")
     }
 
     /// The computed operations, with JavaScript's number coercion for sum, gt and lt.
