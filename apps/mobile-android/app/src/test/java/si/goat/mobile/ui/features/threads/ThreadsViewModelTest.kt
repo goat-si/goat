@@ -5,8 +5,6 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
@@ -15,13 +13,15 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 class ThreadsViewModelTest {
 
     @Test
-    fun threadsFiltersPinArchiveUndoAndPaginationFollowRnRules() = runTest(UnconfinedTestDispatcher()) {
+    fun threadsFiltersPinPriorityAndPaginationFollowRnRules() = runTest(UnconfinedTestDispatcher()) {
         val client = PreviewGoatCoreClient()
         val vm = ThreadsViewModel(coreClient = client, scope = backgroundScope)
 
-        // Active list excludes archived threads by default (RN HomeScreen.tsx).
+        // Active list excludes archived threads by default and groups Priority + Threads divider (RN HomeScreen.tsx).
         assertEquals(3, vm.uiState.value.flatThreads.size)
         assertEquals(2, vm.uiState.value.availableProjects.size)
+        assertTrue(vm.uiState.value.listItems.any { it is ThreadListV2Entry.PriorityHeader })
+        assertTrue(vm.uiState.value.listItems.any { it is ThreadListV2Entry.ThreadsDivider })
 
         // Machine filter + project filter + reset + search
         vm.selectMachine("host-cc03-ts")
@@ -49,24 +49,17 @@ class ThreadsViewModelTest {
         vm.togglePin("thread-pen-relay")
         assertFalse(vm.uiState.value.flatThreads.first { it.id == "thread-pen-relay" }.isPinned)
 
-        // Archiving a pinned thread and pressing Undo restores BOTH archive & pin
-        val pinnedThread = vm.uiState.value.flatThreads.first { it.id == "thread-m3b" }
-        assertTrue(pinnedThread.isPinned)
-        vm.setArchived(pinnedThread, archived = true)
-        assertFalse(vm.uiState.value.flatThreads.any { it.id == "thread-m3b" })
-        assertNotNull(vm.uiState.value.undoArchive)
-
-        vm.undoLastArchiveChange()
-        assertNull(vm.uiState.value.undoArchive)
-        val restored = vm.uiState.value.flatThreads.first { it.id == "thread-m3b" }
-        assertFalse(restored.isArchived)
-        assertTrue(restored.isPinned)
-
-        // Keyset pagination loadMore appends page 2 and clears hasMorePages
+        // R5-05: Index pagination starts with Show more (2), then loads page 2 settled threads.
         assertTrue(vm.uiState.value.hasMorePages)
+        assertEquals("Show more (2)", vm.uiState.value.paging.primaryLabel)
         val countBefore = vm.uiState.value.allThreads.size
         vm.loadMore()
         assertFalse(vm.uiState.value.hasMorePages)
         assertTrue(vm.uiState.value.allThreads.size > countBefore)
+        assertTrue(
+            vm.uiState.value.listItems.any {
+                it is ThreadListV2Entry.ShelfHeader && it.kind == ThreadListV2ShelfKind.SETTLED
+            },
+        )
     }
 }

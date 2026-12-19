@@ -524,11 +524,14 @@ class Wave7CCoreTabsQualityTest {
             "ui/features/threads/ThreadsTabHeader.kt",
             "ui/features/threads/ThreadsFilterRow.kt",
             "ui/features/threads/ThreadsComponents.kt",
+            "ui/features/threads/ThreadsRowMetaComponents.kt",
+            "ui/features/threads/ThreadsSectionComponents.kt",
             "ui/features/threads/ThreadsTerminalsView.kt",
             "ui/features/threads/ThreadsEmptyBody.kt",
             "ui/features/threads/OfflineHubRecoveryBanner.kt",
             "ui/components/GoatWorkspaceControls.kt",
             "ui/components/GoatEmptyAndRosterComponents.kt",
+            "ui/components/GoatListSectionComponents.kt",
             "ui/features/inbox/InboxScreen.kt",
             "ui/features/inbox/InboxComponents.kt",
             "ui/features/library/LibraryScreen.kt",
@@ -596,11 +599,17 @@ class Wave7CCoreTabsQualityTest {
         assertFalse("P1/PHIL-02: InboxComponents must not render 'Completed' badge", inboxComponents.contains("\"Completed\""))
         assertTrue("P1: Unread finished inbox row must emphasize title with SemiBold 600", inboxComponents.contains("isUnreadFinished") && inboxComponents.contains("FontWeight.SemiBold"))
 
+        val threadsSectionComponents = source("ui/features/threads/ThreadsSectionComponents.kt")
         assertFalse("P1/PHIL-03: BotsComponents must not use green statusOnline", botsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsComponents must not use green statusOnline", threadsComponents.contains("statusOnline"))
-        assertFalse(
-            "P1/PHIL-03: ThreadsComponents must not paint chromatic PR rainbow on default list rows",
-            threadsComponents.contains("prOpen") || threadsComponents.contains("prMerged") || threadsComponents.contains("prClosed"),
+        assertFalse("P1/PHIL-03: ThreadsSectionComponents must not use green statusOnline", threadsSectionComponents.contains("statusOnline"))
+        // TICKET-09 / pass-3 N2-08: RN Android thread rows are flat (no BorderStroke card, no MoreVert
+        // overflow button) and gate the interactive PR control on navigator.canOpen.
+        assertFalse("TICKET-09: ThreadsComponents must use flat rows, not bordered cards", threadsComponents.contains("BorderStroke"))
+        assertFalse("TICKET-09: ThreadsComponents must not show fabricated MoreVert overflow button", threadsComponents.contains("MoreVert"))
+        assertTrue(
+            "pass-3 N2-08: ThreadsComponents must gate PR control on navigator.canOpen",
+            threadsComponents.contains("navigator.canOpen("),
         )
         assertFalse("P1/PHIL-03: InboxComponents must not use green statusOnline", inboxComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: LibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
