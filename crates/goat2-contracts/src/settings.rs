@@ -254,18 +254,18 @@ impl HostSettings {
     }
 }
 
-/// Policy settings for mobile and physical device automation (`Settings -> Devices`).
-///
-/// Apps are allowed by default once agent control is enabled so hands-free workflows work
-/// uninterrupted; blocking sensitive banking, wallet, and password apps is strictly opt-in
-/// (`block_sensitive_apps == false` by default).
+/// Policy settings for mobile and physical device automation (`Settings -> Devices`). Every guard
+/// here is opt-in and defaults to `false`, so agent device control works hands-free by default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct DeviceSettings {
     /// Opt-in guard that blocks sensitive banking, wallet, and password apps during device
-    /// automation. Defaults to `false` so apps are allowed by default unless opted in.
+    /// automation (default `false`).
     #[serde(default)]
     pub block_sensitive_apps: bool,
+    /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default `false`).
+    #[serde(default)]
+    pub phone_secure_screen_curtain: bool,
 }
 
 /// Settings the host applies. Each field has a default, so a file written by an older build reads.
@@ -442,8 +442,8 @@ pub struct HostSettings {
     #[ts(as = "Option<bool>", optional)]
     pub enable_computer_screen_capture: bool,
     /// Whether strict computer-use input guards (paste block, chat send confirmation, table-cell
-    /// edit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).
-    #[serde(default = "default_true")]
+    /// edit guard) are enforced on this host (opt-in, default false; persisted in settings.json).
+    #[serde(default)]
     #[ts(as = "Option<bool>", optional)]
     pub cua_strict_input_guards: bool,
     /// Whether normal threads pause once via `request.ask` before externally visible sends, posts,
@@ -750,7 +750,7 @@ impl Default for HostSettings {
             automatic_server_updates: true,
             computer_use_enabled: true,
             enable_computer_screen_capture: true,
-            cua_strict_input_guards: true,
+            cua_strict_input_guards: false,
             final_confirm: false,
             prompt_suggestions: true,
             default_execution_machine: crate::execution_machine::default_execution_machine(),
@@ -862,7 +862,7 @@ fn read_file_settings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<HostSett
         computer_use_enabled: bool,
         #[serde(default = "default_true")]
         enable_computer_screen_capture: bool,
-        #[serde(default = "default_true")]
+        #[serde(default)]
         cua_strict_input_guards: bool,
         #[serde(default)]
         final_confirm: bool,
@@ -1439,24 +1439,6 @@ mod tests {
         assert!(json.contains("\"cliProxyEndpoint\":\"http://127.0.0.1:8317\""));
         let back: HostSettingsFile = serde_json::from_str(&json).expect("round-trip settings");
         assert_eq!(back, file);
-    }
-
-    #[test]
-    fn device_settings_block_sensitive_apps_defaults_false() {
-        assert!(!DeviceSettings::default().block_sensitive_apps);
-        let decoded: DeviceSettings = serde_json::from_str("{}").expect("empty object decodes");
-        assert!(!decoded.block_sensitive_apps);
-    }
-
-    #[test]
-    fn device_settings_block_sensitive_apps_round_trips_camel_case() {
-        let opted_in = DeviceSettings {
-            block_sensitive_apps: true,
-        };
-        let encoded = serde_json::to_string(&opted_in).expect("serialize");
-        assert_eq!(encoded, r#"{"blockSensitiveApps":true}"#);
-        let decoded: DeviceSettings = serde_json::from_str(&encoded).expect("deserialize");
-        assert_eq!(decoded, opted_in);
     }
 
     #[test]

@@ -266,9 +266,7 @@ impl DeviceService {
             if let Some(v) = input.onboarding_completed {
                 next_cfg.onboarding_completed = v;
             }
-            if let Some(v) = input.block_sensitive_apps {
-                next_cfg.block_sensitive_apps = v;
-            }
+            service_phone_guards::apply_guard_input(&mut next_cfg, &input);
             if let Some(overrides) = input.project_agent_access {
                 for (pid, val) in overrides {
                     match val {
@@ -347,8 +345,7 @@ impl DeviceService {
             let enabled = next_cfg.enable_device_support;
             let agent = next_cfg.enable_agent_device_access;
             let onboarded = next_cfg.onboarding_completed;
-            let block_sensitive = next_cfg.block_sensitive_apps;
-            self.set_block_sensitive_apps(block_sensitive);
+            let (block_sensitive, curtain) = self.apply_phone_guards(&next_cfg);
             let project_overrides = (!next_cfg.project_agent_access.is_empty())
                 .then(|| next_cfg.project_agent_access.clone());
             self.publish(!enabled, |state, _| {
@@ -367,6 +364,7 @@ impl DeviceService {
                 }
                 next.agent_access_enabled = agent;
                 next.block_sensitive_apps = block_sensitive;
+                next.phone_secure_screen_curtain = curtain;
                 next.project_agent_access = project_overrides.clone();
                 next.onboarding_completed = onboarded;
                 next

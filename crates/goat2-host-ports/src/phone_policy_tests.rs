@@ -368,9 +368,8 @@ fn configure_input(
     DeviceConfigureInput {
         enabled,
         agent_access_enabled,
-        onboarding_completed: None,
-        block_sensitive_apps: None,
         project_agent_access,
+        ..Default::default()
     }
 }
 

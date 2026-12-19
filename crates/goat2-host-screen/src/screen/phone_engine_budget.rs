@@ -167,6 +167,10 @@ impl PhoneEngine for Goat2PhoneEngine {
         Goat2PhoneEngine::is_device_stopped(self, device_id)
     }
 
+    fn phone_guard_sink(&self) -> Option<crate::screen::phone_port::PhoneGuardSink> {
+        Some(self.guard_toggles_sink())
+    }
+
     fn note_human_input(
         &self,
         device_id: &str,

@@ -37,6 +37,9 @@ pub use remote::{
 };
 pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
+/// Receives `(blockSensitiveApps, phoneSecureScreenCurtain)`, the person's Phone Use guard choices.
+pub type PhoneGuardSink = Arc<dyn Fn(bool, bool) + Send + Sync>;
+
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
 /// (`child/phone_call.rs`).
@@ -526,6 +529,12 @@ pub trait PhoneEngine: Send + Sync {
     /// Returns true while `device_id` is stopped/curtained by emergency stop or per-device pause.
     fn is_device_stopped(&self, _device_id: &str) -> bool {
         false
+    }
+
+    /// Follows the person's Phone Use guard choices (Settings > Devices). None for engines that
+    /// keep no sensitive-app or `FLAG_SECURE` guards of their own.
+    fn phone_guard_sink(&self) -> Option<PhoneGuardSink> {
+        None
     }
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).

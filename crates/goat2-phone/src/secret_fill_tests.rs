@@ -354,17 +354,16 @@ async fn two_phase_uds_fill_secret_prepares_before_resolving_and_scrubs_receipt(
 }
 
 #[tokio::test]
-async fn sidecar_observe_and_open_app_enforce_default_denylist() {
+async fn sidecar_observe_and_open_app_enforce_opted_in_denylist() {
     let daemon = spawn_secret_daemon("ok", "com.apple.Passwords", false);
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&daemon.sock);
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let target = CommandTarget::with_epoch(DEVICE, 2);
-
     // Observe on com.apple.Passwords refuses with hard_denied_app and strips elements.
     let obs = adapter.observe(target.clone()).await;
     assert_eq!(obs.verdict, CommandVerdict::Refused);
     assert_eq!(obs.error_code.as_deref(), Some("hard_denied_app"));
     assert_eq!(obs.detail["elements"], json!([]));
-
     // OpenApp targeting com.apple.Passbook refuses before touching the sidecar socket.
     let before_calls = daemon.seen.lock().unwrap().len();
     let open = adapter
@@ -460,10 +459,9 @@ async fn p1_3_stale_foreground_switch_to_denied_app_and_unknown_bundle_refuse_mu
             let _ = write_half.write_all(&bytes).await;
         }
     });
-
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock);
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let target = CommandTarget::with_epoch(DEVICE, 2);
-
     // 1) Observe benign app first.
     let obs = adapter.observe(target.clone()).await;
     assert_eq!(obs.verdict, CommandVerdict::Confirmed);
@@ -679,6 +677,7 @@ async fn p1_3_r2_live_input_and_paced_swipe_enforce_foreground_binding_and_stric
 
     // 2) Direct send_live_input refuses denied app (com.apple.Passwords) without dispatching wire event.
     let adapter = Goat2PhoneAdapter::with_sidecar_socket(&sock_path);
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     *live_bundle.lock().unwrap() = Some("com.apple.Passwords".to_owned());
     let denied = adapter
         .send_live_input(

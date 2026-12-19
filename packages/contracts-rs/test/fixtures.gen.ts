@@ -6013,11 +6013,13 @@ export const dev_import_status__offer_prompt = {
 } satisfies DevImportStatus;
 
 export const device_settings__default = {
-  "blockSensitiveApps": false
+  "blockSensitiveApps": false,
+  "phoneSecureScreenCurtain": false
 } satisfies DeviceSettings;
 
 export const device_settings__opted_in = {
-  "blockSensitiveApps": true
+  "blockSensitiveApps": true,
+  "phoneSecureScreenCurtain": true
 } satisfies DeviceSettings;
 
 export const dictation_stealth_handoff_result__macos_stealth = {

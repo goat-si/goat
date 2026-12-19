@@ -33,6 +33,8 @@ mod curtain;
 mod fill;
 #[path = "phone_engine_gestures.rs"]
 mod gestures;
+#[path = "phone_engine_guards.rs"]
+mod guards;
 #[path = "phone_engine_handlers.rs"]
 mod handlers;
 #[path = "phone_engine_recovery.rs"]

@@ -2953,7 +2953,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "Device support, agent device access, onboarding, sensitive apps and per-project agent\naccess (`POST /api/device/configure`).",
+          "description": "Device support, agent device access, onboarding, sensitive apps, the Android `FLAG_SECURE`\nprivacy curtain and per-project agent access (`POST /api/device/configure`).",
           "properties": {
             "blockSensitiveApps": {
               "type": [
@@ -2978,6 +2978,12 @@
               "type": "string"
             },
             "onboardingCompleted": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "phoneSecureScreenCurtain": {
               "type": [
                 "boolean",
                 "null"

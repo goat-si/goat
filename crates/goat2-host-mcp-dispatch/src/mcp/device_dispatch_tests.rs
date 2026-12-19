@@ -85,6 +85,7 @@ fn sample_state(devices: Vec<DeviceSummary>, sessions: Vec<DeviceSession>) -> De
         onboarding_completed: true,
         agent_access_enabled: true,
         block_sensitive_apps: false,
+        phone_secure_screen_curtain: false,
         project_agent_access: None,
         hub_base_path: DEVICE_HUB_ROUTE_PREFIX.to_owned(),
         revision: 1,
@@ -246,7 +247,6 @@ async fn permission_gate_blocks_list_open_screenshot_but_allows_close() {
         assert_eq!(err.reason, "device_access_disabled", "{path}");
     }
     assert_eq!(backend.open_calls.load(Ordering::SeqCst), 0);
-
     let close_res = handle_with_backend(&backend, &caller, "device.close", json!({})).await;
     assert!(
         close_res.is_ok(),
@@ -274,7 +274,6 @@ async fn refusals_name_the_settings_devices_page() {
         err.message
     );
     assert!(!err.message.contains("Integrations"), "{}", err.message);
-
     let support_off = MockBackend::new(true, vec![], vec![]);
     support_off.state.lock().unwrap().host_status = DeviceHostStatus::Disabled;
     for path in ["device.list", "device.open"] {

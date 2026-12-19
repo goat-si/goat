@@ -191,6 +191,8 @@ async fn blocked_open_app_stops_batch_with_structured_next_step() {
     let driver = Arc::new(goat2_phone::MockPhoneDriver::default());
     driver.set_locked(false);
     let adapter = Arc::new(Goat2PhoneAdapter::default());
+    // The sensitive-app denylist is opt-in (blockSensitiveApps); this test opts in.
+    adapter.guard_toggles().set_block_sensitive_apps(true);
     let device_id = driver.descriptor().device_id;
     adapter
         .register_device_driver(driver.descriptor(), driver)

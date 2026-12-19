@@ -131,10 +131,7 @@ async fn with_the_usb_default_off_physical_android_starts_read_only_and_grants_f
         .unwrap();
     let off = DeviceConfigureInput {
         enabled: Some(false),
-        agent_access_enabled: None,
-        onboarding_completed: None,
-        block_sensitive_apps: None,
-        project_agent_access: None,
+        ..Default::default()
     };
     svc.configure(off).await.unwrap();
     assert!(!svc.has_physical_android_control_grants(None));

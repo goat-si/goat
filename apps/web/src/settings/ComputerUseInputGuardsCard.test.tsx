@@ -56,15 +56,15 @@ function settingsWithout(): HostSettingsWithCursor {
 }
 
 describe("Settings > Computer use > Strict input guards", () => {
-  it("shows guards on when the host omits the key, as the host runs them", async () => {
-    expect(resolveStrictInputGuards(null)).toBe(true);
-    expect(resolveStrictInputGuards(settingsWithout())).toBe(true);
-    expect(resolveStrictInputGuards(defaultFakeHostSettings({ cuaStrictInputGuards: false }))).toBe(false);
+  it("shows guards off when the host omits the key, as the host runs them (opt-in)", async () => {
+    expect(resolveStrictInputGuards(null)).toBe(false);
+    expect(resolveStrictInputGuards(settingsWithout())).toBe(false);
+    expect(resolveStrictInputGuards(defaultFakeHostSettings({ cuaStrictInputGuards: true }))).toBe(true);
     const container = await render(
       makeClient(),
       <ComputerUseInputGuardsCard hostSettings={settingsWithout()} settingsStatus="live" cardStyle={{}} />,
     );
-    expect(toggle(container)?.getAttribute("aria-checked")).toBe("true");
+    expect(toggle(container)?.getAttribute("aria-checked")).toBe("false");
     expect(toggle(container)?.disabled).toBe(false);
   });
 
