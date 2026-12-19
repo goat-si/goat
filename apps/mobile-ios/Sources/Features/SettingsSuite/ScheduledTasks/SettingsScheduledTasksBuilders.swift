@@ -1,8 +1,7 @@
 import SwiftUI
 
 /// The environments the page lists: the connected machines the Settings scope selects (RN
-/// SettingsScheduledTasksRouteScreen.tsx:208-214, settingsTargetsForProject). The client has no project groups yet,
-/// so every environment shows all its projects (projectIDs nil).
+/// SettingsScheduledTasksRouteScreen.tsx:208-214, settingsTargetsForProject).
 public struct SettingsScheduledTasksScope: Equatable {
     public var targets: [SettingsScheduledTasksTarget]
     /// RN availableTargets is non-empty: some environment is connected, so an empty list means the filter matches none.
@@ -23,19 +22,43 @@ public struct SettingsScheduledTasksScope: Equatable {
 }
 
 extension SettingsPageDestinations {
-    /// Settings > Scheduled tasks for GOAT 2 environments (RN OperationalRoutinesSection). The scope follows the
-    /// shared Settings filter while the page is open.
+    /// Settings > Scheduled tasks and its GOAT 2 create/edit screens (RN Stack.tsx:435-451,
+    /// SettingsScheduledTasksRouteScreen.tsx:210-375). Branch and Model stay unported (v1 only).
     @MainActor
     public static func scheduledTasksBuilders(_ context: SettingsPageContext) -> [SettingsRouteName: Builder] {
         let scope = { @MainActor in SettingsScheduledTasksScope.resolve(machines: context.machines(), selection: context.scope.selection) }
-        return [.settingsScheduledTasks: { _, _ in
-            let initial = scope()
-            return AnyView(SettingsStatefulPage(SettingsScheduledTasksModel(
-                client: context.client, targets: initial.targets, hasAvailableTargets: initial.hasAvailableTargets
-            )) { model in SettingsScheduledTasksScopedPage(
-                model: model, scope: scope, menu: SettingsPageScopeSource(store: context.scope, machines: context.machines)
-            ) })
-        }]
+        let editorStore = SettingsScheduledTaskEditorStore()
+        return [
+            .settingsScheduledTasks: { _, open in
+                let initial = scope()
+                return AnyView(SettingsStatefulPage(SettingsScheduledTasksModel(
+                    client: context.client,
+                    targets: initial.targets,
+                    hasAvailableTargets: initial.hasAvailableTargets,
+                    editorStore: editorStore,
+                    canOpen: { name in name == .settingsScheduledTaskNew || name == .settingsScheduledTaskEdit },
+                    onOpen: open
+                )) { model in SettingsScheduledTasksScopedPage(
+                    model: model, scope: scope, menu: SettingsPageScopeSource(store: context.scope, machines: context.machines)
+                ) })
+            },
+            .settingsScheduledTaskNew: { _, _ in
+                AnyView(SettingsScheduledTaskEditorRouteHost(
+                    mode: .create,
+                    client: context.client,
+                    store: editorStore,
+                    machines: context.machines
+                ))
+            },
+            .settingsScheduledTaskEdit: { _, _ in
+                AnyView(SettingsScheduledTaskEditorRouteHost(
+                    mode: .edit,
+                    client: context.client,
+                    store: editorStore,
+                    machines: context.machines
+                ))
+            },
+        ]
     }
 }
 
@@ -53,5 +76,35 @@ private struct SettingsScheduledTasksScopedPage: View {
                 model.targets = next.targets
                 model.hasAvailableTargets = next.hasAvailableTargets
             }
+    }
+}
+
+enum SettingsScheduledTaskEditorRouteMode {
+    case create
+    case edit
+
+    var title: String {
+        switch self {
+        case .create: SettingsRouteName.settingsScheduledTaskNew.title
+        case .edit: SettingsRouteName.settingsScheduledTaskEdit.title
+        }
+    }
+}
+
+/// Hosts the editor view for `SettingsScheduledTaskNew` and `SettingsScheduledTaskEdit` routes.
+struct SettingsScheduledTaskEditorRouteHost: View {
+    let mode: SettingsScheduledTaskEditorRouteMode
+    let client: any GoatCoreClientProtocol
+    let store: SettingsScheduledTaskEditorStore
+    let machines: @MainActor () -> [SettingsMachineRecord]
+
+    var body: some View {
+        List {
+            Text(store.session?.environmentLabel ?? mode.title)
+        }
+        #if os(iOS)
+        .listStyle(.insetGrouped)
+        #endif
+        .navigationTitle(mode.title)
     }
 }

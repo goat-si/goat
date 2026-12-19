@@ -1,7 +1,7 @@
 import Foundation
 
 // RN scheduledTaskPresentation.ts:65-175,208-238,253-264; operationalRoutines.ts:43-61;
-// packages/goat2-client/src/shared/scheduledTaskRun.ts:9-39.
+// packages/goat2-client/src/shared/scheduledTaskRun.ts:9-39; scheduledTaskTimeZone.ts:10-21.
 enum ScheduledTaskPresentation {
     struct Confirmation {
         let title: String
@@ -9,6 +9,16 @@ enum ScheduledTaskPresentation {
         let confirm: String
         let cancel: String
     }
+
+    static let weekdayItems: [(index: Int, shortLabel: String, fullLabel: String)] = [
+        (1, "Mon", "Monday"),
+        (2, "Tue", "Tuesday"),
+        (3, "Wed", "Wednesday"),
+        (4, "Thu", "Thursday"),
+        (5, "Fri", "Friday"),
+        (6, "Sat", "Saturday"),
+        (0, "Sun", "Sunday"),
+    ]
 
     static func confirmation(title: String, machine: String) -> Confirmation {
         Confirmation(title: "Run routine on \(machine)?", message: "Start “\(title)” now on \(machine)?",
@@ -62,41 +72,67 @@ enum ScheduledTaskPresentation {
         return parts.joined(separator: " · ")
     }
 
+    /// RN EnvironmentTasks row subtitle (SettingsScheduledTasksRouteScreen.tsx:1334-1339).
+    static func crudSummary(task: GoatScheduledTask, timeZone: String?, now: Date) -> String {
+        var parts = [schedule(task: task, timeZone: timeZone), run(task).label]
+        if !task.enabled {
+            parts.append("Paused")
+        } else if let value = task.nextRunAt {
+            parts.append(nextRun(value, now: now))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    static func repeatLabel(weekdays: [Int]) -> String {
+        let selected = Set(weekdays)
+        if selected.isEmpty { return "Choose days" }
+        if selected.count == 7 { return "Every day" }
+        if selected == Set([1, 2, 3, 4, 5]) { return "Weekdays" }
+        return weekdayItems.filter { selected.contains($0.index) }.map(\.shortLabel).joined(separator: ", ")
+    }
+
+    static func formatTimeOfDay(_ time: String) -> String {
+        let pieces = time.split(separator: ":").compactMap { Int($0) }
+        guard pieces.count == 2 else { return time }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        guard let date = calendar.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: pieces[0], minute: pieces[1])) else {
+            return time
+        }
+        let formatter = DateFormatter()
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("jm")
+        return formatter.string(from: date)
+    }
+
+    static func timeZoneLabel(_ timeZone: String?, referenceDate: Date? = nil) -> String? {
+        guard let timeZone else { return nil }
+        if ["Etc/UTC", "UTC", "GMT"].contains(timeZone) { return "UTC" }
+        guard let zone = TimeZone(identifier: timeZone) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.timeZone = zone
+        formatter.dateFormat = referenceDate == nil ? "v" : "z"
+        return formatter.string(from: referenceDate ?? Date())
+    }
+
     static func schedule(task: GoatScheduledTask, timeZone: String?) -> String {
         switch task.schedule {
         case .webhook: return "On webhook"
         case let .interval(milliseconds): return interval(milliseconds: milliseconds)
         case let .fixedTime(time, weekdays):
-            let days: String
             let selected = Set(weekdays ?? [])
-            if selected.isEmpty || selected.count == 7 { days = "Every day" }
-            else if selected == Set([1, 2, 3, 4, 5]) { days = "Weekdays" }
-            else { days = [(1,"Mon"),(2,"Tue"),(3,"Wed"),(4,"Thu"),(5,"Fri"),(6,"Sat"),(0,"Sun")]
-                .filter { selected.contains($0.0) }.map(\.1).joined(separator: ", ") }
-            let pieces = time.split(separator: ":").compactMap { Int($0) }
-            let formatted: String
-            if pieces.count == 2 {
-                var calendar = Calendar(identifier: .gregorian)
-                calendar.timeZone = TimeZone(secondsFromGMT: 0)!
-                let date = calendar.date(from: DateComponents(year: 2000, month: 1, day: 1, hour: pieces[0], minute: pieces[1]))!
-                let formatter = DateFormatter()
-                formatter.timeZone = calendar.timeZone
-                formatter.setLocalizedDateFormatFromTemplate("jm")
-                formatted = formatter.string(from: date)
-            } else { formatted = time }
+            let days = (selected.isEmpty || selected.count == 7) ? "Every day" : repeatLabel(weekdays: Array(selected))
+            let formatted = formatTimeOfDay(time)
             var output = "\(days) at \(formatted)"
             // RN scheduleTimeZoneLabel (scheduledTaskTimeZone.ts:10-21): UTC names come first, then the zone name at
             // the next run; an unreadable run date or zone gives no label.
             if let timeZone, ["Etc/UTC", "UTC", "GMT"].contains(timeZone) {
                 output += " UTC"
-            } else if let timeZone, let zone = TimeZone(identifier: timeZone) {
+            } else if let timeZone, TimeZone(identifier: timeZone) != nil {
                 let reference = task.nextRunAt.flatMap(parseDate)
-                if task.nextRunAt == nil || reference != nil {
-                    let formatter = DateFormatter()
-                    formatter.locale = Locale(identifier: "en_US")
-                    formatter.timeZone = zone
-                    formatter.dateFormat = task.nextRunAt == nil ? "v" : "z"
-                    output += " \(formatter.string(from: reference ?? Date()))"
+                if task.nextRunAt == nil || reference != nil, let label = timeZoneLabel(timeZone, referenceDate: reference) {
+                    output += " \(label)"
                 }
             }
             return output
