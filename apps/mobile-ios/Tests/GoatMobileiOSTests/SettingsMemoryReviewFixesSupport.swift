@@ -18,6 +18,7 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     var syncStatusHandler: (@Sendable (String, GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus)?
     var listLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage)?
     var searchLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage)?
+    var upsertLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemoryUpsertInput) async throws -> GoatCoreLegacyMemoryMutationReceipt)?
     private(set) var subscribeMemoryStatusCallCount: Int = 0
     private var settingsContinuations: [AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>.Continuation] = []
     private var accessContinuations: [String: [AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error>.Continuation]] = [:]
@@ -210,7 +211,10 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     }
 
     func upsertLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryUpsertInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
-        try await preview.upsertLegacyMemory(environmentID: environmentID, input: input)
+        if let handler = lock.withLock({ upsertLegacyMemoryHandler }) {
+            return try await handler(environmentID, input)
+        }
+        return try await preview.upsertLegacyMemory(environmentID: environmentID, input: input)
     }
 
     func forgetLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
