@@ -29,7 +29,7 @@ import si.goat.mobile.ui.theme.GoatTheme
 /** RN features/workspace/BotsTabScreen.tsx:780-976. */
 @Composable
 internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenPairing: () -> Unit,
-    onManageMachines: () -> Unit, modifier: Modifier = Modifier) {
+    onManageMachines: (() -> Unit)?, modifier: Modifier = Modifier) {
     val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val rosterClient = coreClient as? GoatBotRosterClient
     val emptyRoster = remember { mutableStateOf(BotRosterSnapshot()) }
@@ -62,7 +62,7 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     val retry = roster.canRetry && roster.connected && !roster.reading && roster.phase != BotRosterPhase.REFUSED &&
         (resolvedFailure != null || waiting)
     val recoveryLabel = if (retry) stringResource(R.string.bot_roster_retry) else stringResource(R.string.bot_roster_manage)
-    val recover: () -> Unit = if (retry) state::retry else onManageMachines
+    val recover: (() -> Unit)? = if (retry) state::retry else onManageMachines
     val failure = state.refreshError ?: if (timedOut && roster.error == null && roster.refusedBy == null)
         stringResource(R.string.bot_roster_timeout) else resolvedFailure
 

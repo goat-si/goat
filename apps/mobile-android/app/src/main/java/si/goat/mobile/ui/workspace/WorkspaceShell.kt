@@ -507,12 +507,17 @@ internal fun TabContentHost(
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
     when (selectedTab) {
-        WorkspaceTab.BOTS -> BotsScreen(
+        WorkspaceTab.BOTS -> {
+            val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
+            val management = si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironments)
+            val manage: (() -> Unit)? = if (management != null && navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Settings) && navigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironments)) ({ navigator.openSettings(management) }) else null
+            BotsScreen(
             coreClient = coreClient,
             state = botsState,
             onOpenPairing = onOpenPairing,
-            onManageMachines = {},
+            onManageMachines = manage,
         )
+        }
 
         WorkspaceTab.THREADS -> ThreadsScreen(
             coreClient = coreClient,

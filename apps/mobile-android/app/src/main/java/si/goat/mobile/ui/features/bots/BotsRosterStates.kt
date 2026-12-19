@@ -38,14 +38,14 @@ import si.goat.mobile.ui.theme.GoatTheme
 /** RN features/workspace/BotsRosterPending.tsx:109-158 and BotsTabScreen.tsx:861-873. */
 @Composable
 internal fun BotsPending(pinned: Int, rows: Int, more: Boolean, immediateRecovery: Boolean,
-    recoveryLabel: String, onRecover: () -> Unit, showRecoveryAction: Boolean = true) {
+    recoveryLabel: String, onRecover: (() -> Unit)?, showRecoveryAction: Boolean = true) {
     var showRecovery by remember(immediateRecovery) { mutableStateOf(immediateRecovery) }
     LaunchedEffect(immediateRecovery) { if (!immediateRecovery) { delay(8_000); showRecovery = true } }
     Column {
         GoatRosterSkeleton(pinned, rows, more)
         Text(stringResource(R.string.bot_roster_sync), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
             .semantics { liveRegion = LiveRegionMode.Polite }, color = GoatTheme.colors.foregroundMuted, fontSize = 13.sp, textAlign = TextAlign.Center)
-        if (showRecovery && showRecoveryAction) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TextButton(onClick = onRecover) { Text(recoveryLabel) } }
+        if (showRecovery && showRecoveryAction && onRecover != null) Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { TextButton(onClick = onRecover) { Text(recoveryLabel) } }
     }
 }
 
@@ -62,7 +62,7 @@ internal fun BotsRefreshNotice(failure: String?, onRetry: (() -> Unit)?) {
 
 /** RN features/workspace/BotsTabScreen.tsx:874-917. */
 @Composable
-internal fun BotsConnectionStrip(title: String, detail: String, offline: Boolean, recoveryLabel: String, onRecover: () -> Unit) {
+internal fun BotsConnectionStrip(title: String, detail: String, offline: Boolean, recoveryLabel: String, onRecover: (() -> Unit)?) {
     GoatRosterInsetCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -72,7 +72,7 @@ internal fun BotsConnectionStrip(title: String, detail: String, offline: Boolean
                     Text(detail, fontSize = 13.sp, lineHeight = 20.sp, color = GoatTheme.colors.foregroundMuted)
                 }
             }
-            TextButton(onClick = onRecover) { Text(recoveryLabel) }
+            if (onRecover != null) TextButton(onClick = onRecover) { Text(recoveryLabel) }
         }
     }
 }
