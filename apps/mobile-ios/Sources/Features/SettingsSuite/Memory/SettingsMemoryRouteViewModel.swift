@@ -29,10 +29,12 @@ public final class SettingsMemoryRouteViewModel {
     private var connectionGeneration: Int = 0
     @ObservationIgnored private var updatesTask: Task<Void, Never>?
     @ObservationIgnored private var settingsTask: Task<Void, Never>?
+    @ObservationIgnored private var dreamProvidersTask: Task<Void, Never>?
 
     deinit {
         updatesTask?.cancel()
         settingsTask?.cancel()
+        dreamProvidersTask?.cancel()
     }
 
     public init(
@@ -83,6 +85,7 @@ public final class SettingsMemoryRouteViewModel {
         guard let environmentID, state == .loading || state == .failure else { return }
         updatesTask?.cancel()
         settingsTask?.cancel()
+        dreamProvidersTask?.cancel()
         connectionGeneration += 1
         let gen = connectionGeneration
         liveSettingsState = nil
@@ -99,16 +102,14 @@ public final class SettingsMemoryRouteViewModel {
                     var responded = false
                     do {
                         for try await status in stream {
-                            guard !Task.isCancelled, let self else { break }
+                            guard !Task.isCancelled, let self, gen == self.connectionGeneration else { break }
                             try await self.refresh(environmentID: environmentID, status: status)
                             self.state = .connected
+                            await self.syncV2()
                             if !responded {
                                 responded = true
-                                await self.startSettingsFeed(environmentID: environmentID, generation: gen)
-                                await self.syncV2()
+                                self.startSettingsFeed(environmentID: environmentID, generation: gen)
                                 continuation.resume()
-                            } else {
-                                await self.syncV2()
                             }
                         }
                         if !responded {
@@ -136,55 +137,49 @@ public final class SettingsMemoryRouteViewModel {
         }
     }
 
-    private func startSettingsFeed(environmentID: String, generation: Int) async {
+    /// SettingsMemoryRouteScreen.tsx:345-368 & useGoat2MemorySettings.ts:62-97:
+    /// dream providers and the settings feed load independently without blocking the first memory snapshot.
+    private func startSettingsFeed(environmentID: String, generation: Int) {
         settingsTask?.cancel()
-        // Load Dreaming consent providers (useGoat2MemorySettings.ts:85-92).
-        do {
-            let providers = try await client.loadMemoryDreamProviders(environmentID: environmentID)
-            if generation == connectionGeneration {
-                dreamProviders = providers.map {
+        dreamProvidersTask?.cancel()
+        dreamProvidersTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let providers = try await self.client.loadMemoryDreamProviders(environmentID: environmentID)
+                guard !Task.isCancelled, generation == self.connectionGeneration else { return }
+                self.dreamProviders = providers.map {
                     SettingsMemoryV2DreamProviderItem(instanceID: $0.instanceId, name: $0.name, canAuthorize: $0.canAuthorize)
                 }
+                await self.syncV2()
+            } catch {
+                guard !Task.isCancelled, generation == self.connectionGeneration else { return }
+                self.dreamProviders = nil
+                await self.syncV2()
             }
-        } catch {
-            if generation == connectionGeneration { dreamProviders = nil }
         }
 
-        // Subscribe to host memory settings (useGoat2MemorySettings.ts:69-84).
-        do {
-            let settingsStream = try await client.subscribeMemorySettings(environmentID: environmentID)
-            await withCheckedContinuation { continuation in
-                settingsTask = Task { [weak self] in
-                    var received = false
-                    do {
-                        for try await value in settingsStream {
-                            guard !Task.isCancelled, let self, generation == self.connectionGeneration else { break }
-                            self.liveSettingsState = value
-                            self.settingsFeedFailed = false
-                            if !received {
-                                received = true
-                                continuation.resume()
-                            } else {
-                                await self.syncV2()
-                            }
-                        }
-                        if !received {
-                            if !Task.isCancelled, let self, generation == self.connectionGeneration {
-                                self.settingsFeedFailed = true
-                            }
-                            continuation.resume()
-                        }
-                    } catch {
-                        if !Task.isCancelled, let self, generation == self.connectionGeneration {
-                            self.settingsFeedFailed = true
-                            await self.syncV2()
-                        }
-                        if !received { continuation.resume() }
-                    }
+        settingsTask = Task { [weak self] in
+            guard let self else { return }
+            var received = false
+            do {
+                let settingsStream = try await self.client.subscribeMemorySettings(environmentID: environmentID)
+                for try await value in settingsStream {
+                    guard !Task.isCancelled, generation == self.connectionGeneration else { break }
+                    received = true
+                    self.liveSettingsState = value
+                    self.settingsFeedFailed = false
+                    await self.syncV2()
+                }
+                if !received, !Task.isCancelled, generation == self.connectionGeneration {
+                    self.settingsFeedFailed = true
+                    await self.syncV2()
+                }
+            } catch {
+                if !Task.isCancelled, generation == self.connectionGeneration {
+                    self.settingsFeedFailed = true
+                    await self.syncV2()
                 }
             }
-        } catch {
-            if generation == connectionGeneration { settingsFeedFailed = true }
         }
     }
 
@@ -402,6 +397,8 @@ public final class SettingsMemoryRouteViewModel {
             updatesTask = nil
             settingsTask?.cancel()
             settingsTask = nil
+            dreamProvidersTask?.cancel()
+            dreamProvidersTask = nil
             errorMessage = nil
             state = .offline
             await syncV2()
@@ -416,6 +413,8 @@ public final class SettingsMemoryRouteViewModel {
         updatesTask = nil
         settingsTask?.cancel()
         settingsTask = nil
+        dreamProvidersTask?.cancel()
+        dreamProvidersTask = nil
         if state == .connected { state = .loading }
     }
 }

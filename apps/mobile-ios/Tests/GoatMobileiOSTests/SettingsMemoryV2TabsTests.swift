@@ -8,7 +8,7 @@ struct SettingsMemoryV2TabsTests {
     private let online = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .online)
     private let offline = SettingsMachineRecord(id: "synthetic-selected-tunnel", label: "Test hub", status: .offline)
 
-    @Test func connectedRouteLoadsFullV2SnapshotSettingsAndDreamProviders() async {
+    @Test func connectedRouteLoadsFullV2SnapshotSettingsAndDreamProviders() async throws {
         let client = PreviewGoatCoreClient()
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
@@ -19,6 +19,11 @@ struct SettingsMemoryV2TabsTests {
         #expect(route.v2.snapshot?.files.first?.path == "USER.md")
         #expect(route.v2.snapshot?.historyRuns.first?.runID == "run-1")
         #expect(route.v2.snapshot?.effectivePromptSlots.first?.path == "USER.md")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // discipline-allow: test-fixed-sleep Bounded polling of independent async settings/providers feeds; no child process.
+        while (route.v2.settingsAccess.unavailableReason != nil || route.v2.dreamConsent?.providers == nil) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(route.v2.settingsAccess.unavailableReason == nil)
         #expect(route.v2.dreamConsent?.providers?.map(\.instanceID) == ["codex", "claudeAgent", "cursor"])
         // Cursor is canAuthorize: false and not authorized, so consentRows omits it until authorized.
@@ -165,6 +170,11 @@ struct SettingsMemoryV2TabsTests {
         let route = SettingsMemoryRouteViewModel(params: ["environmentId": online.id], machines: [online], client: client)
         await route.load()
         defer { route.stop() }
+        let readyDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        // discipline-allow: test-fixed-sleep Bounded polling of independent async settings feed; no child process.
+        while route.v2.settingsAccess.unavailableReason != nil && ContinuousClock.now < readyDeadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         // Writable mutations update settings through the host client.
         await route.v2.toggleMemory(false)
