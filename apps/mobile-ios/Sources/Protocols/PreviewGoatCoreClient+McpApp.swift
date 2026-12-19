@@ -35,6 +35,13 @@ extension PreviewGoatCoreClient: GoatCoreMcpAppClient {
               let file = Bundle.module.url(forResource: "PreviewMcpApp", withExtension: "html") else {
             throw GoatCoreError.mcpAppRefused(reason: "not-an-app")
         }
+        #if DEBUG
+        // Demo only: an asset that cannot load, to show the failed-load state and Reload on a simulator.
+        if ProcessInfo.processInfo.arguments.contains("-goat-preview-mcp-unreachable"),
+           let unreachable = URL(string: "https://goat-preview.invalid/app.html") {
+            return GoatMcpAppAssetURL(url: unreachable, expiresAt: .distantFuture)
+        }
+        #endif
         let bytes = try Data(contentsOf: file)
         guard let url = URL(string: "data:text/html;base64," + bytes.base64EncodedString()) else {
             throw GoatCoreError.rpcFailure(message: "Invalid preview app URL")
