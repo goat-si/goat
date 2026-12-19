@@ -37,7 +37,7 @@ class ArtifactInteractionTest {
         val record = runBlocking { client.listArtifacts("host").first() }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val host = DeterministicComposeHost(controller.get()) { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
-                ArtifactViewer(client, "host", "Machine", record, false, onBack = {})
+                ArtifactViewer(client, "host", "Machine", record, false, connected = true, onBack = {})
             } } }
         try {
             val ui = ComposeWindowDriver(host.clock); ui.settle(); ui.click("More"); ui.click("Delete")
@@ -52,7 +52,7 @@ class ArtifactInteractionTest {
         val record = runBlocking { client.listArtifacts("host").first() }
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         val host = DeterministicComposeHost(controller.get()) { GoatNativeTheme { Surface(Modifier.fillMaxSize()) {
-            ArtifactViewer(client, "host", "Machine", record, true, onBack = {})
+            ArtifactViewer(client, "host", "Machine", record, true, connected = true, onBack = {})
         } } }
         try {
             val ui = ComposeWindowDriver(host.clock); ui.settle()

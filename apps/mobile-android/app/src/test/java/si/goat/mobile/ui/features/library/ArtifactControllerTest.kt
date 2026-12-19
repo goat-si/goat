@@ -11,8 +11,54 @@ import org.junit.Test
 import si.goat.mobile.core.PreviewArtifactsStore
 import si.goat.mobile.core.GoatArtifactsClient
 import si.goat.mobile.core.ArtifactAccessDeniedException
+import si.goat.mobile.core.ArtifactCache
+import si.goat.mobile.core.ArtifactDetail
+import si.goat.mobile.core.ArtifactRecord
+
+private class MemoryArtifactCache : ArtifactCache {
+    private var list: List<ArtifactRecord>? = null
+    private val details = mutableMapOf<String, ArtifactDetail>()
+    private val texts = mutableMapOf<Pair<String, Int>, String>()
+    override fun readList() = list
+    override fun writeList(records: List<ArtifactRecord>) { list = records }
+    override fun readDetail(id: String) = details[id]
+    override fun writeDetail(detail: ArtifactDetail) { details[detail.artifact.id] = detail }
+    override fun readText(id: String, version: Int) = texts[id to version]
+    override fun writeText(id: String, version: Int, text: String) { texts[id to version] = text }
+    override fun remove(id: String) { details.remove(id); texts.keys.removeAll { it.first == id }; list = list?.filterNot { it.id == id } }
+    override fun clear() { list = null; details.clear(); texts.clear() }
+}
 
 class ArtifactControllerTest {
+    @Test fun previouslyLoadedListRemainsAvailableAfterDisconnect() = runBlocking {
+        val cache = MemoryArtifactCache()
+        val controller = ArtifactsListController(PreviewArtifactsStore(), "machine", this, cache)
+        controller.load(true); yield()
+        val online = controller.state.value.records
+        assertFalse(online.isNullOrEmpty())
+        val reopened = ArtifactsListController(PreviewArtifactsStore(), "machine", this, cache)
+        reopened.load(false)
+        assertEquals(online, reopened.state.value.records)
+        assertFalse(reopened.state.value.failed)
+    }
+    @Test fun reopenedViewerReadsOnlyCachedVersionsOffline() = runBlocking {
+        val client = PreviewArtifactsStore()
+        val record = client.listArtifacts("machine").first()
+        val cache = MemoryArtifactCache()
+        val online = ArtifactViewerController(client, "machine", record.id, record.latestVersion, this, cache)
+        online.load(); yield(); yield()
+        val offline = ArtifactViewerController(client, "machine", record.id, record.latestVersion, this, cache)
+        offline.load(false)
+        assertEquals(record.id, offline.state.value.detail?.artifact?.id)
+        assertTrue(offline.state.value.text!!.contains("latest release"))
+        offline.selectOffline(1)
+        assertNull(offline.state.value.text)
+        var renamed = false
+        offline.rename("offline") { renamed = true }
+        yield()
+        assertFalse(renamed)
+        assertEquals(record.title, client.getArtifact("machine", record.id).artifact.title)
+    }
     @Test fun unboundListReportsUnavailable() = runBlocking {
         val controller = ArtifactsListController(null, "machine", this)
         controller.load(true)

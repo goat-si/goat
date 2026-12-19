@@ -109,6 +109,12 @@ internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? 
         throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
     }
 
+    fun assertDisabled(label: String) {
+        val node = nodesByWindow().flatten().firstOrNull { label in labelsOf(it) }
+            ?: throw AssertionError("'$label' is not on screen")
+        if (!node.config.contains(SemanticsProperties.Disabled)) throw AssertionError("'$label' is enabled")
+    }
+
     fun describeClickables(): String = nodesByWindow().withIndex().joinToString("\n") { (index, window) ->
         "window $index: " + window.filter(::isClickable).joinToString(" | ") { labelsOf(it).joinToString("/") }
     }

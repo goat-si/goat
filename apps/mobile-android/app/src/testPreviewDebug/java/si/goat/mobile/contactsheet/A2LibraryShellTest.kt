@@ -1,6 +1,7 @@
 package si.goat.mobile.contactsheet
 
 import android.content.Intent
+import android.content.Context
 import android.content.res.Resources
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -11,13 +12,27 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.AppThemeMode
+import si.goat.mobile.cutover.AndroidEncryptedSecretStore
+
+/** Keystore is absent in Robolectric; this substitute exists only in the headless test JVM. */
+@Implements(AndroidEncryptedSecretStore.Companion::class)
+class ShadowArtifactSecretStore {
+    @Implementation
+    fun open(context: Context): AndroidEncryptedSecretStore {
+        val constructor = AndroidEncryptedSecretStore::class.java.getDeclaredConstructor(android.content.SharedPreferences::class.java)
+        constructor.isAccessible = true
+        return constructor.newInstance(context.getSharedPreferences("test-artifact-cache", Context.MODE_PRIVATE))
+    }
+}
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-697, rendered in the demo shell. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")
+@Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi", shadows = [ShadowArtifactSecretStore::class])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class A2LibraryShellTest {
     @Test fun libraryWalkInBothThemes() {

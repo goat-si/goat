@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.ARTIFACT_MAX_PINNED_VERSIONS
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.GoatArtifactsClient
+import si.goat.mobile.core.ArtifactCache
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibrarySource
 import si.goat.mobile.ui.components.GoatLibraryChartFallback
@@ -33,12 +34,12 @@ import si.goat.mobile.ui.theme.GoatTheme
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArtifactViewer(client: GoatArtifactsClient, environmentId: String, machine: String, initial: ArtifactRecord,
-                   initialActions: Boolean, connected: Boolean = true, onBack: () -> Unit) {
+                   initialActions: Boolean, connected: Boolean, onBack: () -> Unit, cache: ArtifactCache? = null) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val shareLabel = libraryText("Share")
-    val controller = remember(client, environmentId, initial.id) { ArtifactViewerController(client, environmentId, initial.id, initial.latestVersion, scope) }
+    val controller = remember(client, environmentId, initial.id, cache) { ArtifactViewerController(client, environmentId, initial.id, initial.latestVersion, scope, cache) }
     val state by controller.state.collectAsStateWithLifecycle()
     val detail = state.detail
     val selected = state.selected
@@ -59,7 +60,10 @@ fun ArtifactViewer(client: GoatArtifactsClient, environmentId: String, machine: 
             catch (_: Exception) { controller.report("Could not save file.") }
         }
     }
-    LaunchedEffect(controller, connected) { if (connected) controller.load() else controller.cancel() }
+    LaunchedEffect(controller, connected) { controller.cancel(); controller.load(connected) }
+    LaunchedEffect(controller, cache) {
+        cache?.invalidation?.collect { if (it != cache.generation) controller.invalidate() }
+    }
     DisposableEffect(controller) { onDispose { controller.cancel() } }
     LaunchedEffect(detail) {
         if (detail != null && showInitialActions) { sheet = "more"; showInitialActions = false }

@@ -143,7 +143,8 @@ fun LibraryScreen(
                 MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
             }
             LibrarySegment.ARTIFACTS -> Box(Modifier.weight(1f)) {
-                ArtifactsBrowser(coreClient as? GoatArtifactsClient, host?.id, host?.name ?: remoteName, host?.isOnline == true, remoteName != null, current.query, onOpenPairing, onOpenArtifact)
+                val cache = rememberArtifactCache(coreClient, host?.id)
+                ArtifactsBrowser(coreClient as? GoatArtifactsClient, host?.id, host?.name ?: remoteName, host?.isOnline == true, remoteName != null, current.query, onOpenPairing, onOpenArtifact, cache)
             }
         }
     }

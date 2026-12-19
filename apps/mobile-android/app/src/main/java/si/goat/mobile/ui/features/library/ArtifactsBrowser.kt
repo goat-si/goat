@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.GoatArtifactsClient
+import si.goat.mobile.core.ArtifactCache
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibraryCard
 import si.goat.mobile.ui.components.GoatLibraryRow
@@ -33,15 +34,18 @@ import si.goat.mobile.ui.components.GoatLibraryIcon
 @Composable
 fun ArtifactsBrowser(client: GoatArtifactsClient?, environmentId: String?, machine: String?, connected: Boolean,
                      remote: Boolean, query: String, onPair: (() -> Unit)?,
-                     onOpen: ((String, String, ArtifactRecord, Boolean) -> Unit)?) {
+                     onOpen: ((String, String, ArtifactRecord, Boolean) -> Unit)?, cache: ArtifactCache? = null) {
     val scope = rememberCoroutineScope()
-    val controller = remember(client, environmentId) { ArtifactsListController(client, environmentId, scope) }
+    val controller = remember(client, environmentId, cache) { ArtifactsListController(client, environmentId, scope, cache) }
     val state by controller.state.collectAsStateWithLifecycle()
     val records = state.records
     val failure = state.failed
     val failureMessage = state.failureMessage
     var kind by remember(environmentId) { mutableStateOf("all") }
     LaunchedEffect(controller, connected) { controller.load(connected) }
+    LaunchedEffect(controller, cache) {
+        cache?.invalidation?.collect { if (it != cache.generation) controller.invalidate() }
+    }
     DisposableEffect(controller) { onDispose { controller.cancel() } }
     LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         when {
@@ -61,7 +65,12 @@ fun ArtifactsBrowser(client: GoatArtifactsClient?, environmentId: String?, machi
             } } }
             records == null -> item { CircularProgressIndicator() }
             else -> {
-                item { Text(libraryText("Live"), style = MaterialTheme.typography.labelSmall) }
+                item {
+                    val source = if (state.cached && state.savedAtMs != null) {
+                        libraryFormat("Cached copy · {time}", "time" to java.text.DateFormat.getDateTimeInstance().format(java.util.Date(state.savedAtMs!!)))
+                    } else libraryText(if (state.cached) "Cached copy" else "Live")
+                    Text(source, style = MaterialTheme.typography.labelSmall)
+                }
                 item { FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("all" to "All", "html" to "HTML", "markdown" to "Markdown", "svg" to "SVG", "mermaid" to "Mermaid", "chart_json" to "Chart", "code" to "Code").forEach { (value, label) ->
                         GoatFilterPill(label = libraryText(label), selected = kind == value, onClick = { kind = value })
@@ -77,7 +86,7 @@ fun ArtifactsBrowser(client: GoatArtifactsClient?, environmentId: String?, machi
                         item { GoatLibrarySectionHeader(libraryText(title)) }
                         items(entries, key = { it.id }) { artifact ->
                             val openLabel = libraryFormat("Open {title}", "title" to artifact.title)
-                            val detail = libraryFormat("v{version} · {kind} · {source}", "version" to artifact.latestVersion.toString(), "kind" to artifactKindLabel(artifact.kind), "source" to libraryText("Live"))
+                            val detail = libraryFormat("v{version} · {kind} · {source}", "version" to artifact.latestVersion.toString(), "kind" to artifactKindLabel(artifact.kind), "source" to libraryText(if (state.cached) "Cached copy" else "Live"))
                             GoatLibraryRow(artifact.title, detail,
                                 modifier = if (onOpen == null) Modifier else Modifier.semantics { contentDescription = openLabel },
                                 onClick = onOpen?.let { open -> { open(environmentId, machine.orEmpty(), artifact, false) } },
