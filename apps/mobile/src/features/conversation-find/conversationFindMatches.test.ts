@@ -8,6 +8,15 @@ import {
   stepFindIndex,
   threadFindEntries,
 } from "./conversationFindMatches";
+import { stripConversationLinkTargets } from "./conversationFindLinks";
+import { seededTextCases } from "../../lib/linearRegexTestSupport";
+
+const ORIGINAL_IMAGE = /!\[([^\]]*)\]\([^)]*\)/g;
+const ORIGINAL_LINK = /\[([^\]]+)\]\([^)]*\)/g;
+
+function originalStrip(text: string): string {
+  return text.replace(ORIGINAL_IMAGE, "$1").replace(ORIGINAL_LINK, "$1");
+}
 
 describe("conversation find matches", () => {
   it("counts every occurrence in conversation order, folding case and curly apostrophes", () => {
@@ -65,5 +74,31 @@ describe("conversation find matches", () => {
       { id: "u", text: "hi" },
       { id: "b", text: "reply" },
     ]);
+  });
+
+  it("matches the original image and link replacements on fixed and seeded inputs", () => {
+    const fixed = [
+      "",
+      "See [the docs](https://example.com) and ![alt](image.png)",
+      "[x ![alt](inner) y](outer)",
+      "![a[b](c) [d](e) ![](f)",
+      "![unclosed](target [nested](ok)",
+      "[](empty) [x]() [y](a(b) [z](c",
+      "CRLF\r\n![한글](그림)\rLone\r[링크](주소)",
+      "\\![alt](image) \\[label](target)",
+      "![💡](a) [𠮷](b)",
+    ];
+    const seeded = seededTextCases(0x1a2b3c4d, "![]()abcXYZ09 _-\\\r\n💡", 500);
+    for (const text of [...fixed, ...seeded]) {
+      expect(stripConversationLinkTargets(text)).toBe(originalStrip(text));
+    }
+  });
+
+  it("bounds link stripping on 65,000-character hostile inputs", () => {
+    for (const text of ["[".repeat(65_000), "![".repeat(32_500), "[a](".repeat(16_250)]) {
+      const meter = { steps: 0 };
+      stripConversationLinkTargets(text, meter);
+      expect(meter.steps).toBeLessThanOrEqual(12 * text.length + 16);
+    }
   });
 });

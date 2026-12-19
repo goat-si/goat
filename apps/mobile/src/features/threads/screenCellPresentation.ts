@@ -1,5 +1,6 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@goat2/contracts";
 import type { WorkLogToolLifecycleStatus } from "@goat2/client/work-log";
+import { compactDurationLabel, hasSecretValue, removeStackFrame } from "./screenCellText";
 
 /** Maximum thumbnails rendered for a single screen cell (matches contracts SCREEN_CELL_MAX_IMAGES). */
 export const SCREEN_CELL_MAX_IMAGES = 4;
@@ -59,11 +60,6 @@ const ATTACHMENT_ID_RE = /^[A-Za-z0-9._-]{1,128}$/u;
 
 const INTERNAL_METACOPY_RE =
   /\b(?:screen_run|goat_screen_run|mcp__goat__goat_screen_run|screen_cell|dynamic_tool|cua-driver|cua_driver|turn_item|tool_call|structuredContent)\b/iu;
-
-const SECRET_VALUE_RE =
-  /(?:bearer\s+[A-Za-z0-9._~+/-]{8,}|(?:password|passwd|secret|token|api[_-]?key|authorization|typed[_-]?text|auth[_-]?token|pty[_-]?auth[_-]?token|trace[_-]?auth[_-]?token)\s*[:=]\s*\S+|\b(?:sk-[A-Za-z0-9_-]{10,}|ghp_[A-Za-z0-9]{10,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{12,}|eyJ[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,})\b)/iu;
-
-const STACK_FRAME_RE = /\s+at\s+(?:[A-Za-z0-9_$.<>]+\s+\(|\/|[A-Za-z]:\\)/u;
 
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/gu;
 
@@ -143,7 +139,7 @@ export function sanitizeScreenCellTitle(raw: unknown): string | null {
   if (cleaned === null) return null;
   if (looksLikeJsonDump(cleaned)) return null;
   if (INTERNAL_METACOPY_RE.test(cleaned)) return null;
-  if (SECRET_VALUE_RE.test(cleaned)) return null;
+  if (hasSecretValue(cleaned)) return null;
   return cleaned;
 }
 
@@ -201,7 +197,7 @@ export function extractSafeHostname(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 2048) return null;
-  if (SECRET_VALUE_RE.test(trimmed)) return null;
+  if (hasSecretValue(trimmed)) return null;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
@@ -586,12 +582,12 @@ export function sanitizeScreenCellImageUri(uri: string | null | undefined): stri
 export function sanitizeScreenCellDiagnostic(raw: unknown): string | null {
   if (typeof raw !== "string") return null;
   const firstLine = raw.split(/\r?\n/u)[0] ?? "";
-  const withoutStack = firstLine.replace(STACK_FRAME_RE, "").trim();
+  const withoutStack = removeStackFrame(firstLine).trim();
   const cleaned = cleanText(withoutStack, 160);
   if (cleaned === null) return null;
   if (looksLikeJsonDump(cleaned)) return null;
   if (INTERNAL_METACOPY_RE.test(cleaned)) return null;
-  if (SECRET_VALUE_RE.test(cleaned)) return null;
+  if (hasSecretValue(cleaned)) return null;
   return cleaned;
 }
 
@@ -768,7 +764,7 @@ export function formatScreenCellInlineRow(model: ScreenCellTimelineModel): {
     model.status === "running" && model.durationMs !== null && model.durationMs < 1000;
   const compactDuration =
     !hideSubsecondRunningDuration && model.durationLabel !== null
-      ? model.durationLabel.replace(/\s+(ms|s)$/u, "$1")
+      ? compactDurationLabel(model.durationLabel)
       : null;
 
   const metaParts: string[] = [];

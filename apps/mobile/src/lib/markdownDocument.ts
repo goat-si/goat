@@ -13,6 +13,13 @@ import {
 } from "@goat2/client/markdown-links";
 import { registerMemoryWarningEviction } from "./memoryWarningHooks";
 import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import {
+  escapeMarkdownLinkLabel,
+  htmlAttributeValue,
+  htmlTagMatches,
+  tableContinuation,
+  trailingImageGap,
+} from "./markdownLinear";
 
 const parser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsProsePaths);
 export type MarkdownNode = Root | RootContent;
@@ -152,16 +159,9 @@ export function decodeHtmlEntities(value: string): string {
   );
 }
 
-const HTML_TAG = /<!--[\s\S]*?-->|<\/?[a-z](?:[^>"']|"[^"]*"|'[^']*')*>/gi;
-
 function attribute(tag: string, name: string): string | null {
-  const attributes = /([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
-  for (const match of tag.matchAll(attributes)) {
-    if (match[1]?.toLowerCase() === name) {
-      return decodeHtmlEntities(match[2] ?? match[3] ?? match[4] ?? "");
-    }
-  }
-  return null;
+  const value = htmlAttributeValue(tag, name);
+  return value === null ? null : decodeHtmlEntities(value);
 }
 
 function markdownDestination(url: string): string {
@@ -175,13 +175,7 @@ type AnchorState = { readonly pending: string[]; open: number };
 
 // Code spans keep their text; an odd trailing backslash would escape the closing "]".
 function escapeLinkLabel(text: string): string {
-  return text
-    .replace(/(`+)[\s\S]*?\1|\\*[[\]]/g, (match) =>
-      match.startsWith("`") || match.length % 2 === 0
-        ? match
-        : `${match.slice(0, -1)}\\${match.slice(-1)}`,
-    )
-    .replace(/\\+$/, (slashes) => (slashes.length % 2 ? `${slashes}\\` : slashes));
+  return escapeMarkdownLinkLabel(text);
 }
 
 // An unescaped "!" before the inserted "[" would turn the link into an image.
@@ -216,7 +210,7 @@ function anchorMarkdown(tags: readonly string[]): AnchorState {
 export function markdownHtmlTags(content: string): RegExpExecArray[] {
   // An HTML block such as <details> can also contain Markdown fences and code spans.
   const codeRanges: Array<{ start: number; end: number }> = [];
-  const tags = [...content.matchAll(HTML_TAG)];
+  const tags = htmlTagMatches(content);
   let tagIndex = 0;
   const delimiters = [...content.matchAll(/`+|~{3,}/g)].filter((delimiter) => {
     while (tags[tagIndex] && tags[tagIndex]!.index + tags[tagIndex]![0].length <= delimiter.index)
@@ -576,8 +570,10 @@ function transformNativeMarkdown(
           let lineStart = start.offset;
           while (lineStart > 0 && !/[\r\n]/.test(source[lineStart - 1] ?? "")) lineStart -= 1;
           // Replace only the container prefix, leaving cell edits disjoint from the table break.
-          const [, header = "", , ending = "\n", markers = ""] =
-            /^([ \t>]*)([^\r\n]*)(\r\n|\r|\n)([ \t>]*)/.exec(source.slice(lineStart)) ?? [];
+          const continuation = tableContinuation(source, lineStart);
+          const header = continuation?.[0] ?? "";
+          const ending = continuation?.[2] ?? "\n";
+          const markers = continuation?.[3] ?? "";
           edits.push({
             start: lineStart,
             end: lineStart + header.length,
@@ -699,8 +695,8 @@ function markdownWithImageParagraphs(markdown: string): string {
       const after = source.slice(end, blockEnd);
       const ownsLine = /(?:^|\r|\n)[ \t]*$/.test(before) && /^[ \t]*\\?(?:\r\n?|\n|$)/.test(after);
       if (before.trim() && (ownsLine || (trailingStart !== undefined && index >= trailingStart))) {
-        const gap = /[ \t]*(?:\\?(?:\r\n?|\n)[ \t]*)?$/.exec(before)?.[0];
-        if (gap !== undefined) split(start - gap.length, gap);
+        const gap = trailingImageGap(before);
+        split(start - gap.length, gap);
       }
       if (ownsLine && after.trim()) {
         const gap = /^[ \t]*\\?(?:\r\n?|\n)[ \t]*/.exec(after)?.[0];

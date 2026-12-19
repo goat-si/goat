@@ -185,6 +185,16 @@ describe("PendingApprovalCard parity (B-F10)", () => {
 
     await renderCard(
       baseApproval({
+        requestId: RuntimeRequestId.make("cua_perm_text"),
+        appName: "Computer use",
+        detail: "The helper did not respond while checking Wayland portal access",
+      }),
+    );
+    expect(container.textContent).toContain("Permission required");
+    expect(buttonLabels()).toEqual(["Check again", "Not now"]);
+
+    await renderCard(
+      baseApproval({
         requestId: RuntimeRequestId.make("cua_app_1"),
         appName: "Computer use: Safari",
         detail: "Allow computer use for Safari",
