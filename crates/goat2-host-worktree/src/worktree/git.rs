@@ -277,6 +277,7 @@ impl Git {
         hardening::bare_git_dir_for(self.bare_root.as_deref(), cwd).is_some()
     }
 
+    #[cfg(unix)]
     pub(crate) fn program(&self) -> &Path {
         &self.program
     }
