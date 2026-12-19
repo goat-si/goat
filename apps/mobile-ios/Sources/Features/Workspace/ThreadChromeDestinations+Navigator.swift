@@ -54,10 +54,11 @@ extension ThreadChromeDestinations {
                 ? { navigator.selectDetail(.thread(.draft(GoatThreadDraft()))) }
                 : nil,
             openChangeRequestInProject: openChangeRequestInProject,
-            // RN pushes the linked thread on the same machine (`useOpenLinkedThread.ts:21-34`). Checked by name:
-            // drawing `.thread` builds the thread screen, which builds these destinations again.
+            // RN opens the linked thread on the same machine, going back when it is the page below
+            // (`useOpenLinkedThread.ts:20-34`). Checked by name: drawing `.thread` builds the thread screen, which builds
+            // these destinations again.
             openThread: navigator.canOpen(.thread) ? { threadId in
-                navigator.navigate(.thread(.existing(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))))
+                navigator.openLinkedThread(GoatThreadRef(environmentId: ref.environmentId, threadId: threadId))
             } : nil
         )
         // RN floating control (ThreadDetailScreen.tsx:1632-1665). The live surfaces are checked by name, as their

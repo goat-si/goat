@@ -101,6 +101,9 @@ struct WorkspaceTabStrip: View {
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
+        // RN marks the row a tab list and each slot a tab with its selected state (`WorkspaceMuseDock.tsx:217-245`).
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
     }
 
     private func title(_ slot: WorkspaceSlot) -> String {
