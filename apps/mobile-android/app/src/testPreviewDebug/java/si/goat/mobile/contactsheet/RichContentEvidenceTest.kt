@@ -98,7 +98,7 @@ class RichContentEvidenceTest {
 
     private val outputDir = File("build/outputs/a12-evidence")
 
-    private enum class Section { TEXT, CHART, LIVE, MEDIA, LIBRARY, FOLLOWUPS, ZIP_ENTRY }
+    private enum class Section { TEXT, CHART, LIVE, MEDIA, LIBRARY, FOLLOWUPS, ZIP_ENTRY, MATH_SETTING }
 
     @Test
     fun richContentScreensRenderInLightAndDark() {
@@ -237,6 +237,8 @@ class RichContentEvidenceTest {
             shot("20-attachment-header-after-failed-load")
             navigatorRef.value!!.goBack()
             ui.settle()
+            // N13-101: the same Markdown with the document's math setting on, then off, under a scope with math on.
+            show(Section.MATH_SETTING, "21-inline-math-setting-on-off", "Math rendering off")
             // Last: once a Robolectric WebView is in the composition, later state changes stop recomposing.
             show(Section.LIVE, "03-feed-live-html", "Latency")
         } catch (failure: AssertionError) {
@@ -289,6 +291,10 @@ class RichContentEvidenceTest {
                         }
                     }
                     Section.ZIP_ENTRY -> Unit
+                    Section.MATH_SETTING -> {
+                        RichMarkdownDocument(mathSettingMarkdown("on"), mathRenderingEnabled = true)
+                        RichMarkdownDocument(mathSettingMarkdown("off"), mathRenderingEnabled = false)
+                    }
                     Section.LIBRARY -> ArtifactsBrowser(
                         host = host,
                         environmentId = MACHINE,
@@ -387,6 +393,21 @@ class RichContentEvidenceTest {
             TurnArtifactTarget("art_demoflow", "art_demoflow", "Pairing flow", 1),
         )
         const val SLOW_ATTACHMENT = "att-slow"
+
+        /** Inline math in a paragraph, a heading, a list, a quote and a table (the blocks N13-101 covers). */
+        fun mathSettingMarkdown(state: String) = """
+            ### Math rendering $state: $\alpha^2$
+
+            The area is $\pi r^2$ and half of it is $\frac{1}{2}\pi r^2$.
+
+            - Each side is $\sqrt{2}$ long
+
+            > The ratio is $\frac{\pi}{4}$
+
+            | Term | Value |
+            |---|---|
+            | Area | $\pi r^2$ |
+        """.trimIndent()
         val FOLLOWUPS_MARKDOWN = """
             The area is $\pi r^2$ and half of it is $\frac{1}{2}\pi r^2$. A dollar amount like $5 stays text.
 
