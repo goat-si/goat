@@ -37,6 +37,8 @@ public enum ThreadOpenURLResolution: Sendable, Equatable {
 /// blockquotes, bounded pipe tables, horizontal rules, and fenced code blocks) on flat neutral surfaces.
 public struct ThreadMarkdownRendererView: View {
     @Environment(\.goatPalette) private var palette
+    /// Set on assistant replies, sent messages and markdown artifacts: their GenUI fences render as cards.
+    @Environment(\.genUiHost) private var genUiHost
     public let markdown: String
     private let precomputedBlocks: [MarkdownBlock]?
     private let isMutedProse: Bool
@@ -97,6 +99,10 @@ public struct ThreadMarkdownRendererView: View {
         let lastFenceOpen = precomputedBlocks == nil ? ThreadRichFenceRoute.endsInsideOpenFence(markdown) : trailingFenceOpen
         let lastBlockID = blocks.last?.id
         let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
+        // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
+        // even when its last fence never closed (RN isFinal = closed || !streaming).
+        let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
+            : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks) { block in
@@ -252,12 +258,20 @@ public struct ThreadMarkdownRendererView: View {
                     )
 
                 case .codeBlock(let id, let language, let code):
-                    ThreadFencedBlockView(
-                        language: language,
-                        code: code,
-                        isClosed: !(lastFenceOpen && id == lastBlockID),
-                        insideBorderedSurface: insideBorderedSurface
-                    )
+                    if let card = genUiPlan?.cards[id] {
+                        // A settled card that does not validate shows its fence as a code block (RN fencedCodeBlock).
+                        GenUiCardView(code: code, isFinal: card.isFinal, title: card.title) {
+                            ThreadFencedBlockView(language: card.language, code: code, isClosed: true,
+                                                  insideBorderedSurface: insideBorderedSurface)
+                        }
+                    } else {
+                        ThreadFencedBlockView(
+                            language: language,
+                            code: code,
+                            isClosed: !(lastFenceOpen && id == lastBlockID),
+                            insideBorderedSurface: insideBorderedSurface
+                        )
+                    }
 
                 case .table(_, let headers, let rows):
                     ThreadMarkdownTableView(

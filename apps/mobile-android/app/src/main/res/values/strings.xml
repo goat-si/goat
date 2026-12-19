@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">Delete routine?</string>
     <string name="goat_bot_routine_delete_failed">Couldn\'t delete this routine: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Rotate its signing secret from Edit.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Preparing</string>
+    <string name="genui_dismissed">Dismissed</string>
+    <string name="genui_restore">Restore</string>
+    <string name="genui_dismiss">Dismiss</string>
+    <string name="genui_copied">Copied</string>
+    <string name="genui_copy">Copy</string>
+    <string name="genui_reset">Reset</string>
+    <string name="genui_show">Show</string>
+    <string name="genui_hide">Hide</string>
 </resources>

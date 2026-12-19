@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">루틴을 삭제할까요?</string>
     <string name="goat_bot_routine_delete_failed">루틴을 삭제할 수 없어요: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">편집에서 서명 비밀값을 교체할 수 있어요.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">준비 중</string>
+    <string name="genui_dismissed">닫힘</string>
+    <string name="genui_restore">복원</string>
+    <string name="genui_dismiss">닫기</string>
+    <string name="genui_copied">복사됨</string>
+    <string name="genui_copy">복사</string>
+    <string name="genui_reset">초기화</string>
+    <string name="genui_show">보기</string>
+    <string name="genui_hide">숨기기</string>
 </resources>

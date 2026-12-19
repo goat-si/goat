@@ -405,4 +405,14 @@
     <string name="goat_bot_routine_delete_title">Excluir rotina?</string>
     <string name="goat_bot_routine_delete_failed">Não foi possível excluir esta rotina: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Rotacione o segredo de assinatura em Editar.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Preparando</string>
+    <string name="genui_dismissed">Dispensada</string>
+    <string name="genui_restore">Restaurar</string>
+    <string name="genui_dismiss">Dispensar</string>
+    <string name="genui_copied">Copiado</string>
+    <string name="genui_copy">Copiar</string>
+    <string name="genui_reset">Redefinir</string>
+    <string name="genui_show">Mostrar</string>
+    <string name="genui_hide">Ocultar</string>
 </resources>
