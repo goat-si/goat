@@ -168,6 +168,8 @@ const val FIND_QUERY_MAX_LENGTH = 200
 val FIND_THREAD_PLACEHOLDER: Wave11FText = Wave11FText.Res(R.string.w11f_find_in_thread)
 val FIND_CHAT_PLACEHOLDER: Wave11FText = Wave11FText.Res(R.string.w11f_find_in_chat)
 val FIND_SEARCH_HISTORY_LABEL: Wave11FText = Wave11FText.Res(R.string.w11f_find_search_history)
+val FIND_HISTORY_THIS_THREAD_LABEL: Wave11FText = Wave11FText.Res(R.string.w11f_find_history_scope_this_thread)
+val FIND_HISTORY_THIS_CHAT_LABEL: Wave11FText = Wave11FText.Res(R.string.w11f_find_history_scope_this_chat)
 
 enum class ConversationFindSurface {
     THREAD,
@@ -180,8 +182,24 @@ fun findPlaceholder(surface: ConversationFindSurface): Wave11FText = when (surfa
     ConversationFindSurface.CHAT -> FIND_CHAT_PLACEHOLDER
 }
 
+/** Per-surface history scope label matching RN ConversationFind.tsx:82 ("This thread") and :190 ("This chat"). */
+fun findHistoryThisLabel(surface: ConversationFindSurface): Wave11FText = when (surface) {
+    ConversationFindSurface.THREAD -> FIND_HISTORY_THIS_THREAD_LABEL
+    ConversationFindSurface.CHAT -> FIND_HISTORY_THIS_CHAT_LABEL
+}
+
 /** History action label matching RN ConversationFindBar.tsx:230,235 ("Search history"). */
 fun findSearchHistoryLabel(): Wave11FText = FIND_SEARCH_HISTORY_LABEL
+
+/**
+ * Manual match selection keyed by `(query, entryId, occurrence)` (RN ConversationFindBar.tsx:86-90)
+ * so prepending older messages or streaming new messages never shifts the selected match.
+ */
+data class ConversationFindSelection(
+    val query: String,
+    val entryId: String,
+    val occurrence: Int,
+)
 
 data class ConversationFindAutoReveal(
     val state: ConversationFindState,
@@ -190,14 +208,25 @@ data class ConversationFindAutoReveal(
 
 /**
  * Active match index for the current state and loaded matches (RN ConversationFindBar.tsx:91-99):
- * keeps the clamped manual selection when stepping, otherwise picks `startEntryId` when loaded
- * or the newest match.
+ * resolves manual selection by `(settledQuery, entryId, occurrence)` when present, otherwise picks
+ * `startEntryId` when loaded or the newest match. Falls back to clamping `state.index` only when
+ * `state.manual` was set without a keyed `selectedMatch`.
  */
 fun resolveFindDisplayIndex(
     state: ConversationFindState,
     matches: List<ConversationFindMatch>,
 ): Int {
     if (matches.isEmpty()) return 0
+    val selected = state.selectedMatch
+    if (selected != null) {
+        if (selected.query == state.settledQuery) {
+            val selectedIndex = matches.indexOfFirst {
+                it.entryId == selected.entryId && it.occurrence == selected.occurrence
+            }
+            if (selectedIndex >= 0) return selectedIndex
+        }
+        return initialFindIndex(matches, state.startEntryId)
+    }
     return if (state.manual) {
         state.index.coerceIn(0, matches.lastIndex)
     } else {
@@ -212,6 +241,7 @@ data class ConversationFindState(
     val manual: Boolean = false,
     val startEntryId: String? = null,
     val revealedQuery: String? = null,
+    val selectedMatch: ConversationFindSelection? = null,
 ) {
     val isSettled: Boolean
         get() = query == settledQuery
@@ -221,22 +251,58 @@ data class ConversationFindState(
             query = next.take(FIND_QUERY_MAX_LENGTH),
             startEntryId = null,
             manual = false,
+            selectedMatch = null,
         )
     }
 
     fun settle(matches: List<ConversationFindMatch>): ConversationFindState {
-        val nextIndex = if (manual) {
-            if (matches.isEmpty()) 0 else index.coerceIn(0, matches.lastIndex)
-        } else {
-            initialFindIndex(matches, startEntryId)
-        }
+        val settledState = copy(settledQuery = query)
+        val nextIndex = resolveFindDisplayIndex(settledState, matches)
         val nextRevealed = if (query.trim().isEmpty()) null else revealedQuery
-        return copy(settledQuery = query, index = nextIndex, revealedQuery = nextRevealed)
+        return settledState.copy(index = nextIndex, revealedQuery = nextRevealed)
+    }
+
+    /**
+     * Steps previous (-1) or next (+1) with wrap-around, keying the manual selection on
+     * `(settledQuery, entryId, occurrence)` (RN ConversationFindBar.tsx:129-135).
+     */
+    fun step(delta: Int, matches: List<ConversationFindMatch>): ConversationFindState {
+        if (!isSettled || matches.isEmpty()) return this
+        val currentIndex = resolveFindDisplayIndex(this, matches)
+        val nextIndex = wrapFindIndex(currentIndex, delta, matches.size)
+        val nextMatch = matches[nextIndex]
+        return copy(
+            index = nextIndex,
+            manual = true,
+            selectedMatch = ConversationFindSelection(
+                query = settledQuery,
+                entryId = nextMatch.entryId,
+                occurrence = nextMatch.occurrence,
+            ),
+        )
     }
 
     fun step(delta: Int, total: Int): ConversationFindState {
         if (!isSettled || total == 0) return this
         return copy(index = wrapFindIndex(index, delta, total), manual = true)
+    }
+
+    /**
+     * Repositions the bar onto a history hit in the same conversation (RN ConversationFind.tsx:89,199
+     * and conversationFindStore.ts:40-47): sets query + `startEntryId`, clears any previous manual
+     * selection, and resets `revealedQuery` so the hit's own jump moves the conversation.
+     */
+    fun openFromHistoryHit(query: String, startEntryId: String?): ConversationFindState {
+        val clamped = query.take(FIND_QUERY_MAX_LENGTH)
+        return copy(
+            query = clamped,
+            settledQuery = clamped,
+            index = 0,
+            manual = false,
+            startEntryId = startEntryId,
+            revealedQuery = null,
+            selectedMatch = null,
+        )
     }
 
     /**
