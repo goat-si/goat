@@ -58,14 +58,17 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
     var candidate by remember(environment) { mutableStateOf<String?>(null) }
     var styleIndex by remember(environment) { mutableIntStateOf(0) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) scope.launch {
-            pending = true; error = null
-            try {
-                val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Could not read the selected photo.") }
-                onImage(service.uploadBotAvatar(environment, bytes, context.contentResolver.getType(uri) ?: "image/jpeg"))
-            } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message ?: "Could not upload image." }
-            finally { pending = false }
+        if (uri != null && !pending && !busy) {
+            pending = true
+            scope.launch {
+                error = null
+                try {
+                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw IllegalStateException("Could not read the selected photo.") }
+                    onImage(service.uploadBotAvatar(environment, bytes, context.contentResolver.getType(uri) ?: "image/jpeg"))
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) { error = e.message ?: "Could not upload image." }
+                finally { pending = false }
+            }
         }
     }
     if (image != null) {
@@ -95,12 +98,15 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
             }
         }
         TextButton(onClick = {
-            scope.launch {
-                pending = true; error = null
-                try { candidate = service.generateBotAvatar(environment, "${prompt.trim().ifEmpty { "${name.trim().ifEmpty { "assistant" }} bot character" }}, ${avatarStyles[styleIndex].second}") }
-                catch (e: CancellationException) { throw e }
-                catch (e: Exception) { error = e.message ?: "Could not generate image." }
-                finally { pending = false }
+            if (!pending && !busy) {
+                pending = true
+                scope.launch {
+                    error = null
+                    try { candidate = service.generateBotAvatar(environment, "${prompt.trim().ifEmpty { "${name.trim().ifEmpty { "assistant" }} bot character" }}, ${avatarStyles[styleIndex].second}") }
+                    catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { error = e.message ?: "Could not generate image." }
+                    finally { pending = false }
+                }
             }
         }, enabled = !busy && !pending) { Text(stringResource(if (candidate == null) R.string.bot_profile_generate else R.string.bot_profile_regenerate)) }
     }
