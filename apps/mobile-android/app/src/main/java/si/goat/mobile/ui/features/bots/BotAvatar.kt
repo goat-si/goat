@@ -50,7 +50,12 @@ internal fun BotAvatar(art: BotAvatarArt, size: Dp, needsYou: Boolean, modifier:
         }
         if (needsYou) {
             val radius = if (size.value >= 66) 6f * density else 5f * density
-            val center = Offset(this.size.width - radius + 2 * density, radius - 2 * density)
+            // RN BotsTabScreen.tsx:178-195 anchors the badge to the visible face.
+            val bounds = paths.first().first.getBounds()
+            val center = Offset(
+                dx + (bounds.right - art.left) * side / art.width - radius + 2 * density,
+                dy + (bounds.top - art.top) * side / art.height + radius - 2 * density,
+            )
             drawCircle(colors.screen, radius, center)
             drawCircle(colors.attention, (radius - 2 * density).coerceAtLeast(0f), center)
         }
