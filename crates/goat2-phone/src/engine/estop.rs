@@ -39,12 +39,14 @@ impl CommandEngine {
             if let Some(session) = state.sessions.get_mut(device_id) {
                 session.emergency_stopped = true;
                 let driver = Arc::clone(&session.driver);
-                let _ = state.locks.pause(device_id);
-                self.note_device_paused(device_id, true);
+                if state.locks.pause(device_id).is_ok() {
+                    self.note_device_paused(device_id, true);
+                }
                 (1usize, Some(driver))
             } else {
-                let _ = state.locks.pause(device_id);
-                self.note_device_paused(device_id, true);
+                if state.locks.pause(device_id).is_ok() {
+                    self.note_device_paused(device_id, true);
+                }
                 (0usize, None)
             }
         };

@@ -209,7 +209,8 @@ impl Goat2PhoneAdapter {
         let effect_bearing = is_mutating || releases_hid;
         let method = command.method_name();
         let mut command = command;
-        let mut receipt = if self.use_sidecar_for(&device_id).await {
+        let use_sidecar = self.use_sidecar_for(&device_id).await;
+        let mut receipt = if use_sidecar {
             match command {
                 PhoneCommand::OpenUrl {
                     url,
@@ -528,13 +529,8 @@ impl Goat2PhoneAdapter {
             receipt
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
-        if receipt.verdict == CommandVerdict::Refused
-            && matches!(
-                receipt.error_code.as_deref(),
-                Some("control_paused" | "device_paused" | "emergency_stopped")
-            )
-        {
-            self.record_sidecar_paused(&device_id, true);
+        if use_sidecar {
+            self.latch_sidecar_pause_receipt(&device_id, &receipt);
         }
         if is_observe && receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(

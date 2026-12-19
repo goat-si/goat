@@ -242,26 +242,33 @@ impl Goat2PhoneAdapter {
         }
     }
 
-    pub(super) fn record_sidecar_paused(&self, device_id: &str, paused: bool) {
+    /// Monotonically latches a sidecar-observed pause onto `sidecar_paused_devices` so UI overlays
+    /// and `describe()` agree with the sidecar lock. Read-only observations must NEVER clear an
+    /// active pause; only explicit resume paths (`resume`, `clear_device_stopped_state`,
+    /// `resume_all`) may clear pause state.
+    pub(crate) fn latch_sidecar_paused(&self, device_id: &str) {
         let key = device_id.trim().to_ascii_lowercase();
         if key.is_empty() {
             return;
         }
         let was_stopped = self.is_device_stopped(device_id);
-        {
-            let mut set = self
-                .sidecar_paused_devices
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if paused {
-                set.insert(key);
-            } else {
-                set.remove(&key);
-            }
-        }
-        let now_stopped = self.is_device_stopped(device_id);
-        if was_stopped != now_stopped {
+        self.sidecar_paused_devices
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+        if !was_stopped && self.is_device_stopped(device_id) {
             self.notify_pause_state_changed();
+        }
+    }
+
+    pub(super) fn latch_sidecar_pause_receipt(&self, device_id: &str, receipt: &CommandReceipt) {
+        if receipt.verdict == CommandVerdict::Refused
+            && matches!(
+                receipt.error_code.as_deref(),
+                Some("control_paused" | "device_paused" | "emergency_stopped")
+            )
+        {
+            self.latch_sidecar_paused(device_id);
         }
     }
 
@@ -556,22 +563,21 @@ impl Goat2PhoneAdapter {
                 match locks {
                     Value::Array(items) => {
                         for item in items {
-                            if let (Some(id), Some(paused)) = (
-                                item.get("deviceId").and_then(Value::as_str),
-                                item.get("paused").and_then(Value::as_bool),
-                            ) {
-                                self.record_sidecar_paused(id, paused);
+                            if item.get("paused").and_then(Value::as_bool) == Some(true)
+                                && let Some(id) = item.get("deviceId").and_then(Value::as_str)
+                            {
+                                self.latch_sidecar_paused(id);
                             }
                         }
                     }
                     Value::Object(map) => {
                         for (key, entry) in map {
-                            if let Some(paused) = entry.get("paused").and_then(Value::as_bool) {
+                            if entry.get("paused").and_then(Value::as_bool) == Some(true) {
                                 let id = entry
                                     .get("deviceId")
                                     .and_then(Value::as_str)
                                     .unwrap_or(key.as_str());
-                                self.record_sidecar_paused(id, paused);
+                                self.latch_sidecar_paused(id);
                             }
                         }
                     }
@@ -579,10 +585,10 @@ impl Goat2PhoneAdapter {
                 }
             }
             if let Some(lock) = val.get("lock")
-                && let Some(paused) = lock.get("paused").and_then(Value::as_bool)
+                && lock.get("paused").and_then(Value::as_bool) == Some(true)
                 && let Some(id) = lock.get("deviceId").and_then(Value::as_str).or(device_id)
             {
-                self.record_sidecar_paused(id, paused);
+                self.latch_sidecar_paused(id);
             }
             let cached = self
                 .last_observed

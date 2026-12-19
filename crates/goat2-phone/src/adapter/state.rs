@@ -37,7 +37,9 @@ impl Goat2PhoneAdapter {
     pub async fn lock_state(&self, device_id: &str) -> Option<ControlLockState> {
         if self.use_sidecar_for(device_id).await {
             let state = self.sidecar.lock_state(device_id).await.ok()?;
-            self.record_sidecar_paused(device_id, state.paused);
+            if state.paused {
+                self.latch_sidecar_paused(device_id);
+            }
             return Some(state);
         }
         self.engine.lock_state(device_id).await
@@ -540,13 +542,14 @@ impl Goat2PhoneAdapter {
             Err(err) => return sidecar_error_receipt("phone.observe", &err, false),
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
-        if let Some(paused) = receipt
+        if receipt
             .detail
             .get("control")
             .and_then(|c| c.get("paused"))
             .and_then(Value::as_bool)
+            == Some(true)
         {
-            self.record_sidecar_paused(&target.device_id, paused);
+            self.latch_sidecar_paused(&target.device_id);
         }
         if receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(
@@ -610,7 +613,8 @@ impl Goat2PhoneAdapter {
         // Stamp observation generation BEFORE dispatching the capture so a response that arrives
         // after a concurrent taint or TouchCancel release can never pass as a post-release capture.
         let capture_started_gen = self.obs_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut receipt = if self.use_sidecar_for(&device_id).await {
+        let use_sidecar = self.use_sidecar_for(&device_id).await;
+        let mut receipt = if use_sidecar {
             self.note_sidecar_device(&device_id);
             match self
                 .sidecar
@@ -624,13 +628,15 @@ impl Goat2PhoneAdapter {
             self.engine.execute_one(target, PhoneCommand::Observe).await
         };
         crate::protocol::redact_secure_element_values(&mut receipt.detail);
-        if let Some(paused) = receipt
-            .detail
-            .get("control")
-            .and_then(|c| c.get("paused"))
-            .and_then(Value::as_bool)
+        if use_sidecar
+            && receipt
+                .detail
+                .get("control")
+                .and_then(|c| c.get("paused"))
+                .and_then(Value::as_bool)
+                == Some(true)
         {
-            self.record_sidecar_paused(&device_id, paused);
+            self.latch_sidecar_paused(&device_id);
         }
         if receipt.verdict == CommandVerdict::Confirmed {
             if let Some(leak) = crate::guards::detect_sensitive_surface_leak(

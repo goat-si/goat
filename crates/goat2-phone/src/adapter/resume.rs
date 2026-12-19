@@ -14,7 +14,7 @@ impl Goat2PhoneAdapter {
             self.note_sidecar_device(device_id);
             let res = self.sidecar.claim_control(device_id, &owner).await;
             if matches!(res, Err(ControlLockDenied::Paused { .. })) {
-                self.record_sidecar_paused(device_id, true);
+                self.latch_sidecar_paused(device_id);
             }
             return res;
         }
@@ -78,7 +78,7 @@ impl Goat2PhoneAdapter {
             self.note_sidecar_device(device_id);
             let res = self.sidecar.pause(device_id).await;
             if res.is_ok() {
-                self.record_sidecar_paused(device_id, true);
+                self.latch_sidecar_paused(device_id);
             }
             return res;
         }
@@ -92,9 +92,21 @@ impl Goat2PhoneAdapter {
 
     /// Resumes a paused device (stays read-only until control is re-granted).
     pub async fn resume(&self, device_id: &str) -> Result<u64, PhoneError> {
+        let local_present = self.engine.has_local_device(device_id).await
+            || self.engine.is_device_paused(device_id);
         let use_sidecar = self.use_sidecar_for(device_id).await;
         let res = if use_sidecar {
-            self.sidecar.resume(device_id).await
+            let sidecar_res = self.sidecar.resume(device_id).await;
+            if local_present {
+                let _ = self.engine.resume_if_present(device_id).await;
+                match sidecar_res {
+                    Ok(epoch) => Ok(epoch),
+                    Err(PhoneError::DeviceNotFound(_)) => Ok(0),
+                    Err(err) => Err(err),
+                }
+            } else {
+                sidecar_res
+            }
         } else {
             self.engine.resume(device_id).await
         };
@@ -177,16 +189,11 @@ impl Goat2PhoneAdapter {
     pub async fn resume_device_best_effort(&self, device_id: &str) -> Result<bool, PhoneError> {
         if self.engine.has_local_device(device_id).await || self.engine.is_device_paused(device_id)
         {
-            self.resume(device_id).await?;
-            return Ok(true);
+            self.engine.resume_if_present(device_id).await?;
         }
         if self.has_active_sidecar().await {
-            match self.resume(device_id).await {
-                Ok(_) => return Ok(true),
-                Err(PhoneError::DeviceNotFound(_)) => {
-                    self.clear_device_stopped_state(device_id).await;
-                    return Ok(true);
-                }
+            match self.sidecar.resume(device_id).await {
+                Ok(_) | Err(PhoneError::DeviceNotFound(_)) => {}
                 Err(err) => return Err(err),
             }
         }

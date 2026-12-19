@@ -533,6 +533,21 @@ impl CommandEngine {
         Ok(epoch)
     }
 
+    /// Resumes `device_id` if present in this local engine, clearing any stale `paused_devices`
+    /// entry and demoting any global emergency stop onto still-paused local devices. Returns
+    /// `Ok(true)` when a local lock existed and was resumed, `Ok(false)` when not registered here.
+    pub async fn resume_if_present(&self, device_id: &str) -> Result<bool, PhoneError> {
+        match self.resume(device_id).await {
+            Ok(_) => Ok(true),
+            Err(PhoneError::DeviceNotFound(_)) => {
+                self.note_device_paused(device_id, false);
+                self.demote_global_emergency_stop().await;
+                Ok(false)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
     /// Demotes any global emergency stop onto remaining paused local sessions without resuming them.
     pub async fn demote_global_emergency_stop(&self) {
         let mut state = self.state.lock().await;

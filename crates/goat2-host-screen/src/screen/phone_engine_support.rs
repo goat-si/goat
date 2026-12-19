@@ -508,7 +508,12 @@ pub(super) fn reconcile_describe_summary(
             }
             Value::Object(map) => {
                 for (key, entry) in map.iter_mut() {
-                    if key.eq_ignore_ascii_case(device_id) {
+                    let matches = key.eq_ignore_ascii_case(device_id)
+                        || entry
+                            .get("deviceId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| id.eq_ignore_ascii_case(device_id));
+                    if matches {
                         clamp_entry(entry);
                     }
                 }

@@ -119,6 +119,7 @@ impl Goat2PhoneAdapter {
                 if receipt.effect.is_tainting() {
                     self.mark_adapter_tainted(&target.device_id);
                 }
+                self.latch_sidecar_pause_receipt(&target.device_id, &receipt);
                 Some(receipt)
             }
             Err(PhoneError::Unimplemented(_)) => None,
@@ -126,7 +127,9 @@ impl Goat2PhoneAdapter {
                 if matches!(err, PhoneError::Transport(_)) {
                     self.mark_adapter_tainted(&target.device_id);
                 }
-                Some(sidecar_error_receipt("phone.tapPoint", &err, true))
+                let receipt = sidecar_error_receipt("phone.tapPoint", &err, true);
+                self.latch_sidecar_pause_receipt(&target.device_id, &receipt);
+                Some(receipt)
             }
         }
     }
