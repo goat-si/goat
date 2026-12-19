@@ -290,6 +290,11 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
 
     // MARK: - Memory (Settings lane)
 
+    public func moveLegacyMemory(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) async throws -> GoatCoreLegacyMemoryMutationReceipt {
+        try await ensureCutoverAllowed(operation: "moving legacy memory")
+        return try await underlying.moveLegacyMemory(environmentID: environmentID, request: request)
+    }
+
     public func searchLegacyMemory(environmentID: String, input: GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage {
         try await ensureCutoverAllowed(operation: "searching legacy memory")
         return try await underlying.searchLegacyMemory(environmentID: environmentID, input: input)

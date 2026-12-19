@@ -5,10 +5,13 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     private enum Completed {
         case forget(GoatCoreLegacyMemoryForgetInput, GoatCoreLegacyMemoryMutationReceipt)
         case upsert(GoatCoreLegacyMemoryUpsertInput, GoatCoreLegacyMemoryMutationReceipt)
+        case move(GoatCoreLegacyMemoryMoveInput, GoatCoreLegacyMemoryMutationReceipt)
     }
     private let lock = NSLock()
     private var forgotten = false
     private var projectionWatermark = 1
+    private var scope: GoatCoreLegacyMemoryScope = .user
+    private var scopeVersion = 0
     private var revision = "00000000-0000-4000-8000-000000000004"
     private var revisionOperationId = "00000000-0000-4000-8000-000000000005"
     private var revisionParents: [String] = []
@@ -40,10 +43,11 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             upsertRequestDigest: nil, providerInstanceId: nil, provider: nil, requestedModelSelection: nil, effectiveModel: nil,
             sourceThread: nil, sourceWatermark: nil, importSource: nil)
         let current = GoatCoreLegacyMemoryRevision(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-            revisionId: revision, operationId: revisionOperationId, parents: revisionParents, scope: .user,
+            revisionId: revision, operationId: revisionOperationId, parents: revisionParents, scope: scope,
             payloadRef: revision, assertionKind: "fact", provenance: provenance, createdAtUtc: "2026-10-15T00:00:00.000Z")
-        return GoatCoreLegacyMemoryItem(memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
-            pendingSync: revisionParents.isEmpty == false, localAvailability: availability, status: "active", scope: .user,
+        return GoatCoreLegacyMemoryItem(scopeVersion: input.includeScopeVersion == true ? scopeVersion : nil,
+            memorySpaceId: input.memorySpaceId, memoryId: input.memoryId,
+            pendingSync: revisionParents.isEmpty == false, localAvailability: availability, status: "active", scope: scope,
             revision: current, payload: payload)
     }
 
@@ -56,7 +60,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
                 includeScopeVersion: input.includeScopeVersion)
             let item = try readLocked(environmentID: environmentID, input: request)
-            let matches = input.scope == nil || input.scope == .user
+            let matches = input.scope == nil || input.scope == scope
             return GoatCoreLegacyMemoryPage(items: matches ? [item] : [], projectionWatermark: projectionWatermark, nextCursor: nil)
         }
     }
@@ -72,7 +76,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
                 memoryId: "00000000-0000-4000-8000-000000000002", includeMarks: input.includeMarks,
                 includeScopeVersion: input.includeScopeVersion)
             let item = try readLocked(environmentID: environmentID, input: request)
-            let scopeMatches = input.scope == nil || input.scope == .user
+            let scopeMatches = input.scope == nil || input.scope == scope
             let terms = query.split(whereSeparator: \.isWhitespace)
             let textMatches = item.payload.map { body in
                 input.mode == "substring" ? body.text.localizedCaseInsensitiveContains(query)
@@ -114,7 +118,7 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
     func upsert(environmentID: String, input: GoatCoreLegacyMemoryUpsertInput) throws -> GoatCoreLegacyMemoryMutationReceipt {
         try lock.withLock {
             guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
-                  input.memoryId == "00000000-0000-4000-8000-000000000002", input.scope == .user,
+                  input.memoryId == "00000000-0000-4000-8000-000000000002", input.scope == scope,
                   input.assertionKind == "fact", input.baseBoundary == nil, !input.payload.text.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Unsupported Preview memory edit")
             }
@@ -131,6 +135,37 @@ final class PreviewLegacyMemoryBacking: @unchecked Sendable {
             let result = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId,
                 memoryId: input.memoryId, outcome: "accepted", revisionId: revision, pendingSync: true)
             completed[input.operationId] = .upsert(input, result)
+            return result
+        }
+    }
+
+    func move(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) throws -> GoatCoreLegacyMemoryMutationReceipt {
+        try lock.withLock {
+            let input: GoatCoreLegacyMemoryMoveInput
+            let receiptOnly: Bool
+            switch request {
+            case .move(let value): input = value; receiptOnly = false
+            case .receiptFor(let value): input = value; receiptOnly = true
+            }
+            guard environmentID == "synthetic-selected-tunnel", input.memorySpaceId == "00000000-0000-4000-8000-000000000001",
+                  input.memoryId == "00000000-0000-4000-8000-000000000002" else {
+                throw GoatCoreError.rpcFailure(message: "Unknown Preview memory")
+            }
+            if let previous = completed[input.operationId] {
+                guard case .move(let prior, let result) = previous, prior == input else { throw GoatCoreError.rpcFailure(message: "Memory operation ID reused") }
+                return result
+            }
+            guard !receiptOnly else { throw GoatCoreError.rpcFailure(message: "Memory move receipt is missing") }
+            guard !forgotten, revisionParents.isEmpty, input.expectedHeads == [revision], input.expectedScopeVersion == scopeVersion,
+                  input.fromScope == scope, input.toScope != scope else {
+                throw GoatCoreError.rpcFailure(message: "Memory scope or revision changed")
+            }
+            scope = input.toScope
+            scopeVersion += 1
+            projectionWatermark += 1
+            let result = GoatCoreLegacyMemoryMutationReceipt(operationId: input.operationId,
+                memoryId: input.memoryId, outcome: "accepted", revisionId: nil, pendingSync: false)
+            completed[input.operationId] = .move(input, result)
             return result
         }
     }

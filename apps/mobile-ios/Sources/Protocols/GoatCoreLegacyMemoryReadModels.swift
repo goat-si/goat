@@ -152,11 +152,11 @@ public struct GoatCoreLegacyMemoryItem: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case scopeVersion, marks, memorySpaceId, memoryId, pendingSync, localAvailability, status, scope, revision, payload, conflict, tombstone, failureCode
     }
-    init(memorySpaceId: String, memoryId: String, pendingSync: Bool, localAvailability: GoatCoreLegacyMemoryAvailability,
+    init(scopeVersion: Int? = nil, memorySpaceId: String, memoryId: String, pendingSync: Bool, localAvailability: GoatCoreLegacyMemoryAvailability,
          status: String, scope: GoatCoreLegacyMemoryScope? = nil, revision: GoatCoreLegacyMemoryRevision? = nil,
          payload: GoatCoreLegacyMemoryPayload? = nil, conflict: GoatCoreLegacyMemoryConflict? = nil,
          tombstone: GoatCoreLegacyMemoryTombstone? = nil, failureCode: String? = nil) {
-        self.scopeVersion = nil; self.marks = nil; self.memorySpaceId = memorySpaceId; self.memoryId = memoryId
+        self.scopeVersion = scopeVersion; self.marks = nil; self.memorySpaceId = memorySpaceId; self.memoryId = memoryId
         self.pendingSync = pendingSync; self.localAvailability = localAvailability; self.status = status; self.scope = scope
         self.revision = revision; self.payload = payload; self.conflict = conflict; self.tombstone = tombstone; self.failureCode = failureCode
     }
