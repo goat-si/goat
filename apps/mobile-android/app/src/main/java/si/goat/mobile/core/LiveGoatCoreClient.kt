@@ -68,7 +68,9 @@ class LiveGoatCoreClient(
 
     private lateinit var pairingController: LiveGoatCoreClientPairing
 
-    private val alertPoster = alertContext?.let { PhoneAlertPoster(it.applicationContext) }
+    private val alertPoster = alertContext?.let { PhoneAlertPoster(it.applicationContext) { env, id ->
+        _workspace.value.threads.firstOrNull { row -> row.environmentId == env && (row.id == id || row.id == HostScopedThreadId.format(env, id)) }?.title
+    } }
 
     private val runtime = LiveGoatCoreClientRuntime(
         penChannel = penChannel,
