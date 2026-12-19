@@ -50,6 +50,7 @@ internal fun BotsNewBotOptions(service: GoatBotRosterClient, environment: String
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     var error by remember(environment) { mutableStateOf<String?>(null) }
+    LaunchedEffect(tab) { error = null }
     var pending by remember(environment) { mutableStateOf(false) }
     LaunchedEffect(pending) { onPending(pending) }
     var prompt by remember(environment) { mutableStateOf("") }
