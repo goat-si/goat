@@ -3,7 +3,7 @@ import Foundation
 /// Strictly typed async protocol seam decoupling SwiftUI views/ViewModels from `M1-INT` UniFFI bindings
 /// (`WorkspaceStoreHandle`, `ConnectionSupervisorHandle`, `ThreadSessionHandle`, `ComposerOutboxHandle`)
 /// and `M2-A` `GoatMobileKit`.
-public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCoreBotSettingsCalling {
+public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCoreBotSettingsCalling, GoatCoreScheduledTasksCalling {
     // Workspace & Connections
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot
     func selectMachine(id: String) async throws -> WorkspaceSnapshot
@@ -238,11 +238,6 @@ public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCor
         fileName: String?,
         mimeType: String?
     ) async throws -> MediaDownloadedFile
-    // Scheduled tasks (Settings lane).
-    func loadScheduledTasks(environmentID: String) async throws -> GoatScheduledTasksResult
-    func setScheduledTaskEnabled(environmentID: String, taskID: String, enabled: Bool) async throws
-    func runScheduledTaskNow(environmentID: String, taskID: String) async throws
-
 }
 
 public extension GoatCoreClientProtocol {

@@ -36,7 +36,13 @@ struct SettingsScheduledTaskClientTests {
     }
 
     @Test func cutoverGatedClientForwardsScheduledTaskCrudCalls() async throws {
-        let gate = BootstrapCutoverGate(initialState: .completed)
+        let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let reader = LegacyExpoSecureStoreReader(
+            accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
+            backend: InMemoryKeychainBackend(),
+            protectedDataGate: protectedData
+        )
+        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
         let preview = PreviewGoatCoreClient()
         let gated = CutoverGatedGoatCoreClient(underlying: preview, cutoverGate: gate)
 
