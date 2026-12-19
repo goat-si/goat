@@ -37,7 +37,7 @@ class NewTaskSendBlockedRobolectricTest {
             ui.click("Local")
             ui.assertShows(reason)
             assertTrue("Send message label should be replaced by block reason", ui.enabledStates("Send message").isEmpty())
-            assertEquals("the disabled Send names the reason", listOf(false), ui.enabledStates(reason))
+            assertEquals("the disabled Send names the reason", listOf(false), ui.clickableEnabledStates(reason))
             ui.click(reason)
             assertTrue(noBranches.startRequests.isEmpty())
             // N7-211: while the start runs, the project control is off too.

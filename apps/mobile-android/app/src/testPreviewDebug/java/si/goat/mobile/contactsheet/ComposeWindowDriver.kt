@@ -136,6 +136,10 @@ internal class ComposeWindowDriver {
     fun enabledStates(label: String): List<Boolean> =
         nodesByWindow().flatten().filter { label in labelsOf(it) }.map { it.config.getOrNull(SemanticsProperties.Disabled) == null }
 
+    /** Whether each clickable node labelled exactly [label] is enabled; empty when none is on screen. */
+    fun clickableEnabledStates(label: String): List<Boolean> =
+        nodesByWindow().flatten().filter { isClickable(it) && label in labelsOf(it) }.map { it.config.getOrNull(SemanticsProperties.Disabled) == null }
+
     /** The first clickable label starting with [prefix], for controls whose label carries live state. */
     fun labelStartingWith(prefix: String): String =
         nodesByWindow().flatten().filter(::isClickable).flatMap(::labelsOf).firstOrNull { it.startsWith(prefix) }
@@ -153,6 +157,12 @@ internal class ComposeWindowDriver {
         val looper = shadowOf(Looper.getMainLooper())
         repeat((millis / FRAME_MS).toInt()) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
         looper.idle()
+    }
+
+    /** Advances [frames] Choreographer ticks without draining infinite Robolectric animations via idle(). */
+    fun stepFrames(frames: Int = 5) {
+        val looper = shadowOf(Looper.getMainLooper())
+        repeat(frames) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
     }
 
     fun render(width: Int, height: Int): Bitmap {

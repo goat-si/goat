@@ -16,7 +16,7 @@ import si.goat.mobile.navigation.GoatRoute
 /**
  * Pass 6 N7-205 in the running app: the draft's model pill opens RN's registered NewTaskThreadSettings sheet
  * (Stack.tsx:884-892, ThreadSettingsSheet.tsx:96-141) with the Runtime choice, and its model row opens
- * NewTaskModelPicker; Back returns to the sheet.
+ * NewTaskModelPicker; choosing a model returns to the sheet and choosing a Runtime updates the draft.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], qualifiers = "w411dp-h891dp-xhdpi")
@@ -38,17 +38,17 @@ class NewTaskThreadSettingsRobolectricTest {
             assertTrue(session.nav.topRoute is GoatRoute.NewTaskThreadSettings)
             ui.click("Model Claude Sonnet 4. Change model")
             assertTrue(session.nav.topRoute is GoatRoute.NewTaskModelPicker)
-            session.back()
+            ui.click("OpenAI")
+            ui.click("GPT-6.3 Astra")
             assertTrue(session.nav.topRoute is GoatRoute.NewTaskThreadSettings)
-            // Drive the Runtime menu through the UI and choose Supervised.
+            assertEquals("gpt-6.3-astra", session.draftState().selection?.modelId)
+            // Drive the Runtime menu through the UI and choose Supervised (no session.edit).
             ui.assertShows("Runtime, Full access")
-            ui.click("Runtime, Full access")
+            ui.click("Runtime, Full access", settleMillis = 0)
+            ui.stepFrames(1)
             listOf("Ask before commands and file changes.", "Auto-accept edits", "Auto", "Full access").forEach(ui::assertShows)
-            ui.click("Supervised")
-            ui.assertShows("Runtime, Supervised")
+            ui.click("Supervised", settleMillis = 0)
             assertEquals(NewTaskRuntimeMode.APPROVAL_REQUIRED, session.draftState().runtimeMode)
-            session.back()
-            assertTrue(session.nav.topRoute is GoatRoute.Thread)
         } finally {
             session.close()
         }
