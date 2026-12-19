@@ -10,6 +10,7 @@ import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.SuggestionTrigger
+import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadFeedItem
 import java.util.concurrent.atomic.AtomicLong
 
@@ -498,6 +499,7 @@ data class ThreadUiState(
     val showAttachPickerSheet: Boolean = false,
     val feedbackMessage: String? = null,
     val hasSnapshot: Boolean = false,
+    val localWorkspaceAvailable: Boolean = false,
     val inFlightActionIds: Set<String> = emptySet(),
     val actionErrors: Map<String, String> = emptyMap(),
     val feedLoadState: ThreadFeedLoadState =
@@ -605,3 +607,7 @@ internal fun filterComposerSuggestions(
                 item.subtitle.lowercase().contains(activeTrigger.query))
     }
 }
+
+/** Git controls show only once the thread is known to have a local workspace (pass 7 N8-304). */
+internal fun threadLocalWorkspaceAvailable(snapshot: ThreadDetailSnapshot?): Boolean =
+    snapshot?.localWorkspaceAvailable == true

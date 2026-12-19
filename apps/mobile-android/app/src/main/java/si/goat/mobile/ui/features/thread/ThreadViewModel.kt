@@ -117,6 +117,7 @@ class ThreadViewModel(
             showAttachPickerSheet = chromeState.showAttachPickerSheet,
             feedbackMessage = chromeState.feedbackMessage,
             hasSnapshot = effectiveSnapshot != null,
+            localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
             inFlightActionIds = draft.inFlightActionIds,
             actionErrors = draft.actionErrors,
             feedLoadState = feedLoadState,

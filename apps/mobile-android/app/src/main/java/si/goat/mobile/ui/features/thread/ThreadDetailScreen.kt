@@ -215,7 +215,9 @@ fun ThreadDetailScreen(
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
             onOpenPullRequests = onOpenPullRequests,
             // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
-            onOpenGitControls = if (environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)) {
+            onOpenGitControls = if (
+                state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
+            ) {
                 { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
             } else {
                 null
