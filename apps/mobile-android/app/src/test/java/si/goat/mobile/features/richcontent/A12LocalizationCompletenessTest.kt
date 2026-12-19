@@ -43,6 +43,7 @@ class A12LocalizationCompletenessTest {
             "artifacts_",
             "mcp_app_",
             "chart_",
+            "genui_",
             "mermaid_",
             "math_",
             "media_",
