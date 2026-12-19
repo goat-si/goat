@@ -58,3 +58,32 @@ Three pull requests against `goat2_native_android_trunk`:
 2. Question attachments (U3-18, N8-308) with lane A8's picker; answered-question summary row with history (N13-312).
 3. Header (PR 2) and composer (PR 3) branches; composer context items for lane A6.
 4. Floating working control and its sheets are lane 12G's; the scroll-to-end circle stays until then.
+
+## 2026-12-20 B1 A06 feed recovery
+
+The current base is stage 13 `c2a7bce15f`, including `e04c94bd3f`. RN references below use `262794c8b540`.
+This update supersedes the earlier unbound-client description. The plan was to reconcile the #6558 live and
+cutover contracts first, then use #6708's single overlay host and the shared renderer, and stack the header on this feed.
+
+- N16-101 through N16-104. `ThreadPendingQuestionCard.kt` includes the chevron inside the collapse action.
+  `ThreadFeedController.kt` permits dismissal with operate permission even after resumability is lost.
+  `ThreadPendingRequestSlot.kt` uses A8's `QuestionAttachments` for each custom answer. Submission groups files by
+  question and retains them after errors. See `apps/mobile/src/state/use-selected-thread-requests.ts:415-525`.
+  Legacy request types remain for #6558. Live requests retain option values, descriptions and previews.
+- N17-101. The same visible chip list drives the overlay and the 54 dp inset. Find uses projected message positions.
+  See `apps/mobile/src/features/threads/floating-working-control.tsx:39-43,71-72`.
+- N19-408 and N6-201. A single `RichMarkdownDocument` receives each complete reply with streaming state.
+  The user bubble uses the same parser. Dynamic tool artifacts are deduplicated by run and version before folding.
+  MCP app rows check the server and tool against the caller before requesting the renderer.
+- Observed red on pending attachment identity (2), dismissal (1), history (1), fence syntax (2) and overlay
+  coverage (1). The first rich result test lacked model fields and failed at compilation.
+- Observed on `1d829c27e5` with `:app:testPreviewDebugUnitTest` filtered to thread, Wave11F, rich markdown,
+  live request, cutover, Inbox and question attachment tests. 198 passed across 37 classes, zero failures or skips.
+  This includes a touch at the chevron in the Wave11F Robolectric test. The initial compiler error using the
+  numeric RPC error code as a string was corrected. Static checks use `git diff --check`.
+- The host contract in `crates/goat2-contracts/src/subscribe/client_frame_thread_lifecycle.rs` has no
+  attachment field on ResolveRequest. The real client has no upload capability for question files, and rejects
+  attempted file delivery explicitly. A8 preview, keyed draft preservation and rejection paths are tested.
+  The live bridge exposes numeric errors only. Closed-request reason mapping, live history paging, fork,
+  and rich asset/session host reads still need transport support.
+- NOT RUN: Full suites, contact sheets, emulator, device and host QA. Shared QA owns those checks.
