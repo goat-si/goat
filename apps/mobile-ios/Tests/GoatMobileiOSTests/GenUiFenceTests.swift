@@ -70,6 +70,19 @@ final class GenUiFenceTests: XCTestCase {
         XCTAssertEqual(lines.last, fence)
         for line in lines.dropFirst().dropLast() { XCTAssertNotEqual(line.trimmingCharacters(in: .whitespaces), fence) }
         XCTAssertEqual(GenUiFence.fencedCodeBlock(language: "ge`nui\n", code: "a"), "```genui\na\n```")
+        XCTAssertEqual(GenUiFence.fencedCodeBlock(language: "genui\r\nINJECT", code: "ok"), "```genuiINJECT\nok\n```",
+                       "a CRLF in the language cannot start a new line (review P2, RN liveVisualBlocks.ts:86)")
+    }
+
+    /// Review P1: a CRLF fence keeps its whole body; only the line break before the closing fence goes.
+    func testACRLFFenceKeepsItsWholeBody() {
+        XCTAssertEqual(GenUiFence.split("```genui\r\n{\"a\":1}\r\n```\r\n"),
+                       [.genui(code: "{\"a\":1}", language: "genui", title: nil, closed: true, isFinal: true, sourceOffset: 0)])
+        XCTAssertEqual(GenUiFence.split("```genui\r\nab\r\ncd\r\n```"),
+                       [.genui(code: "ab\r\ncd", language: "genui", title: nil, closed: true, isFinal: true, sourceOffset: 0)])
+        XCTAssertEqual(GenUiFence.split("```genui\r\n\r\n```"),
+                       [.genui(code: "", language: "genui", title: nil, closed: true, isFinal: true, sourceOffset: 0)],
+                       "an empty CRLF body does not crash")
     }
 
     /// Title meta as RN's `parseLiveVisualFenceMeta` reads it, and a tilde fence.
