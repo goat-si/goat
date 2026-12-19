@@ -9,4 +9,3 @@ internal fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatTh
         environmentId = snapshot.threads.firstOrNull { it.id == threadId }?.environmentId.orEmpty(),
         threadId = threadId,
     )
-

@@ -15,3 +15,26 @@ QA scenarios for integration: left swipe settle/snooze/wake and undo on a real p
 Verification: `scripts/disk-preflight.sh` passed (262 GB free). The authorized `with-gradle-lock.sh b1-a03 :app:testPreviewDebugUnitTest --tests '*ThreadsRowLocalizationTest' --tests '*ThreadsListV2PartitionTest' --tests '*ThreadsRowActions*Test'` compiled production Kotlin, but `compilePreviewDebugUnitTestKotlin` failed before tests ran: `WorkspaceFleetScopeTest.kt` cannot resolve `WorkspaceFleetSelection`, `BotsTabStateTest.kt` has no `fleet` parameter, and `ComponentGalleryContent.kt` has an ambiguous `GoatLoadingSkeleton` overload. These sources are outside this lane's ownership. `git diff --check` passed.
 
 NOT RUN: focused tests (test compilation blocked as above), emulator, visual captures, full Gradle, CI and PR gates (outside delegated scope). Red-first run was not obtained because the focused command waited on the shared Gradle lock while the implementation proceeded.
+
+## B1 integration proof
+
+The prior 33 interrupted paths from `a720092e89` are preserved in `f3d7fc443e`.
+Merge `e56d44528e` adds Android base `e04c94bd3f`. After the scoped changes in
+`fda95fe3bc`, the shell now provides one fleet before creating the Threads model and
+passes that instance to Bots as well. The previous missing constructor and scope errors
+were resolved. The list skeleton has a distinct name from the gallery's card skeleton.
+The affected Robolectric suites select the supported Android SDK 35.
+
+- N18-303 uses `ThreadsComponents.kt:108-153` for left swipe and long press, and
+  `ThreadsScreen.kt:367-396,444-452` for dispatch and undo. Right swipes have no action.
+- N18-306 uses `ThreadsComponents.kt:384` and `ThreadsRowMetaComponents.kt:121-178`
+  for slim metadata and `threads_row_strings.xml` for the nine row locales.
+- RN `262794c8b540` registers search in `ThreadsTabHeader.tsx:67` and jump targets in
+  `HomeScreen.tsx:556` and `threadKeyboardShortcuts.ts:17-43`. Ctrl+Shift+H is a draft
+  command in `NewTaskDraftScreen.tsx:378-379`. The list registers search and jumps
+  with the adaptive keyboard registry while visible. The shell owns that registry.
+- The keyboard regression failed on the missing search handler, then passed with the
+  real list, a machine selection change, scoped navigation and disposal.
+  Focused `:app:testPreviewDebugUnitTest` ran 49 tests across 11 suites with no
+  failures, errors or skips. This supersedes the incomplete compile cited above.
+- NOT RUN: emulator, live host, full Gradle, gallery, contact sheets, CI or landing.

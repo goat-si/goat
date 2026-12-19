@@ -13,6 +13,7 @@ import org.robolectric.RobolectricTestRunner
 import si.goat.mobile.R
 
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ThreadsRowLocalizationTest {
     @Test fun englishStatusWordsMatchReactNative() {
         val context = localized("en")

@@ -36,7 +36,7 @@ import kotlinx.coroutines.cancel
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.FleetPreferences
-import si.goat.mobile.core.FleetSelectionStore
+import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 import si.goat.mobile.core.FleetStatus
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadListActionCall
@@ -50,6 +50,10 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandEffect
+import si.goat.mobile.ui.adaptive.keyboard.THREAD_JUMP_COMMANDS
+import si.goat.mobile.ui.adaptive.keyboard.threadJumpIndex
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.components.GoatListSectionHeader
 import si.goat.mobile.ui.components.GoatUndoToast
@@ -72,10 +76,8 @@ fun rememberThreadsViewModel(
     var savedSearchOpen by rememberSaveable { mutableStateOf(false) }
     var savedSearchQuery by rememberSaveable { mutableStateOf("") }
 
-    val viewModel = remember(coreClient, scope, appContext) {
-        val fleetStore = FleetSelectionStore(
-            FleetPreferences(appContext.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE)),
-        )
+    val fleetStore = rememberFleetSelectionStore()
+    val viewModel = remember(coreClient, scope, appContext, fleetStore) {
         val filterStore = ThreadsFilterStore(
             FleetPreferences(appContext.getSharedPreferences(ThreadsFilterStore.PREFS_NAME, Context.MODE_PRIVATE)),
         )
@@ -117,6 +119,22 @@ fun ThreadsScreen(
     val state by activeViewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
     val navigator = LocalGoatNavigator.current
+    // RN ThreadsTabHeader.tsx:46-67 and threadKeyboardShortcuts.ts:17-43.
+    if (navigator.stack.isEmpty()) {
+        if (!state.isSearchOpen) HardwareKeyboardCommandEffect(HardwareKeyboardCommand.FocusSearch) {
+            activeViewModel.openSearch()
+            true
+        }
+        if (!state.terminalsSelected) HardwareKeyboardCommandEffect(THREAD_JUMP_COMMANDS) { command ->
+            if (navigator.stack.isNotEmpty()) return@HardwareKeyboardCommandEffect false
+            val target = state.listItems.asSequence().filterIsInstance<ThreadListV2Entry.ThreadRow>()
+                .elementAtOrNull(threadJumpIndex(command))?.thread
+            if (target != null) {
+                openThreadViaNavigatorOrCallback(navigator, target.environmentId, target.id, onOpenThread)
+            }
+            true
+        }
+    }
     val haptics = LocalGoatHaptics.current
     val hostView = LocalView.current
     val context = LocalContext.current

@@ -22,6 +22,7 @@ import si.goat.mobile.core.UnboundGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class ThreadsTerminalRosterAndEmptyStateTest {
 
     @Test

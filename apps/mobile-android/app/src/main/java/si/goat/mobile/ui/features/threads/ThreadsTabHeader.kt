@@ -22,6 +22,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.focus.FocusRequester
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -202,6 +206,11 @@ fun ThreadsInlineSearchRow(
 ) {
     val density = LocalDensity.current
     val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val focus = remember { FocusRequester() }
+    HardwareKeyboardCommandEffect(HardwareKeyboardCommand.FocusSearch) {
+        focus.requestFocus()
+        true
+    }
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
 
@@ -234,6 +243,7 @@ fun ThreadsInlineSearchRow(
             onQueryChange = onQueryChange,
             onClear = onClear,
             autoFocus = true,
+            focusRequester = focus,
         )
     }
 }

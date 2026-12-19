@@ -34,4 +34,3 @@ internal fun buildHeaderTrailingAction(
     }
     WorkspaceHeaderActionKind.NONE -> null
 }
-

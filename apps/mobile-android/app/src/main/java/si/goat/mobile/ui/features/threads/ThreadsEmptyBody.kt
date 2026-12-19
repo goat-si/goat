@@ -28,7 +28,7 @@ import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatEmptyState
 import si.goat.mobile.ui.components.GoatEmptyStateVariant
 import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatLoadingSkeleton
+import si.goat.mobile.ui.components.GoatThreadListSkeleton
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -61,7 +61,7 @@ internal fun ThreadsCatalogEmptyBody(
                 .fillMaxSize()
                 .background(colors.screen),
         ) {
-            GoatLoadingSkeleton(title, 6)
+            GoatThreadListSkeleton(title, 6)
         }
         return
     }

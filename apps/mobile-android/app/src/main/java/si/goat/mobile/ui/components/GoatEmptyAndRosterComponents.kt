@@ -175,7 +175,7 @@ fun GoatEmptyState(
  * and iOS `GoatLoadingSkeletonView` (`ThreadsTabView.swift:284`).
  */
 @Composable
-fun GoatLoadingSkeleton(
+fun GoatThreadListSkeleton(
     label: String,
     rowCount: Int = 6,
     modifier: Modifier = Modifier,

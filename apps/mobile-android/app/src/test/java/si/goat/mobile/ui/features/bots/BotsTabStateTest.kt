@@ -14,6 +14,7 @@ import si.goat.mobile.core.*
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [35])
 class BotsTabStateTest {
     private class DeferredClient(private val base: PreviewGoatCoreClient = PreviewGoatCoreClient()) : GoatCoreClient by base, GoatBotRosterClient {
         val result = CompletableDeferred<CoreValueResult<BotCreationResult>>()
@@ -28,7 +29,7 @@ class BotsTabStateTest {
         val client = PreviewGoatCoreClient()
         val storage = InMemoryFleetKeyValueStore()
         val fleet = FleetSelectionStore(storage)
-        val bots = BotsTabState(client, storage, backgroundScope, {}, { _, _ -> }, { true }, fleetSelectionStore = fleet)
+        val bots = BotsTabState(client, storage, backgroundScope, {}, { _, _ -> }, { true }, fleet = fleet)
         val threads = si.goat.mobile.ui.features.threads.ThreadsViewModel(client, backgroundScope, fleetSelectionStore = fleet)
         backgroundScope.launch { bots.observeFleet() }
         runCurrent()

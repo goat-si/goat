@@ -27,8 +27,8 @@ internal class BotsTabState(
     val canPair: () -> Boolean = { true },
     val onOpenThread: (String, String) -> Unit = { _, _ -> },
     val canOpenThread: () -> Boolean = { false },
+    private val fleet: FleetSelectionStore = FleetSelectionStore(storage),
 ) {
-    private val fleet = FleetSelectionStore(storage)
     private val pins = BotsRosterController(storage)
     private val rosterClient get() = client as? GoatBotRosterClient
     var fleetState by mutableStateOf(fleet.state); private set

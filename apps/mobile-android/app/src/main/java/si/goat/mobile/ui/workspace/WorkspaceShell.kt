@@ -22,12 +22,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import si.goat.mobile.core.BotRosterSnapshot
 import si.goat.mobile.core.GoatBotRosterClient
-import si.goat.mobile.core.FleetPreferences
+import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
 import si.goat.mobile.core.fleetMachines
 import si.goat.mobile.ui.features.bots.BotsTabState
 import si.goat.mobile.ui.features.bots.BotsTabHeaderTitle
@@ -144,7 +143,7 @@ fun GoatWorkspaceApp(
     biometricAuthorizer: InboxBiometricAuthorizer = remember { FailClosedInboxBiometricAuthorizer() },
     navigation: GoatNavigationState = remember { GoatNavigationState() },
     modifier: Modifier = Modifier,
-) {
+) = WorkspaceFleetSelection { fleetStorage ->
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val cutoverState by cutoverStateFlow.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -213,7 +212,6 @@ fun GoatWorkspaceApp(
         )
     }
 
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
@@ -224,8 +222,9 @@ fun GoatWorkspaceApp(
     Box(modifier) {
     GoatNavigationHost(navigator = navigator, modifier = Modifier) {
         val botsNavigator = si.goat.mobile.navigation.LocalGoatNavigator.current
-        val botsState = remember(coreClient, botsNavigator) { BotsTabState(coreClient,
-            FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
+        val sharedFleet = requireNotNull(LocalFleetSelectionStore.current)
+        val botsState = remember(coreClient, botsNavigator, sharedFleet) { BotsTabState(coreClient,
+            fleetStorage, scope,
             onOpenPairing = { botsNavigator.openSettings(requireNotNull(si.goat.mobile.navigation.GoatRoute.settingsPageRoute(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew))) },
             onOpenBot = { id, environment -> botsNavigator.selectDetail(si.goat.mobile.navigation.GoatRoute.GoatBot(id, environment)) },
             appIsActive = { lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) },
@@ -233,7 +232,7 @@ fun GoatWorkspaceApp(
             canPair = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Settings) && botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.SettingsEnvironmentNew) },
             onOpenThread = { machine, thread -> botsNavigator.selectDetail(si.goat.mobile.navigation.GoatRoute.Thread(
                 si.goat.mobile.navigation.GoatThreadTarget.Existing(si.goat.mobile.navigation.GoatThreadRef(machine, thread)))) },
-            canOpenThread = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Thread) }) }
+            canOpenThread = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Thread) }, fleet = sharedFleet) }
         LaunchedEffect(botsState) { botsState.observeFleet() }
         SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
 
