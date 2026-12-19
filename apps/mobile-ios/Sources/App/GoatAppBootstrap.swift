@@ -150,7 +150,7 @@ public actor BootstrapCutoverGate {
             let task = Task<(CutoverMigrationState, KeychainCutoverMigrationState), Never> {
                 let outcome = await migrator.runMigration(waitForUnlock: false)
                 let mapped = CutoverMigrationState(from: outcome)
-                await self.commitMigrationResult(mapped: mapped, outcome: outcome)
+                self.commitMigrationResult(mapped: mapped, outcome: outcome)
                 return (mapped, outcome)
             }
             inFlightMigration = task
