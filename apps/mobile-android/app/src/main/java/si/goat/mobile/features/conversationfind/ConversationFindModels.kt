@@ -1,6 +1,8 @@
 package si.goat.mobile.features.conversationfind
 
 import java.util.Locale
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.Wave11FText
 
 data class ConversationFindEntry(
     val id: String,
@@ -127,13 +129,15 @@ fun findCounterText(query: String, index: Int, total: Int): String {
     return "${index + 1}/$total"
 }
 
-fun findAccessibilityLabel(query: String, index: Int, total: Int): String? {
+fun findAccessibilityLabel(query: String, index: Int, total: Int): Wave11FText? {
     if (query.trim().isEmpty() || total <= 0) return null
-    return "Match ${index + 1} of $total"
+    return Wave11FText.Res(R.string.w11f_find_match_of, index + 1, total)
 }
 
-fun findNoResultsText(hasOlderHistory: Boolean): String {
-    return if (hasOlderHistory) "No results in loaded messages" else "No results"
+fun findNoResultsText(hasOlderHistory: Boolean): Wave11FText {
+    return Wave11FText.Res(
+        if (hasOlderHistory) R.string.w11f_find_no_results_loaded else R.string.w11f_find_no_results,
+    )
 }
 
 data class FindExcerpt(
@@ -161,6 +165,45 @@ fun findExcerpt(match: ConversationFindMatch): FindExcerpt {
 
 const val FIND_SETTLE_MS = 120L
 const val FIND_QUERY_MAX_LENGTH = 200
+val FIND_THREAD_PLACEHOLDER: Wave11FText = Wave11FText.Res(R.string.w11f_find_in_thread)
+val FIND_CHAT_PLACEHOLDER: Wave11FText = Wave11FText.Res(R.string.w11f_find_in_chat)
+val FIND_SEARCH_HISTORY_LABEL: Wave11FText = Wave11FText.Res(R.string.w11f_find_search_history)
+
+enum class ConversationFindSurface {
+    THREAD,
+    CHAT,
+}
+
+/** Per-surface placeholder matching RN ConversationFind.tsx:73 ("Find in thread") and :180 ("Find in chat"). */
+fun findPlaceholder(surface: ConversationFindSurface): Wave11FText = when (surface) {
+    ConversationFindSurface.THREAD -> FIND_THREAD_PLACEHOLDER
+    ConversationFindSurface.CHAT -> FIND_CHAT_PLACEHOLDER
+}
+
+/** History action label matching RN ConversationFindBar.tsx:230,235 ("Search history"). */
+fun findSearchHistoryLabel(): Wave11FText = FIND_SEARCH_HISTORY_LABEL
+
+data class ConversationFindAutoReveal(
+    val state: ConversationFindState,
+    val match: ConversationFindMatch?,
+)
+
+/**
+ * Active match index for the current state and loaded matches (RN ConversationFindBar.tsx:91-99):
+ * keeps the clamped manual selection when stepping, otherwise picks `startEntryId` when loaded
+ * or the newest match.
+ */
+fun resolveFindDisplayIndex(
+    state: ConversationFindState,
+    matches: List<ConversationFindMatch>,
+): Int {
+    if (matches.isEmpty()) return 0
+    return if (state.manual) {
+        state.index.coerceIn(0, matches.lastIndex)
+    } else {
+        initialFindIndex(matches, state.startEntryId)
+    }
+}
 
 data class ConversationFindState(
     val query: String = "",
@@ -168,6 +211,7 @@ data class ConversationFindState(
     val index: Int = 0,
     val manual: Boolean = false,
     val startEntryId: String? = null,
+    val revealedQuery: String? = null,
 ) {
     val isSettled: Boolean
         get() = query == settledQuery
@@ -186,11 +230,35 @@ data class ConversationFindState(
         } else {
             initialFindIndex(matches, startEntryId)
         }
-        return copy(settledQuery = query, index = nextIndex)
+        val nextRevealed = if (query.trim().isEmpty()) null else revealedQuery
+        return copy(settledQuery = query, index = nextIndex, revealedQuery = nextRevealed)
     }
 
     fun step(delta: Int, total: Int): ConversationFindState {
         if (!isSettled || total == 0) return this
         return copy(index = wrapFindIndex(index, delta, total), manual = true)
+    }
+
+    /**
+     * Reveals once per settled query that has matches (RN ConversationFindBar.tsx:107-119):
+     * fires when typing settles with matches or when Load older brings the first matches in,
+     * does not re-reveal as more messages stream in, and skips when opened on a history hit
+     * (`startEntryId != null`) whose own jump moves the conversation.
+     */
+    fun resolveAutoReveal(matches: List<ConversationFindMatch>): ConversationFindAutoReveal {
+        if (!isSettled || settledQuery.trim().isEmpty()) {
+            return ConversationFindAutoReveal(this, null)
+        }
+        if (matches.isEmpty() || revealedQuery == settledQuery) {
+            return ConversationFindAutoReveal(this, null)
+        }
+        val resolvedIndex = resolveFindDisplayIndex(this, matches)
+        val active = matches.getOrNull(resolvedIndex)
+            ?: return ConversationFindAutoReveal(this, null)
+        val marked = copy(index = resolvedIndex, revealedQuery = settledQuery)
+        if (startEntryId != null) {
+            return ConversationFindAutoReveal(marked, null)
+        }
+        return ConversationFindAutoReveal(marked, active)
     }
 }

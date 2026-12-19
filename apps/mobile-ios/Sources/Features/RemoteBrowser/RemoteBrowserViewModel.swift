@@ -28,6 +28,7 @@ public final class RemoteBrowserViewModel {
     public static let diagnosticsLimit = 50
 
     public let threadId: String
+    public let surface: RemoteBrowserSurface
     /// Names the machine in the Stop disclosure for a remote thread; nil means this machine.
     public let remoteMachineName: String?
 
@@ -82,11 +83,15 @@ public final class RemoteBrowserViewModel {
     @ObservationIgnored var reconcileTask: Task<Void, Never>?
     @ObservationIgnored var inputTail: Task<Void, Never>?
     @ObservationIgnored var controlTail: Task<Void, Never>?
-    @ObservationIgnored var loadRetryTask: Task<Void, Never>?
+    @ObservationIgnored var sessionTask: Task<Void, Never>?
+    @ObservationIgnored var sessionLoadTask: Task<Void, Never>?
+    @ObservationIgnored var sessionEpoch = 0
+    @ObservationIgnored var lastSessionGeneration: UInt64?
 
     public init(
         service: any RemoteBrowserServiceProtocol,
         threadId: String,
+        surface: RemoteBrowserSurface = .browser,
         initialTabId: String? = nil,
         remoteMachineName: String? = nil,
         sleep: @escaping @Sendable (UInt64) async -> Void = { milliseconds in
@@ -95,6 +100,7 @@ public final class RemoteBrowserViewModel {
     ) {
         self.service = service
         self.threadId = threadId
+        self.surface = surface
         self.activeTabId = initialTabId
         self.remoteMachineName = remoteMachineName
         self.sleep = sleep
@@ -105,10 +111,11 @@ public final class RemoteBrowserViewModel {
     /// Why no picture is shown, or nil while it is live.
     public var unavailableReason: RemoteBrowserUnavailableReason? {
         guard loadState == .live else { return nil }
+        if surface == .desktop, browserStoppedNotice != nil { return .stopped }
         if liveAccess == .off { return .liveAccessOff }
         if !capabilities.previewFrames { return .hostUnsupported }
         if let streamUnavailableReason { return streamUnavailableReason }
-        if tabsLoaded, tabs.isEmpty, frame == nil { return .tabClosed }
+        if surface == .browser, tabsLoaded, tabs.isEmpty, frame == nil { return .tabClosed }
         return nil
     }
 
@@ -122,6 +129,7 @@ public final class RemoteBrowserViewModel {
         loadState == .live
             && isForeground
             && capabilities.liveControl
+            && capabilities.canOperate
             && liveAccess == .watchAndControl
             && !inputLatchedOff
             && !isStopping
@@ -133,6 +141,7 @@ public final class RemoteBrowserViewModel {
     public var canTakeControl: Bool {
         loadState == .live
             && capabilities.liveControl
+            && capabilities.canOperate
             && liveAccess == .watchAndControl
             && !isControlBusy
             && !isStopping
@@ -145,14 +154,14 @@ public final class RemoteBrowserViewModel {
 
     /// The address field is offered to a phone that may take control; it works only while in control.
     public var showsAddressBar: Bool {
-        loadState == .live && capabilities.liveControl && liveAccess == .watchAndControl
+        surface == .browser && loadState == .live && capabilities.liveControl && capabilities.canOperate && liveAccess == .watchAndControl
     }
 
     /// The Tabs menu appears with two or more tabs.
-    public var showsTabMenu: Bool { tabs.count > 1 }
+    public var showsTabMenu: Bool { surface == .browser && tabs.count > 1 }
 
     public var showsStop: Bool {
-        loadState == .live && capabilities.computerUseStop && unavailableReason != .disconnected
+        loadState == .live && capabilities.computerUseStop && capabilities.canOperate && unavailableReason != .disconnected
             && browserStoppedNotice == nil
     }
 
@@ -163,11 +172,13 @@ public final class RemoteBrowserViewModel {
     }
 
     public var statusNotice: String? {
+        // BrowserPreviewRouteScreen.tsx:163-166,501-507.
+        if loadState == .live, !capabilities.canOperate { return "This device does not have permission to take control." }
         if control?.controller == .anotherViewer { return "Another viewer is in control." }
         if loadState == .live, !capabilities.liveControl, unavailableReason == nil {
             return "Live control is not enabled on this host."
         }
-        if loadState == .live, liveAccess == .viewOnly { return RemoteBrowserUnavailableReason.liveAccessViewOnly.message }
+        if loadState == .live, liveAccess == .viewOnly { return RemoteBrowserUnavailableReason.liveAccessViewOnly.message(for: surface) }
         return nil
     }
 
@@ -189,43 +200,59 @@ public final class RemoteBrowserViewModel {
     // MARK: Lifecycle
 
     public func load() async {
+        if sessionTask == nil {
+            let states = service.sessionStates()
+            sessionTask = Task { [weak self] in
+                for await state in states {
+                    guard let self, !Task.isCancelled else { return }
+                    self.applySessionState(state)
+                }
+            }
+        }
+        sessionEpoch += 1
+        await loadForSession(epoch: sessionEpoch)
+    }
+
+    private func loadForSession(epoch: Int) async {
         cancelStreams()
         loadState = .loading
         errorMessage = nil
         do {
-            capabilities = try await service.capabilities()
-            liveAccess = try await service.liveAccess()
-            let initial = try await service.listTabs(threadId: threadId)
+            let nextCapabilities = try await service.capabilities()
+            let nextLiveAccess = try await service.liveAccess(surface: surface)
+            let initial = surface == .browser ? try await service.listTabs(threadId: threadId) : []
+            guard epoch == sessionEpoch, !Task.isCancelled else { return }
+            capabilities = nextCapabilities
+            liveAccess = nextLiveAccess
             tabs = RemoteBrowserTabs.sorted(initial)
             tabsLoaded = true
             activeTabId = RemoteBrowserTabs.resolveActive(tabs, selected: activeTabId)
             loadState = .live
-            startTabUpdates()
+            if surface == .browser { startTabUpdates() }
             retarget()
         } catch {
+            guard epoch == sessionEpoch, !Task.isCancelled else { return }
             loadState = .failed(Self.message(for: error, fallback: RemoteBrowserUnavailableReason.loadFailed.message))
             log("load failed: \(Self.message(for: error, fallback: "unknown"))")
-            scheduleLoadRetry()
         }
     }
 
-    /// RN has no reconnect control: its streams resubscribe on their own when the session returns. A failed
-    /// load therefore retries by itself (250 ms doubling to 5 s) while the screen is open and in the foreground.
-    func scheduleLoadRetry() {
-        guard loadRetryTask == nil else { return }
-        loadRetryTask = Task { [weak self] in
-            var attempt = 0
-            while let self, case .failed = self.loadState, self.isForeground, !Task.isCancelled {
-                let delay = min(250 * (1 << UInt64(min(attempt, 5))), 5_000)
-                await self.sleep(UInt64(delay))
-                attempt = min(attempt + 1, 5)
-                guard case .failed = self.loadState, self.isForeground, !Task.isCancelled else { break }
-                if !self.pendingReleases.isEmpty { self.scheduleReconcile() }
-                self.loadRetryTask = nil
-                await self.load()
-                return
-            }
-            self?.loadRetryTask = nil
+    private func applySessionState(_ state: RemoteBrowserSessionState) {
+        switch state {
+        case .disconnected:
+            sessionEpoch += 1
+            sessionLoadTask?.cancel()
+            cancelStreams()
+            loadState = .live
+            streamUnavailableReason = .disconnected
+        case let .connected(generation):
+            guard lastSessionGeneration != generation else { return }
+            lastSessionGeneration = generation
+            sessionEpoch += 1
+            let epoch = sessionEpoch
+            sessionLoadTask?.cancel()
+            if !pendingReleases.isEmpty { scheduleReconcile() }
+            sessionLoadTask = Task { [weak self] in await self?.loadForSession(epoch: epoch) }
         }
     }
 
@@ -235,8 +262,12 @@ public final class RemoteBrowserViewModel {
         cancelStreams()
         inputTail = nil
         controlTail = nil
-        loadRetryTask?.cancel()
-        loadRetryTask = nil
+        sessionEpoch += 1
+        sessionTask?.cancel()
+        sessionTask = nil
+        sessionLoadTask?.cancel()
+        sessionLoadTask = nil
+        lastSessionGeneration = nil
         loadState = .idle
     }
 
@@ -245,7 +276,6 @@ public final class RemoteBrowserViewModel {
     public func setForeground(_ foreground: Bool) {
         guard foreground != isForeground else { return }
         isForeground = foreground
-        if foreground, case .failed = loadState { scheduleLoadRetry() }
         retarget()
     }
 
@@ -288,14 +318,14 @@ public final class RemoteBrowserViewModel {
         guard loadState == .live, isForeground, capabilities.previewFrames, liveAccess != .off else { return }
         let generation = frameGeneration
         let epoch = targetEpoch
-        let frames = service.frames(threadId: threadId, tabId: activeTabId)
+        let frames = service.frames(surface: surface, threadId: threadId, tabId: activeTabId)
         frameTask = Task { [weak self] in
             for await event in frames {
                 guard let self, !Task.isCancelled else { return }
                 self.apply(event, generation: generation)
             }
         }
-        let controls = service.controlUpdates(threadId: threadId, tabId: activeTabId)
+        let controls = service.controlUpdates(surface: surface, threadId: threadId, tabId: activeTabId)
         controlTask = Task { [weak self] in
             for await state in controls {
                 guard let self, !Task.isCancelled else { return }

@@ -14,11 +14,6 @@ import si.goat.mobile.features.gitwrite.M4BRoute
 import si.goat.mobile.features.gitwrite.M4BRouteRegistry
 import si.goat.mobile.features.gitwrite.MAX_COMMIT_BODY_BYTES
 import si.goat.mobile.features.gitwrite.MAX_COMMIT_SUBJECT_CHARS
-import si.goat.mobile.features.liveview.MAX_LIVE_VIEW_DIMENSION
-import si.goat.mobile.features.liveview.MAX_LIVE_VIEW_SCROLL_DELTA
-import si.goat.mobile.features.liveview.MAX_LIVE_VIEW_SWIPE_DURATION_MS
-import si.goat.mobile.features.liveview.MAX_LIVE_VIEW_TEXT_CHARS
-import si.goat.mobile.features.liveview.MIN_LIVE_VIEW_SWIPE_DURATION_MS
 import si.goat.mobile.features.mediastudio.DEFAULT_PREVIEW_CACHE_MAX_BYTES
 import si.goat.mobile.features.mediastudio.DEFAULT_PREVIEW_CACHE_MAX_ENTRIES
 import si.goat.mobile.features.mediastudio.MAX_MEDIA_PROMPT_CHARS
@@ -33,25 +28,23 @@ import si.goat.mobile.features.notes.MAX_TAG_CHARS
 class M4BParityRegistryAndTokensTests {
 
     @Test
-    fun routeRegistryExposesExactlyFiveDisjointParitySurfaces() {
+    fun routeRegistryExposesExactlyFourDisjointParitySurfaces() {
         assertEquals(
             listOf(
                 M4BRoute.GIT_WRITE,
                 M4BRoute.NOTES,
                 M4BRoute.MEMORY,
                 M4BRoute.MEDIA_STUDIO,
-                M4BRoute.LIVE_VIEW,
             ),
             M4BRouteRegistry.allRoutes,
         )
-        assertEquals(5, M4BRouteRegistry.descriptors.size)
+        assertEquals(4, M4BRouteRegistry.descriptors.size)
 
         val expectedPaths = listOf(
             "m4b/git-write",
             "m4b/notes",
             "m4b/memory",
             "m4b/media-studio",
-            "m4b/live-view",
         )
         assertEquals(expectedPaths, M4BRouteRegistry.descriptors.map { it.routePath })
 
@@ -60,7 +53,6 @@ class M4BParityRegistryAndTokensTests {
             "notes",
             "memory",
             "media_studio",
-            "live_view",
         )
         assertEquals(expectedDomainKeys, M4BRouteRegistry.descriptors.map { it.domainKey })
 
@@ -85,27 +77,24 @@ class M4BParityRegistryAndTokensTests {
         assertEquals(M4BRoute.NOTES, M4BRouteRegistry.resolvePath("  M4B/NOTES  "))
         assertEquals(M4BRoute.MEMORY, M4BRouteRegistry.resolvePath("m4b/memory"))
         assertEquals(M4BRoute.MEDIA_STUDIO, M4BRouteRegistry.resolvePath("m4b/media-studio"))
-        assertEquals(M4BRoute.LIVE_VIEW, M4BRouteRegistry.resolvePath("/m4b/live-view"))
 
         assertEquals(M4BRoute.GIT_WRITE, M4BRouteRegistry.resolveDomainKey("git_write"))
         assertEquals(M4BRoute.NOTES, M4BRouteRegistry.resolveDomainKey("NOTES"))
         assertEquals(M4BRoute.MEMORY, M4BRouteRegistry.resolveDomainKey("memory"))
         assertEquals(M4BRoute.MEDIA_STUDIO, M4BRouteRegistry.resolveDomainKey("media_studio"))
-        assertEquals(M4BRoute.LIVE_VIEW, M4BRouteRegistry.resolveDomainKey("live_view"))
         assertNull(M4BRouteRegistry.resolveDomainKey("terminal"))
     }
 
     @Test
     fun safetyGateMetadataFlagsDestructiveAndFailClosedDomains() {
         assertTrue(M4BRouteRegistry.descriptor(M4BRoute.GIT_WRITE).hasSafetyGate)
-        assertTrue(M4BRouteRegistry.descriptor(M4BRoute.LIVE_VIEW).hasSafetyGate)
         assertFalse(M4BRouteRegistry.descriptor(M4BRoute.NOTES).hasSafetyGate)
         assertFalse(M4BRouteRegistry.descriptor(M4BRoute.MEMORY).hasSafetyGate)
         assertFalse(M4BRouteRegistry.descriptor(M4BRoute.MEDIA_STUDIO).hasSafetyGate)
     }
 
     @Test
-    fun previewClientsFactoryHydratesAllFiveDomains() = runTest(UnconfinedTestDispatcher()) {
+    fun previewClientsFactoryHydratesAllFourDomains() = runTest(UnconfinedTestDispatcher()) {
         val clients = M4BParityClients.preview()
 
         val gitSnapshot = clients.gitWrite.loadSnapshot()
@@ -119,9 +108,6 @@ class M4BParityRegistryAndTokensTests {
 
         val mediaSnapshot = clients.mediaStudio.loadSnapshot(MediaGalleryFilter())
         assertTrue(mediaSnapshot.assets.isNotEmpty())
-
-        val liveSessions = clients.liveView.listSessions()
-        assertTrue(liveSessions.isNotEmpty())
     }
 
     @Test
@@ -140,11 +126,5 @@ class M4BParityRegistryAndTokensTests {
         assertEquals(8_192, MAX_MEDIA_PROMPT_CHARS)
         assertEquals(67_108_864L, DEFAULT_PREVIEW_CACHE_MAX_BYTES)
         assertEquals(128, DEFAULT_PREVIEW_CACHE_MAX_ENTRIES)
-
-        assertEquals(16_384, MAX_LIVE_VIEW_DIMENSION)
-        assertEquals(10_000, MAX_LIVE_VIEW_TEXT_CHARS)
-        assertEquals(4_096.0, MAX_LIVE_VIEW_SCROLL_DELTA, 0.0)
-        assertEquals(10, MIN_LIVE_VIEW_SWIPE_DURATION_MS)
-        assertEquals(5_000, MAX_LIVE_VIEW_SWIPE_DURATION_MS)
     }
 }

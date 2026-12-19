@@ -192,8 +192,9 @@ impl CuaAppEngine {
             declined: Default::default(),
             guide: std::sync::OnceLock::new(),
             screen_recording_guide_gate: crate::cua::permissions::ScreenRecordingGuideGate::new(),
-            settings: std::sync::RwLock::new(None),
-            enabled_default: std::sync::atomic::AtomicBool::new(true),
+            settings: Arc::new(std::sync::RwLock::new(None)),
+            enabled_default: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            remote_proxy_guard: Arc::new(remote_proxy_guard::RemoteApprovalGate::new()),
             hard_stop_epoch: std::sync::atomic::AtomicU64::new(0),
             cursor_config: std::sync::RwLock::new(HostCursorConfig::default()),
             cursor_phases: Arc::new(std::sync::RwLock::new(None)),
@@ -603,8 +604,12 @@ impl CuaAppEngine {
         inner
             .last_ended_turn_rank
             .insert(session_key.to_owned(), turn_rank);
-
         let thread = ThreadId(session_key.to_owned());
+        if goat2_contracts::is_remote_app_thread(&thread) {
+            drop(inner);
+            self.stop_remote_thread(session_key).await;
+            return;
+        }
         inner.ephemeral_frames.purge_thread(&thread);
         inner.leases.release_thread(&thread);
         inner

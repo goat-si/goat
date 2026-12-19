@@ -148,7 +148,8 @@ internal fun GoatBotEventRow(text: String) {
 fun GoatBotArtifactRow(
     title: String,
     version: Int?,
-    onClick: () -> Unit,
+    /** Opens the artifact; null leaves the row inert (its viewer is not registered). */
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -156,8 +157,8 @@ fun GoatBotArtifactRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = GoatTokens.MinTouchTarget)
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Open artifact " + title }
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .semantics { contentDescription = if (onClick != null) "Open artifact " + title else title }
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

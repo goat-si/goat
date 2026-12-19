@@ -115,6 +115,8 @@ export interface AutomationTabSource {
   downloadsFor?(runtimeTabId: string): ReadonlyArray<DesktopPreviewDownloadRecord>;
   getPopup?(popupTabId: string): ManagedPopupTabRecord | undefined;
   adoptPopup?(popupTabId: string): boolean;
+  /** Electron WebContents zoom accessor for normalizing zoom=1 before viewport resize. */
+  zoomControl?(runtimeTabId: string): { getZoomFactor(): number; setZoomFactor(factor: number): void } | null;
 }
 
 /** The scoped thread key's parts, or null (the same split as the web's parseScopedThreadKey). */

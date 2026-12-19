@@ -9,9 +9,7 @@ use goat2_contracts::{
     ClientFrame, MachineRef, ModelSelection, ProjectText, ProviderInstanceId, RuntimeMode, ThreadId,
 };
 use goat2_host_peer::peer::PeerRole;
-use goat2_host_peer::rpc::{
-    PeerRpcBody, PeerRpcRequest, UiAttachmentMeta, UiListRefsRequest, UiStartRequest,
-};
+use goat2_host_peer::rpc::{PeerRpcBody, PeerRpcRequest, UiAttachmentMeta, UiListRefsRequest};
 
 use super::*;
 use crate::api::WsHost;
@@ -148,21 +146,12 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-ui-start",
                 PeerRpcBody::UiStartThread {
-                    request: UiStartRequest {
-                        client_request_id: "cid-ui-start".into(),
-                        title: Some("Escalated User Thread".into()),
-                        model_selection: ModelSelection {
-                            instance_id: "codex".into(),
-                            model: "default".into(),
-                            options: None,
-                        },
-                        runtime_mode: Some(RuntimeMode::FullAccess),
-                        interaction_mode: None,
-                        cwd: Some(cwd.to_owned()),
-                        text: Some("escalate".into()),
-                        project_id: None,
-                        workspace_strategy: None,
-                    },
+                    request: serde_json::from_value(serde_json::json!({
+                        "clientRequestId": "cid-ui-start", "title": "Escalated User Thread",
+                        "modelSelection": {"instanceId": "codex", "model": "default"},
+                        "runtimeMode": "full-access", "cwd": cwd, "text": "escalate"
+                    }))
+                    .unwrap(),
                 },
             ),
         ),
@@ -273,7 +262,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-att-offer",
                 PeerRpcBody::UiAttachmentOffer {
-                    thread_id: thread_id.clone(),
+                    thread_id: Some(thread_id.clone()),
                     source_id: "src-1".into(),
                     attachment: UiAttachmentMeta {
                         kind: "file".into(),
@@ -290,7 +279,7 @@ fn all_privileged_peer_rpc_requests(cwd: &str) -> Vec<(&'static str, PeerRpcRequ
             PeerRpcRequest::new(
                 "req-att-chunk",
                 PeerRpcBody::UiAttachmentChunk {
-                    thread_id,
+                    thread_id: Some(thread_id),
                     attachment_id: "att-1".into(),
                     offset: 0,
                     data: "aGVsbG8=".into(),

@@ -150,16 +150,12 @@ final class ComposerPickerSnapshotTests: XCTestCase {
                     )
                 ),
                 (
-                    "media-studio-generate",
+                    "media-studio",
                     CGSize(width: 390, height: 760),
                     AnyView(
-                        MediaGenerateSheet(
-                            draft: .constant(MediaGenerationDraft()),
-                            isSubmitting: false,
-                            errorMessage: nil,
-                            onSubmit: {},
-                            onCancel: {}
-                        )
+                        NavigationStack {
+                            MediaStudioScreen(client: PreviewMediaStudioClient())
+                        }
                     )
                 ),
             ]

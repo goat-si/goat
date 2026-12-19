@@ -127,6 +127,17 @@ public enum RemoteBrowserTabs {
     }
 }
 
+public enum RemoteBrowserSurface: Equatable, Sendable {
+    case browser, desktop
+    public var title: String { self == .browser ? "Browser" : "Desktop" }
+    public var stopLabel: String { self == .browser ? "Stop browser control" : "Stop screen control" }
+    public var textPlaceholder: String { self == .browser ? "Type into the browser..." : "Type text..." }
+    public var stopFailure: String { self == .browser ? "Could not stop browser control." : "Could not stop computer use." }
+    public var stopReason: String {
+        self == .browser ? "Browser control stop requested from mobile live view" : "Emergency stop requested from mobile live view"
+    }
+}
+
 // MARK: - Status
 
 /// Why no live picture is shown (describeLiveViewUnavailable, browser surface).
@@ -199,6 +210,23 @@ public enum RemoteBrowserUnavailableReason: Equatable, Sendable {
         case .disconnected: "Browser viewer stopped. Reconnect to try again."
         case .loadFailed: "Browser viewer could not load. Reconnect to try again."
         }
+    }
+
+    public func message(for surface: RemoteBrowserSurface) -> String {
+        guard surface == .desktop else { return message }
+        switch self {
+        case .stopped: return "Computer use stopped"
+        case .tabClosed: return "The window is closed."
+        case .waitingForTab: return "Waiting for the agent's window..."
+        case .hostUnsupported: return "Live view is not supported on this host."
+        case .liveAccessOff: return "This machine does not share its desktop with other devices."
+        case .liveAccessViewOnly: return "View only. This machine lets other devices watch its desktop but not control it."
+        default: return message
+        }
+    }
+    public func symbolName(for surface: RemoteBrowserSurface) -> String {
+        if surface == .desktop && (self == .tabClosed || self == .waitingForTab) { return "desktopcomputer" }
+        return symbolName
     }
 
     /// Reasons that disable Take control (BrowserPreviewRouteScreen controlBlockedByReason).

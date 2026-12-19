@@ -138,6 +138,12 @@ public final class GoatBotFullViewModel {
 
     public var currentDate: Date { now() }
 
+    /// The bot list could not be read, so no bot is open: RN's syncing line with Try again.
+    public var showsRosterRetry: Bool {
+        if case .failed = loadPhase, bot == nil { return true }
+        return false
+    }
+
     // MARK: - Loading and switching
 
     /// Lists the bots and opens the first one. Runs once.
@@ -226,9 +232,17 @@ public final class GoatBotFullViewModel {
         loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
     }
 
-    /// Retries after a failed first load or a banner.
+    /// Retries after a failed first load or a banner. With no bot open the first bot list failed, so the retry lists
+    /// the bots again (RN Try again re-runs the roster or ensure step, GoatBotRouteScreen.tsx:266-283,
+    /// GoatBotScreen.tsx:1113); reloading a chat there would wait for a bot that never arrives.
     public func retry() {
         banner = nil
+        guard bot != nil else {
+            loadTask?.cancel()
+            loadPhase = .idle
+            loadTask = Task { [weak self] in await self?.start() }
+            return
+        }
         let captured = generation
         streamTask?.cancel()
         loadTask?.cancel()

@@ -1,0 +1,32 @@
+# ConversationFind (apps/mobile/src/features/conversation-find/ConversationFindBar.tsx & ConversationFind.tsx)
+w11f_find_in_thread	Find in thread
+w11f_find_in_chat	Find in chat
+w11f_find_previous_match	Previous match
+w11f_find_next_match	Next match
+w11f_find_close	Close find
+w11f_find_match_of	Match {current} of {total}
+w11f_find_no_results_loaded	No results in loaded messages
+w11f_find_no_results	No results
+w11f_find_searching_loaded	Searching loaded messages
+w11f_find_loading	Loading…
+w11f_find_load_older	Load older
+w11f_find_search_history	Search history
+# VoiceInput (apps/mobile/src/features/voice-input/* & features/threads/ThreadComposer.tsx)
+w11f_voice_preparing	Preparing
+w11f_voice_recording_time	Recording {time}
+w11f_voice_transcribing	Transcribing
+w11f_voice_on_this_device	on this device
+w11f_voice_on_label	on {label}
+w11f_voice_cancel_dictation	Cancel dictation
+w11f_voice_finish_dictation	Finish dictation
+w11f_voice_stop_and_send	Stop and send
+w11f_voice_send	Send
+w11f_voice_microphone_access	Microphone access
+w11f_voice_settings	Settings
+w11f_voice_retry	Retry
+w11f_voice_dismiss_error	Dismiss voice input error
+w11f_voice_draft	Draft
+w11f_voice_transcribed_destination	{label}, transcribed {destination}
+w11f_voice_dictating_into	{status}, dictating into {label}
+w11f_voice_shows_controls	Shows dictation controls
+w11f_voice_hides_controls	Hides dictation controls

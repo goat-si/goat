@@ -25,34 +25,16 @@ extension RemoteBrowserViewModel {
             )
         }
         switch intent {
-        case let .click(x, y, clickCount):
+        case let .click(x, y, _):
             guard let point = mapped(x, y) else {
                 blockedActionCount += 1
                 return false
             }
-            enqueueAction(RemoteBrowserInputFactory.click(at: point, clickCount: clickCount))
+            enqueueAction(RemoteBrowserInputFactory.click(at: point))
             return true
-        case let .scroll(x, y, deltaX, deltaY):
-            guard let rect = RemoteBrowserCoordinateMapper.contentRect(
-                containerWidth: containerWidth, containerHeight: containerHeight,
-                mediaWidth: Double(frame.width), mediaHeight: Double(frame.height)
-            ), let point = mapped(x, y) else {
-                blockedActionCount += 1
-                return false
-            }
-            // One scale for both axes (CSS px per fitted point), with sub-pixel remainders carried forward.
-            let scale = viewportWidth / rect.width
-            let totalX = deltaX * scale + wheelRemainder.x
-            let totalY = deltaY * scale + wheelRemainder.y
-            guard let event = RemoteBrowserInputFactory.wheel(at: point, deltaX: totalX, deltaY: totalY),
-                  case let .wheel(_, _, sentX, sentY, _) = event
-            else {
-                wheelRemainder = (totalX, totalY)
-                return true
-            }
-            wheelRemainder = (totalX - Double(sentX), totalY - Double(sentY))
-            enqueueAction([event])
-            return true
+        case .scroll:
+            blockedActionCount += 1
+            return false
         }
     }
 
@@ -69,8 +51,6 @@ extension RemoteBrowserViewModel {
         switch RemoteBrowserInputFactory.text(textDraft) {
         case .failure(.empty):
             return
-        case .failure(.tooLong):
-            errorMessage = "This text is too long to send."
         case let .success(event):
             textDraft = ""
             enqueueAction([event])
@@ -147,7 +127,10 @@ extension RemoteBrowserViewModel {
     }
 
     /// FIFO input. Each action waits for the previous one and re-checks the gate right before its first event.
-    /// Once the first event is sent, the rest of the action (a click's mouse-up) always follows to the same tab.
+    /// Once the first event is sent, the rest of the action (a click's mouse-up) follows to the same tab, even
+    /// across a tab switch or Stop, so the host never keeps a button held. A session change ends it: the old
+    /// channel is gone and the replacement session never saw the first event. The view model drops the rest once
+    /// it has seen the change, and the service refuses it if the connection was replaced before that.
     func enqueueAction(_ events: [RemoteBrowserInputEvent]) {
         guard !events.isEmpty else { return }
         let epoch = targetEpoch
@@ -163,11 +146,19 @@ extension RemoteBrowserViewModel {
                 return
             }
             self.lastDispatchedActionSeq = seq
+            let session = self.sessionEpoch
+            var sentOn: UInt64?
             for event in events {
+                guard self.sessionEpoch == session else { return }
                 self.log(event.diagnosticLabel)
                 do {
-                    try await self.service.sendInput(threadId: self.threadId, tabId: tab, event: event)
+                    sentOn = try await self.service.sendInput(
+                        surface: self.surface, threadId: self.threadId, tabId: tab, event: event, session: sentOn
+                    )
                 } catch {
+                    // A closed or replaced session ends the action: RN sends a click's down and up together on one
+                    // connection (BrowserPreviewRouteScreen.tsx:391-410), so nothing more of it may reach a new one.
+                    if (error as? RemoteBrowserServiceError)?.isSessionClosed == true { return }
                     if self.targetEpoch == epoch {
                         let message = Self.message(for: error, fallback: "")
                         if !message.isEmpty { self.errorMessage = message }

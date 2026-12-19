@@ -58,6 +58,8 @@ final class SettingsDeviceSnapshotTests: XCTestCase {
             ("settings-diagnostics-unavailable", AnyView(NavigationStack { SettingsDiagnosticsPage(model: unavailableDiagnostics) })),
             ("settings-legal-error", AnyView(NavigationStack { SettingsLegalPage(model: SettingsLegalPreviewFixtures.failed()) })),
             ("settings-legal-ready", AnyView(NavigationStack { SettingsLegalPage(model: SettingsLegalPreviewFixtures.ready()) })),
+            ("settings-legal-loaded-200", AnyView(NavigationStack { SettingsLegalPage(model: SettingsLegalPreviewFixtures.loadedAfterOK()) })),
+            ("settings-legal-http-404", AnyView(NavigationStack { SettingsLegalPage(model: SettingsLegalPreviewFixtures.notFound()) })),
             ("settings-licenses-list", AnyView(NavigationStack { SettingsOpenSourceLicensesPage(model: licenses) })),
             ("settings-licenses-unavailable", AnyView(NavigationStack { SettingsOpenSourceLicensesPage(model: SettingsLicensesPreviewFixtures.unavailable()) })),
             ("settings-license-notice", AnyView(NavigationStack { SettingsLicenseNoticePage(model: licenses, entryKey: noticeKey) })),

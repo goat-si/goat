@@ -831,6 +831,8 @@ public struct MermaidDiagramView: View {
 
     @State private var showSource: Bool = false
     @State private var didCopy: Bool = false
+    @State private var expandedDiagram: URL?
+    @Environment(\.goatHaptics) private var haptics
 
     public init(
         source: String,
@@ -869,7 +871,25 @@ public struct MermaidDiagramView: View {
                         fullscreen: false
                     )
                 } else if !parsed.isFallback {
-                    offlineDiagramPreview(parsed: parsed)
+                    // RN opens the diagram full screen on tap (MermaidCodeBlock.tsx:153-198).
+                    Button {
+                        haptics?.selectionTick()
+                        expandedDiagram = MermaidDiagramExport.png(offlineDiagramPreview(parsed: parsed), palette: palette, colorScheme: colorScheme)
+                    } label: {
+                        offlineDiagramPreview(parsed: parsed).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Mermaid diagram")
+                    .accessibilityHint("Opens the diagram full screen")
+                    .threadMediaViewer(
+                        isPresented: Binding(get: { expandedDiagram != nil }, set: {
+                            guard !$0 else { return }
+                            if let expandedDiagram { MermaidDiagramExport.discard(expandedDiagram) }
+                            expandedDiagram = nil
+                        }),
+                        items: expandedDiagram.map { [MermaidDiagramExport.viewerItem($0)] } ?? [], index: 0,
+                        loader: ThreadMediaLoader(loadWorkspace: nil)
+                    )
                 } else {
                     fallbackPreview(parsed: parsed)
                 }
@@ -883,9 +903,10 @@ public struct MermaidDiagramView: View {
 
     private func headerBar(parsed: ParsedMermaidDiagram) -> some View {
         HStack(spacing: 4) {
-            Text("Mermaid · \(parsed.diagramType.displayName)")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(palette.foreground.color)
+            // RN header: "Mermaid", icon-only Show code / Show diagram and Copy code (`MermaidCodeBlock.tsx:121-140`).
+            Text("Mermaid")
+                .font(ThreadRNFeedStyle.codeHeaderFont)
+                .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
                 .lineLimit(1)
 
             Spacer(minLength: 8)
@@ -894,18 +915,14 @@ public struct MermaidDiagramView: View {
                 Button {
                     showSource.toggle()
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: showSource ? "rectangle.3.group" : "chevron.left.forwardslash.chevron.right")
-                            .font(.system(size: 12, weight: .medium))
-                        Text(showSource ? "Diagram" : "Source")
-                            .font(.system(size: 12, weight: .medium))
-                    }
-                    .foregroundStyle(palette.foreground.color)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    Image(systemName: showSource ? "flowchart" : "chevron.left.forwardslash.chevron.right")
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
+                        .padding(.horizontal, 6)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(showSource ? "Show Mermaid diagram" : "Show Mermaid source")
+                .accessibilityLabel(showSource ? "Show diagram" : "Show code")
             }
 
             Button {

@@ -229,7 +229,9 @@ pub(crate) fn check_outside_client_policy(
         | "schedule.create"
         | "schedule.update"
         | "schedule.delete"
-        | "schedule.run" => Some(SCOPE_ENVIRONMENT_MAINTAIN),
+        | "schedule.run"
+        // It can call this host's text-generation model (B-06): never a read scope.
+        | "schedule.test_filter" => Some(SCOPE_ENVIRONMENT_MAINTAIN),
         "workspace.write" => Some(SCOPE_FILESYSTEM_WRITE),
         "terminal.open" | "terminal.write" | "terminal.clear" | "terminal.restart"
         | "terminal.close" => Some(SCOPE_TERMINAL_OPERATE),

@@ -11,7 +11,8 @@
 //!   resolution.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use crate::error::SandboxError;
 
@@ -159,6 +160,108 @@ pub fn validate_posix_exec_target(
     }
 
     Ok(())
+}
+
+/// Parsed direct command invocation separating leading `KEY=VALUE` env assignments from the
+/// executable target without misclassifying absolute paths containing `=` (e.g. `/opt/v=2/tool`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedDirectExec {
+    pub env_assignments: Vec<(String, String)>,
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// Returns `true` ONLY when `token` is a strict POSIX environment variable assignment
+/// (`^[A-Za-z_][A-Za-z0-9_]*=...`) and NOT a path containing `/` (such as `/opt/app=v2/run`).
+pub fn is_posix_env_assignment_token(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    if name.is_empty() || name.contains('/') {
+        return false;
+    }
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == b'_')
+        && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Parse a direct command token slice into optional leading `KEY=VALUE` assignments plus the
+/// executable path and arguments.
+///
+/// Absolute paths containing `=` (such as `/opt/tool=v2/bin/run=fast`) are never misclassified as
+/// environment assignments and are returned verbatim as `program`.
+pub fn parse_direct_exec_target(tokens: &[&str]) -> Result<ParsedDirectExec, SandboxError> {
+    if tokens.is_empty() {
+        return Err(SandboxError::ExecHijackBlocked {
+            detail: "command invocation must not be empty".to_string(),
+        });
+    }
+    let mut env_assignments = Vec::new();
+    let mut idx = 0usize;
+    while idx < tokens.len() && is_posix_env_assignment_token(tokens[idx]) {
+        if let Some((k, v)) = tokens[idx].split_once('=') {
+            env_assignments.push((k.to_owned(), v.to_owned()));
+        }
+        idx += 1;
+    }
+    let Some(&prog) = tokens.get(idx) else {
+        return Err(SandboxError::ExecHijackBlocked {
+            detail: "command contains only environment assignments and no executable".to_string(),
+        });
+    };
+    if prog.is_empty() || prog.contains('\0') {
+        return Err(SandboxError::ExecHijackBlocked {
+            detail: "target executable must be non-empty and free of NUL bytes".to_string(),
+        });
+    }
+    let args = tokens[idx + 1..].iter().map(|s| (*s).to_owned()).collect();
+    Ok(ParsedDirectExec {
+        env_assignments,
+        program: PathBuf::from(prog),
+        args,
+    })
+}
+
+/// Validated POSIX exec target paired with the exact `argv[0]` to preserve across symlinks
+/// (critical for BusyBox multicall applets like `/bin/sh -> /bin/busybox`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedExecTarget {
+    pub exec_path: PathBuf,
+    pub argv0: OsString,
+    pub is_busybox_multicall: bool,
+}
+
+/// Validate `program` against POSIX exec-hijacking rules while preserving its original `argv[0]`
+/// for BusyBox multicall binaries and supporting absolute paths containing `=`.
+pub fn resolve_exec_target_preserving_argv0(
+    program: &Path,
+    scrubbed_env: &BTreeMap<String, String>,
+) -> Result<ResolvedExecTarget, SandboxError> {
+    validate_posix_exec_target(program, scrubbed_env)?;
+
+    let argv0 = program.as_os_str().to_os_string();
+    let is_busybox_multicall = is_busybox_symlink_target(program);
+    Ok(ResolvedExecTarget {
+        exec_path: program.to_path_buf(),
+        argv0,
+        is_busybox_multicall,
+    })
+}
+
+fn is_busybox_symlink_target(program: &Path) -> bool {
+    let Ok(canonical) = std::fs::canonicalize(program) else {
+        return false;
+    };
+    let Some(canon_name) = canonical.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    let is_busybox_bin = canon_name.eq_ignore_ascii_case("busybox")
+        || canon_name.to_ascii_lowercase().starts_with("busybox-");
+    let orig_name = program.file_name().and_then(|s| s.to_str());
+    is_busybox_bin && orig_name != Some(canon_name)
 }
 
 #[cfg(test)]

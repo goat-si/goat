@@ -283,6 +283,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = null,
+                onGoBack = { nav.goBack() },
             ),
         )
         assertFalse(
@@ -293,6 +294,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = null,
+                onGoBack = { nav.goBack() },
             ),
         )
         assertFalse(
@@ -303,6 +305,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = null,
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(0, paletteOpened)
@@ -333,6 +336,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertFalse(
@@ -343,6 +347,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = null,
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertTrue(
@@ -353,6 +358,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertTrue(
@@ -363,6 +369,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertTrue(
@@ -373,6 +380,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(1, newTasks)
@@ -389,6 +397,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertTrue(
@@ -399,6 +408,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(listOf(threadRef), copiedRefs)
@@ -411,6 +421,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(
@@ -428,6 +439,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(stackSizeOnFiles, nav.stack.size)
@@ -441,6 +453,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(GoatRoute.ThreadTerminal(threadRef), nav.topRoute)
@@ -452,6 +465,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(1, copiedRefs.size)
@@ -464,6 +478,7 @@ class HardwareKeyboardActionTest {
                 onNewTask = { newTasks += 1 },
                 onOpenPalette = { paletteOpened += 1 },
                 onCopyThreadReference = { copiedRefs += it },
+                onGoBack = { nav.goBack() },
             ),
         )
         assertEquals(GoatRouteName.ThreadFiles, nav.topRoute?.name)

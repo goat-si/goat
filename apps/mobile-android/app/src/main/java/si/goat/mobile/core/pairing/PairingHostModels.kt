@@ -168,6 +168,8 @@ data class SavedEnvironment(
 
 /** What the pairing page reads from the environment catalog and the saved hub (useRemoteConnections, useStoredHubEnvironment). */
 data class PairingConnectionsSnapshot(
+    /** False for the not-attached host: the build has no pairing, so every pairing control stays disabled. */
+    val attached: Boolean = true,
     /** RN `pairingReady`: the saved hub and the catalog are loaded. */
     val loaded: Boolean,
     /** The local (saved) environments, RN `splitEnvironmentSections(...).localEnvironments`. */

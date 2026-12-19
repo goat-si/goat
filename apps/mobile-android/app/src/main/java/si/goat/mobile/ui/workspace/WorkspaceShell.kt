@@ -46,11 +46,6 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.FleetPreferences
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.platform.LocalContext
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -202,14 +197,11 @@ fun GoatWorkspaceApp(
         )
     }
 
-    val context = LocalContext.current
-    val fleetSelection = remember(context) { FleetSelectionStore(FleetPreferences(context.getSharedPreferences("fleet", android.content.Context.MODE_PRIVATE))) }
     val librarySearch = remember { LibrarySearchState() }
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
     GoatNavigationHost(navigator = navigator, modifier = modifier) {
-        CompositionLocalProvider(LocalFleetSelectionStore provides fleetSelection) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
@@ -306,7 +298,6 @@ fun GoatWorkspaceApp(
                     librarySearch = librarySearch,
                 )
             }
-        }
         }
     }
 }

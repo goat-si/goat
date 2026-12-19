@@ -1,0 +1,376 @@
+import Foundation
+import Observation
+
+/// What a Library row or turn chip asks the viewer to open (RN `ArtifactViewer` route params, `Stack.tsx:667-673`).
+public struct ArtifactViewerRoute: Identifiable, Hashable, Sendable {
+    public var id: String { machineID + "/" + artifactID + (showActions ? "#actions" : "") }
+    public let machineID: String
+    public let machineLabel: String
+    public let artifactID: String
+    /// The list record when the opener has one (RN finds it in the list cache, `ArtifactViewerScreen.tsx:83-85`).
+    public let record: ArtifactRecord?
+    public let version: Int?
+    /// Opens the More sheet at once (the row's "More options", `LibraryTabScreen.tsx:526-531`).
+    public let showActions: Bool
+
+    public init(
+        machineID: String,
+        machineLabel: String,
+        artifactID: String,
+        record: ArtifactRecord? = nil,
+        version: Int? = nil,
+        showActions: Bool = false
+    ) {
+        self.machineID = machineID
+        self.machineLabel = machineLabel
+        self.artifactID = artifactID
+        self.record = record
+        self.version = version
+        self.showActions = showActions
+    }
+}
+
+/// The pushed Artifact screen: the route gate of RN `ArtifactViewerScreen.tsx:62-146` and the viewer half of
+/// `ArtifactsBrowser.tsx` (`openArtifact`, `showVersion`, pin, rename, star, delete, restore).
+@Observable
+@MainActor
+public final class ArtifactViewerModel {
+    public enum GateStatus: Sendable, Equatable { case loading, waiting, failed }
+    public enum TextState: Sendable, Equatable {
+        case loading
+        case ready(text: String, source: ArtifactSource)
+        case unavailable(message: String?)
+    }
+    public enum Sheet: String, Identifiable, Sendable { case more, versions, share; public var id: String { rawValue } }
+
+    public let route: ArtifactViewerRoute
+    public private(set) var gateStatus: GateStatus = .loading
+    public private(set) var artifact: ArtifactRecord?
+    public private(set) var detail: ArtifactDetail?
+    public private(set) var detailSource: ArtifactSource = .unavailable
+    public private(set) var version: Int?
+    public private(set) var text: TextState = .loading
+    public private(set) var pinMessage: String?
+    public private(set) var pinBusy = false
+    /// The viewer closed after a denial or a missing artifact; the screen shows the list error card.
+    public private(set) var closedMessage: String?
+    public var sheet: Sheet?
+    public var showSource = false
+    public var renameOpen = false
+    public var renameValue = ""
+    public private(set) var renameError = false
+    public var confirmDelete = false
+    public private(set) var actionBusy = false
+    public var actionError: String?
+    public private(set) var connected = false
+    public private(set) var connecting = false
+
+    private let client: any GoatArtifactsClientProtocol
+    private var openGeneration: UInt64 = 0
+    private var readGeneration: UInt64 = 0
+    private var startGeneration: UInt64 = 0
+    private var selectedVersion: Int?
+
+    public init(route: ArtifactViewerRoute, client: any GoatArtifactsClientProtocol) {
+        self.route = route
+        self.client = client
+        self.sheet = route.showActions ? .more : nil
+        self.selectedVersion = route.version
+    }
+
+    public var title: String { artifact?.title ?? "Artifact" }
+    public var versions: [ArtifactVersionRecord] { detail?.versions ?? [] }
+    public var currentVersion: ArtifactVersionRecord? {
+        guard let version else { return nil }
+        return versions.first(where: { $0.version == version })
+    }
+    public var writable: Bool { connected && detailSource == .live }
+
+    /// RN offers Retry on a connected machine (`ArtifactViewerScreen.tsx:117`, `ArtifactsBrowser.tsx:862-871`), where
+    /// loading again can work. A core client without artifact calls can never load, so no Retry is offered.
+    public func offersRetry(connected: Bool) -> Bool {
+        connected && !(client is UnattachedArtifactsClient)
+    }
+    public var mode: ArtifactViewerMode { ArtifactsModel.viewerMode(for: artifact?.kind ?? "") }
+
+    public var currentPinToggle: ArtifactPinToggle? {
+        guard let current = currentVersion else { return nil }
+        return ArtifactsModel.pinToggle(versions, version: current.version, connected: writable)
+    }
+
+    /// RN "v{version} of {count}" plus " · Latest" and the machine (`ArtifactsBrowser.tsx:608`). RN's JSX
+    /// leaves a doubled space before the machine; the native line uses one.
+    public var versionLine: String {
+        guard let artifact else { return "" }
+        let shown = version ?? artifact.latestVersion
+        let count = artifact.versionCount ?? versions.count
+        let latest = version == artifact.latestVersion ? " · Latest" : ""
+        return "v\(shown) of \(count)\(latest) · \(route.machineLabel)"
+    }
+
+    // MARK: - Route gate
+
+    /// RN `Viewer` effect (`ArtifactViewerScreen.tsx:79-97`), then `openArtifact`.
+    public func start(connected: Bool, connecting: Bool) async {
+        startGeneration &+= 1
+        let generation = startGeneration
+        self.connected = connected
+        self.connecting = connecting
+        closedMessage = nil
+        if let record = route.record ?? artifact {
+            artifact = record
+            await open(record)
+            return
+        }
+        guard connected else {
+            gateStatus = connecting ? .waiting : .failed
+            return
+        }
+        gateStatus = .loading
+        do {
+            let detail = try await client.getArtifact(machineID: route.machineID, artifactID: route.artifactID)
+            guard generation == startGeneration else { return }
+            artifact = detail.artifact
+            await open(detail.artifact)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard generation == startGeneration else { return }
+            gateStatus = .failed
+        }
+    }
+
+    private func stop(after error: ArtifactsClientError) -> Bool {
+        switch error {
+        case .denied, .notFound:
+            openGeneration &+= 1
+            readGeneration &+= 1
+            sheet = nil
+            closedMessage = ""
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// RN `openArtifact` (`ArtifactsBrowser.tsx:400-439`) without the detail cache.
+    func open(_ record: ArtifactRecord) async {
+        openGeneration &+= 1
+        let generation = openGeneration
+        readGeneration &+= 1
+        let reading = readGeneration
+        detail = nil
+        detailSource = .unavailable
+        version = nil
+        text = .loading
+        pinMessage = nil
+        pinBusy = false
+        var loaded: ArtifactDetail?
+        if connected {
+            do {
+                let value = try await client.getArtifact(machineID: route.machineID, artifactID: record.artifactId)
+                guard generation == openGeneration else { return }
+                loaded = value
+                detail = value
+                detailSource = .live
+                artifact = value.artifact
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == openGeneration else { return }
+                if stop(after: ArtifactsClientError.classify(error)) { return }
+            }
+        }
+        if reading == readGeneration { await showVersion(loaded, wanted: selectedVersion) }
+    }
+
+    /// RN `showVersion` (`ArtifactsBrowser.tsx:355-398`) without the text cache.
+    public func showVersion(_ shownDetail: ArtifactDetail?, wanted: Int?) async {
+        readGeneration &+= 1
+        let generation = readGeneration
+        if let wanted { selectedVersion = wanted }
+        let picked = shownDetail.flatMap { ArtifactsModel.selectVersion($0.versions, wanted: wanted) }
+        let sameReady: Bool = {
+            if case .ready = text { return version == picked?.version }
+            return false
+        }()
+        detail = shownDetail ?? detail
+        version = picked?.version
+        if !sameReady { text = .loading }
+        var next: TextState = .unavailable(message: nil)
+        if connected, let picked, let artifact {
+            do {
+                let value = try await client.readArtifactText(
+                    machineID: route.machineID, artifactID: artifact.artifactId, version: picked.version
+                )
+                guard generation == readGeneration else { return }
+                next = .ready(text: value.text, source: .live)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard generation == readGeneration else { return }
+                let classified = ArtifactsClientError.classify(error)
+                if stop(after: classified) { return }
+                next = .unavailable(message: classified.hostMessage)
+            }
+        }
+        guard generation == readGeneration else { return }
+        text = next
+    }
+
+    public func selectVersion(_ number: Int) async {
+        await showVersion(detail, wanted: number)
+    }
+
+    /// Versions sheet "Refresh" after an error (`ArtifactsBrowser.tsx:807`).
+    public func refreshAfterError() async {
+        actionError = nil
+        guard let artifact else { return }
+        await open(artifact)
+    }
+
+    // MARK: - Mutations
+
+    /// RN `togglePin` (`ArtifactsBrowser.tsx:441-481`).
+    public func togglePin(version number: Int, pinned: Bool) async {
+        guard let artifact else { return }
+        pinBusy = true
+        pinMessage = nil
+        let generation = openGeneration
+        do {
+            let value = try await client.setArtifactPinned(
+                machineID: route.machineID, artifactID: artifact.artifactId, version: number, pinned: pinned
+            )
+            guard generation == openGeneration else { return }
+            detail = value
+            detailSource = .live
+            pinBusy = false
+        } catch {
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified { _ = stop(after: classified); return }
+            guard generation == openGeneration else { return }
+            pinBusy = false
+            if case .pinLimit = classified {
+                pinMessage = "This artifact already has \(ArtifactsModel.maxPinnedVersions) pinned versions. Unpin one first."
+            } else {
+                pinMessage = classified.hostMessage ?? "Could not change the pin."
+            }
+        }
+    }
+
+    public func beginRename() {
+        renameValue = artifact?.title ?? ""
+        renameError = false
+        renameOpen = true
+    }
+
+    public func editRename(_ value: String) {
+        renameValue = value
+        renameError = false
+    }
+
+    /// RN `performRename` (`ArtifactsBrowser.tsx:495-507`).
+    public func performRename() async {
+        guard let artifact else { return }
+        guard ArtifactsModel.isValidTitle(renameValue) else {
+            renameError = true
+            return
+        }
+        let title = renameValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        await mutate(fallback: "Could not rename artifact.") {
+            try await self.client.renameArtifact(machineID: self.route.machineID, artifactID: artifact.artifactId, title: title)
+        } onSuccess: { value in
+            self.renameOpen = false
+            self.detail = value
+        }
+    }
+
+    /// RN `performStar` (`ArtifactsBrowser.tsx:509-516`).
+    public func performStar() async {
+        guard let artifact else { return }
+        await mutate(fallback: "Could not change the star.") {
+            try await self.client.setArtifactStarred(
+                machineID: self.route.machineID, artifactID: artifact.artifactId, starred: !artifact.starred
+            )
+        } onSuccess: { _ in }
+    }
+
+    private func mutate(
+        fallback: String,
+        call: () async throws -> ArtifactDetail,
+        onSuccess: (ArtifactDetail) -> Void
+    ) async {
+        actionBusy = true
+        actionError = nil
+        do {
+            let value = try await call()
+            actionBusy = false
+            artifact = value.artifact
+            onSuccess(value)
+        } catch {
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return }
+            actionBusy = false
+            actionError = classified.hostMessage ?? fallback
+        }
+    }
+
+    /// RN `performDelete` (`ArtifactsBrowser.tsx:518-534`). Returns true when the artifact is gone and the
+    /// screen should pop with the "Artifact deleted" notice.
+    public func performDelete() async -> Bool {
+        guard let artifact else { return false }
+        actionBusy = true
+        actionError = nil
+        let generation = openGeneration
+        do {
+            try await client.deleteArtifact(
+                machineID: route.machineID, artifactID: artifact.artifactId, expectedVersion: artifact.latestVersion
+            )
+            readGeneration &+= 1
+            actionBusy = false
+            sheet = nil
+            confirmDelete = false
+            return true
+        } catch {
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return false }
+            if generation == openGeneration {
+                actionBusy = false
+                actionError = classified.hostMessage ?? "Could not delete artifact."
+            }
+            return false
+        }
+    }
+
+    /// RN `performRestore` (`ArtifactsBrowser.tsx:536-552`).
+    public func performRestore(version number: Int) async {
+        guard let artifact else { return }
+        actionBusy = true
+        actionError = nil
+        do {
+            let write = try await client.restoreArtifact(
+                machineID: route.machineID, artifactID: artifact.artifactId,
+                version: number, expectedVersion: artifact.latestVersion
+            )
+            actionBusy = false
+            self.artifact = write.artifact
+            do {
+                let fresh = try await client.getArtifact(machineID: route.machineID, artifactID: artifact.artifactId)
+                await showVersion(fresh, wanted: write.version.version)
+            } catch {
+                let classified = ArtifactsClientError.classify(error)
+                if case .denied = classified { _ = stop(after: classified); return }
+                actionError = classified.hostMessage ?? "Could not load versions."
+            }
+        } catch {
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return }
+            actionBusy = false
+            if case .versionConflict = classified {
+                actionError = "This artifact changed. Refresh and try again."
+            } else {
+                actionError = classified.hostMessage ?? "Could not restore this version."
+            }
+        }
+    }
+}

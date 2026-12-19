@@ -43,6 +43,104 @@
         }
       ]
     },
+    "CacheKeepWarmState": {
+      "anyOf": [
+        {
+          "enum": [
+            "armed",
+            "ended",
+            "stopped"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheKeepWarmStatus": {
+      "description": "Wire-only `ThreadCard.cacheKeepWarm`: the bot thread's 1-hour cache policy as this host\nprocess runs it. Never stored; absent when the policy is off or nothing was armed since the\nhost started.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/CacheLifecycleAction"
+        },
+        "nextAt": {
+          "description": "RFC 3339 time of the next planned request while armed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pingsSent": {
+          "description": "Keepwarm requests sent in this window.",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/CacheKeepWarmState"
+        },
+        "stoppedReason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStopReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why the host stopped early; present only when [Self::state] is `stopped`."
+        },
+        "windowEndsAt": {
+          "description": "RFC 3339 time the keepwarm window ends; absent for expiry compaction.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "action",
+        "pingsSent"
+      ],
+      "type": "object"
+    },
+    "CacheKeepWarmStopReason": {
+      "anyOf": [
+        {
+          "enum": [
+            "clock_regression_detected",
+            "sleep_or_clock_drift_skipped",
+            "cache_ttl_expired",
+            "ping_was_cold",
+            "busy_retry_exhausted",
+            "budget_exhausted",
+            "engine_unsupported",
+            "request_failed"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "CacheLifecycleAction": {
+      "anyOf": [
+        {
+          "enum": [
+            "keepwarm",
+            "expiry_compaction"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
     "CardCheckout": {
       "description": "Checkout placement read in memory by the owning host, never stored.",
       "properties": {
@@ -1024,6 +1122,17 @@
         "botWorkKind": {
           "$ref": "#/$defs/BotWorkKind",
           "description": "What the bot that started this thread dispatched it for ([BotWorkKind]), recorded once by\nthe host when the thread is created (`thread.created` `botWorkKind`) and never changed.\nSet only on threads a bot's thread started or launched (a registered bot's session thread,\nor a thread that itself carries a kind; a card's `botId` alone does not count): the bot's\n`botWorkKind` argument, else GOAT 1's rule (a worktree outside Scratch is `coding`,\nanything else `general`). Absent-only; null is invalid. Absent means not a bot's work, or\nunknown on a card created before S1b or relayed from an older host; a client never counts\nan absent kind as coding. Whether the thread runs is `activeRunId`, never `status`."
+        },
+        "cacheKeepWarm": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CacheKeepWarmStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wire-only. The bot thread's B-13 1-hour cache policy as this host process runs it\n([crate::CacheKeepWarmStatus]). Projected by `serve_card`; omitted when None and stripped by\nthe store."
         },
         "canPromoteToSteer": {
           "description": "Runtime-only availability of promoting a queued input into the active turn.",

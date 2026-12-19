@@ -1,14 +1,25 @@
 //! The ticker and the dispatch of one firing into a bound or fresh thread. Split out of
 //! scheduled_tasks/runner.rs (Wave F).
 
+use super::thread_defaults::{resolve_gate_context, resolve_new_thread_defaults};
 use super::*;
 
-fn bot_target(host: &Host, task: &TaskRecord) -> Option<ThreadId> {
+/// A webhook delivery carried by a firing: its id (the firing id and input key) and the task and
+/// routing the delivery was decided with. The firing goes on only while the stored task still
+/// matches them (checked after the bot checks and before any side effect, under the store lock).
+#[derive(Clone, Copy)]
+pub(crate) struct WebhookFiring<'a> {
+    pub(crate) delivery_id: &'a str,
+    pub(crate) snapshot: &'a TaskRecord,
+    pub(crate) routing: &'a goat2_host_ports::scheduled_tasks::StoredWebhookRouting,
+}
+
+pub(super) fn bot_target(host: &Host, task: &TaskRecord) -> Option<ThreadId> {
     let id = ThreadId::new(task.bound_thread_id.as_ref()?);
     host.is_bot_conversation(&id).then_some(id)
 }
 
-async fn check_target(host: &Host, id: &ThreadId) -> Result<(), ScheduleError> {
+pub(super) async fn check_target(host: &Host, id: &ThreadId) -> Result<(), ScheduleError> {
     if host.bot_runtime().bot_writes_frozen(host) {
         return Err(ScheduleError::PermissionDenied(
             "Hub bot writes are frozen".into(),
@@ -267,12 +278,14 @@ impl Runner {
             .await
     }
 
+    /// `webhook`: the webhook delivery this firing carries, with the task and routing it was
+    /// decided with ([WebhookFiring]).
     pub(crate) async fn dispatch_task_inner(
         &self,
         host: &Host,
         task: TaskRecord,
         now_ms: i64,
-        webhook_id: Option<&str>,
+        webhook: Option<WebhookFiring<'_>>,
         automatic: bool,
     ) -> Result<RunNowOutcome, ScheduleError> {
         if host.is_shutting_down() {
@@ -287,7 +300,7 @@ impl Runner {
                 ))
             })?;
 
-        self.dispatch_task_with_guard(host, task, now_ms, webhook_id, guard, automatic)
+        self.dispatch_task_with_guard(host, task, now_ms, webhook, guard, automatic)
             .await
     }
 
@@ -317,10 +330,11 @@ impl Runner {
         host: &Host,
         task: TaskRecord,
         now_ms: i64,
-        webhook_id: Option<&str>,
+        webhook: Option<WebhookFiring<'_>>,
         _guard: DispatchGuard,
         automatic: bool,
     ) -> Result<RunNowOutcome, ScheduleError> {
+        let webhook_id = webhook.as_ref().map(|firing| firing.delivery_id);
         if host.is_shutting_down() {
             return Err(ScheduleError::Internal("host is shutting down".to_owned()));
         }
@@ -337,14 +351,21 @@ impl Runner {
             None
         };
         // A task deleted after its claim never fires (checked under the guard purge_wakes awaits).
-        if (self.store().lock().unwrap_or_else(|p| p.into_inner()))
-            .get_task(&task.id)?
-            .is_none()
+        // A webhook firing also stops when the task no longer matches what the delivery was
+        // decided with (switched trigger or delivery mode, rebound, gate or prompt changed).
         {
-            return Err(ScheduleError::NotFound(format!(
-                "scheduled task '{}' was deleted",
-                task.id
-            )));
+            let store = self.store().lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(firing) = &webhook {
+                if let Some(reason) = Self::snapshot_drift(&store, firing.snapshot, firing.routing)?
+                {
+                    return Err(ScheduleError::PermissionDenied(reason.to_owned()));
+                }
+            } else if store.get_task(&task.id)?.is_none() {
+                return Err(ScheduleError::NotFound(format!(
+                    "scheduled task '{}' was deleted",
+                    task.id
+                )));
+            }
         }
 
         let firing_id = webhook_id
@@ -851,131 +872,4 @@ fn note_routine_fired(
             dispatch_status: &outcome.dispatch_status,
             trigger,
         });
-}
-
-pub(crate) fn resolve_gate_context(
-    host: &Host,
-    task: &TaskRecord,
-) -> (String, goat2_contracts::RuntimeMode) {
-    let bound_card = task
-        .bound_thread_id
-        .as_deref()
-        .and_then(|id| host.store().card(&ThreadId::new(id.to_owned())));
-    let project_cwd = if !task.project_id.trim().is_empty() && task.project_id != "default" {
-        host.forge_state()
-            .projects()
-            .as_ref()
-            .ok()
-            .and_then(|projects| projects.get(&ProjectId::new(task.project_id.clone()), false))
-            .map(|p| p.workspace_root.as_str().to_owned())
-    } else {
-        None
-    };
-    let cwd = bound_card
-        .as_ref()
-        .map(|c| c.resolved_cwd().to_owned())
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| task.creator_cwd.clone().filter(|s| !s.trim().is_empty()))
-        .or(project_cwd)
-        .unwrap_or_else(|| host.options().default_cwd.clone());
-    let mode = bound_card
-        .as_ref()
-        .map(|c| c.engine.runtime_mode.clone())
-        .or_else(|| task.creator_runtime_mode.clone())
-        .unwrap_or(goat2_contracts::RuntimeMode::ApprovalRequired);
-    (cwd, mode)
-}
-
-pub(crate) fn resolve_new_thread_defaults(
-    host: &Host,
-    task: &TaskRecord,
-) -> Result<
-    (
-        String,
-        ModelSelection,
-        goat2_contracts::RuntimeMode,
-        Option<ProjectId>,
-    ),
-    ScheduleError,
-> {
-    let project_id_opt = if !task.project_id.trim().is_empty() && task.project_id != "default" {
-        Some(ProjectId::new(task.project_id.clone()))
-    } else {
-        None
-    };
-
-    let project = project_id_opt.as_ref().and_then(|pid| {
-        host.forge_state()
-            .projects()
-            .as_ref()
-            .ok()
-            .and_then(|projects| projects.get(pid, false))
-    });
-
-    let cwd = task
-        .creator_cwd
-        .clone()
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            project
-                .as_ref()
-                .map(|p| p.workspace_root.as_str().to_owned())
-        })
-        .unwrap_or_else(|| host.options().default_cwd.clone());
-
-    let catalog = host.provider_registry().current();
-    let provider_ok = |id: &str, reject_disabled: bool| -> bool {
-        if let Some(list) = catalog.as_ref() {
-            return list
-                .iter()
-                .find(|e| e.instance_id.as_str() == id)
-                .is_some_and(|e| {
-                    e.enabled
-                        && (!reject_disabled
-                            || e.probe.status != goat2_contracts::ServerProviderState::Disabled)
-                });
-        }
-        host.provider_registry()
-            .instance(id)
-            .is_some_and(|i| i.enabled)
-    };
-
-    let model_selection = task
-        .creator_model_selection
-        .clone()
-        .filter(|sel| provider_ok(sel.instance_id.as_str(), false))
-        .or_else(|| {
-            project
-                .and_then(|p| p.default_model_selection)
-                .filter(|sel| provider_ok(sel.instance_id.as_str(), false))
-        })
-        .or_else(|| {
-            catalog
-                .as_deref()
-                .and_then(crate::bot::models::best_provider_selection)
-        })
-        .or_else(|| {
-            host.bots_snapshot()
-                .into_iter()
-                .find(|b| b.role == BotRole::Main)
-                .map(|b| b.default_model_selection)
-                .filter(|sel| provider_ok(sel.instance_id.as_str(), true))
-        })
-        .ok_or_else(|| {
-            ScheduleError::InvalidRequest(
-                "no enabled provider configured for scheduled task".to_owned(),
-            )
-        })?;
-
-    let runtime_mode = task
-        .creator_runtime_mode
-        .clone()
-        .unwrap_or(DEFAULT_RUNTIME_MODE);
-
-    Ok((
-        cwd,
-        model_selection.without_persistence(),
-        runtime_mode,
-        project_id_opt,
-    ))
 }

@@ -9,6 +9,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatRemoteMachinesSource
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.navigation.LocalGoatNavigator
 
 /** RN features/workspace/LibraryTabScreen.tsx:258-279,510-524,559-566. */
@@ -22,10 +23,7 @@ fun LibraryDestination(coreClient: GoatCoreClient, search: LibrarySearchState) {
         search = search,
         remoteMachines = remoteMachines,
         onOpenPairing = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
-            {
-                val page = checkNotNull(GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironmentNew))
-                if (navigator.canOpen(GoatRouteName.Settings)) navigator.openSettings(page) else navigator.navigate(page)
-            }
+            { navigator.openAddEnvironment() }
         } else null,
         onOpenProjectFiles = if (navigator.canOpen(GoatRouteName.ProjectFiles)) {
             { project -> navigator.navigate(GoatRoute.ProjectFiles(project.environmentId, project.projectId, project.workspaceRoot, project.projectName)) }

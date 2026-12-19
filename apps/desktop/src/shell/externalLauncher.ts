@@ -5,13 +5,14 @@
 // Adapted to plain Node/Electron (no Effect services) with injectable deps for unit testing.
 import { execFile as nodeExecFile, spawn as nodeSpawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
-import { access, readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { desktopHome } from "../app/desktopChannel.ts";
 import * as nodePath from "node:path";
 import { stripInspectOptions } from "../inspectorGuard.ts";
 import { stripPasskeyBridgeEnv } from "../passkeys/passkeyBridgeEnv.ts";
+import { rawFs } from "../updates/rawFs.ts";
 import { editorScanFs } from "./editorScanFs.ts";
+import { decideLocalFileOpenAction, resolveVerifiedMacAppBundle } from "./localFileOpenGuard.ts";
 import { readEnvInsensitive } from "./shellPath.ts";
 
 export type EditorLaunchStyle = "direct-path" | "goto" | "line-column";
@@ -182,6 +183,7 @@ export interface OpenInEditorInput {
   readonly col?: number;
   readonly projectRoot?: string;
   readonly reveal?: boolean;
+  readonly userGesture?: boolean;
 }
 
 export interface AvailableEditorsSnapshot {
@@ -190,7 +192,7 @@ export interface AvailableEditorsSnapshot {
 }
 
 export interface LauncherFs {
-  stat(filePath: string): Promise<{ isFile(): boolean; isDirectory(): boolean }>;
+  stat(filePath: string): Promise<{ isFile(): boolean; isDirectory(): boolean; readonly mode?: number }>;
   accessExecutable(filePath: string): Promise<boolean>;
   readdir(dirPath: string): Promise<readonly string[]>;
   realpath(filePath: string): Promise<string>;
@@ -235,17 +237,17 @@ const INSTALL_NAMES: Partial<Record<EditorId, ReadonlyArray<string>>> = {
 };
 
 const defaultLauncherFs: LauncherFs = {
-  stat: (filePath) => stat(filePath),
+  stat: (filePath) => rawFs.stat(filePath),
   accessExecutable: async (filePath) => {
     try {
-      await access(filePath, fsConstants.X_OK);
+      await rawFs.access(filePath, fsConstants.X_OK);
       return true;
     } catch {
       return false;
     }
   },
-  readdir: (dirPath) => readdir(dirPath),
-  realpath: (filePath) => realpath(filePath),
+  readdir: (dirPath) => rawFs.readdir(dirPath),
+  realpath: (filePath) => rawFs.realpath(filePath),
 };
 
 export function expandHomePath(inputPath: string, homeDirectory: string): string {
@@ -894,31 +896,22 @@ export function createExternalLauncher(deps: ExternalLauncherDeps = {}): Desktop
       let target = expandedPath;
       // v1 externalLauncher.ts:560-573: macOS .app targets must resolve to an existing absolute bundle directory
       // (case-insensitive on APFS/HFS+, trailing slashes stripped).
+      if (input.userGesture === false) {
+        throw new Error("Local file open requires a user gesture.");
+      }
       if (platform === "darwin" && target.replace(/\/+$/, "").toLowerCase().endsWith(".app")) {
-        const strippedTarget = target.replace(/\/+$/, "");
-        let canonical: string;
-        try {
-          canonical = (await fs.realpath(strippedTarget)).replace(/\/+$/, "");
-        } catch {
-          throw new Error("The path does not name an existing macOS app bundle directory.");
+        target = await resolveVerifiedMacAppBundle(target, fs);
+      } else {
+        const decision = await decideLocalFileOpenAction(expandedPath, {
+          platform,
+          ...(input.userGesture !== undefined ? { userGesture: input.userGesture } : {}),
+          fs,
+        });
+        if (decision.action === "reveal") {
+          await revealInFinder(decision.resolvedPath);
+          return;
         }
-        if (
-          !canonical.startsWith("/") ||
-          canonical.startsWith("//") ||
-          !canonical.toLowerCase().endsWith(".app")
-        ) {
-          throw new Error("The path does not name an existing macOS app bundle directory.");
-        }
-        let info: { isDirectory(): boolean };
-        try {
-          info = await fs.stat(canonical);
-        } catch {
-          throw new Error("The path does not name an existing macOS app bundle directory.");
-        }
-        if (!info.isDirectory()) {
-          throw new Error("The path does not name an existing macOS app bundle directory.");
-        }
-        target = canonical;
+        target = decision.resolvedPath;
       }
       const openTarget = platform === "win32" ? target.replaceAll("/", "\\") : target;
       if (deps.openPath !== undefined) {

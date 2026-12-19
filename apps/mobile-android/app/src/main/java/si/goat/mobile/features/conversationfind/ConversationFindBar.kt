@@ -18,7 +18,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -37,9 +36,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -58,6 +60,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
+import si.goat.mobile.features.wave11f.resolve
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -82,7 +86,7 @@ private val FindCaptionStyle = TextStyle(
  * and RN `ConversationFindBar.tsx`.
  *
  * Uses one flat opaque `16.dp` raised card (`colors.card`, `1.dp` `colors.border`), a plain
- * borderless query field (zero nested bordered boxes), tabular match counter, clear/previous/next/
+ * borderless query field (zero nested bordered boxes), tabular match counter, previous/next/
  * close controls meeting the `48.dp` Android touch floor, and a `0.5.dp` hairline divider above
  * the contextual excerpt or status row.
  */
@@ -93,44 +97,62 @@ fun ConversationFindBar(
     onRevealMatch: (ConversationFindMatch) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    placeholder: String = FIND_THREAD_PLACEHOLDER.resolve(),
     startEntryId: String? = null,
     initialQuery: String = "",
+    openId: Int = 0,
     onQueryChange: (String) -> Unit = {},
     isLoadingOlder: Boolean = false,
     onLoadOlder: (() -> Unit)? = null,
     onSearchHistory: ((String) -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
+    val clampedInitialQuery = initialQuery.take(FIND_QUERY_MAX_LENGTH)
     // RN keeps the query per conversation (conversationFindStore.ts:40-57): the host passes the
     // stored query back in when find reopens on the same conversation.
     var state by remember(startEntryId) {
         mutableStateOf(
             ConversationFindState(
-                query = initialQuery.take(FIND_QUERY_MAX_LENGTH),
+                query = clampedInitialQuery,
+                settledQuery = clampedInitialQuery,
                 startEntryId = startEntryId,
             ),
         )
     }
+    val focusRequester = remember { FocusRequester() }
     val entriesNow = rememberUpdatedState(entries)
     val revealNow = rememberUpdatedState(onRevealMatch)
 
+    // RN ConversationFindBar.tsx:121-123,161: focus the query field when opened or re-opened.
+    LaunchedEffect(openId) {
+        focusRequester.requestFocus()
+    }
+
     LaunchedEffect(state.query) {
+        if (state.query == state.settledQuery) return@LaunchedEffect
         delay(FIND_SETTLE_MS)
-        val query = state.query
-        val found = findConversationMatches(entriesNow.value, query)
-        val settled = state.settle(found)
-        state = settled
-        if (query.trim().isNotEmpty()) {
-            found.getOrNull(settled.index)?.let { revealNow.value(it) }
-        }
+        val found = findConversationMatches(entriesNow.value, state.query)
+        state = state.settle(found)
     }
 
     val matches = remember(entries, state.settledQuery) {
         findConversationMatches(entries, state.settledQuery)
     }
-    val displayIndex = if (matches.isEmpty()) 0 else state.index.coerceIn(0, matches.lastIndex)
+    val matchesNow = rememberUpdatedState(matches)
+    val hasMatches = matches.isNotEmpty()
+    // RN ConversationFindBar.tsx:107-119: auto-reveal once per settled query when matches exist
+    // (including when Load older brings the first matches in), skipping history-hit jumps.
+    LaunchedEffect(state.isSettled, state.settledQuery, hasMatches) {
+        val autoReveal = state.resolveAutoReveal(matchesNow.value)
+        if (autoReveal.state != state) {
+            state = autoReveal.state
+        }
+        autoReveal.match?.let { revealNow.value(it) }
+    }
+
+    val displayIndex = resolveFindDisplayIndex(state, matches)
     val counter = findCounterText(state.settledQuery, displayIndex, matches.size)
-    val counterLabel = findAccessibilityLabel(state.settledQuery, displayIndex, matches.size)
+    val counterLabel = findAccessibilityLabel(state.settledQuery, displayIndex, matches.size)?.resolve()
     val active = matches.getOrNull(displayIndex)
     val excerpt = if (state.isSettled && active != null && state.query.trim().isNotEmpty()) {
         findExcerpt(active)
@@ -150,8 +172,9 @@ fun ConversationFindBar(
     }
 
     fun step(delta: Int) {
-        val next = state.step(delta, matches.size)
-        if (next == state) return
+        val synced = if (state.index == displayIndex) state else state.copy(index = displayIndex)
+        val next = synced.step(delta, matches.size)
+        if (next == synced) return
         state = next
         matches.getOrNull(next.index)?.let(onRevealMatch)
     }
@@ -185,7 +208,8 @@ fun ConversationFindBar(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Find in thread" },
+                        .focusRequester(focusRequester)
+                        .semantics { contentDescription = placeholder },
                     singleLine = true,
                     textStyle = FindQueryStyle.copy(color = colors.foreground),
                     cursorBrush = SolidColor(colors.foreground),
@@ -204,7 +228,7 @@ fun ConversationFindBar(
                         ) {
                             if (state.query.isEmpty()) {
                                 Text(
-                                    text = "Find in thread",
+                                    text = placeholder,
                                     style = FindQueryStyle,
                                     color = colors.foregroundTertiary,
                                     maxLines = 1,
@@ -215,16 +239,6 @@ fun ConversationFindBar(
                         }
                     },
                 )
-                if (state.query.isNotEmpty()) {
-                    FindIconButton(
-                        icon = Icons.Rounded.Cancel,
-                        iconSize = 16.dp,
-                        tint = colors.foregroundMuted,
-                        label = "Clear search query",
-                        enabled = true,
-                        onClick = { updateQuery("") },
-                    )
-                }
                 if (counter.isNotEmpty()) {
                     Text(
                         text = counter,
@@ -246,7 +260,7 @@ fun ConversationFindBar(
                     icon = Icons.Rounded.KeyboardArrowUp,
                     iconSize = 18.dp,
                     tint = colors.foreground,
-                    label = "Previous match",
+                    label = stringResource(R.string.w11f_find_previous_match),
                     enabled = canStep,
                     onClick = { step(-1) },
                 )
@@ -254,7 +268,7 @@ fun ConversationFindBar(
                     icon = Icons.Rounded.KeyboardArrowDown,
                     iconSize = 18.dp,
                     tint = colors.foreground,
-                    label = "Next match",
+                    label = stringResource(R.string.w11f_find_next_match),
                     enabled = canStep,
                     onClick = { step(1) },
                 )
@@ -262,7 +276,7 @@ fun ConversationFindBar(
                     icon = Icons.Rounded.Close,
                     iconSize = 18.dp,
                     tint = colors.foreground,
-                    label = "Close find",
+                    label = stringResource(R.string.w11f_find_close),
                     enabled = true,
                     onClick = onClose,
                 )
@@ -311,9 +325,9 @@ fun ConversationFindBar(
                         } else if (showNoResults || showSearching) {
                             Text(
                                 text = if (showNoResults) {
-                                    findNoResultsText(hasOlderHistory)
+                                    findNoResultsText(hasOlderHistory).resolve()
                                 } else {
-                                    "Searching loaded messages"
+                                    stringResource(R.string.w11f_find_searching_loaded)
                                 },
                                 style = FindCaptionStyle,
                                 color = colors.foregroundMuted,
@@ -335,7 +349,9 @@ fun ConversationFindBar(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (isLoadingOlder) "Loading…" else "Load older",
+                                text = stringResource(
+                                    if (isLoadingOlder) R.string.w11f_find_loading else R.string.w11f_find_load_older,
+                                ),
                                 style = FindCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground.copy(alpha = if (isLoadingOlder) 0.45f else 1f),
                                 maxLines = 1,
@@ -344,10 +360,11 @@ fun ConversationFindBar(
                         }
                     }
                     if (onSearchHistory != null) {
+                        val historyLabel = findSearchHistoryLabel().resolve()
                         Row(
                             modifier = Modifier
                                 .heightIn(min = GoatTokens.MinTouchTarget)
-                                .semantics { contentDescription = "Search history" }
+                                .semantics { contentDescription = historyLabel }
                                 .clickable(role = Role.Button) {
                                     onSearchHistory(state.query.trim())
                                 }
@@ -362,7 +379,7 @@ fun ConversationFindBar(
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = "History",
+                                text = historyLabel,
                                 style = FindCaptionStyle.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.foreground,
                                 maxLines = 1,

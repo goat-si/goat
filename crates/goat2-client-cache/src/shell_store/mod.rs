@@ -158,7 +158,30 @@ pub(crate) fn upsert_shell_cards(
         between_ops()?;
         let existing = load_card(conn, &card.machine_id, &card.thread_id)?;
         if let Some(prev) = &existing {
-            if prev == card {
+            // Index-only live UI updates omit `payload` (`[]`) and `card_seq` (`0`); preserve the
+            // stored resumable baseline payload & sequence so live metadata refreshes never corrupt
+            // cold-start baselines and unchanged index updates still skip WAL frames.
+            let effective_payload = if card.payload.is_empty() && !prev.payload.is_empty() {
+                prev.payload.as_slice()
+            } else {
+                card.payload.as_slice()
+            };
+            let effective_card_seq = if card.card_seq == 0 && prev.card_seq != 0 {
+                prev.card_seq
+            } else {
+                card.card_seq
+            };
+            if prev.project_id == card.project_id
+                && prev.parent_thread_id == card.parent_thread_id
+                && prev.title == card.title
+                && prev.status == card.status
+                && prev.running == card.running
+                && prev.needs_you == card.needs_you
+                && prev.archived == card.archived
+                && prev.updated_at_ms == card.updated_at_ms
+                && prev.card_seq == effective_card_seq
+                && prev.payload.as_slice() == effective_payload
+            {
                 // Identical row: skip completely so no WAL frames or FTS5 work are written.
                 continue;
             }
@@ -191,8 +214,8 @@ pub(crate) fn upsert_shell_cards(
                 i64::from(card.needs_you),
                 i64::from(card.archived),
                 card.updated_at_ms,
-                i64::try_from(card.card_seq).unwrap_or(i64::MAX),
-                card.payload,
+                i64::try_from(effective_card_seq).unwrap_or(i64::MAX),
+                effective_payload,
                 gen_sql,
             ])?;
             let entry = deltas.entry(card.machine_id.clone()).or_default();

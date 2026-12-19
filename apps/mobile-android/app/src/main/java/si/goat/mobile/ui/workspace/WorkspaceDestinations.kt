@@ -1,19 +1,14 @@
 package si.goat.mobile.ui.workspace
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
-import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.devicepreview.DevicePreviewDestination
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
-import si.goat.mobile.features.diffviewer.DiffViewerScreen
-import si.goat.mobile.features.pullrequests.PullRequestsScreen
+import si.goat.mobile.features.goatbotfull.registerGoatBot
+import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
 import si.goat.mobile.features.remotebrowser.RemoteBrowserDestination
 import si.goat.mobile.features.remotebrowser.RemoteBrowserSource
+import si.goat.mobile.features.settingssuite.registerSettingsSuite
+import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -51,47 +46,37 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             onNavigateBack = { navigator.goBack() },
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
+            onOpenPullRequests = GoatRoute.ThreadPullRequests(checkNotNull(route.threadRef))
+                .takeIf { navigator.canDraw(it) }
+                ?.let { sheet -> { navigator.navigate(sheet) } },
         )
     }
     registerPairingDestinations(coreClient)
-    register(GoatRouteName.PullRequests) {
-        PullRequestsDestination(coreClient, lastOpenedThreadId)
-    }
+    registerUsageDestinations(coreClient)
+    registerPullRequestDestinations(coreClient, draftStore)
+    registerSettingsSuite(coreClient) // Wave 12F: Settings list and pages (N3-01)
+    registerGoatBot(coreClient) // Wave 12F: GoatBot chat (N2-09)
     if (remoteBrowserSource != null) {
         register(GoatRouteName.ThreadBrowserPreview) { route ->
+            val browserRoute = route as GoatRoute.ThreadBrowserPreview
             val navigator = LocalGoatNavigator.current
-            RemoteBrowserDestination(checkNotNull(route.threadRef).threadId, remoteBrowserSource) { navigator.goBack() }
+            RemoteBrowserDestination(
+                threadId = browserRoute.ref.threadId,
+                source = remoteBrowserSource,
+                tabId = browserRoute.tabId,
+                surface = browserRoute.surface,
+            ) { navigator.goBack() }
         }
     }
     if (devicePreviewSource != null) {
         register(GoatRouteName.ThreadDevicePreview) { route ->
+            val deviceRoute = route as GoatRoute.ThreadDevicePreview
             val navigator = LocalGoatNavigator.current
-            DevicePreviewDestination(checkNotNull(route.threadRef).threadId, devicePreviewSource) { navigator.goBack() }
+            DevicePreviewDestination(
+                threadId = deviceRoute.ref.threadId,
+                source = devicePreviewSource,
+                initialDeviceKey = deviceRoute.deviceKey,
+            ) { navigator.goBack() }
         }
-    }
-}
-
-/**
- * RN `PullRequests` (Stack.tsx:713-717). The native list opens its diff in place; Back from the diff returns
- * to the list, and Back from the list pops the route (pass-2 U1-28).
- */
-@Composable
-private fun PullRequestsDestination(coreClient: GoatCoreClient, lastOpenedThreadId: () -> String?) {
-    val navigator = LocalGoatNavigator.current
-    var showingDiff by rememberSaveable { mutableStateOf(false) }
-    if (showingDiff) {
-        BackHandler { showingDiff = false }
-        DiffViewerScreen(
-            threadId = lastOpenedThreadId(),
-            coreClient = coreClient,
-            initialScope = DiffScope.BRANCH_BASE,
-            onNavigateBack = { showingDiff = false },
-        )
-    } else {
-        PullRequestsScreen(
-            coreClient = coreClient,
-            onNavigateBack = { navigator.goBack() },
-            onJumpToDiff = { showingDiff = true },
-        )
     }
 }

@@ -4,7 +4,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
-import androidx.lifecycle.ViewModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,15 +35,6 @@ import si.goat.mobile.core.FileSearchMatchItem
 import si.goat.mobile.core.FileTreeEntryItem
 import si.goat.mobile.core.FilesSnapshot
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PrActionKind
-import si.goat.mobile.core.PrCheckConclusion
-import si.goat.mobile.core.PrCheckRollupItem
-import si.goat.mobile.core.PrCheckRollupState
-import si.goat.mobile.core.PrCheckStatus
-import si.goat.mobile.core.PrDetailItem
-import si.goat.mobile.core.PrMergeMethod
-import si.goat.mobile.core.PrMergeableState
-import si.goat.mobile.core.PrState
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.TerminalSessionItem
 import si.goat.mobile.core.TerminalStatus
@@ -63,12 +53,6 @@ import si.goat.mobile.features.filesbrowser.FilePreviewLoadState
 import si.goat.mobile.features.filesbrowser.FilesBrowserDestinationStoreHolder
 import si.goat.mobile.features.filesbrowser.FilesBrowserLoadState
 import si.goat.mobile.features.filesbrowser.FilesBrowserViewModel
-import si.goat.mobile.features.pullrequests.PrFeedbackTone
-import si.goat.mobile.features.pullrequests.PullRequestsDestinationStoreHolder
-import si.goat.mobile.features.pullrequests.PullRequestsViewModel
-import si.goat.mobile.features.pullrequests.humanizeCheckLabel
-import si.goat.mobile.features.pullrequests.humanizeMergeableLabel
-import si.goat.mobile.features.pullrequests.humanizeRollupSummary
 import si.goat.mobile.features.terminal.TerminalAnsiColor
 import si.goat.mobile.features.terminal.TerminalAnsiParser
 import si.goat.mobile.features.terminal.TerminalControlSequence
@@ -645,7 +629,7 @@ class Wave7EM4ADevSurfacesQualityTest {
         assertEquals(DiffScope.BRANCH_BASE, diffReopened.uiState.value.selectedScope)
         assertEquals("", diffReopened.uiState.value.searchQuery)
 
-        // FilesBrowser, Terminal, PullRequests destination holders obey identical retain-and-clear lifecycle.
+        // FilesBrowser and Terminal destination holders obey identical retain-and-clear lifecycle.
         val filesHolder = FilesBrowserDestinationStoreHolder()
         val fKey = "files:${client::class.java.name}:t1"
         val fVm1 = ViewModelProvider(filesHolder.storeFor(fKey), FilesBrowserViewModel.factory("t1", client))[FilesBrowserViewModel::class.java]
@@ -666,18 +650,6 @@ class Wave7EM4ADevSurfacesQualityTest {
         val tVm3 = ViewModelProvider(termHolder.storeFor(tKey), TerminalViewModel.factory("t1", client))[TerminalViewModel::class.java]
         assertNotSame(tVm1, tVm3)
         assertEquals("", tVm3.uiState.value.commandInput)
-
-        val prHolder = PullRequestsDestinationStoreHolder()
-        val pKey = "prs:${client::class.java.name}"
-        val pVm1 = ViewModelProvider(prHolder.storeFor(pKey), PullRequestsViewModel.factory(client))[PullRequestsViewModel::class.java]
-        pVm1.updateReviewFeedbackDraft("retain draft")
-        val pVm2 = ViewModelProvider(prHolder.storeFor(pKey), PullRequestsViewModel.factory(client))[PullRequestsViewModel::class.java]
-        assertSame(pVm1, pVm2)
-        assertEquals("retain draft", pVm2.uiState.value.reviewFeedbackDraft)
-        prHolder.clear(pKey)
-        val pVm3 = ViewModelProvider(prHolder.storeFor(pKey), PullRequestsViewModel.factory(client))[PullRequestsViewModel::class.java]
-        assertNotSame(pVm1, pVm3)
-        assertEquals("", pVm3.uiState.value.reviewFeedbackDraft)
     }
 
     // -------------------------------------------------------------------------
@@ -1024,158 +996,6 @@ class Wave7EM4ADevSurfacesQualityTest {
         }
 
     // -------------------------------------------------------------------------
-    // P0-9 + P1-12 + P1-13 + P1-14 + P2-7: PullRequests feedback, races, rollups
-    // -------------------------------------------------------------------------
-
-    @Test
-    fun pullRequestsSeparatesFeedbackProtectsDraftsGuardsStaleWatchAndHumanizesRollups() =
-        runTest(UnconfinedTestDispatcher()) {
-            val baseClient = PreviewGoatCoreClient()
-            val actionGate = CompletableDeferred<Unit>()
-            val watchDetailGate = CompletableDeferred<Unit>()
-            var gateAction = false
-            var gateWatchDetail = false
-
-            val raceClient = object : GoatCoreClient by baseClient {
-                override suspend fun performPullRequestAction(
-                    prId: String,
-                    action: PrActionKind,
-                ): CoreValueResult<PrDetailItem> {
-                    if (gateAction) actionGate.await()
-                    return baseClient.performPullRequestAction(prId, action)
-                }
-
-                override suspend fun loadPullRequestDetail(prId: String): CoreValueResult<PrDetailItem> {
-                    val res = baseClient.loadPullRequestDetail(prId)
-                    if (gateWatchDetail && prId == "pr-6436") {
-                        watchDetailGate.await()
-                    }
-                    return res
-                }
-            }
-
-            val vm = PullRequestsViewModel(coreClient = raceClient, scope = backgroundScope)
-            vm.load()
-
-            // Watch toggle is INFO (never amber warning).
-            vm.toggleWatch("pr-6436", currentlyWatched = false)
-            assertEquals(PrFeedbackTone.INFO, vm.uiState.value.actionMessageTone)
-
-            // P1-12 + P2-7: Approve PR 6436 in-flight -> busy guard blocks new confirmation ->
-            // switch to PR 6437 -> type feedback draft -> PR 6436 finishes -> PR 6437 draft stays intact!
-            vm.openDetail("pr-6436")
-            gateAction = true
-            vm.requestApproveConfirmation()
-            vm.confirmPendingAction()
-            assertTrue(vm.uiState.value.isPerformingAction)
-
-            // P2-7: Busy guard inside ViewModel prevents new confirmation while action is in-flight.
-            vm.updateReviewFeedbackDraft("blocked while busy")
-            vm.requestChangesConfirmation()
-            assertNull(vm.uiState.value.pendingConfirmation)
-
-            vm.openDetail("pr-6437")
-            vm.updateReviewFeedbackDraft("Keep this PR 6437 draft")
-            actionGate.complete(Unit)
-            assertEquals("Keep this PR 6437 draft", vm.uiState.value.reviewFeedbackDraft)
-            // R2 P2-4: Late notification for PR 6436 must NOT bleed into visible detail feedback for PR 6437.
-            assertNull(vm.uiState.value.visibleDetailActionMessage)
-            gateAction = false
-
-            // R2 P1-10: Reopening the same PR while a merge is in flight reconciles to MERGED upon completion.
-            val reopenMergeGate = CompletableDeferred<Unit>()
-            val reopenBase = PreviewGoatCoreClient()
-            val reopenClient = object : GoatCoreClient by reopenBase {
-                override suspend fun performPullRequestAction(
-                    prId: String,
-                    action: PrActionKind,
-                ): CoreValueResult<PrDetailItem> {
-                    reopenMergeGate.await()
-                    return reopenBase.performPullRequestAction(prId, action)
-                }
-            }
-            val reopenVm = PullRequestsViewModel(coreClient = reopenClient, scope = backgroundScope)
-            reopenVm.load()
-            reopenVm.openDetail("pr-6436")
-            reopenVm.requestMergeConfirmation()
-            reopenVm.confirmPendingAction()
-            // Close and reopen PR 6436 while merge is still in flight.
-            reopenVm.closeDetail()
-            reopenVm.openDetail("pr-6436")
-            assertEquals(PrState.OPEN, reopenVm.uiState.value.activeDetail?.summary?.state)
-            reopenMergeGate.complete(Unit)
-            assertEquals(
-                "Reopened PR detail must reconcile to MERGED when in-flight merge finishes",
-                PrState.MERGED,
-                reopenVm.uiState.value.activeDetail?.summary?.state,
-            )
-            assertNotNull(reopenVm.mergeGuardFailureReason(reopenVm.uiState.value.activeDetail!!))
-
-            // P1-13: Delayed watch-detail refresh (captured OPEN state) resolving AFTER merge must NOT revert MERGED -> OPEN!
-            vm.openDetail("pr-6436")
-            gateWatchDetail = true
-            vm.toggleWatch("pr-6436", currentlyWatched = true)
-            vm.selectMergeMethod(PrMergeMethod.SQUASH)
-            vm.requestMergeConfirmation()
-            vm.confirmPendingAction()
-            assertEquals(PrState.MERGED, vm.uiState.value.activeDetail?.summary?.state)
-            assertEquals(PrFeedbackTone.INFO, vm.uiState.value.actionMessageTone)
-
-            watchDetailGate.complete(Unit)
-            assertEquals(
-                "Stale watch refresh must never revert MERGED back to OPEN",
-                PrState.MERGED,
-                vm.uiState.value.activeDetail?.summary?.state,
-            )
-
-            // Failure sets DANGER tone; validation guard sets WARNING tone.
-            vm.toggleWatch("non-existent-pr", currentlyWatched = false)
-            assertEquals(PrFeedbackTone.DANGER, vm.uiState.value.actionMessageTone)
-
-            vm.openDetail("pr-6438")
-            vm.updateReviewFeedbackDraft("   ")
-            vm.requestChangesConfirmation()
-            assertEquals(PrFeedbackTone.WARNING, vm.uiState.value.actionMessageTone)
-
-            // Humanized check & mergeable labels.
-            assertEquals("Queued", humanizeCheckLabel(PrCheckStatus.QUEUED, PrCheckConclusion.PENDING))
-            assertEquals("In progress", humanizeCheckLabel(PrCheckStatus.IN_PROGRESS, PrCheckConclusion.PENDING))
-            assertEquals("Passed", humanizeCheckLabel(PrCheckStatus.COMPLETED, PrCheckConclusion.SUCCESS))
-            assertEquals("Failed", humanizeCheckLabel(PrCheckStatus.COMPLETED, PrCheckConclusion.FAILURE))
-            assertEquals("Timed out", humanizeCheckLabel(PrCheckStatus.COMPLETED, PrCheckConclusion.TIMED_OUT))
-
-            assertNull(humanizeMergeableLabel(PrState.MERGED, PrMergeableState.UNKNOWN))
-            assertNull(humanizeMergeableLabel(PrState.CLOSED, PrMergeableState.UNKNOWN))
-            assertEquals("Has conflicts", humanizeMergeableLabel(PrState.OPEN, PrMergeableState.CONFLICTING))
-
-            // P1-14: Skipped and neutral checks in PASSING rollups must NEVER be misreported as passed.
-            assertEquals(
-                "No checks",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.EMPTY, 0, 0, 0, 0)),
-            )
-            assertEquals(
-                "All 4 passed",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.PASSING, 4, 4, 0, 0)),
-            )
-            assertEquals(
-                "1 skipped",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.PASSING, 1, 0, 0, 0, skipped = 1)),
-            )
-            assertEquals(
-                "1 skipped · 1 neutral",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.PASSING, 2, 0, 0, 0, skipped = 1, neutral = 1)),
-            )
-            assertEquals(
-                "3 passed · 1 skipped",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.PASSING, 4, 3, 0, 0, skipped = 1)),
-            )
-            assertEquals(
-                "1 of 4 failed",
-                humanizeRollupSummary(PrCheckRollupItem(PrCheckRollupState.FAILING, 4, 3, 1, 0)),
-            )
-        }
-
-    // -------------------------------------------------------------------------
     // P1: Static source hygiene (no 11sp / labelSmall, imePadding, Ascii IME)
     // -------------------------------------------------------------------------
 
@@ -1200,12 +1020,6 @@ class Wave7EM4ADevSurfacesQualityTest {
                 }
             }
         }
-
-        val prComponents = File(root, "pullrequests/PullRequestsComponents.kt").readText()
-        assertTrue(
-            "PrDetailOverlayScreen must apply imePadding() so soft keyboard never obscures review composer",
-            prComponents.contains("imePadding()"),
-        )
 
         val terminalScreen = File(root, "terminal/TerminalScreen.kt").readText()
         assertTrue("Terminal input must use KeyboardType.Ascii", terminalScreen.contains("KeyboardType.Ascii"))

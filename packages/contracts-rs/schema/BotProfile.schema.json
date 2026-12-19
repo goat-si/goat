@@ -22,6 +22,26 @@
       ],
       "type": "object"
     },
+    "BotCachePolicyConfig": {
+      "description": "`BotProfile.cachePolicy`: the 1-hour prompt-cache policy of a bot's own chats. Absent (the\ndefault) = off. Applies only to subscription sign-ins with the 1-hour cache; a metered API key\nwith the 5-minute cache is never pinged.",
+      "properties": {
+        "expiryCompactionEnabled": {
+          "description": "When a large conversation (200k tokens or more) goes quiet, compact it once at 90% of the\ncache's 1-hour lifetime so the next reply does not pay for the whole context again.",
+          "type": "boolean"
+        },
+        "keepwarmWindowMinutes": {
+          "description": "How long after the bot's last reply the host keeps the prompt cache warm (one small cached\nrequest about every 50 minutes, never with the person's text or tools). Absent = off;\n1..=1440 minutes.",
+          "format": "uint16",
+          "maximum": 1440,
+          "minimum": 1,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "BotChatTab": {
       "description": "[BotProfile::chat_tabs]: one more chat of a bot. Closing keeps the thread (`closedAt` set);\nreopening clears it, most recently closed first.",
       "properties": {
@@ -140,6 +160,29 @@
         "color",
         "goat"
       ],
+      "type": "object"
+    },
+    "BotFastRoutingConfig": {
+      "description": "`BotProfile.fastRouting`: opt-in fast replies. When [Self::enabled] is true, a person's quick\nmessage (one the fast-tier classifier already marks as a quick message) may run on a faster\nsibling model of the **same provider instance**, or on a lower reasoning effort of the bot's\nown model. Absent or `enabled: false` (the default) keeps every reply on the bot's model.",
+      "properties": {
+        "allowEffortDowngrade": {
+          "description": "When no fast sibling model fits, a quick message may run on the bot's own model at a lower\nreasoning effort (`low`, else `none`) when that model offers one. Default false.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": false,
+          "type": "boolean"
+        },
+        "fastModel": {
+          "description": "The fast model the person picked, a slug of the bot's own provider instance. Absent = the\nhost picks the first fast-looking sibling model of that instance's catalog.",
+          "maxLength": 256,
+          "minLength": 1,
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "BotId": {
@@ -390,6 +433,17 @@
     "botId": {
       "$ref": "#/$defs/BotId"
     },
+    "cachePolicy": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotCachePolicyConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "B-13 1-hour prompt-cache policy ([BotCachePolicyConfig]). Absent (the default) = off."
+    },
     "capabilities": {
       "anyOf": [
         {
@@ -438,6 +492,17 @@
     },
     "face": {
       "$ref": "#/$defs/BotFace"
+    },
+    "fastRouting": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BotFastRoutingConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "B-13 opt-in fast replies ([BotFastRoutingConfig]). Absent (the default, and in every\nprofile written before it) = every reply runs on the bot's model."
     },
     "finalConfirm": {
       "description": "When true, this bot pauses once via `request.ask` before externally visible sends, posts,\npurchases, deletions, or final submits not yet confirmed. Default false (follow through).",
