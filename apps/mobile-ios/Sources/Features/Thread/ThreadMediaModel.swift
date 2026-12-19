@@ -326,7 +326,9 @@ enum ThreadMediaShare {
     @MainActor static func generatedFile(data: Data, name: String) throws -> URL {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let safeName = ThreadMcpAppHost.downloadName(uri: nil, name: name)
+        let cleaned = ThreadMcpAppHost.downloadName(uri: nil, name: name)
+        // "." and ".." name directories, not files (RN `downloadFileName`, `attachmentDownload.ts:33`).
+        let safeName = cleaned.trimmingCharacters(in: .whitespaces).allSatisfy { $0 == "." } ? "attachment" : cleaned
         let destination = folder.appendingPathComponent(safeName)
         do {
             try data.write(to: destination, options: .atomic)
