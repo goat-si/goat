@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatSwipeActionRow
@@ -249,7 +251,7 @@ private fun CardTrailingCluster(
         if (entry.hasQueuedMessages) {
             Icon(
                 imageVector = Icons.AutoMirrored.Outlined.ScheduleSend,
-                contentDescription = "Queued message",
+                contentDescription = stringResource(R.string.thread_row_queued_message),
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(13.dp),
             )
@@ -257,18 +259,19 @@ private fun CardTrailingCluster(
         if (entry.isPinned) {
             Icon(
                 imageVector = Icons.Outlined.PushPin,
-                contentDescription = "Pinned",
+                contentDescription = stringResource(R.string.thread_row_pinned),
                 tint = colors.foregroundMuted,
                 modifier = Modifier.size(12.dp),
             )
         }
         when {
             entry.isWoke -> {
+                val dismissWokeLabel = stringResource(R.string.thread_row_dismiss_woke)
                 val wokeMod = if (onDismissWoke != null) {
                     Modifier
                         .clickable(role = Role.Button, onClick = onDismissWoke)
                         .semantics(mergeDescendants = true) {
-                            contentDescription = "Dismiss Woke notification"
+                            contentDescription = dismissWokeLabel
                         }
                 } else {
                     Modifier
@@ -285,7 +288,7 @@ private fun CardTrailingCluster(
                         modifier = Modifier.size(13.dp),
                     )
                     Text(
-                        text = "Woke",
+                        text = stringResource(R.string.thread_row_woke),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold,
@@ -331,7 +334,7 @@ private fun ThreadListV2SlimRow(
             .background(colors.screen)
             .padding(start = nestPad),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = GoatTokens.MinTouchTarget)
@@ -341,38 +344,44 @@ private fun ThreadListV2SlimRow(
                     onLongClick = onLongPress,
                 )
                 .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            ProviderMark(
-                providerId = entry.providerId,
-                providerHistory = entry.providerHistory,
-                tint = colors.foregroundMuted,
-            )
-            Text(
-                text = entry.thread.title,
-                style = MaterialTheme.typography.bodyLarge,
-                color = colors.foregroundMuted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            if (entry.hasQueuedMessages) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ScheduleSend,
-                    contentDescription = "Queued message",
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ProviderMark(
+                    providerId = entry.providerId,
+                    providerHistory = entry.providerHistory,
                     tint = colors.foregroundMuted,
-                    modifier = Modifier.size(13.dp),
                 )
-            }
-            if (trailingText.isNotEmpty()) {
                 Text(
-                    text = trailingText,
-                    style = GoatTokens.MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
-                    color = if (entry.isSnoozed) colors.foregroundMuted else colors.foregroundTertiary,
+                    text = entry.thread.title,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (entry.hasQueuedMessages) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ScheduleSend,
+                        contentDescription = stringResource(R.string.thread_row_queued_message),
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                if (trailingText.isNotEmpty()) {
+                    Text(
+                        text = trailingText,
+                        style = GoatTokens.MonoStyle.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                        color = if (entry.isSnoozed) colors.foregroundMuted else colors.foregroundTertiary,
+                        maxLines = 1,
+                    )
+                }
             }
+            CardMetadataLine(entry, null, colors, {}, showMachine = false)
         }
         if (entry.showTrailingDivider) {
             HorizontalDivider(

@@ -42,6 +42,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
@@ -51,7 +52,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.core.PullRequestBadgeState
+import si.goat.mobile.core.ThreadHistoryArchive
 import si.goat.mobile.core.ThreadListStatus
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.ui.components.GoatListSectionHeader
@@ -74,7 +77,8 @@ internal fun StatusWordBadge(
         ThreadStatusTone.MUTED -> colors.foregroundMuted
         ThreadStatusTone.DANGER -> colors.danger
     }
-    val text = if (!durationLabel.isNullOrBlank()) "${word.label} $durationLabel" else word.label
+    val label = stringResource(word.labelRes)
+    val text = if (!durationLabel.isNullOrBlank()) "$label $durationLabel" else label
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -119,8 +123,9 @@ internal fun CardMetadataLine(
     prControl: ThreadListV2PrControl?,
     colors: GoatColorTokens,
     onOpenPullRequest: (GoatRoute) -> Unit,
+    showMachine: Boolean = true,
 ) {
-    val hasDetail = entry.lastError != null || entry.searchExcerpt != null
+    val hasDetail = entry.lastError != null || entry.searchExcerpt != null || entry.historyArchive != null
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -167,6 +172,19 @@ internal fun CardMetadataLine(
                     modifier = Modifier.weight(1f),
                 )
             }
+            if (entry.lastError == null && entry.searchExcerpt == null && entry.historyArchive != null) {
+                Text(
+                    text = stringResource(when (entry.historyArchive) {
+                        ThreadHistoryArchive.ARCHIVED -> R.string.thread_history_archived
+                        ThreadHistoryArchive.DELETED -> R.string.thread_history_deleted
+                    }),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.foregroundTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
             if (entry.showWorktreeGlyph) {
                 Icon(
                     imageVector = Icons.Outlined.AccountTree,
@@ -185,7 +203,7 @@ internal fun CardMetadataLine(
             )
         }
 
-        if (entry.machineLabel != null) {
+        if (showMachine && entry.machineLabel != null) {
             Row(
                 modifier = Modifier.widthIn(max = 120.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -219,6 +237,22 @@ internal fun ThreadPrControlButton(
     colors: GoatColorTokens,
     onClick: () -> Unit,
 ) {
+    val stateLabel = stringResource(when {
+        pr.isDraft -> R.string.thread_pr_draft
+        pr.state == PullRequestBadgeState.OPEN -> R.string.thread_pr_open
+        pr.state == PullRequestBadgeState.MERGED -> R.string.thread_pr_merged
+        pr.state == PullRequestBadgeState.CLOSED -> R.string.thread_pr_closed
+        else -> R.string.thread_pr_pending
+    })
+    val description = when {
+        pr.isStack -> stringResource(R.string.thread_pr_stack, pr.linkedCount, stateLabel)
+        pr.opensList -> stringResource(R.string.thread_pr_linked, pr.linkedCount, stateLabel)
+        else -> stringResource(R.string.thread_pr_single, pr.number, stateLabel)
+    }
+    val actionDescription = stringResource(
+        if (pr.opensList) R.string.thread_pr_show else R.string.thread_pr_open_action,
+        description,
+    )
     val tint = when {
         pr.state == null || pr.isDraft -> colors.foregroundMuted
         pr.state == PullRequestBadgeState.OPEN -> colors.prOpen
@@ -234,7 +268,7 @@ internal fun ThreadPrControlButton(
         modifier = Modifier
             .clickable(role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
-                contentDescription = pr.actionAccessibilityLabel
+                contentDescription = actionDescription
             }
             .padding(horizontal = 4.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -74,7 +74,7 @@ fun rememberThreadsViewModel(
 
     val viewModel = remember(coreClient, scope, appContext) {
         val fleetStore = FleetSelectionStore(
-            FleetPreferences(appContext.getSharedPreferences(FleetSelectionStore.PREFS_NAME, Context.MODE_PRIVATE)),
+            FleetPreferences(appContext.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE)),
         )
         val filterStore = ThreadsFilterStore(
             FleetPreferences(appContext.getSharedPreferences(ThreadsFilterStore.PREFS_NAME, Context.MODE_PRIVATE)),

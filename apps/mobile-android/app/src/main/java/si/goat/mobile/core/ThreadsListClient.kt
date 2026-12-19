@@ -27,6 +27,9 @@ enum class ThreadPrLinkKind {
     STACK,
 }
 
+/** RN thread-list-v2-items.tsx:985-1034 history state shown in slim rows. */
+enum class ThreadHistoryArchive { ARCHIVED, DELETED }
+
 /**
  * Per-thread lifecycle and row metadata projected across the [ThreadsListClient] seam
  * (RN `EnvironmentThreadShell` fields read by `features/threads/threadListV2.ts`,
@@ -49,6 +52,7 @@ data class ThreadListItemMetadata(
     val projectId: String = "",
     val projectWorkspaceRoot: String? = null,
     val originLabel: String? = null,
+    val historyArchive: ThreadHistoryArchive? = null,
     val worktreePath: String? = null,
     val lastError: String? = null,
     val launchedByThreadId: String? = null,

@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.features.threads
 
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -19,6 +21,7 @@ import si.goat.mobile.core.ThreadsTerminalSummary
 import si.goat.mobile.core.UnboundGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class ThreadsTerminalRosterAndEmptyStateTest {
 
     @Test

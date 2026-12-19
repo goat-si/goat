@@ -436,6 +436,7 @@ private fun buildThreadRowEntry(
         providerId = meta?.providerId,
         providerHistory = meta?.providerHistory.orEmpty(),
         folderAndOriginLabel = folderAndOrigin,
+        historyArchive = if (variant == ThreadListV2RowVariant.SLIM) meta?.historyArchive else null,
         hasProject = folder != null,
         lastError = lastError,
         searchExcerpt = searchExcerpt,

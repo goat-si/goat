@@ -384,36 +384,6 @@ fun GoatWorkspaceApp(
     }
 }
 
-internal fun buildHeaderTrailingAction(
-    selectedTab: WorkspaceTab,
-    threadsSearchOpen: Boolean,
-    hasUnreadInboxDone: Boolean,
-    onOpenThreadsSearch: () -> Unit,
-    onCancelThreadsSearch: () -> Unit,
-    onMarkAllInboxRead: () -> Unit,
-): (@Composable () -> Unit)? = when (resolveWorkspaceHeaderActionKind(selectedTab, hasUnreadInboxDone)) {
-    WorkspaceHeaderActionKind.SEARCH_THREADS -> {
-
-        {
-            ThreadsTabHeaderTrailing(
-                isSearchOpen = threadsSearchOpen,
-                onOpenSearch = onOpenThreadsSearch,
-                onCancelSearch = onCancelThreadsSearch,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.MARK_ALL_INBOX_READ -> {
-        {
-            WorkspaceHeaderIconButton(
-                imageVector = Icons.Outlined.DoneAll,
-                contentDescription = "Mark all read",
-                onClick = onMarkAllInboxRead,
-            )
-        }
-    }
-    WorkspaceHeaderActionKind.NONE -> null
-}
-
 @Composable
 private fun CompactBottomBarWorkspace(
     snapshot: WorkspaceSnapshot,

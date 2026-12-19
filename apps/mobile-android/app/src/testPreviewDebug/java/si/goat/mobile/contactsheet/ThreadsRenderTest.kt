@@ -79,7 +79,7 @@ class ThreadsRenderTest {
 
     private fun clearPersistedFilters() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences(FleetSelectionStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(ThreadsFilterStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         ProcessThreadsTabFilter.resetForTests()
     }

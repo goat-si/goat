@@ -163,6 +163,7 @@ internal object ThreadsListB1RenderFixtures {
                 threadId = "b1-settled",
                 environmentId = "host-mac-lan",
                 isSettled = true,
+                historyArchive = si.goat.mobile.core.ThreadHistoryArchive.ARCHIVED,
                 settledEpochMs = now - 86_400_000L,
                 providerId = "claude",
                 projectWorkspaceRoot = "~/Developer/goat",

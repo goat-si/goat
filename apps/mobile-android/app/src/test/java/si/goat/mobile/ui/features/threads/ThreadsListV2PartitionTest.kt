@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.threads
 
+import si.goat.mobile.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -287,27 +288,27 @@ class ThreadsListV2PartitionTest {
 
     @Test
     fun statusWordMappingMatchesRnExactly() {
-        assertEquals("Approval", resolveThreadStatusWord(ThreadListStatus.APPROVAL)?.label)
+        assertEquals(R.string.thread_row_approval, resolveThreadStatusWord(ThreadListStatus.APPROVAL)?.labelRes)
         assertEquals(ThreadStatusTone.WARNING, resolveThreadStatusWord(ThreadListStatus.APPROVAL)?.tone)
 
-        assertEquals("Input", resolveThreadStatusWord(ThreadListStatus.INPUT)?.label)
+        assertEquals(R.string.thread_row_input, resolveThreadStatusWord(ThreadListStatus.INPUT)?.labelRes)
         assertEquals(ThreadStatusTone.FOCUS, resolveThreadStatusWord(ThreadListStatus.INPUT)?.tone)
 
-        assertEquals("Request", resolveThreadStatusWord(ThreadListStatus.REQUEST)?.label)
+        assertEquals(R.string.thread_row_request, resolveThreadStatusWord(ThreadListStatus.REQUEST)?.labelRes)
         assertEquals(ThreadStatusTone.FOCUS, resolveThreadStatusWord(ThreadListStatus.REQUEST)?.tone)
 
         val working = resolveThreadStatusWord(ThreadListStatus.WORKING)!!
-        assertEquals("Working", working.label)
+        assertEquals(R.string.thread_row_working, working.labelRes)
         assertEquals(ThreadStatusTone.MUTED, working.tone)
         assertTrue(working.showsSpinner)
 
-        assertEquals("Waiting", resolveThreadStatusWord(ThreadListStatus.WAITING)?.label)
+        assertEquals(R.string.thread_row_waiting, resolveThreadStatusWord(ThreadListStatus.WAITING)?.labelRes)
         assertEquals(ThreadStatusTone.MUTED, resolveThreadStatusWord(ThreadListStatus.WAITING)?.tone)
 
-        assertEquals("Failed", resolveThreadStatusWord(ThreadListStatus.FAILED)?.label)
+        assertEquals(R.string.thread_row_failed, resolveThreadStatusWord(ThreadListStatus.FAILED)?.labelRes)
         assertEquals(ThreadStatusTone.DANGER, resolveThreadStatusWord(ThreadListStatus.FAILED)?.tone)
 
-        assertEquals("Limited", resolveThreadStatusWord(ThreadListStatus.LIMITED)?.label)
+        assertEquals(R.string.thread_row_limited, resolveThreadStatusWord(ThreadListStatus.LIMITED)?.labelRes)
         assertEquals(ThreadStatusTone.WARNING, resolveThreadStatusWord(ThreadListStatus.LIMITED)?.tone)
 
         assertNull("Ready shows no status word (INV-08)", resolveThreadStatusWord(ThreadListStatus.READY))

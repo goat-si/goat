@@ -83,7 +83,7 @@ class ThreadsListB1RenderTest {
 
     private fun clearPersistedFilters() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        context.getSharedPreferences(FleetSelectionStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE).edit().clear().commit()
         context.getSharedPreferences(ThreadsFilterStore.PREFS_NAME, Context.MODE_PRIVATE).edit().clear().commit()
         ProcessThreadsTabFilter.resetForTests()
     }
@@ -232,6 +232,9 @@ class ThreadsListB1RenderTest {
         host.click("1 settled thread")
         ui.assertShows("Woke")
         ui.assertShows("Today 18:00")
+        // The snoozed slim row retains its project origin on the second line.
+        ui.assertShows("goat-docs")
+        ui.assertShows("Archived, restores on open")
         ui.assertShows("2 launched")
 
         writeShellPng("13-b1-populated-shelves", theme)

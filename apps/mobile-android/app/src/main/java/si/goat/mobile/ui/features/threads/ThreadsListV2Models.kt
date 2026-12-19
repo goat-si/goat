@@ -1,7 +1,9 @@
 package si.goat.mobile.ui.features.threads
 
+import si.goat.mobile.R
 import si.goat.mobile.core.PendingThreadDraft
 import si.goat.mobile.core.PullRequestBadgeState
+import si.goat.mobile.core.ThreadHistoryArchive
 import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadListStatus
 import si.goat.mobile.core.ThreadPrLinkKind
@@ -64,20 +66,20 @@ enum class ThreadStatusTone {
  */
 data class ThreadStatusWord(
     val status: ThreadListStatus,
-    val label: String,
+    val labelRes: Int,
     val tone: ThreadStatusTone,
     val showsSpinner: Boolean = false,
 )
 
 /** Maps [ThreadListStatus] to its RN status word, or null for [ThreadListStatus.READY]. */
 fun resolveThreadStatusWord(status: ThreadListStatus): ThreadStatusWord? = when (status) {
-    ThreadListStatus.APPROVAL -> ThreadStatusWord(status, "Approval", ThreadStatusTone.WARNING)
-    ThreadListStatus.INPUT -> ThreadStatusWord(status, "Input", ThreadStatusTone.FOCUS)
-    ThreadListStatus.REQUEST -> ThreadStatusWord(status, "Request", ThreadStatusTone.FOCUS)
-    ThreadListStatus.WORKING -> ThreadStatusWord(status, "Working", ThreadStatusTone.MUTED, showsSpinner = true)
-    ThreadListStatus.WAITING -> ThreadStatusWord(status, "Waiting", ThreadStatusTone.MUTED)
-    ThreadListStatus.FAILED -> ThreadStatusWord(status, "Failed", ThreadStatusTone.DANGER)
-    ThreadListStatus.LIMITED -> ThreadStatusWord(status, "Limited", ThreadStatusTone.WARNING)
+    ThreadListStatus.APPROVAL -> ThreadStatusWord(status, R.string.thread_row_approval, ThreadStatusTone.WARNING)
+    ThreadListStatus.INPUT -> ThreadStatusWord(status, R.string.thread_row_input, ThreadStatusTone.FOCUS)
+    ThreadListStatus.REQUEST -> ThreadStatusWord(status, R.string.thread_row_request, ThreadStatusTone.FOCUS)
+    ThreadListStatus.WORKING -> ThreadStatusWord(status, R.string.thread_row_working, ThreadStatusTone.MUTED, showsSpinner = true)
+    ThreadListStatus.WAITING -> ThreadStatusWord(status, R.string.thread_row_waiting, ThreadStatusTone.MUTED)
+    ThreadListStatus.FAILED -> ThreadStatusWord(status, R.string.thread_row_failed, ThreadStatusTone.DANGER)
+    ThreadListStatus.LIMITED -> ThreadStatusWord(status, R.string.thread_row_limited, ThreadStatusTone.WARNING)
     ThreadListStatus.READY -> null
 }
 
@@ -92,8 +94,9 @@ data class ThreadListV2PrControl(
     val state: PullRequestBadgeState?,
     val isDraft: Boolean,
     val isStack: Boolean,
-    val accessibilityLabel: String,
-    val actionAccessibilityLabel: String,
+    val number: Int,
+    val linkedCount: Int,
+    val opensList: Boolean,
     val route: GoatRoute,
 )
 
@@ -111,24 +114,11 @@ fun resolveThreadPrControl(
     val isStack = metadata?.prKind == ThreadPrLinkKind.STACK && (metadata.prStackLayers) > 1
     val others = metadata?.prOthersCount ?: 0
     val opensList = isStack || others > 0
-    val word = when (state) {
-        PullRequestBadgeState.OPEN -> "open"
-        PullRequestBadgeState.DRAFT -> "draft"
-        PullRequestBadgeState.MERGED -> "merged"
-        PullRequestBadgeState.CLOSED -> "closed"
-        null -> "status pending"
-    }
     val label = when {
         isStack -> metadata!!.prStackLayers.toString()
         others > 0 -> "+${others + 1}"
         else -> number.toString()
     }
-    val accessibilityLabel = when {
-        isStack -> "${metadata!!.prStackLayers} pull requests in stack, $word"
-        others > 0 -> "${others + 1} linked pull requests, overall $word"
-        else -> "#$number pull request $word"
-    }
-    val actionAccessibilityLabel = if (opensList) "Show $accessibilityLabel" else "Open $accessibilityLabel"
     val envId = metadata?.environmentId?.ifBlank { thread.environmentId } ?: thread.environmentId
     val route: GoatRoute = if (opensList) {
         GoatRoute.ThreadPullRequests(GoatThreadRef(environmentId = envId, threadId = thread.id))
@@ -145,8 +135,9 @@ fun resolveThreadPrControl(
         state = state,
         isDraft = isDraft,
         isStack = isStack,
-        accessibilityLabel = accessibilityLabel,
-        actionAccessibilityLabel = actionAccessibilityLabel,
+        number = number,
+        linkedCount = if (isStack) metadata!!.prStackLayers else others + 1,
+        opensList = opensList,
         route = route,
     )
 }
@@ -205,6 +196,7 @@ sealed interface ThreadListV2Entry {
         val isSettled: Boolean = false,
         val canMoveUp: Boolean = false,
         val canMoveDown: Boolean = false,
+        val historyArchive: ThreadHistoryArchive? = null,
         override val key: String = "v2-thread:${thread.environmentId}:${thread.id}",
     ) : ThreadListV2Entry
 

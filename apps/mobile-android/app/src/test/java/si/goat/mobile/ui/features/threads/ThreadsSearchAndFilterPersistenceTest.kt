@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.features.threads
 
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -21,6 +23,7 @@ import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.core.UnboundGoatCoreClient
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
 class ThreadsSearchAndFilterPersistenceTest {
 
     @Test

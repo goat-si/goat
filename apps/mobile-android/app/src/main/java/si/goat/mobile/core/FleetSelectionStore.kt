@@ -91,7 +91,6 @@ class FleetSelectionStore(private val storage: FleetKeyValueStore) {
 
     companion object {
         const val KEY = "goat.fleet.ui.v1"
-        const val PREFS_NAME = "goat_fleet_ui"
         // SharedPreferences is cached by storage name by Android; retain its holder for the process.
         private val stores = mutableMapOf<Any, SharedState>()
     }

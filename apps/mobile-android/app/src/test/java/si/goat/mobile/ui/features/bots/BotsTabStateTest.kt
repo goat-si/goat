@@ -1,6 +1,7 @@
 package si.goat.mobile.ui.features.bots
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runCurrent
@@ -23,6 +24,23 @@ class BotsTabStateTest {
         override suspend fun retryBotRoster() = base.retryBotRoster()
         override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) = result.await()
     }
+    @Test fun threadsAndBotsObserveTheSameFleetSelection() = runTest {
+        val client = PreviewGoatCoreClient()
+        val storage = InMemoryFleetKeyValueStore()
+        val fleet = FleetSelectionStore(storage)
+        val bots = BotsTabState(client, storage, backgroundScope, {}, { _, _ -> }, { true }, fleetSelectionStore = fleet)
+        val threads = si.goat.mobile.ui.features.threads.ThreadsViewModel(client, backgroundScope, fleetSelectionStore = fleet)
+        backgroundScope.launch { bots.observeFleet() }
+        runCurrent()
+        val machine = client.workspace.value.hosts.first().id
+        threads.selectMachine(machine)
+        runCurrent()
+        assertEquals(machine, bots.fleetState.selectedMachineId)
+        bots.selectMachine(null)
+        runCurrent()
+        assertNull(threads.uiState.value.selectedMachineId)
+    }
+
     @Test fun loadingCatalogDoesNotSuppressCreationWhenMachinesAlreadyExist() = runTest {
         val client = DeferredClient()
         val state = BotsTabState(client, InMemoryFleetKeyValueStore(), this, {}, { _, _ -> }, { true })
