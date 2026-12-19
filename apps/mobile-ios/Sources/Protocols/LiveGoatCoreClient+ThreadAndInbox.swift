@@ -165,27 +165,25 @@ extension LiveGoatCoreClient {
 
     public func snoozeInboxItem(itemID: String, durationLabel: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        let target = try resolveThreadListTarget(for: scoped, remoteCapability: \.remoteThreadCommands)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
             "snoozedUntil": LiveGoatCoreClientProjections.snoozedUntilRFC3339(durationLabel: durationLabel),
-        ])
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "snooze_thread",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
     }
 
     public func unsnoozeInboxItem(itemID: String) async throws {
         let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: itemID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
-            method: "unsnooze_thread",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
-        )
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        try await unsnoozeThread(threadID: scoped)
     }
 
     public func markInboxItemRead(itemID: String) async throws {
@@ -204,6 +202,9 @@ extension LiveGoatCoreClient {
         }
         let now = Date()
         for summary in frames.liveThreads() {
+            let rec = frames.threadList.lifecycleRecord(forScopedID: summary.id)
+            // Skip threads with open asks (matches RN `selectPriorityClear`, threadListPriority.ts:256-287).
+            if (rec?.openAsks ?? 0) > 0 { continue }
             let life = frames.threadList.buildThreadListLifecycle(
                 forScopedID: summary.id,
                 hasLocalOutboxSend: false,

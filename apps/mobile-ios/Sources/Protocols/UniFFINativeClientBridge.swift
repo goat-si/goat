@@ -434,7 +434,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-        try handle.composerOutbox().listOutboxEntries(environmentId: environmentID, scopeId: scopeID).map(Self.mapOutboxEntry)
+        let trimmedScope = scopeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try handle.composerOutbox()
+            .listOutboxEntries(environmentId: environmentID, scopeId: trimmedScope.isEmpty ? nil : trimmedScope)
+            .map(Self.mapOutboxEntry)
     }
 
     public func ackOutboxDelivered(clientRequestID: String) throws {

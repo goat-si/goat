@@ -12,6 +12,7 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let wokeAt: Date?
     let wokeAtMs: Int64?
     let unread: Bool
+    let openAsks: Int
     let isWorking: Bool
     let isWaiting: Bool
     let needsInput: Bool
@@ -20,6 +21,8 @@ struct LiveThreadCardLifecycleRecord: Sendable {
     let isQueuedOnHost: Bool
     let needsYouAtMs: Int64?
     let latestFailedAtMs: Int64?
+    let latestUserMessageAtMs: Int64?
+    let latestRunCompletedAtMs: Int64?
     let updatedAtMs: Int64
     let branch: String?
     let remoteMachineNodeID: String?
@@ -49,7 +52,11 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func clearEnvironment(_ environmentID: String) {
         lock.withLock {
-            lifecyclesByScopedID = lifecyclesByScopedID.filter { $0.value.transportEnvironmentID != environmentID }
+            let removedKeys = lifecyclesByScopedID.filter { $0.value.transportEnvironmentID == environmentID }.map(\.key)
+            for key in removedKeys {
+                lifecyclesByScopedID.removeValue(forKey: key)
+                localVisitedAtMsByScopedID.removeValue(forKey: key)
+            }
             hostStatusByEnv.removeValue(forKey: environmentID)
             providerDriversByEnv.removeValue(forKey: environmentID)
         }
@@ -57,14 +64,19 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
 
     func clearCards(transportEnvironmentID: String, remoteNodeID: String?) {
         lock.withLock {
+            let removedKeys: [String]
             if let remoteNodeID, !remoteNodeID.isEmpty {
-                lifecyclesByScopedID = lifecyclesByScopedID.filter {
-                    !($0.value.transportEnvironmentID == transportEnvironmentID && $0.value.remoteMachineNodeID == remoteNodeID)
-                }
+                removedKeys = lifecyclesByScopedID.filter {
+                    $0.value.transportEnvironmentID == transportEnvironmentID && $0.value.remoteMachineNodeID == remoteNodeID
+                }.map(\.key)
             } else {
-                lifecyclesByScopedID = lifecyclesByScopedID.filter {
-                    $0.value.transportEnvironmentID != transportEnvironmentID
-                }
+                removedKeys = lifecyclesByScopedID.filter {
+                    $0.value.transportEnvironmentID == transportEnvironmentID
+                }.map(\.key)
+            }
+            for key in removedKeys {
+                lifecyclesByScopedID.removeValue(forKey: key)
+                localVisitedAtMsByScopedID.removeValue(forKey: key)
             }
         }
     }
@@ -78,6 +90,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
     func removeLifecycle(forScopedID scopedID: String) {
         lock.withLock {
             _ = lifecyclesByScopedID.removeValue(forKey: scopedID)
+            _ = localVisitedAtMsByScopedID.removeValue(forKey: scopedID)
         }
     }
 
@@ -117,7 +130,10 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         for provider in providers {
             guard let instanceID = Self.nonEmpty(provider["instanceId"]),
                   let driver = Self.nonEmpty(provider["driver"]) else { continue }
-            map[instanceID] = driver
+            let resolved = (driver == "acpRegistry" || driver == "acp")
+                ? (Self.nonEmpty(provider["acpAgentId"]) ?? driver)
+                : driver
+            map[instanceID] = resolved
         }
         guard !map.isEmpty else { return false }
         lock.withLock {
@@ -136,12 +152,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             ?? Self.nonEmpty((engineObj?["modelSelection"] as? [String: Any])?["instanceId"])
 
         if let rawInstanceID {
-            let mapped = lock.withLock {
-                providerDriversByEnv[environmentID]?[rawInstanceID]
-                    ?? providerDriversByEnv[transportEnvironmentID]?[rawInstanceID]
-            }
-            if let mapped {
-                return (mapped, rawInstanceID)
+            if let exactEnvDriver = lock.withLock({ providerDriversByEnv[environmentID]?[rawInstanceID] }) {
+                return (exactEnvDriver, rawInstanceID)
             }
         }
         if let engineRef = engineRefObj {
@@ -154,13 +166,23 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                 return (agentID, rawInstanceID)
             }
         }
+        if let rawInstanceID, environmentID == transportEnvironmentID {
+            if let transportDriver = lock.withLock({ providerDriversByEnv[transportEnvironmentID]?[rawInstanceID] }) {
+                return (transportDriver, rawInstanceID)
+            }
+        }
         return (rawInstanceID, rawInstanceID)
     }
 
     func mappedDriver(forInstanceID instanceID: String, environmentID: String, transportEnvironmentID: String) -> String? {
         lock.withLock {
-            providerDriversByEnv[environmentID]?[instanceID]
-                ?? providerDriversByEnv[transportEnvironmentID]?[instanceID]
+            if let direct = providerDriversByEnv[environmentID]?[instanceID] {
+                return direct
+            }
+            if environmentID == transportEnvironmentID {
+                return providerDriversByEnv[transportEnvironmentID]?[instanceID]
+            }
+            return nil
         }
     }
 
@@ -182,6 +204,7 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                     wokeAt: clearWake ? nil : rec.wokeAt,
                     wokeAtMs: clearWake ? nil : rec.wokeAtMs,
                     unread: false,
+                    openAsks: rec.openAsks,
                     isWorking: rec.isWorking,
                     isWaiting: rec.isWaiting,
                     needsInput: rec.needsInput,
@@ -190,6 +213,8 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
                     isQueuedOnHost: rec.isQueuedOnHost,
                     needsYouAtMs: rec.needsYouAtMs,
                     latestFailedAtMs: rec.latestFailedAtMs,
+                    latestUserMessageAtMs: rec.latestUserMessageAtMs,
+                    latestRunCompletedAtMs: rec.latestRunCompletedAtMs,
                     updatedAtMs: rec.updatedAtMs,
                     branch: rec.branch,
                     remoteMachineNodeID: rec.remoteMachineNodeID,
@@ -219,7 +244,11 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         }
         let raisedHand = Self.raisedHandWhileSnoozed(rec)
         let isWoke = Self.isWoke(rec, localVisitedMs: localVisitedMs, raisedHand: raisedHand, nowMs: nowMs)
-        let canSnooze = !rec.hasOpenApprovalOrOtherRequest && !rec.hasChildAttention && !rec.isQueuedOnHost
+        let queuedTurnStart = Self.hasQueuedTurnStart(rec, nowMs: nowMs)
+        let canSnooze = !rec.hasOpenApprovalOrOtherRequest
+            && !rec.hasChildAttention
+            && !queuedTurnStart
+            && !hasLocalOutboxSend
         return ThreadListLifecycle(
             settled: rec.settled,
             snoozedUntil: rec.snoozedUntil,
@@ -236,10 +265,22 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             hasChildAttention: rec.hasChildAttention,
             isWaiting: rec.isWaiting,
             isWoke: isWoke,
-            hasQueuedSend: hasLocalOutboxSend || rec.isQueuedOnHost,
+            hasQueuedSend: hasLocalOutboxSend,
             raisedHandWhileSnoozed: raisedHand,
             operateScopePending: false
         )
+    }
+
+    /// Mirrors RN `hasQueuedTurnStart` (`threadSettled.ts:37-66`, 2-minute grace window).
+    static func hasQueuedTurnStart(_ rec: LiveThreadCardLifecycleRecord, nowMs: Int64) -> Bool {
+        if rec.isQueuedOnHost { return true }
+        guard let msgMs = rec.latestUserMessageAtMs else { return false }
+        guard rec.latestFailedAtMs == nil else { return false }
+        guard abs(nowMs - msgMs) <= 120_000 else { return false }
+        if let completedMs = rec.latestRunCompletedAtMs, completedMs >= msgMs {
+            return false
+        }
+        return !rec.isWorking
     }
 
     /// Mirrors RN `threadRaisedHandWhileSnoozed` (`packages/client-runtime/src/state/threadSettled.ts:93-115`).
@@ -310,9 +351,11 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         let childrenNeedsYou = ((obj["children"] as? [String: Any])?["needsYou"] as? Int) ?? 0
         let needsYouObj = obj["needsYou"] as? [String: Any]
         let needsYouKind = nonEmpty(needsYouObj?["kind"])?.lowercased()
-        let hasQuestion = !fenced && (needsYouKind == "question" || status == .input)
+        // Matches RN `shellProjection.ts:113-125`: question/decision/resend are user_input (snoozable).
+        let isUserInputKind = needsYouKind == "question" || needsYouKind == "decision" || needsYouKind == "resend"
+        let hasQuestion = !fenced && (isUserInputKind || status == .input)
         let hasOtherRequest = !fenced && (
-            (needsYouKind != nil && needsYouKind != "question" && needsYouKind != "usage_limit")
+            (needsYouKind != nil && !isUserInputKind && needsYouKind != "usage_limit")
                 || (!hasQuestion && openAsks > 0)
         )
 
@@ -336,14 +379,13 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
         let wokeAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["wokeAt"] as? String)
         let wokeAt = wokeAtMs.map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
         let needsYouAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["needsYouAt"] as? String)
-        let latestOutcome = nonEmpty(obj["latestRunOutcome"])?.lowercased()
-        let latestFailedAtMs: Int64? = (rawStatus == "failed" || latestOutcome == "failed")
-            ? (LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestRunCompletedAt"] as? String) ?? updatedAtMs)
-            : nil
+        let latestRunCompletedAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestRunCompletedAt"] as? String)
+        let latestUserMessageAtMs = LiveGoatCoreClientFrames.parseRFC3339Ms(obj["latestUserMessageAt"] as? String)
+        // Per `card.rs:967-969` & `threadSettled.ts:119-127`: never failure-wake on absent latestRunCompletedAt or fenced.
+        let latestFailedAtMs: Int64? = (!fenced && rawStatus == "failed") ? latestRunCompletedAtMs : nil
         let appliedSeq = (obj["appliedSeq"] as? UInt64)
             ?? (obj["appliedSeq"] as? NSNumber)?.uint64Value
             ?? 0
-        let queueHeld = (obj["queueHeld"] as? Bool) ?? false
         let remoteMachineObj = obj["machine"] as? [String: Any]
         let remoteNodeID = nonEmpty(remoteMachineObj?["nodeId"])
         let remoteName = nonEmpty(remoteMachineObj?["name"])
@@ -359,14 +401,17 @@ final class LiveThreadListCatalogStore: @unchecked Sendable {
             wokeAt: wokeAt,
             wokeAtMs: wokeAtMs,
             unread: (obj["unread"] as? Bool) ?? false,
+            openAsks: openAsks,
             isWorking: !fenced && (activeRunID != nil || rawStatus == "running"),
-            isWaiting: status == .waiting,
+            isWaiting: !fenced && status == .waiting,
             needsInput: hasQuestion,
             hasOpenApprovalOrOtherRequest: hasOtherRequest,
-            hasChildAttention: childrenNeedsYou > 0,
-            isQueuedOnHost: rawStatus == "queued" || queueHeld,
+            hasChildAttention: !fenced && childrenNeedsYou > 0,
+            isQueuedOnHost: !fenced && rawStatus == "queued",
             needsYouAtMs: needsYouAtMs,
             latestFailedAtMs: latestFailedAtMs,
+            latestUserMessageAtMs: latestUserMessageAtMs,
+            latestRunCompletedAtMs: latestRunCompletedAtMs,
             updatedAtMs: updatedAtMs,
             branch: branch,
             remoteMachineNodeID: isRelayedRemote ? remoteNodeID : nil,
@@ -416,6 +461,8 @@ extension LiveGoatCoreClientFrames {
     /// Maps `ThreadCard` wire fields onto all 8 `ThreadListStatus` cases (`#6659`, RN `threadListPriority.ts:9-64`).
     /// Tests `needsYou` by dictionary value (never `!= nil`, because JSON `null` decodes as `NSNull`).
     static func resolveThreadListStatus(from obj: [String: Any]) -> ThreadListStatus {
+        // Per `card.rs:672-674`: while fenced, show thread as stopped and drop live run/queue/starting.
+        if (obj["fenced"] as? [String: Any]) != nil { return .ready }
         let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
         let openAsks = (obj["openAsks"] as? Int) ?? 0
         if let needsYouObj = obj["needsYou"] as? [String: Any] {
@@ -481,13 +528,14 @@ extension LiveGoatCoreClientFrames {
 
     func markCardLocallyRead(scopedID: String, visitedAtMs: Int64) {
         threadList.markLocallyVisited(scopedID: scopedID, visitedAtMs: visitedAtMs)
+        let preservedOpenAsks = threadList.lifecycleRecord(forScopedID: scopedID)?.openAsks ?? 0
         lock.withLock {
             for (envID, var envCards) in cardsByEnv {
                 guard let entry = envCards[scopedID] else { continue }
                 let s = entry.summary
                 let updated = ThreadSummary(
                     id: s.id, title: s.title, projectName: s.projectName, machineName: s.machineName,
-                    previewText: s.previewText, runState: s.runState, unreadCount: 0,
+                    previewText: s.previewText, runState: s.runState, unreadCount: max(0, preservedOpenAsks),
                     isPinned: s.isPinned, isArchived: s.isArchived, isOwnedAgent: s.isOwnedAgent,
                     machineID: s.machineID, status: s.status, projectID: s.projectID,
                     projectTitle: s.projectTitle, projectWorkspaceRoot: s.projectWorkspaceRoot,

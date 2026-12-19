@@ -23,11 +23,14 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             (machineOrder, Set(socketIDByEnv.keys))
         }
 
-        // Snapshot pending local outbox sends once per environment (RN `queuedThreadKeys`).
+        // Snapshot pending local `.threadMessage` outbox sends once per environment (RN `queuedThreadKeys`).
+        // Exclude `.offlineApproval` entries so queued approvals never falsely mark a thread as having queued sends.
         var queuedScopedKeys = Set<String>()
         for envID in envIDs {
             let entries = (try? bridge.listOutbox(environmentID: envID, scopeID: "")) ?? []
-            for entry in entries where entry.status.lowercased() != "delivered" && entry.status.lowercased() != "cancelled" {
+            for entry in entries where entry.kind == .threadMessage
+                && entry.status.lowercased() != "delivered"
+                && entry.status.lowercased() != "cancelled" {
                 let raw = HostScopedThreadID.rawThreadID(from: entry.scopeID)
                 guard !raw.isEmpty else { continue }
                 queuedScopedKeys.insert(HostScopedThreadID.format(environmentID: envID, threadID: raw))
@@ -66,6 +69,21 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             snoozePresets[envID] = presets
             if let receipts = hostCaps.softDeleteReceipts {
                 softDeleteReceipts[envID] = receipts
+            }
+        }
+        // Also key capabilities/presets by every relayed remote machine's `nodeId` (which `ThreadSummary.machineID` carries)
+        // so `capabilities(forMachine: thread.machineID)` and `presets(forMachine: thread.machineID)` resolve accurately.
+        for rec in frames.threadList.allLifecycleRecords().values {
+            guard let remoteNodeID = rec.remoteMachineNodeID, capabilities[remoteNodeID] == nil else { continue }
+            let hostCaps = frames.threadList.hostStatus(for: rec.transportEnvironmentID)
+            var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
+            if hostCaps.remoteThreadCommands {
+                caps.insert(.remoteThreadCommands)
+            }
+            capabilities[remoteNodeID] = caps
+            snoozePresets[remoteNodeID] = presets
+            if let receipts = hostCaps.softDeleteReceipts {
+                softDeleteReceipts[remoteNodeID] = receipts
             }
         }
 
@@ -207,20 +225,20 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
         let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
             ?? frames.threadList.lifecycleRecord(forScopedID: threadID)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         let effectiveVisitedMs: Int64
         if let visitedAt {
             effectiveVisitedMs = Int64(visitedAt.timeIntervalSince1970 * 1000.0)
         } else {
-            effectiveVisitedMs = [rec?.wokeAtMs, rec?.updatedAtMs, nowMs]
-                .compactMap { $0 }
-                .max() ?? nowMs
+            // Prefer host timestamps (`wokeAt`, `updatedAt`) to avoid device clock-skew suppression.
+            let hostTimes = [rec?.wokeAtMs, rec?.updatedAtMs].compactMap { $0 }.filter { $0 > 0 }
+            effectiveVisitedMs = hostTimes.max() ?? Int64(Date().timeIntervalSince1970 * 1000.0)
         }
         frames.markCardLocallyRead(scopedID: scoped, visitedAtMs: effectiveVisitedMs)
         notifyWorkspaceChanged()
     }
 
     /// Marks every unread or woke thread read on connected hosts (RN "Mark all as read" / Clear read).
+    /// Skips rows with open asks and relayed remote rows whose paired host lacks `remoteMarkRead`.
     public func markAllThreadsRead(threadIDs: [String]? = nil, visitedAt: Date? = nil) async throws {
         let now = Date()
         let connected = lock.withLock { Set(socketIDByEnv.keys) }
@@ -230,6 +248,8 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         } else {
             let live = frames.liveThreads()
             candidateIDs = live.compactMap { summary in
+                let rec = frames.threadList.lifecycleRecord(forScopedID: summary.id)
+                if (rec?.openAsks ?? 0) > 0 { return nil }
                 let life = frames.threadList.buildThreadListLifecycle(
                     forScopedID: summary.id,
                     hasLocalOutboxSend: false,
@@ -246,6 +266,11 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             let rec = frames.threadList.lifecycleRecord(forScopedID: id)
             let transportEnv = rec?.transportEnvironmentID ?? HostScopedThreadID.environmentID(from: id) ?? ""
             guard connected.contains(transportEnv) else { continue }
+            if let rec, rec.remoteMachineNodeID != nil {
+                guard frames.threadList.hostStatus(for: transportEnv).remoteMarkRead, rec.appliedSeq > 0 else {
+                    continue
+                }
+            }
             do {
                 try await markThreadRead(threadID: id, visitedAt: visitedAt)
             } catch {
@@ -298,14 +323,14 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
 
     // MARK: - Helpers
 
-    private struct ThreadListRPCTarget {
+    struct ThreadListRPCTarget {
         let transportEnvironmentID: String
         let rawThreadID: String
         let remoteMachineNodeID: String?
         let remoteMachineWire: [String: Any]?
     }
 
-    private func resolveThreadListTarget(
+    func resolveThreadListTarget(
         for threadID: String,
         remoteCapability: KeyPath<LiveHostStatusCapabilities, Bool>
     ) throws -> ThreadListRPCTarget {
@@ -351,7 +376,11 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     private static func sanitizedMachineName(_ raw: String, fallback: String) -> String {
         let cleaned = raw
             .unicodeScalars
-            .filter { !CharacterSet.controlCharacters.contains($0) }
+            .filter { scalar in
+                !CharacterSet.controlCharacters.contains(scalar)
+                    && scalar.value != 0x2028
+                    && scalar.value != 0x2029
+            }
             .map(String.init)
             .joined()
             .trimmingCharacters(in: .whitespacesAndNewlines)
