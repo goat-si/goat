@@ -32,7 +32,8 @@ final class SettingsScheduledTasksSnapshotTests: XCTestCase {
                 window.makeKeyAndVisible()
                 controller.view.frame = window.bounds
                 controller.view.layoutIfNeeded()
-                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+                // discipline-allow: test-fixed-sleep layout settles before a headless render; no child process or deadline
+                try? await Task.sleep(for: .milliseconds(600))
                 let format = UIGraphicsImageRendererFormat()
                 format.scale = 2
                 let image = UIGraphicsImageRenderer(size: size, format: format).image { _ in
