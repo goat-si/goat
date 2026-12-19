@@ -171,8 +171,8 @@ final class GenUiValidatorTests: XCTestCase {
         XCTAssertFalse(acceptsText("http://\u{301}example.com"))
         XCTAssertFalse(acceptsText("x\u{A0}//evil.example/"))
         XCTAssertFalse(acceptsText("x\u{0B}//evil.example/"))
-        // RN refuses this host only through its Unicode fold (U+212A to k); the contract and native accept it.
-        XCTAssertTrue(acceptsText("//\u{212A}.example/"))
+        // Since goat2 6c9e189b4f (#6768) the contract refuses a host token with a non-ASCII scalar and a dot.
+        XCTAssertFalse(acceptsText("//\u{212A}.example/"))
     }
 
     /// JSON keys are matched by exact code units, as RN's `raw["stateKey"]` is. Swift String keys compare canonically, so

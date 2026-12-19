@@ -198,29 +198,46 @@ enum GenUiValidator {
         return String(scalars[start...end])
     }
 
-    /// The contract's `has_protocol_relative_url` (validate.rs:79-110) on ASCII-lowercased text: `//` with something after it,
-    /// at the start or after a boundary, then the ASCII host characters; a host with a dot, `localhost`, `localhost:` or
-    /// `[::1]` is refused. The boundary is the contract's set (space, tab, LF, CR, `(`, quotes, `=`) widened to every
-    /// JavaScript `\s` character, since RN's pattern (validate.ts:137) refuses a host after any of them. It refuses every host
-    /// RN refuses and also hosts RN misses, such as `//a.b c`.
+    /// The contract's boundary before `//` (validate.rs, goat2 6c9e189b4f): Unicode White_Space (`char::is_whitespace`),
+    /// U+FEFF and `( " ' =`.
+    static func isProtocolRelativeBoundary(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace || scalar == "\u{FEFF}" || "(\"'=".unicodeScalars.contains(scalar)
+    }
+
+    private static func isASCIIHostScalar(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.isASCII && (("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || ("0"..."9").contains(scalar)
+            || ".-[]:".unicodeScalars.contains(scalar))
+    }
+
+    /// A dot, or a full stop that hostnames treat as a dot (U+3002, U+FF0E, U+FF61).
+    private static func isHostDot(_ scalar: Unicode.Scalar) -> Bool {
+        scalar == "." || scalar == "\u{3002}" || scalar == "\u{FF0E}" || scalar == "\u{FF61}"
+    }
+
+    /// The contract's `has_protocol_relative_url` (validate.rs, goat2 6c9e189b4f; the same scan as RN validate.ts since #6768),
+    /// over the scalars of ASCII-lowercased text. After a boundary `//`, the ASCII host token is refused when it has a dot or is
+    /// `localhost`, starts with `localhost:` or `[::1]`; the wider token that also takes non-ASCII scalars (up to White_Space)
+    /// is refused when it has a non-ASCII scalar and a dot. Each scalar is read a bounded number of times per `//`.
     static func hasProtocolRelativeURL(_ lower: String) -> Bool {
         let scalars = Array(lower.unicodeScalars)
         var index = 0
-        while index + 2 < scalars.count {
+        while index + 1 < scalars.count {
             defer { index += 1 }
             guard scalars[index] == "/", scalars[index + 1] == "/" else { continue }
-            if index > 0 {
-                let previous = scalars[index - 1]
-                guard isJavaScriptWhitespace(previous) || "(\"'=".unicodeScalars.contains(previous) else { continue }
-            }
-            let host = Array(scalars[(index + 2)...].prefix { scalar in
-                scalar.isASCII && (scalar.properties.isAlphabetic || ("0"..."9").contains(scalar) || ".-[]:".unicodeScalars.contains(scalar))
-            }.map { UInt8($0.value) })
-            guard !host.isEmpty else { continue }
-            if host.contains(UInt8(ascii: ".")) || host.elementsEqual("localhost".utf8) || host.starts(with: "localhost:".utf8)
-                || host.starts(with: "[::1]".utf8) {
+            if index > 0, !isProtocolRelativeBoundary(scalars[index - 1]) { continue }
+            let rest = scalars[(index + 2)...]
+            let host = Array(rest.prefix(while: isASCIIHostScalar).map { UInt8($0.value) })
+            if !host.isEmpty, host.contains(UInt8(ascii: ".")) || host.elementsEqual("localhost".utf8)
+                || host.starts(with: "localhost:".utf8) || host.starts(with: "[::1]".utf8) {
                 return true
             }
+            var nonASCII = false, dot = false
+            for scalar in rest {
+                guard isASCIIHostScalar(scalar) || (!scalar.isASCII && !scalar.properties.isWhitespace) else { break }
+                if !scalar.isASCII { nonASCII = true }
+                if isHostDot(scalar) { dot = true }
+            }
+            if nonASCII && dot { return true }
         }
         return false
     }
@@ -273,16 +290,18 @@ enum GenUiValidator {
         let pathBytes = raw.utf8.map { $0 == UInt8(ascii: "\\") ? slash : $0 }
         let normalized = String(decoding: pathBytes, as: UTF8.self)
         let lower = pathBytes.map { (65...90).contains($0) ? $0 + 32 : $0 }
-        // RN /^[a-z][a-z0-9+.-]*:/ on the lowercased path, byte by byte.
-        var schemeEnd = 0
-        if let first = lower.first, (97...122).contains(first) {
-            schemeEnd = 1
-            while schemeEnd < lower.count,
-                  (97...122).contains(lower[schemeEnd]) || (48...57).contains(lower[schemeEnd]) || Array("+.-".utf8).contains(lower[schemeEnd]) {
-                schemeEnd += 1
+        // The contract's has_uri_scheme (goat2 6c9e189b4f): [a-z][a-z0-9+.-]*: on the ASCII-lowercased path, with U+212A
+        // counted as k (Unicode lowercasing turned it into one in RN).
+        let hasScheme: Bool = {
+            var scalars = String(decoding: lower, as: UTF8.self).unicodeScalars.makeIterator()
+            guard let first = scalars.next(), first == "\u{212A}" || ("a"..."z").contains(first) else { return false }
+            while let scalar = scalars.next() {
+                if scalar == ":" { return true }
+                guard scalar == "\u{212A}" || ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar)
+                        || "+.-".unicodeScalars.contains(scalar) else { return false }
             }
-        }
-        let hasScheme = schemeEnd > 0 && schemeEnd < lower.count && lower[schemeEnd] == colon
+            return false
+        }()
         if pathBytes.first == slash || lower.starts(with: "file:".utf8) || hasScheme
             || bytes(lower, contain: "%2e") || bytes(lower, contain: "%2f") || bytes(lower, contain: "%5c") {
             throw reject("unsafe_path", "relativePath must be workspace-relative")
