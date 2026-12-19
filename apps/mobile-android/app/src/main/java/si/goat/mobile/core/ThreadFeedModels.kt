@@ -64,6 +64,8 @@ data class ThreadFeedActivity(
     val isProminentItem: Boolean = false,
     val isUsageLimit: Boolean = false,
     val questionAnswer: String? = null,
+    val inlineAppItemId: String? = null,
+    val inlineAppRevision: String? = null,
     val subagent: ThreadFeedSubagent? = null,
     val isStreaming: Boolean = false,
     val deferredWork: Boolean = false,

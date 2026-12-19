@@ -32,6 +32,8 @@ import si.goat.mobile.core.ThreadFeedSubagentStatus
 import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.core.TurnArtifactTarget
 import si.goat.mobile.features.richcontent.rememberTurnArtifacts
+import si.goat.mobile.features.richcontent.LocalRichContentScope
+import si.goat.mobile.features.mcpapp.ThreadMcpAppInline
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import si.goat.mobile.ui.adaptive.goatChatColumn
@@ -147,6 +149,11 @@ private fun ThreadFeedRowView(
     onRead: (String) -> Unit,
 ) {
     when (row) {
+        is ThreadFeedRow.McpApp -> {
+            val scope = LocalRichContentScope.current ?: return
+            val threadId = scope.threadId ?: return
+            ThreadMcpAppInline(scope.environmentId, threadId, threadId, row.itemId, row.revision, scope.host)
+        }
         is ThreadFeedRow.Message -> {
             val item = row.message.item
             if (item.kind == ThreadMessageKind.USER) {
@@ -173,7 +180,7 @@ private fun ThreadFeedRowView(
                     item = item,
                     streamingState = if (item.isStreaming) streamingState else null,
                     footer = footer,
-                    artifacts = artifacts,
+                    artifacts = (item.artifacts + artifacts).distinctBy { it.artifactId },
                 )
             }
         }
@@ -231,7 +238,7 @@ private fun ThreadFeedRowView(
                     child != null && open != null -> ({ open(child) })
                     row.canExpand -> ({
                         onToggle()
-                        actions.onToggleWorkRow(row.key, row.standInGroupId)
+                        actions.onToggleWorkRow(row.activity.id, row.standInGroupId)
                     })
                     else -> null
                 },

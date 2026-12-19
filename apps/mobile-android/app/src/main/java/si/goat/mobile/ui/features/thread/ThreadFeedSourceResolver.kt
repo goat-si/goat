@@ -27,6 +27,7 @@ object ThreadFeedSourceResolver {
                 it.startedAtEpochMs, it.finishedAtEpochMs, turnEnded = !active,
             )
         } ?: lastRun?.takeIf { isStreaming }?.let { ThreadFeedRun(it, ThreadFeedRunStatus.RUNNING) }
+        val artifacts = chronological.artifactsByRun()
         var lastPrompt: Long? = null
         for (item in chronological) {
             val at = item.createdAtEpochMs ?: 0L
@@ -65,6 +66,8 @@ object ThreadFeedSourceResolver {
                     lifecycle = lifecycle, action = action, label = call.summary.ifBlank { call.toolName },
                     callText = call.commandOrPath, detail = call.outputPreview,
                     indicatesFailure = call.status == ToolCallStatus.FAILED,
+                    inlineAppItemId = item.id.takeIf { item.hasInlineApp },
+                    inlineAppRevision = item.revision,
                 )))
             }
             if (item.diff != null || item.kind == ThreadMessageKind.DIFF) {
@@ -80,7 +83,11 @@ object ThreadFeedSourceResolver {
             }
             if (item.kind == ThreadMessageKind.TOOL || item.kind == ThreadMessageKind.DIFF) continue
             if (item.kind == ThreadMessageKind.USER) lastPrompt = item.createdAtEpochMs
-            entries.add(ThreadFeedSourceEntry.Message(ThreadFeedMessage(item, runId = item.runId, createdAt = at)))
+            val targets = artifacts[item.runId]
+            val message = if (item.kind == ThreadMessageKind.ASSISTANT && targets != null) {
+                item.copy(artifacts = targets)
+            } else item
+            entries.add(ThreadFeedSourceEntry.Message(ThreadFeedMessage(message, runId = item.runId, createdAt = at)))
         }
         return ThreadFeedSource(
             entries, latestRun = run,

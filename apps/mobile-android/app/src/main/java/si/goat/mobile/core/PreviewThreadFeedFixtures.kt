@@ -27,6 +27,7 @@ internal fun previewThreadFeed(items: List<ThreadFeedItem>): ThreadFeedSource {
             "The remaining work is to review the running turn and inspect the failed check. Expand the work log " +
             "to see the individual operations and their details before deciding whether another run is needed.",
         "5m",
+        artifacts = listOf(TurnArtifactTarget("art_demoreport", "art_demoreport", "Release readiness report", 3)),
     )
     return ThreadFeedSource(
         entries = listOf(

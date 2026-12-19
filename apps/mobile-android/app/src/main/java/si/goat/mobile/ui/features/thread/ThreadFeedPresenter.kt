@@ -62,7 +62,13 @@ object ThreadFeedPresenter {
                     ThreadFeedRow.RunFold("run-fold:${fold.runId}", fold, fold.runId in disclosure.folds, checkpoint),
                 )
             }
-            if (id in hidden) return@forEach
+            // RN renderFeedEntry.tsx:211-224. The widget stays visible even inside a collapsed work turn.
+            val app = (entry as? ThreadFeedGroupedEntry.Group)?.group?.activities?.lastOrNull()
+            val appRow = app?.inlineAppItemId?.let { ThreadFeedRow.McpApp("mcp-app:$it", it, app.inlineAppRevision) }
+            if (id in hidden) {
+                if (appRow != null) result.add(appRow)
+                return@forEach
+            }
             when (entry) {
                 is ThreadFeedGroupedEntry.Message -> {
                     val message = entry.message
@@ -82,7 +88,7 @@ object ThreadFeedPresenter {
                                     "error:${activity.id}", activity.detail ?: activity.label, activity.isUsageLimit,
                                 ))
                             } else {
-                                result.add(ThreadFeedRow.WorkRow("work-row:${activity.id}", activity))
+                                result.add(ThreadFeedRow.WorkRow("work-row:${activity.id}", activity, expanded = activity.id in disclosure.rows))
                             }
                         }
                     } else {
@@ -90,6 +96,7 @@ object ThreadFeedPresenter {
                     }
                 }
             }
+            if (appRow != null) result.add(appRow)
         }
         if (working && !workingInserted) {
             result.add(ThreadFeedRow.Working("working:${activeRun ?: "runless"}", source.activeWorkStartedAt))

@@ -48,7 +48,7 @@ fun groupAdjacentActivities(entries: List<ThreadFeedSourceEntry>): List<ThreadFe
                     (item.kind == ThreadFeedItemKind.SUBAGENT && first.subagent?.providerTurnId != item.subagent?.providerTurnId) ||
                     (item.kind != ThreadFeedItemKind.SUBAGENT && first.attemptId != item.attemptId))) flush()
                 open.add(item)
-                if (standalone) flush()
+                if (standalone || item.inlineAppItemId != null) flush()
             }
         }
     }

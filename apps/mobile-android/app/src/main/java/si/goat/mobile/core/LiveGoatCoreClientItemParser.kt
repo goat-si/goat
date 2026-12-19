@@ -195,8 +195,14 @@ internal object LiveGoatCoreClientItemParser {
             "failed", "error" -> ToolCallStatus.FAILED
             else -> ToolCallStatus.SUCCEEDED
         }
+        val result = if (bodyType == "dynamic_tool" && item.optString("status") == "completed") {
+            toolResult(item.opt("output"))
+        } else null
         return ThreadFeedItem(
             id = id,
+            artifacts = listOfNotNull(result.turnArtifact(toolName, item.optJSONObject("input"))),
+            hasInlineApp = result?.matchesInlineApp(toolName) == true,
+            revision = item.optNonNullString("revision").takeIf { it.isNotEmpty() },
             kind = ThreadMessageKind.TOOL,
             authorLabel = toolName,
             body = "",

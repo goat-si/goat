@@ -53,4 +53,30 @@ class ThreadLiveProjectionTest {
         val open = ThreadFeedPresenter.rows(source, ThreadFeedDisclosure(folds = setOf("r")))
         assertEquals("Ran 1 command", open.filterIsInstance<ThreadFeedRow.WorkGroup>().single().summary)
     }
+
+    @Test fun toolArtifactsKeepLatestVersionAndMcpAppsRequireMatchingTool() {
+        val page = LiveGoatCoreClientFeedParser.parseThreadPage("""
+            {"lines":[
+              {"type":"item.completed","runId":"r","item":{"id":"x","type":"dynamic_tool",
+                "toolName":"goat_artifact_create","status":"completed",
+                "output":{"artifact":{"artifactId":"art_report","version":2,"title":"Report"}}}},
+              {"type":"item.completed","runId":"r","item":{"id":"y","type":"dynamic_tool",
+                "toolName":"goat_call","input":{"path":"artifact.update"},"status":"completed",
+                "output":{"status":"ok","value":{"artifact":{"artifactId":"art_report","version":3}}}}},
+              {"type":"item.completed","runId":"r","item":{"id":"z","type":"dynamic_tool",
+                "toolName":"demo.widget","status":"completed","output":{"goatMcpApp":{
+                "attachmentId":"a","server":"demo","tool":"widget","resourceUri":"ui://demo"}}}},
+              {"type":"item.completed","runId":"r","item":{"id":"reply","type":"assistant_message","text":"Done"}}
+            ]}
+        """.trimIndent())
+        val result = ThreadFeedPresenter.rows(
+            ThreadFeedSourceResolver.resolve(null, page.items, false), ThreadFeedDisclosure(),
+        )
+        val reply = result.filterIsInstance<ThreadFeedRow.Message>().single()
+        assertEquals(listOf(TurnArtifactTarget("art_report", "art_report", "Report", 3)), reply.message.item.artifacts)
+        assertEquals("z", result.filterIsInstance<ThreadFeedRow.McpApp>().single().itemId)
+        val wrong = org.json.JSONObject("""{"goatMcpApp":{"server":"demo","tool":"widget",
+            "attachmentId":"a","resourceUri":"ui://demo"}}""")
+        assertFalse(wrong.matchesInlineApp("other.widget"))
+    }
 }

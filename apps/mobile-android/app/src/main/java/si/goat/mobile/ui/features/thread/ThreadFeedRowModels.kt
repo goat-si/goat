@@ -18,6 +18,7 @@ sealed interface ThreadFeedRow {
         val expanded: Boolean,
         val checkpoint: ThreadFeedCheckpoint? = null,
     ) : ThreadFeedRow
+    data class McpApp(override val key: String, val itemId: String, val revision: String?) : ThreadFeedRow
     data class Working(override val key: String, val startedAt: Long?) : ThreadFeedRow
     data class WorkGroup(
         override val key: String,
