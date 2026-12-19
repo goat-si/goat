@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
+import si.goat.mobile.features.wave11f.wave11fServicesFor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,7 +58,6 @@ import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatNavigatorEffects
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.features.bots.BotsScreen
@@ -139,6 +140,7 @@ fun GoatWorkspaceApp(
 
     var selectedTab by rememberSaveable { mutableStateOf(WorkspaceTab.THREADS) }
     // The thread the split pane shows on wide windows, and the one the pull request diff reads.
+    var selectedThreadEnvironment by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedThreadId by rememberSaveable { mutableStateOf<String?>(null) }
     var workspaceNotice by remember(coreClient) { mutableStateOf<String?>(null) }
     val openThreadDispatch = remember { mutableStateOf<(String) -> Unit>({}) }
@@ -185,7 +187,8 @@ fun GoatWorkspaceApp(
     val focusManager = LocalFocusManager.current
     val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
+            // Hook for Wave 11F (N5-201): the host's browser and device stream sources register the two preview routes.
+            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive, wave11fServicesFor(coreClient).remoteBrowserSource, wave11fServicesFor(coreClient).devicePreviewSource) { selectedThreadId }
         }
     }
     val navigator = remember(navigation, registry) {
@@ -204,6 +207,8 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
+    // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
+    GlobalVoiceInputControl {
     // RN draws the artifact notice over the whole stack (Stack.tsx:587).
     Box(modifier) {
     GoatNavigationHost(navigator = navigator, modifier = Modifier) {
@@ -217,10 +222,12 @@ fun GoatWorkspaceApp(
             val openThread: (String) -> Unit = { threadId ->
                 if (threadId.isNotBlank()) {
                     workspaceNotice = null
+                    val selected = si.goat.mobile.ui.features.thread.resolveThreadRef(threadId, null, snapshot)
+                    selectedThreadEnvironment = selected.environmentId
                     selectedThreadId = threadId
                     // Wide windows show the thread in the split pane beside the list (lane 12H owns that layout).
                     if (!windowLayout.showsSplitDetailPane) {
-                        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(threadRefFor(threadId, snapshot))))
+                        navigator.selectDetail(GoatRoute.Thread(GoatThreadTarget.Existing(selected)))
                     }
                 }
             }
@@ -282,6 +289,7 @@ fun GoatWorkspaceApp(
                     onRetryCutover = onRetryCutover,
                     selectedTab = selectedTab,
                     selectedThreadId = selectedThreadId,
+                    selectedThreadEnvironment = selectedThreadEnvironment,
                     headerTrailingAction = headerTrailingAction,
                     isPreviewDemoActive = isPreviewDemoActive,
                     onTogglePreviewDemo = onTogglePreviewDemo,
@@ -317,14 +325,8 @@ fun GoatWorkspaceApp(
     }
     ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
     }
+    } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
 }
-
-/** RN thread routes name the machine; the native list rows pass only the thread id. */
-private fun threadRefFor(threadId: String, snapshot: WorkspaceSnapshot): GoatThreadRef =
-    GoatThreadRef(
-        environmentId = snapshot.threads.firstOrNull { it.id == threadId }?.environmentId.orEmpty(),
-        threadId = threadId,
-    )
 
 private fun buildHeaderTrailingAction(
     selectedTab: WorkspaceTab,

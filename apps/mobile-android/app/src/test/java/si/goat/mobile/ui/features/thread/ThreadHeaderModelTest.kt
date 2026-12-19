@@ -6,12 +6,6 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadBoardEntrySummary
-import si.goat.mobile.core.ThreadChromeSnapshot
-import si.goat.mobile.core.ThreadContentKind
-import si.goat.mobile.core.ThreadProjectScript
-import si.goat.mobile.core.ThreadSideChatRole
-import si.goat.mobile.core.ThreadSyncStatus
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -370,31 +364,25 @@ class ThreadHeaderModelTest {
     @Test
     fun observeThreadChromeScopesSnapshotsByEnvironmentAndBlankEnvHidesRoutes() {
         val client = PreviewGoatCoreClient()
-        val macChrome = fullChrome().copy(
-            threadId = "thread-shared",
-            environmentId = "host-mac-lan",
-            environmentLabel = "Mac Studio",
-            localWorkspaceAvailable = true,
-        )
-        val linuxChrome = fullChrome().copy(
-            threadId = "thread-shared",
-            environmentId = "host-cc03-ts",
-            environmentLabel = "Linux Builder",
-            localWorkspaceAvailable = false,
-        )
-        client.updateThreadChrome("thread-shared", macChrome, environmentId = "host-mac-lan")
-        client.updateThreadChrome("thread-shared", linuxChrome, environmentId = "host-cc03-ts")
-
-        val macObserved = client.observeThreadChrome("thread-shared", "host-mac-lan").value
-        val linuxObserved = client.observeThreadChrome("thread-shared", "host-cc03-ts").value
-        assertEquals("Mac Studio", macObserved?.environmentLabel)
-        assertEquals(true, macObserved?.localWorkspaceAvailable)
-        assertEquals("Linux Builder", linuxObserved?.environmentLabel)
-        assertEquals(false, linuxObserved?.localWorkspaceAvailable)
-
-        val defaultLinux = client.observeThreadChrome("thread-m3b", "host-cc03-ts").value
-        assertEquals("host-cc03-ts", defaultLinux?.environmentId)
-        assertEquals("cc-03 (Linux Builder)", defaultLinux?.environmentLabel)
+        val ws = client.workspace.value
+        val first = ws.threads.first().copy(id = "thread-shared", projectName = "Mac project")
+        val second = first.copy(environmentId = "host-cc03-ts", projectName = "Linux project",
+            environmentName = "cc-03 (Linux Builder)")
+        val both = ws.copy(threads = listOf(first, second))
+        val mac = resolveThreadRef("thread-shared", "host-mac-lan", both)
+        val linux = resolveThreadRef("host-cc03-ts::thread-shared", null, both)
+        assertEquals("host-cc03-ts", linux.environmentId)
+        assertEquals("thread-shared", linux.threadId)
+        val detail = ThreadUiState(hasSnapshot = true, modelLabel = "Never a subtitle")
+        val macObserved = headerProjection(mac, detail.copy(localWorkspaceAvailable = true), both)
+        val linuxObserved = headerProjection(linux, detail.copy(localWorkspaceAvailable = false), both)
+        assertEquals("Mac project · Mac Studio (Office)", threadHeaderSubtitle(macObserved))
+        assertEquals(true, macObserved.localWorkspaceAvailable)
+        assertEquals("Linux project · cc-03 (Linux Builder)", threadHeaderSubtitle(linuxObserved))
+        assertEquals(false, linuxObserved.localWorkspaceAvailable)
+        assertEquals("cc-03 (Linux Builder)", headerProjection(
+            GoatThreadRef("host-cc03-ts", "thread-m3b"), detail, both,
+        ).environmentLabel)
 
         val registry = GoatDestinationRegistry().apply {
             register(GoatRouteName.ThreadFiles) {}
@@ -409,14 +397,14 @@ class ThreadHeaderModelTest {
     @Test
     fun wave11FHooksRoutedGatesOnOpenThreadOnRegisteredThreadRouteAndNonBlankEnv() {
         val emptyNav = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
-        assertNull(ThreadWave11FHooks.routed(emptyNav, "host-mac-lan").onOpenThread)
+        assertNull(threadLinkOpener(emptyNav, "host-mac-lan"))
 
         val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Thread) {} }
         val activeNav = GoatNavigator(GoatNavigationState(), registry)
-        assertNull(ThreadWave11FHooks.routed(activeNav, "").onOpenThread)
+        assertNull(threadLinkOpener(activeNav, ""))
 
-        val hooks = ThreadWave11FHooks.routed(activeNav, "host-mac-lan")
-        requireNotNull(hooks.onOpenThread).invoke("thread-target")
+        val hooks = threadLinkOpener(activeNav, "host-mac-lan")
+        requireNotNull(hooks).invoke("thread-target")
         assertEquals(
             GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("host-mac-lan", "thread-target"))),
             activeNav.topRoute,

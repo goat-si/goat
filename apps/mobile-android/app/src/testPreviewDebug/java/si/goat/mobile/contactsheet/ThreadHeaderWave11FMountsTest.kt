@@ -15,22 +15,11 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadBoardEntrySummary
-import si.goat.mobile.features.conversationfind.HistorySearchClient
-import si.goat.mobile.features.conversationfind.HistorySearchResult
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardRescueClient
-import si.goat.mobile.features.threadboard.BoardRescueResult
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
-import si.goat.mobile.ui.features.thread.ThreadWave11FHooks
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /**
@@ -69,25 +58,6 @@ class ThreadHeaderWave11FMountsTest {
     @Test
     fun threadDetailMountsWave11FHistorySearchAndBoardSheetWhenClientsProvided() {
         val client = PreviewGoatCoreClient()
-        val chrome = requireNotNull(client.observeThreadChrome("thread-m3b", "host-mac-lan").value)
-        client.updateThreadChrome(
-            threadId = "thread-m3b",
-            snapshot = chrome.copy(board = ThreadBoardEntrySummary("board-1", needsYou = 1, active = 2)),
-            environmentId = "host-mac-lan",
-        )
-        val historyClient = HistorySearchClient { HistorySearchResult(hits = emptyList()) }
-        val boardClient = object : ThreadBoardClient {
-            override suspend fun ack(boardId: String, eventId: String, state: BoardReceiptState) =
-                BoardWriteResult.Ok
-            override suspend fun post(boardId: String, input: BoardPostInput, clientRequestId: String) =
-                BoardWriteResult.Ok
-            override suspend fun updatePlan(boardId: String, input: BoardPlanInput) = BoardWriteResult.Ok
-            override fun reload(boardId: String) {}
-        }
-        val rescueClient = object : BoardRescueClient {
-            override suspend fun stop(threadId: String, runId: String) = BoardRescueResult.Ok
-            override suspend fun forceStop(threadId: String, runId: String) = BoardRescueResult.Ok
-        }
         val navigator = GoatNavigator(GoatNavigationState(), GoatDestinationRegistry())
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
         controller.get().setContent {
@@ -98,12 +68,6 @@ class ThreadHeaderWave11FMountsTest {
                         coreClient = client,
                         onNavigateBack = {},
                         routeEnvironmentId = "host-mac-lan",
-                        wave11FHooks = ThreadWave11FHooks(
-                            historySearchClient = historyClient,
-                            boardClient = boardClient,
-                            boardRescueClient = rescueClient,
-                            onOpenThread = {},
-                        ),
                     )
                 }
             }
@@ -120,7 +84,8 @@ class ThreadHeaderWave11FMountsTest {
         ui.click("Thread actions")
         ui.assertShows("Board")
         ui.click("Board")
-        ui.assertShows("Close")
+        ui.assertShows("Quick steer")
+        ui.assertShows("Manage live work")
 
         controller.pause().stop().destroy()
     }

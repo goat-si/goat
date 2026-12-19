@@ -1,4 +1,4 @@
-package si.goat.mobile.core
+package si.goat.mobile.ui.features.thread
 
 /**
  * Presentation models for the thread header chrome (RN `ThreadHeader.tsx`, `ThreadRouteScreen.tsx`,
@@ -37,14 +37,6 @@ sealed interface ThreadSideChatRole {
     ) : ThreadSideChatRole
 }
 
-/** Thread sync state (RN `EnvironmentThreadStatus` subset read by `threadSyncStatusLabel`). */
-enum class ThreadSyncStatus {
-    EMPTY,
-    CACHED,
-    SYNCHRONIZING,
-    READY,
-}
-
 /** Thread feed readiness (RN `ThreadContentPresentation["kind"]`, `threadContentPresentation.ts:4-11`). */
 enum class ThreadContentKind {
     READY,
@@ -53,7 +45,7 @@ enum class ThreadContentKind {
 }
 
 /**
- * Everything the thread header reads from the host, one snapshot per thread.
+ * Pure header presentation derived from the selected route, thread detail, board binding and workspace.
  * Names mirror iOS `ThreadChromeSnapshot` (`GoatCoreThreadChromeModels.swift`).
  */
 data class ThreadChromeSnapshot(

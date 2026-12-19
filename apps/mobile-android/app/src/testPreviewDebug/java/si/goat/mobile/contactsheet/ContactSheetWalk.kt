@@ -11,26 +11,24 @@ private const val MODEL_CHIP = "Model Claude Sonnet 4, Effort High. Change model
  */
 internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.assertShows("Load older threads"); shot("01-threads") },
-    { ui, shot, _ -> ui.click("M3-B Android 4-screen interactive MVP"); ui.assertShows("Thread actions"); shot("09-thread") },
-    { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
-    // The + menu's popup is in semantics at once but draws transparent until its enter animation has run frames;
-    // a shot taken right away equalled 09-thread. Settling first captures the open menu.
     { ui, shot, _ ->
-        // The composer's + is the lower of the two "Add attachment" buttons (the question card has the other).
-        ui.dismissTopmost()
-        ui.click("Add attachment", occurrence = 1)
-        ui.assertShows("Persistence mode")
-        ui.settle(3_000)
-        shot("13-attachment-picker")
-    },
-    { ui, shot, _ ->
-        // RN QuestionAttachments: the open question card's + menu (Photo Library, Take Photo, Choose Files).
-        ui.dismissTopmost()
-        ui.settle()
-        ui.click("Add attachment", occurrence = 0)
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.assertShows("Thread actions")
+        shot("09-thread")
+        ui.click("Add attachment")
         ui.assertShows("Choose Files")
         ui.settle(3_000)
         shot("13-question-attachment-picker")
+        ui.dismissTopmost()
+        ui.click("Dismiss without answering")
+    },
+    { ui, shot, _ -> ui.click(MODEL_CHIP); ui.assertShows("Effort"); shot("12-model-picker") },
+    { ui, shot, _ ->
+        ui.dismissTopmost()
+        ui.click("Add attachment")
+        ui.assertShows("Persistence mode")
+        ui.settle(3_000)
+        shot("13-attachment-picker")
     },
     { ui, _, back -> ui.dismissTopmost(); back(); ui.assertShows("Load older threads") },
     { ui, shot, _ -> ui.click("Bots"); ui.assertShows("Android Release Bot"); shot("02-bots") },
@@ -47,3 +45,5 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, back -> back(); ui.assertShows("Search settings"); shot("15-settings") },
     { ui, _, back -> back(); ui.assertShows("Load older threads") },
 )
+
+

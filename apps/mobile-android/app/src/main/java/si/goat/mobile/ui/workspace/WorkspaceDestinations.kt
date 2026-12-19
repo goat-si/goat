@@ -19,10 +19,9 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.registerPairingDestinations
-import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
+import si.goat.mobile.ui.features.thread.threadLinkOpener
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.thread.ThreadWave11FHooks
 
 /**
  * The native screens behind RN routes. A lane mounts its screen with one line here, for example
@@ -49,13 +48,12 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
         val ref = checkNotNull(route.threadRef)
         ThreadDetailScreen(
             threadId = ref.threadId,
+            threadRef = ref,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
+            onOpenThread = threadLinkOpener(navigator, ref.environmentId),
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
-            routeEnvironmentId = ref.environmentId,
-            destinations = ThreadChromeDestinations.routed(navigator, ref),
-            wave11FHooks = ThreadWave11FHooks.routed(navigator, ref.environmentId),
         )
     }
     registerPairingDestinations(coreClient)
@@ -85,8 +83,7 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
                 threadId = deviceRoute.ref.threadId,
                 source = devicePreviewSource,
                 initialDeviceKey = deviceRoute.deviceKey,
-                // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132):
-                // a sheet or page over the preview unfocuses it.
+                // RN useIsFocused (DevicePreviewRouteScreen.tsx:105,132): a sheet or page over the preview unfocuses it.
                 isFocused = isGoatEntryOnTop(navigator.stack, entryKey),
             ) { navigator.goBack() }
         }

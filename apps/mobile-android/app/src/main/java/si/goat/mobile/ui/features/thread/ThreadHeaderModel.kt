@@ -4,11 +4,6 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import si.goat.mobile.core.ThreadBoardEntrySummary
-import si.goat.mobile.core.ThreadChromeSnapshot
-import si.goat.mobile.core.ThreadContentKind
-import si.goat.mobile.core.ThreadSideChatRole
-import si.goat.mobile.core.ThreadSyncStatus
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.adaptive.threadChipReference
 
@@ -391,9 +386,7 @@ fun mergeAndroidHeaderOverflowMenu(
             onClick = action.onClick,
         )
     }
-    val menuRows = menuItems.mapIndexed { index, item ->
-        item.copy(id = "m:$index")
-    }
+    val menuRows = menuItems
     val hasCallerMenu = menuItems.isNotEmpty()
     return MergedAndroidOverflowMenu(
         title = if (hasCallerMenu) menuTitle else null,

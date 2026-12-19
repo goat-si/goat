@@ -16,13 +16,13 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * UniFFI handles with zero screen rewrites.
  */
 interface GoatCoreClient :
+    ThreadRequestCalls,
     GoatRichContentHost,
     PullRequestCoreCalls,
     GitHostCalls,
     NotesHostCalls,
     MediaHostCalls,
-    ComposerAttachHostCalls,
-    ThreadChromeHostCalls {
+    ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -33,6 +33,14 @@ interface GoatCoreClient :
     val pairingState: StateFlow<PairingState>
 
     val preferences: StateFlow<AppPreferences>
+
+    override fun heldThreadRefs(): List<HeldThreadRef> = workspace.value.threads.mapNotNull { summary ->
+        val ref = HostScopedThreadId.parse(summary.id, summary.environmentId)
+        if (ref.environmentId.isBlank()) null else HeldThreadRef(ref.environmentId, ref.threadId)
+    }
+
+    /** Native live subscriptions use environment::thread. Preview stores keep their local ids. */
+    fun threadKey(environmentId: String, threadId: String): String = threadId
 
     fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?>
 
@@ -94,18 +102,10 @@ interface GoatCoreClient :
         selection: ComposerSelection,
     ): CoreActionResult
 
-    suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult
-
-    suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-        attachments: List<ComposerAttachment> = emptyList(),
-    ): CoreActionResult
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED) to null
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED)
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 

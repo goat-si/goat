@@ -19,16 +19,15 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.ui.features.thread.resolveThreadRef
+import si.goat.mobile.ui.features.thread.threadLinkOpener
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadDetailScreen
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.thread.ThreadWave11FHooks
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
-// Medium and expanded windows: navigation rail, list, and on expanded the split thread pane (lane 12H).
+// Medium and expanded windows: navigation rail, list, and on expanded the split thread pane (lane 12H owns this layout).
 @Composable
 internal fun AdaptiveRailWorkspace(
     windowLayout: WorkspaceWindowLayout,
@@ -44,6 +43,7 @@ internal fun AdaptiveRailWorkspace(
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
+    selectedThreadEnvironment: String?,
     headerTrailingAction: (@Composable () -> Unit)?,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
@@ -119,18 +119,15 @@ internal fun AdaptiveRailWorkspace(
                 val activeId = selectedThreadId
                 if (activeId != null) {
                     val navigator = LocalGoatNavigator.current
-                    val envId = snapshot.threads.firstOrNull { it.id == activeId }?.environmentId
-                        ?: snapshot.hosts.firstOrNull { it.isActive }?.id.orEmpty()
-                    val ref = GoatThreadRef(envId, activeId)
+                    val ref = resolveThreadRef(activeId, selectedThreadEnvironment, snapshot)
                     ThreadDetailScreen(
-                        threadId = activeId,
+                        threadId = ref.threadId,
+                        threadRef = ref,
                         coreClient = coreClient,
                         onNavigateBack = null,
                         draftStore = draftStore,
                         isPreviewDemoActive = isPreviewDemoActive,
-                        routeEnvironmentId = envId,
-                        destinations = ThreadChromeDestinations.routed(navigator, ref),
-                        wave11FHooks = ThreadWave11FHooks.routed(navigator, envId),
+                        onOpenThread = threadLinkOpener(navigator, ref.environmentId),
                     )
                 } else {
                     SplitDetailEmptyPane(onStartThread = onCreateNewThread)

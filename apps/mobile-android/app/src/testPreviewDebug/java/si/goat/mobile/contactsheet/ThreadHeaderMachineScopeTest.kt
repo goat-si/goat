@@ -129,12 +129,8 @@ class ThreadHeaderMachineScopeTest {
         )
 
         // Flipping localWorkspaceAvailable to false hides "Open git controls" (N8-304, N8-505).
-        val currentChrome = requireNotNull(client.observeThreadChrome("thread-m3b", "host-cc03-ts").value)
-        client.updateThreadChrome(
-            threadId = "thread-m3b",
-            snapshot = currentChrome.copy(localWorkspaceAvailable = false),
-            environmentId = "host-cc03-ts",
-        )
+        val current = requireNotNull(client.observeThread("thread-m3b").value)
+        client.updatePreviewSnapshot(current.copy(localWorkspaceAvailable = false))
         ui.settle()
         assertFalse(
             "Open git controls must hide when localWorkspaceAvailable is false",

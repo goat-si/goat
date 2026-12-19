@@ -17,10 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
-import kotlinx.coroutines.Dispatchers
 import org.junit.After
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -35,15 +37,20 @@ import si.goat.mobile.DemoLaunch
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.InlineAskPayload
 import si.goat.mobile.core.PreviewComposerAttachHostCalls
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.InlineAskCard
+import si.goat.mobile.ui.features.thread.ThreadFeedController
+import si.goat.mobile.ui.features.thread.ThreadPendingRequestSlot
+import si.goat.mobile.core.PendingUserInput
+import si.goat.mobile.core.UserInputQuestion
+import si.goat.mobile.core.UserInputOption
+import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.ThreadDetailSnapshot
+import kotlinx.coroutines.flow.MutableStateFlow
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatTheme
 import java.io.File
@@ -115,7 +122,7 @@ class A8QuestionAttachRenderTest {
         ui.assertShows("Default lock-screen notification visibility?")
         ui.assertShows("Add attachment")
         ui.assertShows("diagnostics.log")
-        ui.assertShows("Submit")
+        ui.assertShows("Submit answers")
     }) {
         val hostCalls = remember {
             PreviewComposerAttachHostCalls(
@@ -124,21 +131,6 @@ class A8QuestionAttachRenderTest {
             )
         }
         val navigator = remember { GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()) }
-        val ask = InlineAskPayload(
-            askId = "ask-privacy-1",
-            questionId = "q-privacy",
-            question = "Default lock-screen notification visibility?",
-            options = listOf("Safe generic (Recommended)", "Thread title only"),
-            allowCustomAnswer = true,
-        )
-        val item = ThreadFeedItem(
-            id = "msg-4",
-            kind = ThreadMessageKind.ASK,
-            authorLabel = "Question",
-            body = "Confirm lock-screen privacy default for preview builds.",
-            timestampLabel = "2m",
-            ask = ask,
-        )
         val attachments = listOf(
             ComposerAttachment(
                 id = "qatt-photo-1",
@@ -167,19 +159,10 @@ class A8QuestionAttachRenderTest {
                     .padding(horizontal = 16.dp, vertical = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                InlineAskCard(
-                    item = item,
-                    ask = ask,
-                    draftAnswer = "Use safe generic plus attached screenshot",
-                    onDraftChange = {},
-                    onSubmit = {},
-                    environmentId = "host-mac-lan",
+                PendingQuestionFixture(
+                    question = UserInputQuestion("q-privacy", "", "Default lock-screen notification visibility?", listOf(UserInputOption("Safe generic (Recommended)"), UserInputOption("Thread title only"))),
                     hostCalls = hostCalls,
                     attachments = attachments,
-                    otherQuestionsAttachmentCount = 2,
-                    onAttachmentsAdded = { 0 },
-                    onRemoveAttachment = {},
-                    decodeDispatcher = Dispatchers.Main.immediate,
                 )
             }
         }
@@ -209,20 +192,6 @@ class A8QuestionAttachRenderTest {
             )
         }
         val navigator = remember { GoatNavigator(GoatNavigationState(), GoatDestinationRegistry()) }
-        val noCapabilityAsk = InlineAskPayload(
-            askId = "ask-nocap",
-            questionId = "q-nocap",
-            question = "Host without questionAttachments capability",
-            options = listOf("Proceed", "Hold"),
-            allowCustomAnswer = true,
-        )
-        val noCustomAsk = InlineAskPayload(
-            askId = "ask-preset",
-            questionId = "q-preset",
-            question = "Select one preset only (no custom answer)",
-            options = listOf("Alpha", "Beta"),
-            allowCustomAnswer = false,
-        )
         CompositionLocalProvider(LocalGoatNavigator provides navigator) {
             Column(
                 modifier = Modifier
@@ -231,42 +200,39 @@ class A8QuestionAttachRenderTest {
                     .padding(horizontal = 16.dp, vertical = 48.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                InlineAskCard(
-                    item = ThreadFeedItem(
-                        id = "msg-nocap",
-                        kind = ThreadMessageKind.ASK,
-                        authorLabel = "Question",
-                        body = "",
-                        timestampLabel = "1m",
-                        ask = noCapabilityAsk,
-                    ),
-                    ask = noCapabilityAsk,
-                    draftAnswer = "",
-                    onDraftChange = {},
-                    onSubmit = {},
-                    environmentId = "host-legacy",
+                PendingQuestionFixture(
+                    question = UserInputQuestion("q-nocap", "", "Host without questionAttachments capability", listOf(UserInputOption("Proceed"), UserInputOption("Hold"))),
                     hostCalls = noQuestionAttachHost,
-                    decodeDispatcher = Dispatchers.Main.immediate,
                 )
-                InlineAskCard(
-                    item = ThreadFeedItem(
-                        id = "msg-preset",
-                        kind = ThreadMessageKind.ASK,
-                        authorLabel = "Question",
-                        body = "",
-                        timestampLabel = "now",
-                        ask = noCustomAsk,
-                    ),
-                    ask = noCustomAsk,
-                    draftAnswer = "",
-                    onDraftChange = {},
-                    onSubmit = {},
-                    environmentId = "host-mac-lan",
+                PendingQuestionFixture(
+                    question = UserInputQuestion("q-preset", "", "Select one preset only (no custom answer)", listOf(UserInputOption("Alpha"), UserInputOption("Beta")), allowCustomAnswer = false),
                     hostCalls = capableHost,
-                    decodeDispatcher = Dispatchers.Main.immediate,
                 )
             }
         }
+    }
+
+    @Composable
+    private fun PendingQuestionFixture(
+        question: UserInputQuestion,
+        hostCalls: si.goat.mobile.core.ComposerAttachHostCalls,
+        attachments: List<ComposerAttachment> = emptyList(),
+    ) {
+        val scope = rememberCoroutineScope()
+        val controller = remember(question, hostCalls) {
+            val base = PreviewGoatCoreClient()
+            val snapshot = base.observeThread("thread-m3b").value!!.copy(
+                pendingApprovals = emptyList(),
+                pendingUserInputs = listOf(PendingUserInput("request-${question.id}", listOf(question))),
+            )
+            val flow = MutableStateFlow<ThreadDetailSnapshot?>(snapshot)
+            val client = object : GoatCoreClient by base { override fun observeThread(threadId: String) = flow }
+            ThreadFeedController("thread-m3b", client, scope).also {
+                it.addQuestionAttachments("request-${question.id}", question.id, attachments)
+            }
+        }
+        val feed by controller.uiState.collectAsState()
+        ThreadPendingRequestSlot(feed, controller, "host-mac-lan", hostCalls, onStop = {})
     }
 
     private fun renderInActivity(

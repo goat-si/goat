@@ -363,10 +363,15 @@ class Wave12F3BotHomeTest {
         val pair = GoatBotHomeTargets.pairComputerTarget(fullNav.canOpen(GoatRouteName.SettingsEnvironmentNew))
         assertNotNull(pair)
         assertEquals(ConnectHubIntent.ADD_SERVER, pair!!.intent)
+        // RN pushes the pairing route over the bot chat, so Back returns to the chat (GoatBotScreen.tsx:704-716).
+        val beforePair = fullNav.stack.map { it.route.name }
         assertTrue(openGoatBotHomeTarget(fullNav, pair))
+        assertEquals(beforePair + GoatRouteName.SettingsEnvironmentNew, fullNav.stack.map { it.route.name })
         val topPair = fullNav.topRoute as GoatRoute.SettingsPage
         assertEquals(GoatRouteName.SettingsEnvironmentNew, topPair.name)
         assertEquals("add-server", topPair.params["intent"])
+        assertTrue(fullNav.goBack())
+        assertEquals(beforePair, fullNav.stack.map { it.route.name })
 
         // Followed thread / task thread -> GoatRoute.Thread only when navigator.canDraw it.
         assertNull(GoatBotHomeTargets.threadRoute("env-studio", "thr-1", emptyNav::canDraw))

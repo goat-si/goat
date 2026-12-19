@@ -35,6 +35,8 @@ class PreviewGoatCoreClient private constructor(
 
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
 
+    override fun heldThreadRefs() = super<GoatCoreClient>.heldThreadRefs()
+
     private val sequence = AtomicInteger(100)
 
     // Demo Settings and GoatBot services: one stable instance each, so state survives screen changes.
@@ -46,9 +48,7 @@ class PreviewGoatCoreClient private constructor(
             goatBotServices.getOrPut(botId to rosterEnvironmentId) {
                 val botName = botId?.let { id -> _workspace.value.bots.firstOrNull { it.id == id }?.name }
                     ?: GoatBotFullFixtures.BOT_NAME
-                PreviewGoatBotFullService(
-                    initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName),
-                )
+                PreviewGoatBotFullService(initial = GoatBotFullFixtures.snapshot(System.currentTimeMillis()).copy(botName = botName))
             }
         }
     private var loadedExtraPage = false
@@ -67,14 +67,12 @@ class PreviewGoatCoreClient private constructor(
     private val _workspace = MutableStateFlow(buildPreviewInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
 
-    private val threadChromeHost = PreviewThreadChromeHost { _workspace.value }
-
     init {
         // Pull request calls answer for this workspace's machines, online as the workspace says.
         pullRequestHosts.attach { _workspace.value.hosts }
     }
 
-    private val threadStore = PreviewThreadStore(
+    internal val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
         isOfflineProvider = { _workspace.value.isOffline },
@@ -110,22 +108,13 @@ class PreviewGoatCoreClient private constructor(
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         threadStore.observeThread(threadId)
 
-    override fun observeThreadChrome(
-        threadId: String,
-        environmentId: String,
-    ): StateFlow<ThreadChromeSnapshot?> = threadChromeHost.observeThreadChrome(threadId, environmentId)
-
-    fun updateThreadChrome(
-        threadId: String,
-        snapshot: ThreadChromeSnapshot?,
-        environmentId: String = snapshot?.environmentId.orEmpty(),
-    ) = threadChromeHost.updateThreadChrome(threadId, snapshot, environmentId)
-
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         threadStore.observeStreamingDelta(threadId)
 
     fun emitStreamingDelta(threadId: String, delta: String) =
         threadStore.emitStreamingDelta(threadId, delta)
+
+    internal fun updatePreviewSnapshot(snapshot: ThreadDetailSnapshot) = threadStore.updatePreviewSnapshot(snapshot)
 
     fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
 
@@ -195,13 +184,31 @@ class PreviewGoatCoreClient private constructor(
         }
         threadStore.putThread(
             threadId = threadId,
-            snapshot = buildBotQuickPromptThreadSnapshot(
+            snapshot = ThreadDetailSnapshot(
                 threadId = threadId,
                 title = summary.title,
-                bot = bot,
-                prompt = trimmed,
-                replyId = "reply-${sequence.incrementAndGet()}",
-                promptId = "prompt-${sequence.incrementAndGet()}",
+                environmentName = bot.environmentName,
+                modelLabel = bot.defaultModelLabel,
+                isStreaming = true,
+                availableModels = PreviewFixtures.defaultModels,
+                suggestions = PreviewFixtures.defaultSuggestions,
+                items = listOf(
+                    ThreadFeedItem(
+                        id = "reply-${sequence.incrementAndGet()}",
+                        kind = ThreadMessageKind.ASSISTANT,
+                        authorLabel = bot.name,
+                        body = "Started run for: $trimmed",
+                        timestampLabel = "now",
+                        isStreaming = true,
+                    ),
+                    ThreadFeedItem(
+                        id = "prompt-${sequence.incrementAndGet()}",
+                        kind = ThreadMessageKind.USER,
+                        authorLabel = "You",
+                        body = trimmed,
+                        timestampLabel = "now",
+                    ),
+                ),
             ),
         )
         return CoreActionResult.Accepted to threadId
@@ -287,7 +294,8 @@ class PreviewGoatCoreClient private constructor(
             return CoreActionResult.Rejected("Inbox item already resolved.")
         }
         if (target.kind == InboxItemKind.APPROVAL) {
-            threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+            val result = threadStore.respondToApproval(target.threadId, itemId, if (approve) ProviderApprovalDecision.ACCEPT else ProviderApprovalDecision.DECLINE)
+            if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
         return CoreActionResult.Accepted
@@ -302,7 +310,10 @@ class PreviewGoatCoreClient private constructor(
             return CoreActionResult.Rejected("Question already answered.")
         }
         if (target.kind == InboxItemKind.QUESTION) {
-            threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+            val request = observeThread(target.threadId).value?.pendingUserInputs?.find { it.requestId == itemId }
+            val result = request?.let { threadStore.submitUserInput(target.threadId, itemId, it.questions.associate { question -> question.id to listOf(trimmed) }, false) }
+                ?: CoreActionResult.Rejected("Question no longer open.")
+            if (result !is CoreActionResult.Accepted) return result
         }
         resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
         return CoreActionResult.Accepted
@@ -384,33 +395,26 @@ class PreviewGoatCoreClient private constructor(
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
 
-    override suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult {
-        val result = threadStore.respondToInlineApproval(threadId, approvalId, approve)
-        if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
-        }
-        return result
-    }
-
+    private val decisions = PreviewThreadRequests(threadStore, ::resolveInboxDecision)
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
+        decisions.respondToApproval(threadId, requestId, decision)
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
+        decisions.submitUserInput(threadId, requestId, answers)
+    override suspend fun submitUserInputWithAttachments(
+        threadId: String, requestId: String, answers: Map<String, List<String>>,
+        attachmentsByQuestionId: Map<String, List<ComposerAttachment>>,
+    ) = decisions.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId)
+    override suspend fun dismissUserInput(threadId: String, requestId: String) =
+        decisions.dismissUserInput(threadId, requestId)
+    override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) =
+        decisions.respondToInlineApproval(threadId, approvalId, approve)
     override suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-        attachments: List<ComposerAttachment>,
-    ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer, attachments)
-        if (result is CoreActionResult.Accepted) {
-            val summary = answer.trim().ifEmpty {
-                "${attachments.size} attachment${if (attachments.size == 1) "" else "s"}"
-            }
-            resolveInboxDecision(askId, threadId, "Answered: $summary")
-        }
-        return result
-    }
+        threadId: String, askId: String, answer: String, attachments: List<ComposerAttachment>,
+    ) = decisions.answerInlineAsk(threadId, askId, answer, attachments)
+    override suspend fun dismissInlineAsk(threadId: String, askId: String) = decisions.dismissInlineAsk(threadId, askId)
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) =
+        forkPreviewMessage(threadId, messageId)
+    override suspend fun loadOlderThreadHistory(threadId: String) = threadStore.loadOlderThreadHistory(threadId)
 
     override suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult =
         threadStore.retryOutboxItem(threadId, outboxId)
@@ -582,4 +586,6 @@ class PreviewGoatCoreClient private constructor(
             )
         }
     }
+
+
 }

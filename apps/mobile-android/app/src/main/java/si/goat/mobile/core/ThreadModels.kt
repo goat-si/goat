@@ -50,6 +50,7 @@ data class InlineApprovalPayload(
     val command: String,
     val riskLabel: String,
     val decisionState: InlineDecisionState = InlineDecisionState.PENDING,
+    val request: PendingApproval? = null,
 )
 
 data class InlineAskPayload(
@@ -59,6 +60,9 @@ data class InlineAskPayload(
     val selectedAnswer: String? = null,
     val questionId: String = askId,
     val allowCustomAnswer: Boolean = true,
+    val dismissible: Boolean = false,
+    val questions: List<UserInputQuestion> = emptyList(),
+    val capability: RequestResponseCapability = RequestResponseCapability.LIVE,
 )
 
 enum class AttachmentKind(val label: String) {
@@ -121,6 +125,14 @@ data class OutboxMessageItem(
     val status: OutboxStatus,
     val errorReason: String? = null,
     val createdRelativeLabel: String = "now",
+    val intent: ThreadFeedInputIntent = ThreadFeedInputIntent.NORMAL,
+    val isCreation: Boolean = false,
+)
+
+data class ThreadRunBoundary(
+    val runId: String,
+    val startedAtEpochMs: Long? = null,
+    val finishedAtEpochMs: Long? = null,
 )
 
 data class ThreadFeedItem(
@@ -135,6 +147,12 @@ data class ThreadFeedItem(
     val approval: InlineApprovalPayload? = null,
     val ask: InlineAskPayload? = null,
     val attachments: List<ComposerAttachment> = emptyList(),
+    val runId: String? = null,
+    val createdAtEpochMs: Long? = null,
+    val isReasoning: Boolean = false,
+    val artifacts: List<TurnArtifactTarget> = emptyList(),
+    val hasInlineApp: Boolean = false,
+    val revision: String? = null,
 ) {
     /** Stable composite key for 120Hz LazyColumn reuse without ID collisions across item kinds. */
     val compositeKey: String get() = "${kind.wireName}:$id"
@@ -153,9 +171,16 @@ data class ThreadDetailSnapshot(
     val outbox: List<OutboxMessageItem> = emptyList(),
     val suggestions: List<ComposerSuggestion> = emptyList(),
     val isOffline: Boolean = false,
+    val feed: ThreadFeedSource? = null,
+    val pendingApprovals: List<PendingApproval> = emptyList(),
+    val pendingUserInputs: List<PendingUserInput> = emptyList(),
+    val canOperateThread: Boolean = true,
+    val hasMoreHistory: Boolean = false,
     /**
      * RN ThreadRouteScreen `localWorkspaceAvailable`: a remote thread, or a cloud thread whose state shows the local
      * workspace. Git controls need it (ThreadHeader.tsx:171-177). The live client fills it; demo threads are local.
      */
     val localWorkspaceAvailable: Boolean = true,
+    val projectName: String = "",
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )
