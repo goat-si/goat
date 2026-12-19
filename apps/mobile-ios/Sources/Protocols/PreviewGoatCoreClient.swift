@@ -63,6 +63,7 @@ public final class PreviewGoatCoreClient: GoatCoreClientProtocol, @unchecked Sen
     let newTask = PreviewNewTaskBacking()
     let providerAccounts = PreviewProviderAccountsBacking()
     let backgroundWork = PreviewBackgroundWorkBacking()
+    let scheduledTasks = PreviewScheduledTasksBacking()
     let hostNotifications = PreviewHostNotificationsBacking()
     let threadSettings = PreviewThreadSettingsBacking()
     let agentChildren = PreviewAgentChildren()

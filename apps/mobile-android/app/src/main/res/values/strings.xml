@@ -402,6 +402,18 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook signing secret</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">This secret will not be shown again. Copy it now.</string>
+    <string name="scheduled_tasks_copy_secret">Copy secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotate signing secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Rotate signing secret?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Senders using the current secret are refused immediately.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Could not rotate signing secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">This rotation already happened. Rotate again for a new secret.</string>
+    <string name="scheduled_tasks_fixed_context_note">Runs with the bound thread\'s model and folder, or this machine\'s default model in the project folder.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">This host supports rotating this webhook\'s URL, but not editing its schedule.</string>
     <string name="goat_bot_routine_delete_title">Delete routine?</string>
     <string name="goat_bot_routine_delete_failed">Couldn\'t delete this routine: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Rotate its signing secret from Edit.</string>

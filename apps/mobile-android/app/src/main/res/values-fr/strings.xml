@@ -402,6 +402,18 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Secret de signature du webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Ce secret ne sera plus affiché. Copiez-le maintenant.</string>
+    <string name="scheduled_tasks_copy_secret">Copier le secret</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Renouveler le secret de signature</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Renouveler le secret de signature ?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Les expéditeurs qui utilisent le secret actuel sont refusés immédiatement.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Impossible de renouveler le secret de signature</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Ce renouvellement a déjà eu lieu. Renouvelez à nouveau pour obtenir un nouveau secret.</string>
+    <string name="scheduled_tasks_fixed_context_note">S\'exécute avec le modèle et le dossier du fil associé, ou avec le modèle par défaut de cet ordinateur dans le dossier du projet.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Cet hôte permet de renouveler l\'URL de ce webhook, mais pas de modifier sa planification.</string>
     <string name="goat_bot_routine_delete_title">Supprimer la routine ?</string>
     <string name="goat_bot_routine_delete_failed">Impossible de supprimer cette routine : %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Renouvelez son secret de signature depuis Modifier.</string>

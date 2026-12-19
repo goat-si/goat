@@ -402,6 +402,18 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">웹훅 서명 비밀값</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">이 비밀값은 다시 표시되지 않아요. 지금 복사하세요.</string>
+    <string name="scheduled_tasks_copy_secret">비밀값 복사</string>
+    <string name="scheduled_tasks_rotate_signing_secret">서명 비밀값 교체</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">서명 비밀값을 교체할까요?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">현재 비밀값을 쓰는 발신자는 바로 거부돼요.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">서명 비밀값을 교체하지 못했어요</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">이미 교체가 완료되었어요. 새 비밀값을 받으려면 다시 교체하세요.</string>
+    <string name="scheduled_tasks_fixed_context_note">연결된 스레드의 모델과 폴더로, 또는 이 컴퓨터의 기본 모델로 프로젝트 폴더에서 실행돼요.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">이 호스트에서는 웹훅 URL을 교체할 수 있지만 일정은 편집할 수 없어요.</string>
     <string name="goat_bot_routine_delete_title">루틴을 삭제할까요?</string>
     <string name="goat_bot_routine_delete_failed">루틴을 삭제할 수 없어요: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">편집에서 서명 비밀값을 교체할 수 있어요.</string>

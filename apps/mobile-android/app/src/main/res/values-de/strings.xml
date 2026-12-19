@@ -402,6 +402,18 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook-Signaturgeheimnis</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Dieses Geheimnis wird nicht erneut angezeigt. Kopiere es jetzt.</string>
+    <string name="scheduled_tasks_copy_secret">Geheimnis kopieren</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Signaturgeheimnis erneuern</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Signaturgeheimnis erneuern?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Absender mit dem aktuellen Geheimnis werden sofort abgewiesen.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Signaturgeheimnis konnte nicht erneuert werden</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Diese Erneuerung ist bereits erfolgt. Erneuere erneut, um ein neues Geheimnis zu erhalten.</string>
+    <string name="scheduled_tasks_fixed_context_note">Läuft mit dem Modell und Ordner des verknüpften Threads oder mit dem Standardmodell dieses Computers im Projektordner.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Dieser Host unterstützt das Erneuern der Webhook-URL, aber nicht das Bearbeiten des Zeitplans.</string>
     <string name="goat_bot_routine_delete_title">Routine löschen?</string>
     <string name="goat_bot_routine_delete_failed">Diese Routine konnte nicht gelöscht werden: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Erneuere das Signaturgeheimnis unter „Bearbeiten“.</string>
