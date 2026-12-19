@@ -96,7 +96,9 @@ final class ThreadFeedMarkdownScanTests: XCTestCase {
 
     func testImageScanMatchesTheOldRegex() {
         let alphabet = ["!", "[", "]", "(", ")", "\n", " ", "a", "\r", "\u{A0}", "\u{2028}", "\u{85}", "\u{0B}", "\u{1F600}", "\t"]
-        for line in randomLines(alphabet, seed: 0x1A6E) {
+        // ICU's \s is White_Space: U+0085, U+000B and U+1680 end a destination, U+001C and U+180E do not.
+        let edges = ["\u{85}", "\u{0B}", "\u{1C}", "\u{1680}", "\u{180E}", "\u{202F}", "\u{3000}", "\u{200B}"].map { "![a](b\($0)c) ![d](e)" }
+        for line in randomLines(alphabet, seed: 0x1A6E) + edges {
             let text = line as NSString
             let old = oldImagePattern.matches(in: line, range: NSRange(location: 0, length: text.length)).map {
                 [NSStringFromRange($0.range), text.substring(with: $0.range(at: 1)), text.substring(with: $0.range(at: 2))]
