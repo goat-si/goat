@@ -43,6 +43,7 @@ internal class WorkspaceShellScenarios(
         theUsageWidgetLinkOpensUsageOnLimitsColdAndWarm()
         backClearsTheThreadsSearchBeforeReturningToBots()
         theLastListItemClearsTheFloatingDock()
+        artifactNoticesShowOverTheWorkspace()
         ShellEvidenceCaptures(ui, launch, removeWindowsExcept).captureAll()
     }
 
@@ -297,6 +298,16 @@ internal class WorkspaceShellScenarios(
             "the end of the scrolled Library list sits above the dock (last item bottom $lastBottom, dock top $dockTop, list bottom ${list.boundsInRoot.bottom})",
             lastBottom <= dockTop,
         )
+        close(controller)
+    }
+
+    /** Lane A12's artifact notice shows over the workspace and clears after four seconds (pass-8 N9-303). */
+    private fun artifactNoticesShowOverTheWorkspace() {
+        val controller = launch(null)
+        si.goat.mobile.features.artifacts.ArtifactNoticeStore.setNotice("Artifact deleted")
+        ui.assertShows("Artifact deleted")
+        ui.settle(4_500)
+        assertFalse(ui.isShowing("Artifact deleted"))
         close(controller)
     }
 
