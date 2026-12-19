@@ -7,8 +7,10 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class LiveAttachmentUploadTest {
     private val draft = ComposerAttachment("local", "note.txt", AttachmentKind.FILE, "3 B", "content://picker/1", "text/plain", 3)
     private val signed = JSONObject().put("attachmentId", "a1").put("relativeUrl", "/api/attachments/upload/token")
