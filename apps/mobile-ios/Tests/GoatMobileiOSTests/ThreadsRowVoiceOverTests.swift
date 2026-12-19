@@ -52,7 +52,8 @@ final class ThreadsRowVoiceOverTests: XCTestCase {
     /// row speaks its wake label (`threadListV2ListItems.ts:234-249,302-323`, `thread-list-v2-items.tsx:553`).
     func testACardShowsItsTimeOnlyWhileReadyAndRead() {
         for status in ThreadListStatus.allCases where status != .ready {
-            let card = row(status: status)
+            // A failed run the person has seen reads as ready (P14B-09), so the failed card here is unseen.
+            let card = row(status: status, unread: status == .failed ? 1 : 0)
             XCTAssertFalse(ThreadRowVoiceOver.showsRelativeTime(card), "\(status)")
             XCTAssertFalse(ThreadRowVoiceOver.label(card, timeLabel: "3m").hasSuffix(", 3m"), "\(status)")
         }
@@ -73,5 +74,17 @@ final class ThreadsRowVoiceOverTests: XCTestCase {
         XCTAssertEqual(ThreadRowVoiceOver.label(snoozedAsking, timeLabel: "3m", snoozeWakeLabel: "2h"),
                        "Keychain Cutover Contract, Input, 2h", "RN speaks the wake label of any snoozed row")
     }
-}
 
+    /// P14B-09: RN `resolveThreadListRowStatus` shows a failed run the person has seen as ready, with its time
+    /// (`threadListPriority.ts:86-94`, `thread-list-v2-items.tsx:480,484`).
+    func testAReadFailedRowReadsAsReady() {
+        let read = row(status: .failed)
+        XCTAssertEqual(ThreadRowVoiceOver.status(read), .ready)
+        XCTAssertTrue(ThreadRowVoiceOver.showsRelativeTime(read))
+        XCTAssertEqual(ThreadRowVoiceOver.label(read, timeLabel: "1h"), "Keychain Cutover Contract, 1h")
+        let unseen = row(status: .failed, unread: 1)
+        XCTAssertEqual(ThreadRowVoiceOver.status(unseen), .failed)
+        XCTAssertEqual(ThreadRowVoiceOver.label(unseen, timeLabel: "1h"), "Keychain Cutover Contract, Failed")
+        XCTAssertEqual(ThreadRowVoiceOver.status(row(status: .limited)), .limited, "RN keeps a usage limit")
+    }
+}
