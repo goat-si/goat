@@ -312,22 +312,26 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
             localCatalogMetadataProvider: catalogSpy
         )
 
-        let states = await withTaskGroup(of: CutoverMigrationState.self) { group in
+        let states = await withTaskGroup(of: (CutoverMigrationState, Bool).self) { group in
             for _ in 0..<4 {
                 group.addTask {
-                    await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+                    let s = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+                    // Every coalesced waiter must observe committed stateBox immediately upon waking.
+                    let syncAllowed = bootstrap.cutoverGate.allowsClientStartupSync
+                    return (s, syncAllowed)
                 }
             }
-            var collected: [CutoverMigrationState] = []
-            for await s in group {
-                collected.append(s)
+            var collected: [(CutoverMigrationState, Bool)] = []
+            for await item in group {
+                collected.append(item)
             }
             return collected
         }
 
         XCTAssertEqual(states.count, 4)
-        for state in states {
+        for (state, syncAllowed) in states {
             XCTAssertTrue(state.allowsClientStartup)
+            XCTAssertTrue(syncAllowed, "Every coalesced waiter must observe committed allowsClientStartupSync == true on resume")
         }
         // Only a single migration pass should have written each of the 5 migrated keys (5 writes total, never 20).
         XCTAssertEqual(
@@ -335,6 +339,41 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
             5,
             "Concurrent awaitMigration callers must coalesce to 1 migrator pass (5 Keychain writes), got \(backend.writeCount)"
         )
+    }
+
+    /// Mixed `waitForUnlock: true` + `waitForUnlock: false` while locked: `waitForUnlock: false`
+    /// fails fast without hanging behind the unlock waiter, and unlocking lets `waitForUnlock: true` finish.
+    func testMixedWaitForUnlockFalseFailsFastWhileTrueWaitsForUnlock() async {
+        let identity = GoatAppIdentity.dev
+        let backend = SpyKeychainBackend()
+        seedSampleLegacyMachine(in: backend, identity: identity)
+        let protectedData = MutableProtectedDataProvider(initial: false)
+        let gate = ProtectedDataGate(provider: protectedData)
+        let catalogSpy = SpyCatalogProvider(envelopeJSON: nil)
+
+        let bootstrap = GoatAppBootstrap(
+            identity: identity,
+            protectedDataGate: gate,
+            taskRunner: NoOpBgTaskRunner(),
+            keychainBackend: backend,
+            localCatalogMetadataProvider: catalogSpy
+        )
+
+        let waitingTask = Task {
+            await bootstrap.awaitCutoverMigration(waitForUnlock: true)
+        }
+        try? await Task.sleep(for: .milliseconds(25))
+
+        // waitForUnlock: false must return immediately with .incomplete instead of hanging behind waitingTask.
+        let fastState = await bootstrap.awaitCutoverMigration(waitForUnlock: false)
+        XCTAssertFalse(fastState.allowsClientStartup)
+        XCTAssertEqual(backend.writeCount, 0)
+
+        // Unlock device -> waitingTask wakes and completes migration once.
+        protectedData.unlock()
+        let finalState = await waitingTask.value
+        XCTAssertTrue(finalState.allowsClientStartup)
+        XCTAssertEqual(backend.writeCount, 5)
     }
 
     /// Positive check: after cutover completes, `projectsManagerClient` and live hydration work normally.
@@ -368,7 +407,13 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
         XCTAssertEqual(bridgeCreatedCount.value, 0, "Completing cutover alone does not eagerly create bridge")
 
         let gatedClient = try XCTUnwrap(bootstrap.coreClient as? CutoverGatedGoatCoreClient)
-        XCTAssertNotNil(gatedClient.projectsManagerClient, "Post-cutover projectsManagerClient must be available")
+        let projectsClient = try XCTUnwrap(gatedClient.projectsManagerClient, "Post-cutover projectsManagerClient must be available")
+
+        // Calling an async ProjectsManagerClient method on an UNRESOLVED DeferredLiveGoatCoreClient
+        // must lazily resolve post-cutover via resolveProjectsManagerClientPostCutover().
+        let envs = try await projectsClient.loadEnvironments()
+        XCTAssertEqual(bridgeCreatedCount.value, 1)
+        XCTAssertEqual(envs.map(\.environmentID), ["env-alpha"])
 
         let snapshot = try await gatedClient.loadWorkspaceSnapshot()
         XCTAssertEqual(bridgeCreatedCount.value, 1)

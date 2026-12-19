@@ -91,13 +91,56 @@ public actor BootstrapCutoverGate {
         uiState
     }
 
+    private func commitMigrationResult(
+        mapped: CutoverMigrationState,
+        outcome: KeychainCutoverMigrationState
+    ) {
+        inFlightMigration = nil
+        state = mapped
+        uiState = outcome
+        stateBox.set(mapped)
+        Self.logOutcome(mapped: mapped, uiState: outcome)
+    }
+
     public func awaitMigration(waitForUnlock: Bool) async -> (bootstrapState: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
-        switch state {
-        case .noLegacyData, .completed:
-            return (state, uiState)
-        case .pending, .running, .incomplete, .failed:
+        while true {
+            if state.allowsClientStartup {
+                return (state, uiState)
+            }
+            if !migrator.isProtectedDataAvailableNow {
+                if !waitForUnlock {
+                    if let existing = inFlightMigration {
+                        return await existing.value
+                    }
+                    let outcome = KeychainCutoverMigrationState.waitingForDeviceUnlock
+                    let mapped = CutoverMigrationState(from: outcome)
+                    state = mapped
+                    uiState = outcome
+                    stateBox.set(mapped)
+                    Self.logOutcome(mapped: mapped, uiState: outcome)
+                    return (mapped, outcome)
+                }
+                let waitingOutcome = KeychainCutoverMigrationState.waitingForDeviceUnlock
+                let waitingMapped = CutoverMigrationState(from: waitingOutcome)
+                state = waitingMapped
+                uiState = waitingOutcome
+                stateBox.set(waitingMapped)
+                do {
+                    try await migrator.protectedDataGate.waitUntilAvailable()
+                } catch {
+                    return (state, uiState)
+                }
+                if Task.isCancelled {
+                    return (state, uiState)
+                }
+                continue
+            }
             if let existing = inFlightMigration {
-                return await existing.value
+                let result = await existing.value
+                if waitForUnlock, case .incomplete(let report) = result.0, !report.protectedDataReady {
+                    continue
+                }
+                return result
             }
             state = .running
             uiState = .migrating
@@ -105,18 +148,17 @@ public actor BootstrapCutoverGate {
             GoatCoreLog.info("Keychain cutover starting (waitForUnlock=\(waitForUnlock), protectedDataAvailable=\(migrator.isProtectedDataAvailableNow))")
             let migrator = self.migrator
             let task = Task<(CutoverMigrationState, KeychainCutoverMigrationState), Never> {
-                let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
+                let outcome = await migrator.runMigration(waitForUnlock: false)
                 let mapped = CutoverMigrationState(from: outcome)
+                await self.commitMigrationResult(mapped: mapped, outcome: outcome)
                 return (mapped, outcome)
             }
             inFlightMigration = task
-            let (mapped, outcome) = await task.value
-            inFlightMigration = nil
-            state = mapped
-            uiState = outcome
-            stateBox.set(mapped)
-            Self.logOutcome(mapped: mapped, uiState: outcome)
-            return (mapped, outcome)
+            let result = await task.value
+            if waitForUnlock, case .incomplete(let report) = result.0, !report.protectedDataReady {
+                continue
+            }
+            return result
         }
     }
 
