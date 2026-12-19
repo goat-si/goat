@@ -167,7 +167,7 @@ fn acquire_private_dir_flock_releases_on_drop_even_while_forked_fd_copy_lives() 
 
     let lock = acquire_private_dir_flock(&dir).expect("initial flock succeeds");
     // Lock descriptor must be O_CLOEXEC so an exec'd child never keeps it.
-    let fd_flags = unsafe { libc::fcntl(lock.as_raw_fd(), libc::F_GETFD) };
+    let fd_flags = unsafe { libc::fcntl(lock.as_file().as_raw_fd(), libc::F_GETFD) };
     assert!(fd_flags >= 0, "fcntl(F_GETFD) failed");
     assert_ne!(
         fd_flags & libc::FD_CLOEXEC,
@@ -177,13 +177,13 @@ fn acquire_private_dir_flock_releases_on_drop_even_while_forked_fd_copy_lives() 
 
     // Stand in for a parallel thread's forked child holding a copy of the same open file
     // description between fork() and execve().
-    let forked_copy = lock.try_clone().expect("dup lock fd");
+    let forked_copy = lock.as_file().try_clone().expect("dup lock fd");
     drop(lock);
 
     // Dropping the lock must explicitly unlock (LOCK_UN) so the next holder acquires immediately
     // without waiting on the transient forked copy.
-    let reacquired =
-        acquire_private_dir_flock(&dir).expect("lock must succeed after drop while forked copy lives");
+    let reacquired = acquire_private_dir_flock(&dir)
+        .expect("lock must succeed after drop while forked copy lives");
     drop(forked_copy);
 
     // Closing the old forked copy must NOT release the newly acquired lock on its own open file description.

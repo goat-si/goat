@@ -224,9 +224,31 @@ pub(crate) fn create_and_verify_private_dir(dir: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Held exclusive advisory `flock` on `<dir>/.dir.lock`.
+///
+/// Explicitly unlocks on [`Drop`] before closing the descriptor: a child forked concurrently by
+/// another thread holds a duplicate of this open file description until `execve()` runs (even with
+/// `O_CLOEXEC`), and `flock(2)` belongs to the open file description. Unlocking before close
+/// releases the lock immediately instead of keeping it held until that child execs.
+#[derive(Debug)]
+pub(crate) struct PrivateDirFlock(File);
+
+impl PrivateDirFlock {
+    #[cfg(test)]
+    pub(crate) fn as_file(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for PrivateDirFlock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 /// Opens `<dir>/.dir.lock` with `O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC` (mode `0600`),
 /// verifies it is a regular file owned by `euid`, and acquires an exclusive non-blocking `flock`.
-pub(crate) fn acquire_private_dir_flock(dir: &Path) -> io::Result<File> {
+pub(crate) fn acquire_private_dir_flock(dir: &Path) -> io::Result<PrivateDirFlock> {
     verify_existing_private_dir(dir)?;
     let lock_path = dir.join(PRIVATE_DIR_LOCK_FILE);
     let file = OpenOptions::new()
@@ -264,7 +286,7 @@ pub(crate) fn acquire_private_dir_flock(dir: &Path) -> io::Result<File> {
         // SAFETY: `file` holds an open descriptor; `LOCK_EX | LOCK_NB` never blocks indefinitely.
         let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
         if rc == 0 {
-            return Ok(file);
+            return Ok(PrivateDirFlock(file));
         }
         let err = io::Error::last_os_error();
         if err.kind() == io::ErrorKind::Interrupted {
@@ -276,7 +298,7 @@ pub(crate) fn acquire_private_dir_flock(dir: &Path) -> io::Result<File> {
 
 /// Acquires [acquire_private_dir_flock] with a short bounded retry loop on `WouldBlock` so
 /// concurrent same-host endpoint preparations serialize cleanly without deadlocking.
-pub(crate) fn acquire_private_dir_flock_bounded(dir: &Path) -> io::Result<File> {
+pub(crate) fn acquire_private_dir_flock_bounded(dir: &Path) -> io::Result<PrivateDirFlock> {
     const MAX_ATTEMPTS: usize = 128;
     for attempt in 0..MAX_ATTEMPTS {
         match acquire_private_dir_flock(dir) {
