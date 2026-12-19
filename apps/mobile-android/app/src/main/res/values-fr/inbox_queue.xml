@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">Bureau · %1$s</string>
     <string name="inbox_queue_not_resumable">Le processus fournisseur de cette requête n\'est plus disponible. Interrompez ou redémarrez l\'exécution pour continuer.</string>
     <string name="inbox_queue_undo_item">Annuler %1$s</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

@@ -4,6 +4,10 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -40,16 +44,29 @@ fun InboxRequestBody(
                 }
                 item.detail?.let { Text(it, color = colors.foreground, style = MaterialTheme.typography.bodyMedium) }
                 item.approvalReason?.let { Text(it, color = colors.foregroundMuted, style = MaterialTheme.typography.bodySmall) }
+                if (focus) item.approvalFullAccessOverride?.let { reason ->
+                    var expanded by remember(item.id, item.requestId) { mutableStateOf(false) }
+                    GoatInboxLink(stringResource(R.string.inbox_queue_full_access_question), expanded = expanded) { expanded = !expanded }
+                    if (expanded) Text(inboxFullAccessExplanation(reason), style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted)
+                }
                 val capability = if (focus) item.responseCapability == InboxResponseCapability.LIVE
                     else item.responseCapability in listOf(null, InboxResponseCapability.LIVE)
                 val options = if (focus) inboxFocusApprovalOptions(item) else item.groupedApprovalOptions
+                if (focus && !capability) Text(stringResource(R.string.inbox_queue_not_resumable),
+                    style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                if (focus) options.firstNotNullOfOrNull { it.warning }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.attention)
+                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     options.forEach { option ->
                         val label = if (!focus) groupedApprovalLabel(option) else option.label
                         GoatInboxActionPill(label, option.decision == "accept", enabled = enabled && capability) { onApprove(option.decision) }
                     }
                 }
-                if (!item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_approve),
+                if (focus && busy) Text(stringResource(R.string.inbox_queue_waiting_update),
+                    style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                if (if (focus) !item.canOperate || item.paused else !item.canOperate && !item.paused) Text(stringResource(R.string.inbox_queue_cannot_approve),
                     style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
             }
             InboxQueueKind.QUESTION -> {
@@ -88,7 +105,7 @@ fun InboxRequestBody(
             }
         }
         state.errors[item.id]?.let { Text(it, color = colors.danger, style = MaterialTheme.typography.bodySmall) }
-        if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onOpenThread)
+        if (!focus && onOpenThread != null) GoatInboxLink(stringResource(R.string.inbox_queue_open_thread), onClick = onOpenThread)
     }
 }
 

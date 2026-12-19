@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">Desktop · %1$s</string>
     <string name="inbox_queue_not_resumable">O processo do provedor para esta solicitação não está mais disponível. Interrompa ou reinicie a execução para continuar.</string>
     <string name="inbox_queue_undo_item">Desfazer %1$s</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">Desktop · %1$s</string>
     <string name="inbox_queue_not_resumable">The provider process for this request is no longer available. Interrupt or restart the run to continue.</string>
     <string name="inbox_queue_undo_item">Undo %1$s</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

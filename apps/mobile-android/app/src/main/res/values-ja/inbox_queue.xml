@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">デスクトップ · %1$s</string>
     <string name="inbox_queue_not_resumable">このリクエストのプロバイダープロセスは利用できなくなりました。続行するには実行を中断または再起動してください。</string>
     <string name="inbox_queue_undo_item">%1$s を元に戻す</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

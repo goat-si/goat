@@ -22,11 +22,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.R
+import androidx.compose.ui.res.stringResource
 
 /** Focus card, RN features/workspace/InboxTabScreen.tsx:1115-1200. */
 @Composable
@@ -101,8 +104,10 @@ fun GoatInboxUndo(title: String, label: String, accessibilityLabel: String, onUn
 
 /** Secondary thread link in RN InboxTabScreen.tsx:1574-1584. */
 @Composable
-fun GoatInboxLink(label: String, onClick: () -> Unit) {
+fun GoatInboxLink(label: String, expanded: Boolean? = null, onClick: () -> Unit) {
+    val state = expanded?.let { stringResource(if (it) R.string.inbox_queue_expanded else R.string.inbox_queue_collapsed) }
     Text(label, Modifier.heightIn(min = GoatTokens.MinTouchTarget).clickable(onClick = onClick)
+        .semantics { if (state != null) stateDescription = state }
         .wrapContentHeight(Alignment.CenterVertically), color = GoatTheme.colors.foregroundMuted,
         style = MaterialTheme.typography.labelMedium, textDecoration = TextDecoration.Underline)
 }

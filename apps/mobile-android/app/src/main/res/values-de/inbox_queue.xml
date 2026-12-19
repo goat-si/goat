@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">Desktop · %1$s</string>
     <string name="inbox_queue_not_resumable">Der Anbieterprozess für diese Anfrage ist nicht mehr verfügbar. Unterbrich den Lauf oder starte ihn neu, um fortzufahren.</string>
     <string name="inbox_queue_undo_item">%1$s rückgängig machen</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

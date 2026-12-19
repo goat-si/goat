@@ -23,6 +23,8 @@ import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.FleetPreferences
 import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.InboxResponseCapability
+import si.goat.mobile.core.InboxApprovalOption
+import si.goat.mobile.core.InboxApprovalFullAccessOverride
 
 /** Interaction expectations from RN InboxTabScreen.tsx:1072-1200, 1261-1292, 1395-1543. */
 @RunWith(RobolectricTestRunner::class)
@@ -186,5 +188,41 @@ class InboxInteractionTest {
         ui.settle()
         ui.click("Run release checks, Approval")
         assertDisabled(ui, "Allow once")
+    }
+
+    @Test fun focusExplainsWhenApprovalIsNoLongerLive() {
+        val (ui, client) = start()
+        val snapshot = client.inboxQueue.value
+        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+            if (it.id == "approval") it.copy(responseCapability = InboxResponseCapability.OTHER) else it
+        }))
+        ui.settle()
+        ui.click("Focus")
+        ui.assertShows("The provider process for this request is no longer available.")
+        assertDisabled(ui, "Allow once")
+    }
+
+    @Test fun focusShowsProviderApprovalWarning() {
+        val (ui, client) = start()
+        val snapshot = client.inboxQueue.value
+        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+            if (it.id == "approval") it.copy(approvalOptions = listOf(
+                InboxApprovalOption("accept", "Allow once", "Review this command first."))) else it
+        }))
+        ui.settle()
+        ui.click("Focus")
+        ui.assertShows("Review this command first.")
+    }
+
+    @Test fun focusShowsFullAccessExplanationOnRequest() {
+        val (ui, client) = start()
+        val snapshot = client.inboxQueue.value
+        client.setPreviewInboxQueue(snapshot.copy(items = snapshot.items.map {
+            if (it.id == "approval") it.copy(approvalFullAccessOverride = InboxApprovalFullAccessOverride.ASK_RULE) else it
+        }))
+        ui.settle()
+        ui.click("Focus")
+        ui.click("Why am I being asked this?")
+        ui.assertShows("Full access skips approvals, but an ask rule")
     }
 }

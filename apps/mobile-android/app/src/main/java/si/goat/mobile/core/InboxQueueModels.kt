@@ -6,8 +6,9 @@ import kotlinx.coroutines.flow.StateFlow
 enum class InboxQueueKind { APPROVAL, QUESTION, DECISION, HANDOFF, SECRET }
 enum class InboxResponseCapability { LIVE, NOT_RESUMABLE, OTHER }
 enum class InboxApprovalRequestKind { COMMAND, FILE_READ, FILE_CHANGE, MCP_ELICITATION, PERMISSION }
+enum class InboxApprovalFullAccessOverride { ASK_RULE, PROVIDER_CHECK }
 
-data class InboxApprovalOption(val decision: String, val label: String)
+data class InboxApprovalOption(val decision: String, val label: String, val warning: String? = null)
 data class InboxQuestionOption(val label: String, val value: String? = null, val description: String? = null)
 sealed interface InboxQuestionAnswer {
     data class Single(val value: String) : InboxQuestionAnswer
@@ -40,6 +41,7 @@ data class InboxQueueItem(
     val approvalAppName: String? = null,
     val approvalReason: String? = null,
     val approvalRequestKind: InboxApprovalRequestKind? = null,
+    val approvalFullAccessOverride: InboxApprovalFullAccessOverride? = null,
     val questions: List<InboxQuestion> = emptyList(),
     val routedToAgent: Boolean = false,
     val desktopHandoff: Boolean = false,

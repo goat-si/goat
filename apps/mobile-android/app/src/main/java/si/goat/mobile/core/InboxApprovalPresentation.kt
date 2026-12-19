@@ -46,3 +46,9 @@ fun inboxFocusApprovalHeading(item: InboxQueueItem): Pair<String, String> {
         }
     }
 }
+
+/** RN packages/client-runtime/src/state/threadRequests.ts:321-330. */
+fun inboxFullAccessExplanation(reason: InboxApprovalFullAccessOverride): String = when (reason) {
+    InboxApprovalFullAccessOverride.ASK_RULE -> "Full access skips approvals, but an ask rule in the agent's own settings matches this action, so it still asks. Remove or narrow that rule to stop these prompts."
+    InboxApprovalFullAccessOverride.PROVIDER_CHECK -> "Full access skips approvals, but the agent still stops for a few safety checks of its own that no setting can skip, such as a delete whose path it can't verify. GOAT can't turn these off, so check the request and approve it if it's what you expect."
+}

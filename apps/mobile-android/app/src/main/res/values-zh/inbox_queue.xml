@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">桌面 · %1$s</string>
     <string name="inbox_queue_not_resumable">此请求的提供商进程已不可用。请中断或重新启动运行以继续。</string>
     <string name="inbox_queue_undo_item">撤销 %1$s</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>

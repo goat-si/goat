@@ -66,6 +66,9 @@ Focused option checks also cover permission, computer-use, sign-in and custom
 provider labels; non-approval kinds have no default approval choices.
 Focus titles for command, file, elicitation and permission approvals follow
 `PendingApprovalCard.tsx:78-85`; their title regression failed before the fix.
+The Focus approval card also retains provider warnings, the full-access
+explanation and unavailable/responding notices (`PendingApprovalCard.tsx:220-286`).
+The corresponding headless interaction tests are written and still pending.
 Selected question options use the checked treatment from
 `PendingUserInputBody.tsx:145-181`; headless visual proof is still pending.
 The Focus thread and machine label truncates on one line, as at

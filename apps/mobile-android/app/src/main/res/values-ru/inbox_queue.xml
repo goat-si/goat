@@ -54,4 +54,5 @@
     <string name="inbox_queue_desktop_state">Рабочий стол · %1$s</string>
     <string name="inbox_queue_not_resumable">Процесс провайдера для этого запроса больше недоступен. Прервите или перезапустите выполнение, чтобы продолжить.</string>
     <string name="inbox_queue_undo_item">Отменить: %1$s</string>
+    <string name="inbox_queue_full_access_question">Why am I being asked this?</string>
 </resources>
