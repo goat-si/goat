@@ -124,6 +124,11 @@ struct AddEnvironmentContent: View {
         VStack(alignment: .leading, spacing: 26) {
             IncomingPenLinkCard(viewModel: viewModel)
             PairingViewCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
+            if let accountCard = viewModel.accountCard {
+                CloudAccountCardView(viewModel: accountCard)
+                    .disabled(viewModel.accountCardDisabled)
+                    .opacity(viewModel.accountCardDisabled ? 0.6 : 1)
+            }
             VStack(alignment: .leading, spacing: 8) {
                 PairingScanCard(viewModel: viewModel, onOpenSettings: onOpenSettings)
                 hint(viewModel.scanHint)

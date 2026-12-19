@@ -70,7 +70,7 @@ public final class PairingViewModel: Identifiable {
     /// Lane 12C's account card above the scan card, when the client serves the account calls (`PairingAccountCard`).
     public var accountCard: CloudWorkspacesViewModel?
     /// RN `<MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />` (ConnectionsNewRouteScreen.tsx:900).
-    public var accountCardDisabled: Bool { false }
+    public var accountCardDisabled: Bool { isSubmitting || penPairingActive }
     /// The page's next scroll (`PairingScrollRequest`).
     public private(set) var scrollRequest: PairingScrollRequest?
     public private(set) var hostInput = ""

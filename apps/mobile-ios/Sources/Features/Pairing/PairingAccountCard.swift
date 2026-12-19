@@ -19,18 +19,27 @@ struct AppleGatedCloudAccountClient: CloudAccountClient {
     let base: any CloudAccountClient
     let appleEntitled: Bool
 
-    func loadSnapshot() async throws -> CloudAccountSnapshot { try await base.loadSnapshot() }
-    func startGoogleSignIn() async throws -> CloudAccountSnapshot { try await base.startGoogleSignIn() }
-    func continueBrowserSignIn() async throws -> CloudAccountSnapshot { try await base.continueBrowserSignIn() }
-    func cancelBrowserSignIn() async throws -> CloudAccountSnapshot { try await base.cancelBrowserSignIn() }
-    func startAppleSignIn() async throws -> CloudAccountSnapshot { try await base.startAppleSignIn() }
+    private func gated(_ snapshot: CloudAccountSnapshot) -> CloudAccountSnapshot {
+        var snapshot = snapshot
+        snapshot.supportsAppleSignIn = snapshot.supportsAppleSignIn && appleEntitled
+        return snapshot
+    }
+
+    func loadSnapshot() async throws -> CloudAccountSnapshot { gated(try await base.loadSnapshot()) }
+    func startGoogleSignIn() async throws -> CloudAccountSnapshot { gated(try await base.startGoogleSignIn()) }
+    func continueBrowserSignIn() async throws -> CloudAccountSnapshot { gated(try await base.continueBrowserSignIn()) }
+    func cancelBrowserSignIn() async throws -> CloudAccountSnapshot { gated(try await base.cancelBrowserSignIn()) }
+    func startAppleSignIn() async throws -> CloudAccountSnapshot {
+        guard appleEntitled else { return gated(try await base.loadSnapshot()) }
+        return gated(try await base.startAppleSignIn())
+    }
     func requestMachineApproval(nodeId: String) async throws -> CloudAccountSnapshot {
-        try await base.requestMachineApproval(nodeId: nodeId)
+        gated(try await base.requestMachineApproval(nodeId: nodeId))
     }
     func completeApprovedMachineConnection(nodeId: String) async throws -> CloudAccountSnapshot? {
-        try await base.completeApprovedMachineConnection(nodeId: nodeId)
+        try await base.completeApprovedMachineConnection(nodeId: nodeId).map(gated)
     }
-    func signOut() async throws -> CloudAccountSnapshot { try await base.signOut() }
+    func signOut() async throws -> CloudAccountSnapshot { gated(try await base.signOut()) }
 }
 
 /// The account card shows no cloud runs (RN's card has none), so its model loads none.
@@ -46,6 +55,14 @@ enum PairingAccountCard {
     /// The card's model for a client that serves the account calls, else nil (no card).
     @MainActor
     static func model(for client: (any CloudAccountClient)?, appleEntitled: Bool = PairingAppleSignIn.entitled) -> CloudWorkspacesViewModel? {
-        nil
+        guard let client else { return nil }
+        return CloudWorkspacesViewModel(
+            accountClient: AppleGatedCloudAccountClient(base: client, appleEntitled: appleEntitled),
+            runClient: PairingPageCloudRuns()
+        )
     }
+}
+
+extension PreviewGoatCoreClient: GoatCloudAccountProviding {
+    public func makeCloudAccountClient() -> any CloudAccountClient { PreviewCloudAccountClient() }
 }

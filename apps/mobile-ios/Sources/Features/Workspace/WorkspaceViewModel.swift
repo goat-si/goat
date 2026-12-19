@@ -131,7 +131,7 @@ public final class WorkspaceViewModel {
             self.client = client
         }
         self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
-        self.cloudAccountClient = nil
+        self.cloudAccountClient = (client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())

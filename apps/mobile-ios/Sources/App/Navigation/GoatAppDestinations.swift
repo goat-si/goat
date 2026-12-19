@@ -234,10 +234,13 @@ public enum GoatAppDestinations {
         if presentation == .card, !delivered, route.penDeepLink == nil, let active = workspace.activePairingViewModel,
            AddEnvironmentRoute(settingsParams: active.route.settingsParams) == route {
             active.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+            if active.accountCard == nil { active.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient) }
             return active
         }
         let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
         model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+        // RN's account card above the scan card (ConnectionsNewRouteScreen.tsx:900), when the client has account calls.
+        model.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient)
         return model
     }
 
