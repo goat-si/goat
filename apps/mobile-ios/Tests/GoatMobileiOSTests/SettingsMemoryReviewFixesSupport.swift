@@ -20,6 +20,9 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     var searchLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage)?
     var upsertLegacyMemoryHandler: (@Sendable (String, GoatCoreLegacyMemoryUpsertInput) async throws -> GoatCoreLegacyMemoryMutationReceipt)?
     private(set) var subscribeMemoryStatusCallCount: Int = 0
+    /// Counts writeMemoryFile calls; a set gate holds each write until the test releases it.
+    private(set) var writeMemoryFileCallCount: Int = 0
+    var writeMemoryFileGate: (@Sendable () async -> Void)?
     private var settingsContinuations: [AsyncThrowingStream<GoatCoreMemorySettingsState, any Error>.Continuation] = []
     private var accessContinuations: [String: [AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error>.Continuation]] = [:]
     private var legacyConversationSettingsContinuations: [AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error>.Continuation] = []
@@ -134,7 +137,16 @@ final class ControlledMemoryTestClient: GoatCoreClientProtocol, @unchecked Senda
     }
 
     func writeMemoryFile(environmentID: String, path: String, content: String, baseRevision: String) async throws -> GoatCoreMemoryEditResult {
-        try await preview.writeMemoryFile(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
+        let gate = lock.withLock { () -> (@Sendable () async -> Void)? in
+            writeMemoryFileCallCount += 1
+            return writeMemoryFileGate
+        }
+        if let gate {
+            await gate()
+            // A live client's call throws when its task is cancelled.
+            try Task.checkCancellation()
+        }
+        return try await preview.writeMemoryFile(environmentID: environmentID, path: path, content: content, baseRevision: baseRevision)
     }
 
     func removeMemoryFile(environmentID: String, path: String, baseRevision: String) async throws -> GoatCoreMemoryRemoveResult {
