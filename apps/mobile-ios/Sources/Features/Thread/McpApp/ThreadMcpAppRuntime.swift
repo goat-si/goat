@@ -67,7 +67,7 @@ final class ThreadMcpAppRuntime: ObservableObject {
                 onTerminated: { [weak self] in
                     guard let self else { return }
                     if self.crashState.processTerminated() { Task { await self.start() } }
-                    else { self.stop(); self.status = .failed("The app stopped unexpectedly.") }
+                    else { self.stop(sendTeardown: false); self.status = .failed("The app stopped unexpectedly.") }
                 })
             status = .ready
             await refreshToolCall()
@@ -170,7 +170,11 @@ final class ThreadMcpAppRuntime: ObservableObject {
         guard generation == current else { return }
         navigateAway()
     }
-    private func navigateAway() { stop(); status = .navigated }
-    func stop() { generation += 1; decline(); host?.dispose(); host = nil; coordinator = nil }
+    private func navigateAway() { stop(sendTeardown: false); status = .navigated }
+    func stop(sendTeardown: Bool = true) {
+        generation += 1; decline()
+        if sendTeardown { host?.teardownWithoutWaiting() } else { host?.dispose() }
+        host = nil; coordinator = nil
+    }
 }
 #endif

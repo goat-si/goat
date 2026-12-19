@@ -54,6 +54,16 @@ final class ThreadMcpAppHostTests: XCTestCase {
         harness.sent.first { ($0["id"] as? String) == id }
     }
 
+    func testUnmountSendsOneBestEffortTeardown() {
+        let harness = Harness()
+        let host = makeHost(harness)
+        initialize(host)
+        host.teardownWithoutWaiting()
+        host.teardownWithoutWaiting()
+        XCTAssertEqual(harness.sent.filter { $0["method"] as? String == "ui/resource-teardown" }.count, 1)
+        XCTAssertTrue(host.disposed)
+    }
+
     func testInitializesThenReplaysTheToolInputAndResult() {
         let harness = Harness()
         let host = makeHost(harness)

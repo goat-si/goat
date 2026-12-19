@@ -259,6 +259,17 @@ final class ThreadMcpAppHost {
         disposed = true
     }
 
+    /// An unmount cannot wait for the response, but the app still gets the request before its view goes away.
+    func teardownWithoutWaiting() {
+        guard !disposed else { return }
+        if initialized, teardownID == nil {
+            let id = "goat-host-\(nextHostRequestID)"
+            nextHostRequestID += 1
+            post(["jsonrpc": "2.0", "id": id, "method": "ui/resource-teardown", "params": [String: Any]()])
+        }
+        dispose()
+    }
+
     static func jsonEqual(_ left: Any?, _ right: Any?) -> Bool {
         func encode(_ value: Any?) -> Data? {
             guard let value else { return nil }
