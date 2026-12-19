@@ -124,6 +124,7 @@ fun GoatNavigationHost(
                         isTop = isTop,
                         backProgress = if (isTop) backProgress else 0f,
                         dismissRequests = router.sheetDismissRequests,
+                        blocksDismiss = { navigator.removalBlocked(entry.key) },
                         onDismissed = { navigator.dismissEntry(entry.key) },
                     ) {
                         EntryContent(entry, navigator, holder, router, fill = false)
@@ -150,6 +151,7 @@ private fun EntryContent(
     CompositionLocalProvider(
         LocalViewModelStoreOwner provides owner,
         LocalOnBackPressedDispatcherOwner provides router.ownerFor(entry.key),
+        LocalGoatEntryKey provides entry.key,
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
