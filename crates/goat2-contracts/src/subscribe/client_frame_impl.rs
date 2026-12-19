@@ -111,6 +111,9 @@ impl ClientFrame {
             | Self::BotChannel {
                 client_request_id, ..
             }
+            | Self::BotApi {
+                client_request_id, ..
+            }
             | Self::ProactiveAction {
                 client_request_id, ..
             }
@@ -169,6 +172,9 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::ResolveRequest {
+                client_request_id, ..
+            }
+            | Self::SendChatApproval {
                 client_request_id, ..
             }
             | Self::ArchiveThread {

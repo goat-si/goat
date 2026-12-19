@@ -1,5 +1,12 @@
 package si.goat.mobile.ui.features.thread
 
+import si.goat.mobile.features.wave11f.Wave11FAutomationStripSlot
+import si.goat.mobile.features.wave11f.Wave11FBoardSheetHost
+import si.goat.mobile.features.wave11f.Wave11FDictationControl
+import si.goat.mobile.features.wave11f.Wave11FFeedOverlays
+import si.goat.mobile.features.wave11f.wave11fDictationActive
+import si.goat.mobile.features.wave11f.Wave11FThreadActionsButton
+import si.goat.mobile.features.wave11f.rememberWave11FThreadSurfaces
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -26,6 +33,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CallMerge
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Folder
@@ -52,6 +60,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -63,11 +72,20 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.DiffScope
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.resolve
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
+import si.goat.mobile.features.git.GitActionProgressOverlay
 import si.goat.mobile.features.terminal.TerminalScreen
+import si.goat.mobile.navigation.GoatRoute
+import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -96,6 +114,8 @@ fun ThreadDetailScreen(
     modifier: Modifier = Modifier,
     /** Opens the thread's linked pull requests (RN ThreadPullRequests sheet); null hides the PRs pill. */
     onOpenPullRequests: (() -> Unit)? = null,
+    /** The thread route's environment (RN ThreadRouteScreen route params); null where no route carries one. */
+    routeEnvironmentId: String? = null,
 ) {
     val colors = GoatTheme.colors
     val uiScope = rememberCoroutineScope()
@@ -105,15 +125,23 @@ fun ThreadDetailScreen(
     DisposableEffect(vmScope) {
         onDispose { vmScope.cancel() }
     }
-    val viewModel = remember(coreClient, threadId, vmScope, draftStore) {
+    val resources = LocalContext.current.resources
+    val viewModel = remember(coreClient, threadId, vmScope, draftStore, resources) {
         ThreadViewModel(
             threadId = threadId,
             coreClient = coreClient,
             scope = vmScope,
             draftStore = draftStore,
+            resolveComposerText = { it.resolve(resources) },
         )
     }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val environmentId = routeEnvironmentId?.takeIf { it.isNotBlank() } ?: workspace.threads.firstOrNull { it.id == threadId }
+        ?.environmentId?.takeIf { it.isNotBlank() }
+        ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
+    val navigator = LocalGoatNavigator.current
+    val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, threadId) // Hook for Wave 11F (N5-201)
     val framePacedStreamState = rememberFramePacedStreamingText(viewModel.streamingDelta)
     var activeDevSheet by rememberSaveable(threadId) { mutableStateOf<ThreadDevSurfaceSheet?>(null) }
     var pendingDiffScope by rememberSaveable(threadId) { mutableStateOf(DiffScope.WORKING_TREE) }
@@ -169,14 +197,6 @@ fun ThreadDetailScreen(
         )
     }
 
-    if (state.showAttachPickerSheet) {
-        ComposerAttachPickerSheet(
-            isPreviewDemoActive = isPreviewDemoActive,
-            onAddAttachment = viewModel::addAttachment,
-            onDismiss = viewModel::dismissAttachPicker,
-        )
-    }
-
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -194,9 +214,12 @@ fun ThreadDetailScreen(
             },
             isStreaming = state.isStreaming,
             onNavigateBack = onNavigateBack,
+            trailing = { Wave11FThreadActionsButton(wave11f) }, // Hook for Wave 11F (N5-201): Thread actions
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
+
+        Wave11FAutomationStripSlot(wave11f) // Hook for Wave 11F (N5-201): RN ThreadDetailScreen.tsx:1456-1467
 
         ThreadDevSurfaceToolbarStrip(
             onOpenDiff = {
@@ -206,6 +229,14 @@ fun ThreadDetailScreen(
             onOpenFiles = { activeDevSheet = ThreadDevSurfaceSheet.FILES },
             onOpenTerminal = { activeDevSheet = ThreadDevSurfaceSheet.TERMINAL },
             onOpenPullRequests = onOpenPullRequests,
+            // RN ThreadHeader.tsx:171-176 "Open git controls" -> ThreadRouteScreen.tsx:674-684 GitOverview on phones.
+            onOpenGitControls = if (
+                state.localWorkspaceAvailable && environmentId.isNotBlank() && navigator.canOpen(GoatRouteName.GitOverview)
+            ) {
+                { navigator.navigate(GoatRoute.GitOverview(GoatThreadRef(environmentId, threadId))) }
+            } else {
+                null
+            },
         )
 
         HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
@@ -268,6 +299,11 @@ fun ThreadDetailScreen(
                             onAskDraftChange = viewModel::updateAskDraft,
                             onSubmitAskAnswer = viewModel::submitAskAnswer,
                             onCopyCode = { /* clipboard write handled in component */ },
+                            environmentId = environmentId,
+                            hostCalls = coreClient,
+                            draftQuestionAttachments = state.draftQuestionAttachments,
+                            onQuestionAttachmentsAdded = viewModel::addQuestionAttachments,
+                            onRemoveQuestionAttachment = viewModel::removeQuestionAttachment,
                         )
                     }
                 }
@@ -285,6 +321,18 @@ fun ThreadDetailScreen(
                         .padding(16.dp),
                 )
             }
+
+            // RN ThreadRouteScreen.tsx:1220-1224 GitActionProgressOverlay: git actions report here after their sheet closes.
+            if (environmentId.isNotBlank()) {
+                GitActionProgressOverlay(
+                    ref = GoatThreadRef(environmentId, threadId),
+                    prCalls = coreClient,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                )
+            }
+            Wave11FFeedOverlays(wave11f, state.items, listState) // Hook for Wave 11F (N5-201): browser cards, find bar
         }
 
         if (state.outbox.isNotEmpty()) {
@@ -320,10 +368,29 @@ fun ThreadDetailScreen(
             onSend = viewModel::sendMessage,
             onStop = viewModel::stopRun,
             onOpenModelPicker = viewModel::openModelPicker,
-            onOpenAttachPicker = viewModel::openAttachPicker,
             onRemoveAttachment = viewModel::removeAttachment,
+            attachButton = {
+                ComposerAttachmentMenuButton(
+                    threadId = threadId,
+                    environmentId = environmentId,
+                    coreClient = coreClient,
+                    existingAttachmentCount = state.attachments.size,
+                    disabled = !state.hasSnapshot || state.isSending,
+                    isDraft = false,
+                    onAttachmentsAdded = viewModel::addAttachments,
+                )
+            },
+            attachmentsStrip = {
+                ComposerAttachmentStrip(
+                    attachments = state.attachments,
+                    onRemove = viewModel::removeAttachment,
+                )
+            },
+            dictation = if (wave11f.dictationTranscriber == null) null else { m -> Wave11FDictationControl(wave11f, draftStore, state.title, !state.hasSnapshot || state.isSending, state.draftText, viewModel::updateDraftText, viewModel::sendMessage, m) }, // Hook for Wave 11F (N5-201)
+            dictationActive = wave11fDictationActive(wave11f), // Hook for Wave 11F (N5-201)
         )
     }
+    Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
 }
 
 @Composable
@@ -332,6 +399,7 @@ private fun ThreadDetailHeader(
     subtitle: String,
     isStreaming: Boolean,
     onNavigateBack: (() -> Unit)?,
+    trailing: @Composable () -> Unit = {}, // Hook for Wave 11F (N5-201)
 ) {
     val colors = GoatTheme.colors
     Row(
@@ -375,6 +443,7 @@ private fun ThreadDetailHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        trailing() // Hook for Wave 11F (N5-201)
     }
 }
 
@@ -384,6 +453,7 @@ private fun ThreadDevSurfaceToolbarStrip(
     onOpenFiles: () -> Unit,
     onOpenTerminal: () -> Unit,
     onOpenPullRequests: (() -> Unit)?,
+    onOpenGitControls: (() -> Unit)?,
 ) {
     Row(
         modifier = Modifier
@@ -396,6 +466,9 @@ private fun ThreadDevSurfaceToolbarStrip(
         DevToolPillButton("Diff", Icons.Rounded.Code, onOpenDiff)
         DevToolPillButton("Files", Icons.Rounded.Folder, onOpenFiles)
         DevToolPillButton("Terminal", Icons.Rounded.Terminal, onOpenTerminal)
+        if (onOpenGitControls != null) {
+            DevToolPillButton("Git", Icons.Rounded.AccountTree, onOpenGitControls, contentDescription = "Open git controls")
+        }
         if (onOpenPullRequests != null) DevToolPillButton("PRs", Icons.Rounded.CallMerge, onOpenPullRequests)
     }
 }
@@ -405,6 +478,7 @@ private fun DevToolPillButton(
     label: String,
     icon: ImageVector,
     onClick: () -> Unit,
+    contentDescription: String = "Open $label",
 ) {
     val colors = GoatTheme.colors
     Surface(
@@ -419,7 +493,7 @@ private fun DevToolPillButton(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Icon(icon, contentDescription = "Open $label", tint = colors.foreground, modifier = Modifier.size(16.dp))
+            Icon(icon, contentDescription = contentDescription, tint = colors.foreground, modifier = Modifier.size(16.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, color = colors.foreground)
         }
     }

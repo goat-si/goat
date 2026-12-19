@@ -2,7 +2,7 @@
 // Strictly driven by host-reported metadata via fleetControlMeta.ts (never fabricates numbers).
 import { useState } from "react";
 import type { FleetMachine, FleetSnapshot } from "@goat2/contracts-rs";
-import { canStepDownWebHub, evaluateWebHubCandidate, summarizeFleetHub } from "@goat2/client";
+import { summarizeFleetHub } from "@goat2/client";
 import type { FleetHubMutationOptions } from "../../fleet/fleetControlClient.ts";
 import {
   formatRelayBytes,
@@ -15,17 +15,14 @@ import {
   type HostRelayMetadata,
 } from "../../fleet/fleetControlMeta.ts";
 import { TailscaleProxyRoutingSection } from "../../fleet/TailscaleProxyRoutingSection.tsx";
-import { fleetMachineState } from "../../fleet/machineState.ts";
-import { localizeHostError } from "../../i18n/hostErrors";
 import { useWebT, type WebTranslationKey, type WebTranslationVars } from "../../i18n/index.ts";
 import {
   HubBadge,
-  HubConfirmPanel,
   HubRecoveryBanner,
-  hubDisabledReasonText,
   type SetHomeHandler,
   type StepDownHandler,
 } from "./HubRoleControls.tsx";
+import { HubVoterSection, type SetVotersHandler } from "./HubVoterControls.tsx";
 import { ChevronRight, FAINT, INK, Laptop, MUTED, NEEDS_YOU, mText } from "./MachineControls.tsx";
 
 type WebTranslate = (key: WebTranslationKey, vars?: WebTranslationVars) => string;
@@ -280,12 +277,14 @@ export function MachinesHomeSubpage({
   onBack,
   onSetHome,
   onStepDown,
+  onSetVoters,
 }: {
   readonly snapshot: FleetSnapshot | null;
   readonly live: boolean;
   readonly onBack: () => void;
   readonly onSetHome?: SetHomeHandler | undefined;
   readonly onStepDown?: StepDownHandler | undefined;
+  readonly onSetVoters?: SetVotersHandler | undefined;
 }) {
   const webT = useWebT();
   const [pendingNodeId, setPendingNodeId] = useState<string | null>(null);
@@ -302,26 +301,28 @@ export function MachinesHomeSubpage({
   const showVoters = (home !== null || controlPlane !== null) && machines.length >= 2 && activeVoters.length > 0;
   const voterCount = home?.voterCount ?? activeVoters.length;
 
-  const voterRows: ReadonlyArray<{
-    readonly nodeId: string;
-    readonly name: string;
-    readonly isHome: boolean;
-    readonly machine: FleetMachine | null;
-  }> = (() => {
-    if (!showVoters) return [];
-    const byId = new Map(machines.map((m) => [m.status.machine.nodeId, m]));
-    return activeVoters.map((nodeId) => {
-      const matched = byId.get(nodeId) ?? null;
-      return {
-        nodeId,
-        name: matched?.status.machine.name ?? (home && nodeId === home.nodeId ? home.name : nodeId),
-        isHome: nodeId === overview.hubNodeId,
-        machine: matched,
-      };
-    });
-  })();
-
   const health = home === null ? null : homeHealthState(home, live);
+
+  const handleSetVoters = async (
+    voterNodeIds: ReadonlyArray<string>,
+    confirmShrink: boolean,
+  ): Promise<boolean> => {
+    if (onSetVoters === undefined || busy) return false;
+    setBusy(true);
+    setActionError(null);
+    setActionNotice(null);
+    try {
+      const res = await onSetVoters(voterNodeIds, confirmShrink ? { confirmShrink: true } : {});
+      const nextCount = res?.voterNodeIds.length ?? voterNodeIds.length;
+      setActionNotice(webT("settings.machines.home.votersUpdated", { count: nextCount }));
+      setBusy(false);
+      return true;
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      setBusy(false);
+      return false;
+    }
+  };
 
   const handleConfirmSetHome = async (machine: FleetMachine, mode: "initial" | "switch" | "takeover") => {
     if (onSetHome === undefined || busy) return;
@@ -494,183 +495,37 @@ export function MachinesHomeSubpage({
           </section>
 
           {showVoters ? (
-            <section
-              aria-label={webT("settings.machines.home.votersTitle")}
-              data-home-voter-controls=""
-              style={{ display: "flex", flexDirection: "column", gap: 8 }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.home.votersTitle")}</div>
-                <div style={{ ...mText(12, 16, MUTED), fontVariantNumeric: "tabular-nums" }}>
-                  {voterCount === 1
-                    ? webT("settings.machines.home.votersSubtitleOne")
-                    : webT("settings.machines.home.votersSubtitle", { count: voterCount })}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  borderRadius: 12,
-                  boxShadow: "var(--goat2-border, #ECECEC) 0px 0px 0px 1px inset",
-                  display: "flex",
-                  flexDirection: "column",
-                  overflow: "clip",
-                }}
-              >
-                {voterRows.map((entry, index) => {
-                  const isOnline = entry.machine?.status.state === "online";
-                  const switchedOff = entry.machine != null && fleetMachineState(entry.machine.status) === "switched_off";
-                  const evaluation =
-                    entry.machine !== null
-                      ? evaluateWebHubCandidate({
-                          machine: entry.machine,
-                          snapshot,
-                          live,
-                          hostControlsAvailable: onSetHome !== undefined,
-                        })
-                      : null;
-                  const canSetHome = !entry.isHome && evaluation !== null && evaluation.canSetAsHub && !busy;
-                  const canStepDown =
-                    entry.isHome &&
-                    !busy &&
-                    canStepDownWebHub({
-                      machine: entry.machine,
-                      snapshot,
-                      live,
-                      stepDownAvailable: onStepDown !== undefined,
-                    });
-                  const disabledNote =
-                    !entry.isHome && evaluation !== null && !evaluation.canSetAsHub && evaluation.disabledReason !== "host_controls_unavailable"
-                      ? hubDisabledReasonText(evaluation.disabledReason, webT)
-                      : null;
-
-                  return (
-                    <div
-                      key={entry.nodeId}
-                      data-home-voter-row={entry.nodeId}
-                      style={{
-                        borderBottom:
-                          index === voterRows.length - 1 ? undefined : "1px solid var(--goat2-line, #F0F0F0)",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 10,
-                        paddingBlock: 12,
-                        paddingInline: 14,
-                      }}
-                    >
-                      <div style={{ alignItems: "center", display: "flex", gap: 12 }}>
-                        <Laptop size={16} />
-                        <div style={{ display: "flex", flex: "1 1 0%", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                          <div style={{ alignItems: "center", display: "flex", gap: 8 }}>
-                            <span style={mText(13, 18, INK, 500)}>{entry.name}</span>
-                            {entry.isHome ? (
-                              <HubBadge compact />
-                            ) : (
-                              <span
-                                style={{
-                                  backgroundColor: "var(--goat2-surface-muted, #F3F3F3)",
-                                  borderRadius: 6,
-                                  paddingBlock: 1,
-                                  paddingInline: 7,
-                                  ...mText(12, 16, MUTED, 500),
-                                }}
-                              >
-                                {webT("settings.machines.home.voterBadge")}
-                              </span>
-                            )}
-                          </div>
-                          <div style={mText(12, 16, MUTED)}>
-                            {entry.machine === null
-                              ? entry.nodeId
-                              : switchedOff || entry.machine.status.state === "goat_off"
-                                ? webT("settings.machines.status.switchedOff")
-                                : isOnline
-                                  ? webT("settings.machines.status.online")
-                                  : webT("settings.machines.status.offline")}
-                            {disabledNote !== null ? ` · ${disabledNote}` : ""}
-                          </div>
-                        </div>
-                        {entry.isHome && !overview.coordinated ? (
-                          <button
-                            type="button"
-                            disabled={!canStepDown}
-                            onClick={() => void handleStepDown()}
-                            style={{
-                              all: "unset",
-                              borderRadius: 8,
-                              boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                              cursor: canStepDown ? "pointer" : "default",
-                              height: 28,
-                              opacity: canStepDown ? 1 : 0.45,
-                              paddingInline: 10,
-                              ...mText(12, 16, MUTED, 500),
-                            }}
-                          >
-                            {webT("settings.machines.home.stepDown")}
-                          </button>
-                        ) : null}
-                        {!entry.isHome ? (
-                          <button
-                            type="button"
-                            disabled={!canSetHome}
-                            onClick={() => {
-                              if (evaluation?.oneClickSwitch && entry.machine !== null) {
-                                setPendingNodeId(null);
-                                void handleConfirmSetHome(entry.machine, evaluation.mode);
-                                return;
-                              }
-                              setActionError(null);
-                              setActionNotice(null);
-                              setPendingNodeId(entry.nodeId);
-                            }}
-                            style={{
-                              all: "unset",
-                              borderRadius: 8,
-                              boxShadow: "var(--goat2-input-border, #DFDFDF) 0px 0px 0px 1px inset",
-                              cursor: canSetHome ? "pointer" : "default",
-                              height: 28,
-                              opacity: canSetHome ? 1 : 0.45,
-                              paddingInline: 10,
-                              ...mText(12, 16, INK, 500),
-                            }}
-                          >
-                            {webT("settings.machines.home.setAsHome")}
-                          </button>
-                        ) : null}
-                      </div>
-
-                      {pendingNodeId === entry.nodeId && entry.machine !== null && evaluation?.canSetAsHub && !evaluation.oneClickSwitch ? (() => {
-                        const targetMachine = entry.machine;
-                        return (
-                          <HubConfirmPanel
-                            machine={targetMachine}
-                            evaluation={evaluation}
-                            busy={busy}
-                            error={actionError}
-                            onConfirm={() => void handleConfirmSetHome(targetMachine, evaluation.mode)}
-                            onCancel={() => {
-                              setPendingNodeId(null);
-                              setActionError(null);
-                            }}
-                          />
-                        );
-                      })() : null}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {actionError !== null && pendingNodeId === null ? (
-                <div role="alert" style={mText(12, 16, MUTED)}>
-                  {localizeHostError(actionError)}
-                </div>
-              ) : null}
-              {actionNotice !== null ? (
-                <div role="status" data-home-action-notice="" style={mText(12, 16, MUTED)}>
-                  {actionNotice}
-                </div>
-              ) : null}
-            </section>
+            <HubVoterSection
+              snapshot={snapshot}
+              live={live}
+              homeName={home?.name ?? null}
+              homeNodeId={home?.nodeId ?? null}
+              voterCount={voterCount}
+              onSetHome={onSetHome}
+              onStepDown={onStepDown}
+              onSetVoters={onSetVoters}
+              busy={busy}
+              actionError={actionError}
+              actionNotice={actionNotice}
+              pendingHomeNodeId={pendingNodeId}
+              onStartSetHome={(nodeId, machine, oneClick, mode) => {
+                if (oneClick && machine !== null) {
+                  setPendingNodeId(null);
+                  void handleConfirmSetHome(machine, mode);
+                  return;
+                }
+                setActionError(null);
+                setActionNotice(null);
+                setPendingNodeId(nodeId);
+              }}
+              onConfirmSetHome={(machine, mode) => void handleConfirmSetHome(machine, mode)}
+              onCancelSetHome={() => {
+                setPendingNodeId(null);
+                setActionError(null);
+              }}
+              onStepDownClick={() => void handleStepDown()}
+              onVotersSubmit={handleSetVoters}
+            />
           ) : null}
         </>
       )}

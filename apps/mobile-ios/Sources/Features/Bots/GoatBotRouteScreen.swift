@@ -17,22 +17,40 @@ final class GoatBotRouteState {
 public struct GoatBotRouteScreen: View {
     @State private var viewModel: GoatBotFullViewModel
     @State private var state: GoatBotRouteState
-    private let botID: String?
     private let attached: Bool
+    private let workspace: WorkspaceViewModel
 
     public init(route: GoatRoute, workspace: WorkspaceViewModel) {
-        if case .goatBot(let botId, _) = route {
+        var botID: String?
+        var rosterMachineID: String?
+        if case .goatBot(let botId, let rosterEnvironmentId) = route {
             botID = botId
-        } else {
-            botID = nil
+            rosterMachineID = rosterEnvironmentId
         }
         let state = GoatBotRouteState()
         _state = State(initialValue: state)
         attached = Self.isAttached(workspace.client)
-        _viewModel = State(initialValue: GoatBotFullViewModel(
+        self.workspace = workspace
+        let model = GoatBotFullViewModel(
             service: Self.service(for: workspace.client),
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
-        ))
+        )
+        model.requestedBotID = botID
+        // P7T1a-13: the roster named the machine the member lives on (RN rosterEnvironmentId).
+        model.requestedMachineName = rosterMachineID.flatMap { id in
+            workspace.snapshot?.machines.first { $0.id == id }?.name ?? id
+        }
+        model.triggerSources = Self.triggerSources(workspace.snapshot)
+        _viewModel = State(initialValue: model)
+    }
+
+    /// What the composer's @ can mention: the workspace's machines and its threads in list order.
+    static func triggerSources(_ snapshot: WorkspaceSnapshot?) -> GoatBotTriggerSources? {
+        guard let snapshot else { return nil }
+        return GoatBotTriggerSources(
+            machines: snapshot.machines.map { GoatBotTriggerMachine(id: $0.id, label: $0.name) },
+            threads: snapshot.threads.map { GoatBotTriggerThread(id: $0.id, title: $0.title, machine: $0.machineName) }
+        )
     }
 
     static func service(for client: any GoatCoreClientProtocol) -> any GoatBotFullServicing {
@@ -45,15 +63,26 @@ public struct GoatBotRouteScreen: View {
     }
 
     /// What the chat's controls open. Home shows the bot Home sheet, Open thread selects the thread the way RN's
-    /// `onSelectThread` does (GoatBotScreen.tsx:1286), Open PR hands the link to the system, and Channels opens its
-    /// Settings page only once that page is registered. Artifacts keep the screen's default until the artifact viewer
-    /// route is registered.
+    /// `onSelectThread` does (GoatBotScreen.tsx:1286), Open PR hands the link to the system, an artifact opens the
+    /// artifact viewer on its machine (GoatBotNativeFeed.tsx:690-698), and Channels shows and opens its Settings page
+    /// only once that page is registered.
     static func navigation(
         workspace: WorkspaceViewModel,
         state: GoatBotRouteState,
         openURL: @escaping @MainActor (URL) -> Void
     ) -> GoatBotFullNavigation {
         GoatBotFullNavigation(
+            openArtifact: { [weak workspace] artifact in
+                // RN opens nothing without the chat's machine (environmentId === null).
+                guard let workspace, workspace.navigator.canOpen(.artifactViewer),
+                      let machine = GoatBotRouteScreen.artifactMachine(artifact, machines: workspace.snapshot?.machines ?? []) else { return }
+                workspace.navigator.navigate(ArtifactViewerDestination.route(for: ArtifactViewerRoute(
+                    machineID: machine.id,
+                    machineLabel: artifact.machineLabel,
+                    artifactID: artifact.artifactID,
+                    version: artifact.version
+                )))
+            },
             openThread: { [weak workspace] threadID in workspace?.openThread(id: threadID) },
             openURL: openURL,
             openHome: { [weak state] in state?.isHomePresented = true },
@@ -61,8 +90,16 @@ public struct GoatBotRouteScreen: View {
                 guard let navigator = workspace?.navigator, navigator.canOpen(.settingsChannels),
                       let route = GoatRoute.settingsPageRoute(.settingsChannels) else { return }
                 _ = navigator.openSettings(route)
-            }
+            },
+            channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false }
         )
+    }
+
+    /// The machine an artifact opens on: its machine id (its own, or the chat's). A name is never identity: machines can
+    /// share or change names, so without an id nothing opens rather than another machine's artifact.
+    static func artifactMachine(_ artifact: GoatBotArtifactRef, machines: [MachineSummary]) -> MachineSummary? {
+        guard let id = artifact.machineID else { return nil }
+        return machines.first { $0.id == id }
     }
 
     @MainActor
@@ -76,16 +113,20 @@ public struct GoatBotRouteScreen: View {
         if attached {
             chat
         } else {
+            // P6G3-06: the route keeps RN's "GOAT Bot" title (Stack.tsx:815-819) over the notice.
             GoatUnattachedStateView(state: .goatBot)
+                .navigationTitle("GOAT Bot")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
         }
     }
 
     private var chat: some View {
         @Bindable var state = state
         return GoatBotChatView(viewModel: viewModel)
-            .onChange(of: viewModel.bots.map(\.id)) { _, ids in
-                guard let botID, ids.contains(botID), viewModel.bot?.id != botID else { return }
-                viewModel.open(botID: botID)
+            .onChange(of: workspace.snapshot) { _, snapshot in
+                viewModel.triggerSources = Self.triggerSources(snapshot)
             }
             .sheet(isPresented: $state.isHomePresented) {
                 NavigationStack {

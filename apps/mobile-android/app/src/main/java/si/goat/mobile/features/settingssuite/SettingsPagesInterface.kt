@@ -227,11 +227,15 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
     return page(SettingsRoute.APPEARANCE, sections)
 }
 
+/**
+ * Language page (RN `SettingsLanguageRouteScreen.tsx:18,43`).
+ * Selection is a device preference overlaid from [SettingsAppLocaleStore] and intercepted in [SettingsSuiteViewModel.apply].
+ */
 internal fun language(snapshot: SettingsSuiteSnapshot) = page(
     SettingsRoute.LANGUAGE,
     listOf(section(
-choice(SettingsControlIds.LANGUAGE_LOCALE, "Language", SettingsLocale.entries.map { it.nativeName }, selected(SettingsLocale.entries, snapshot.locale))
-)),
+        choice(SettingsControlIds.LANGUAGE_LOCALE, "Language", SettingsLocale.entries.map { it.nativeName }, selected(SettingsLocale.entries, snapshot.locale)),
+    )),
 )
 
 internal fun navigation(snapshot: SettingsSuiteSnapshot) = page(

@@ -17,6 +17,7 @@ pub mod discovery;
 mod fetch;
 mod flow;
 pub mod gateway;
+mod gateway_tiers;
 mod inject;
 pub mod net_guard;
 mod port;
@@ -52,6 +53,11 @@ pub trait McpOAuthScope: Send + Sync {
 
     /// Returns the human-visible approval origin (bot name, role, parent thread, depth) for `thread_id`.
     fn approval_origin(&self, _thread_id: &str) -> Option<goat2_contracts::ApprovalOrigin> {
+        None
+    }
+
+    /// The id of the bot that owns `thread_id`, if any (per-bot read-only allows, lane W2-B12).
+    fn bot_id(&self, _thread_id: &str) -> Option<String> {
         None
     }
 }
@@ -211,6 +217,14 @@ impl McpOAuthBroker {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .and_then(|s| s.bot_bindings(thread_id))
+    }
+
+    pub(crate) fn bot_id_for(&self, thread_id: &str) -> Option<String> {
+        self.scope
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.bot_id(thread_id))
     }
 
     pub(crate) fn approval_origin_for(&self, thread_id: &str) -> goat2_contracts::ApprovalOrigin {

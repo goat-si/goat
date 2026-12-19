@@ -87,10 +87,11 @@ extension WorkspaceViewModel {
     }
 
     /// RN `selectedMediaEnvironment` (`AccountMenuPopover.tsx:155-162`): the machine chosen in the Machines sheet
-    /// if it still exists, else the only machine, else none.
+    /// (`fleetUi.selectedEnvironmentId`, nil after All machines) if it still exists, else the only machine, else
+    /// none. The core's active host is not a user choice.
     public var selectedMediaMachine: MachineSummary? {
         let machines = snapshot?.machines ?? []
-        if let chosen = fleetSelectedMachineID, let machine = machines.first(where: { $0.id == chosen }) {
+        if let chosen = fleetUI.selectedEnvironmentId, let machine = machines.first(where: { $0.id == chosen }) {
             return machine
         }
         if machines.count == 1 { return machines[0] }

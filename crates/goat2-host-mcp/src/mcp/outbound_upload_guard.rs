@@ -19,23 +19,37 @@ use serde_json::{Value, json};
 use crate::api::{ErrorCode, SurfaceError, SurfaceResult};
 
 pub use goat2_host_secrets::outbound_upload_guard::{
-    ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadViolation,
-    check_outbound_upload_bytes, check_outbound_upload_file, check_outbound_upload_filename,
-    check_outbound_upload_path, check_outbound_upload_text,
+    ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED, OutboundUploadFindingKind, OutboundUploadLocation,
+    OutboundUploadViolation, check_outbound_upload_bytes, check_outbound_upload_file,
+    check_outbound_upload_filename, check_outbound_upload_path, check_outbound_upload_text,
 };
 
 /// Convert an [`OutboundUploadViolation`] into a non-retryable MCP [`SurfaceResult`].
 pub fn upload_guard_surface_error(violation: &OutboundUploadViolation) -> SurfaceResult {
+    let mut details = serde_json::Map::new();
+    details.insert("code".to_owned(), json!(violation.code));
+    details.insert("findingKind".to_owned(), json!(violation.kind.as_str()));
+    if let Some(pattern) = &violation.pattern {
+        details.insert("pattern".to_owned(), json!(pattern));
+    }
+    if let Some(loc) = &violation.location {
+        if let Some(member) = &loc.archive_member {
+            details.insert("archiveMember".to_owned(), json!(member));
+        }
+        if let Some(offset) = loc.byte_offset {
+            details.insert("byteOffset".to_owned(), json!(offset));
+        }
+        if let Some(line) = loc.line {
+            details.insert("line".to_owned(), json!(line));
+        }
+    }
     SurfaceError::new(
         ErrorCode::PermissionDenied,
         violation.code,
         violation.message.clone(),
         false,
     )
-    .with_details(json!({
-        "code": violation.code,
-        "findingKind": violation.kind.as_str(),
-    }))
+    .with_details(Value::Object(details))
     .into()
 }
 
@@ -186,5 +200,31 @@ mod tests {
             serialized_prepare["error"]["reason"],
             ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED
         );
+
+        // origin.report refusal surfaces structured pattern + location details without secret bytes.
+        let env_secret = "mcp_origin_report_plain_secret_4433";
+        let renamed_apk = dir.path().join("fake-build.apk");
+        std::fs::write(&renamed_apk, format!("ok=1\nAPI_SECRET={env_secret}\n")).unwrap();
+        let blocked_origin = check_mcp_call_outbound_upload(
+            "origin.report",
+            &json!({"attachments": [renamed_apk.to_string_lossy()]}),
+        )
+        .expect("renamed text secret on origin.report must be blocked");
+        let serialized_origin = serde_json::to_value(&blocked_origin).unwrap();
+        assert_eq!(
+            serialized_origin["error"]["reason"],
+            ERR_OUTBOUND_UPLOAD_SECRET_BLOCKED
+        );
+        assert_eq!(
+            serialized_origin["error"]["details"]["pattern"],
+            "secret-assignment"
+        );
+        assert_eq!(serialized_origin["error"]["details"]["line"], 2);
+        assert!(
+            serialized_origin["error"]["details"]["byteOffset"]
+                .as_u64()
+                .is_some()
+        );
+        assert!(!serialized_origin.to_string().contains(env_secret));
     }
 }

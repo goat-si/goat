@@ -1,0 +1,196 @@
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+#if canImport(UIKit)
+import AVFoundation
+import UIKit
+#endif
+
+/// The composer `+`: a native menu with the RN actions (`ComposerAttachmentButton.tsx:34-77`).
+struct ComposerAttachmentMenu: View {
+    @Environment(\.goatPalette) private var palette
+    let items: [ComposerAttachmentMenuModel.Item]
+    let isLocked: Bool
+    let onSelect: (ComposerAttachmentAction) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(items) { item in
+                if item.action == .persistence {
+                    Toggle(isOn: Binding(get: { item.isChecked }, set: { _ in onSelect(.persistence) })) {
+                        Label(item.title, systemImage: item.symbol)
+                        if let subtitle = item.subtitle {
+                            Text(subtitle)
+                        }
+                    }
+                } else {
+                    Button {
+                        onSelect(item.action)
+                    } label: {
+                        Label(item.title, systemImage: item.symbol)
+                    }
+                }
+            }
+        } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 20, weight: .regular))
+                .foregroundStyle(palette.icon.color)
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .buttonStyle(.plain)
+        .disabled(isLocked)
+        .accessibilityLabel("Add attachment")
+    }
+}
+
+/// Presents the photo library, camera and file importer for the `+` menu and stages what comes back.
+struct ComposerAttachmentPickers: ViewModifier {
+    @Bindable var viewModel: ThreadDetailViewModel
+    @Binding var isPhotoPickerPresented: Bool
+    @Binding var isCameraPresented: Bool
+    @Binding var isFileImporterPresented: Bool
+    @Binding var cameraRefusal: ComposerCameraRefusal?
+    @State private var photoSelection: [PhotosPickerItem] = []
+
+    func body(content: Content) -> some View {
+        content
+            .photosPicker(
+                isPresented: $isPhotoPickerPresented,
+                selection: $photoSelection,
+                maxSelectionCount: ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.stagedAttachments.count),
+                matching: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
+                    ? .any(of: [.images, .videos])
+                    : .images
+            )
+            .onChange(of: photoSelection) { _, picked in
+                guard !picked.isEmpty else { return }
+                photoSelection = []
+                Task { await stagePhotos(picked) }
+            }
+            .fileImporter(
+                isPresented: $isFileImporterPresented,
+                allowedContentTypes: [.item],
+                allowsMultipleSelection: true
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    viewModel.stageImportedFileURLs(urls)
+                case .failure(let error):
+                    viewModel.sendErrorMessage = error.localizedDescription
+                }
+            }
+            .alert(
+                cameraRefusal?.title ?? "",
+                isPresented: Binding(get: { cameraRefusal != nil }, set: { if !$0 { cameraRefusal = nil } }),
+                presenting: cameraRefusal
+            ) { refusal in
+                if refusal.offersSettings {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Open Settings") { Self.openSettings() }
+                } else {
+                    Button("OK", role: .cancel) {}
+                }
+            } message: { refusal in
+                Text(refusal.message)
+            }
+            #if os(iOS)
+            .fullScreenCover(isPresented: $isCameraPresented) {
+                ComposerCameraPicker { data in
+                    isCameraPresented = false
+                    guard let data else { return }
+                    stage(data: data, fileExtension: "jpg")
+                }
+                .ignoresSafeArea()
+            }
+            #endif
+    }
+
+    private func stagePhotos(_ items: [PhotosPickerItem]) async {
+        for item in items {
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else { continue }
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                stage(data: data, fileExtension: ext)
+            } catch {
+                viewModel.sendErrorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func stage(data: Data, fileExtension: String) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("\(UUID().uuidString).\(fileExtension)")
+            try data.write(to: url, options: .atomic)
+            viewModel.stageImportedFileURLs([url])
+        } catch {
+            viewModel.sendErrorMessage = error.localizedDescription
+        }
+    }
+
+    static func openSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url)
+        }
+        #endif
+    }
+
+    /// Camera availability and access before presenting it (RN `composerImages.ts:860-910`).
+    @MainActor
+    static func cameraRefusalBeforePresenting() async -> ComposerCameraRefusal? {
+        #if os(iOS)
+        guard UIImagePickerController.isSourceTypeAvailable(.camera) else { return .unavailable }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized:
+            return nil
+        case .notDetermined:
+            return await AVCaptureDevice.requestAccess(for: .video) ? nil : .permissionDenied
+        default:
+            return .permissionDenied
+        }
+        #else
+        return .unavailable
+        #endif
+    }
+}
+
+#if os(iOS)
+/// One-shot still camera (`launchCameraAsync` images only, no editing).
+struct ComposerCameraPicker: UIViewControllerRepresentable {
+    let onFinish: (Data?) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.mediaTypes = [UTType.image.identifier]
+        picker.allowsEditing = false
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onFinish: (Data?) -> Void
+        init(onFinish: @escaping (Data?) -> Void) { self.onFinish = onFinish }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            let image = info[.originalImage] as? UIImage
+            onFinish(image?.jpegData(compressionQuality: 1))
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onFinish(nil)
+        }
+    }
+}
+#endif

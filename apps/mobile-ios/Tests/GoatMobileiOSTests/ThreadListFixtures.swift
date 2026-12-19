@@ -5,6 +5,12 @@ import Foundation
 enum ThreadListFixtures {
     static let now = Date(timeIntervalSince1970: 1_800_000_000)
 
+    /// Loads the host page through `client.searchThreads`, as the tab does.
+    @MainActor
+    static func loadHostPage(_ vm: ThreadsViewModel, _ client: any GoatCoreClientProtocol) async {
+        await vm.loadPage(fetch: { try await client.searchThreads(query: $0) })
+    }
+
     /// A view model on its own preferences suite and Terminals selection, so tests never share state.
     @MainActor
     static func viewModel(copied: (@MainActor @Sendable (String) -> Void)? = nil) -> ThreadsViewModel {
@@ -34,7 +40,6 @@ enum ThreadListFixtures {
             projectName: project,
             machineName: machine,
             previewText: "preview \(id)",
-            updatedRelativeLabel: "2m",
             runState: runState,
             unreadCount: unread,
             isPinned: pinned,

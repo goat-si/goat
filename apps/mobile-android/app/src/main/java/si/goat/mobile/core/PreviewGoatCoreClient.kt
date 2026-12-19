@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.util.concurrent.atomic.AtomicInteger
 import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
+import si.goat.mobile.features.pullrequests.data.PreviewPullRequestHosts
 import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
@@ -18,9 +19,19 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
  *
  * Default application launch remains [UnboundGoatCoreClient] until `M3-INT` links live UniFFI.
  */
-class PreviewGoatCoreClient(
-    override val penChannel: PenChannel = PenChannel.RELEASE,
-) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, PullRequestCoreCalls by PreviewPullRequestCalls() {
+class PreviewGoatCoreClient private constructor(
+    override val penChannel: PenChannel,
+    private val pullRequestHosts: PreviewPullRequestHosts,
+) : GoatCoreClient, FleetHubClient, GoatBotRosterClient,
+    GoatRichContentHost by PreviewRichContentHost(),
+    PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
+    GitHostCalls by PreviewGitHostCalls(),
+    NotesHostCalls by PreviewNotesHostCalls(),
+    MediaHostCalls by PreviewMediaHostCalls(),
+    ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
+
+    constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
+
     private val previewRosters = mutableMapOf<String, BotRosterSnapshot>()
     private val botCreateRequests = mutableMapOf<String, Pair<List<String>, BotCreationResult>>()
     private val _botRoster = MutableStateFlow(previewBotRoster())
@@ -79,6 +90,7 @@ class PreviewGoatCoreClient(
         _fleetHubId.value = id
         return CoreActionResult.Accepted
     }
+
     override val pairingHost: si.goat.mobile.core.pairing.PairingHost = si.goat.mobile.core.pairing.PreviewPairingHost()
     private val sequence = AtomicInteger(100)
 
@@ -107,6 +119,13 @@ class PreviewGoatCoreClient(
     private val _workspace = MutableStateFlow(buildInitialWorkspace())
     override val workspace: StateFlow<WorkspaceSnapshot> = _workspace.asStateFlow()
     fun setPreviewWorkspace(snapshot: WorkspaceSnapshot) { _workspace.value = snapshot }
+
+    init {
+        // Pull request calls answer for this workspace's machines, online as the workspace says.
+        pullRequestHosts.attach { _workspace.value.hosts }
+    }
+
+
     private val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
@@ -362,10 +381,14 @@ class PreviewGoatCoreClient(
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer)
+        val result = threadStore.answerInlineAsk(threadId, askId, answer, attachments)
         if (result is CoreActionResult.Accepted) {
-            resolveInboxDecision(askId, threadId, "Answered: ${answer.trim()}")
+            val summary = answer.trim().ifEmpty {
+                "${attachments.size} attachment${if (attachments.size == 1) "" else "s"}"
+            }
+            resolveInboxDecision(askId, threadId, "Answered: $summary")
         }
         return result
     }
@@ -385,17 +408,17 @@ class PreviewGoatCoreClient(
     }
 
     override suspend fun setThemeId(themeId: String): CoreActionResult {
-        val id = AppPreferences.normalizeThemeId(themeId)
-        _preferences.update { it.copy(themeId = id, dynamicColorEnabled = id == AppPreferences.MATERIAL_YOU_THEME_ID) }
+        _preferences.update { it.withThemeId(themeId) }
+        return CoreActionResult.Accepted
+    }
+
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+        _preferences.update { it.withThemeIdForAppearance(darkTheme, themeId) }
         return CoreActionResult.Accepted
     }
 
     override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        _preferences.update { cur ->
-            val id = if (enabled) AppPreferences.MATERIAL_YOU_THEME_ID
-            else if (cur.themeId == AppPreferences.MATERIAL_YOU_THEME_ID) AppPreferences.DEFAULT_THEME_ID else cur.themeId
-            cur.copy(themeId = id, dynamicColorEnabled = enabled)
-        }
+        _preferences.update { it.withDynamicColorEnabled(enabled) }
         return CoreActionResult.Accepted
     }
 

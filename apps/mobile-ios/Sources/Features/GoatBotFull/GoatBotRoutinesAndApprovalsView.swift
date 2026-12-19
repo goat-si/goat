@@ -269,7 +269,9 @@ struct GoatBotRoutinesContent: View {
             .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibility)
-            GoatBotActionChip(label: chip) { viewModel.openChannels() }
+            if viewModel.showsChannelsAction {
+                GoatBotActionChip(label: chip) { viewModel.openChannels() }
+            }
         }
     }
 }

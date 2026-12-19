@@ -15,7 +15,13 @@ import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
  * behind this interface so Compose holds presentation state only and `M3-INT` plugs in live
  * UniFFI handles with zero screen rewrites.
  */
-interface GoatCoreClient : PullRequestCoreCalls {
+interface GoatCoreClient :
+    GoatRichContentHost,
+    PullRequestCoreCalls,
+    GitHostCalls,
+    NotesHostCalls,
+    MediaHostCalls,
+    ComposerAttachHostCalls {
     val penChannel: PenChannel
 
     /** Host calls of the RN pairing and connection pages; not attached until the live client provides them. */
@@ -94,7 +100,14 @@ interface GoatCoreClient : PullRequestCoreCalls {
         threadId: String,
         askId: String,
         answer: String,
+        attachments: List<ComposerAttachment> = emptyList(),
     ): CoreActionResult
+
+    suspend fun dismissInlineAsk(
+        threadId: String,
+        askId: String,
+    ): CoreActionResult =
+        CoreActionResult.Unavailable("Dismissing inline questions is not attached to this runtime yet.")
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 
@@ -105,7 +118,14 @@ interface GoatCoreClient : PullRequestCoreCalls {
     // Library / Settings & Volatile Cache
     suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult
 
+    @Deprecated(
+        message = "Routes only to the active appearance; use setThemeIdForAppearance(darkTheme, themeId) so Light and Dark themes are updated independently.",
+        replaceWith = ReplaceWith("setThemeIdForAppearance(darkTheme, themeId)"),
+    )
     suspend fun setThemeId(themeId: String): CoreActionResult =
+        CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
+
+    suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult =
         CoreActionResult.Unavailable("Theme preferences are not attached to this runtime yet.")
 
     suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult

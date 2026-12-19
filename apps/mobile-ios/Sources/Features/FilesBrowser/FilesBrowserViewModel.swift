@@ -14,6 +14,8 @@ public final class FilesBrowserViewModel {
     public let context: GoatFilesContext?
 
     public var selectedDirectoryPath: String = ""
+    /// The folder New folder made last; the navigator pane selects it (RN `useWorkspaceNewFolder.tsx:61-77`).
+    public private(set) var lastCreatedFolder: String?
     public private(set) var canWriteFiles = false
     public private(set) var isCreatingFolder = false
     public private(set) var folderError: String?
@@ -357,6 +359,7 @@ public final class FilesBrowserViewModel {
             return false
         }
         selectedDirectoryPath = path
+        lastCreatedFolder = path
         do {
             treeState = .loaded(try await client.invalidateFilePath(scope: scope, path: currentDirectoryPath))
             let parts = path.split(separator: "/")

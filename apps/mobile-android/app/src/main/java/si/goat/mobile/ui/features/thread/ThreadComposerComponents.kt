@@ -187,8 +187,13 @@ internal fun ThreadComposerBar(
     onSend: () -> Unit,
     onStop: () -> Unit,
     onOpenModelPicker: () -> Unit,
-    onOpenAttachPicker: () -> Unit,
+    /** The legacy attach button; null hides it. A8 passes [attachButton] instead (pass-7 N8-506). */
+    onOpenAttachPicker: (() -> Unit)? = null,
     onRemoveAttachment: (String) -> Unit,
+    attachButton: (@Composable () -> Unit)? = null,
+    attachmentsStrip: (@Composable () -> Unit)? = null,
+    dictation: (@Composable (Modifier) -> Unit)? = null, // Hook for Wave 11F (N5-201): RN ThreadComposer.tsx:1150-1197
+    dictationActive: Boolean = false, // Hook for Wave 11F (N5-201): active dictation takes over the toolbar row
 ) {
     val colors = GoatTheme.colors
     Column(
@@ -199,17 +204,21 @@ internal fun ThreadComposerBar(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.attachments.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                state.attachments.forEach { attachment ->
-                    AttachmentChip(
-                        attachment = attachment,
-                        onRemove = { onRemoveAttachment(attachment.id) },
-                    )
+            if (attachmentsStrip != null) {
+                attachmentsStrip()
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    state.attachments.forEach { attachment ->
+                        AttachmentChip(
+                            attachment = attachment,
+                            onRemove = { onRemoveAttachment(attachment.id) },
+                        )
+                    }
                 }
             }
         }
@@ -219,6 +228,7 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (dictation != null && dictationActive) dictation(Modifier.weight(1f)) else { // Hook for Wave 11F (N5-201)
             if (state.hasSnapshot && state.availableModels.isNotEmpty()) {
                 ComposerModelChip(
                     selection = state.composerSelection,
@@ -234,6 +244,7 @@ internal fun ThreadComposerBar(
                     contentColor = colors.warning,
                 )
             }
+            if (dictation != null) { androidx.compose.foundation.layout.Spacer(Modifier.weight(1f)); dictation(Modifier) } } // Hook for Wave 11F (N5-201)
         }
 
         Row(
@@ -241,17 +252,21 @@ internal fun ThreadComposerBar(
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = onOpenAttachPicker,
-                enabled = state.hasSnapshot && !state.isSending,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AttachFile,
-                    contentDescription = "Add attachment",
-                    tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
-                    modifier = Modifier.size(20.dp),
-                )
+            if (attachButton != null) {
+                attachButton()
+            } else if (onOpenAttachPicker != null) {
+                IconButton(
+                    onClick = onOpenAttachPicker,
+                    enabled = state.hasSnapshot && !state.isSending,
+                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AttachFile,
+                        contentDescription = "Add attachment",
+                        tint = if (state.hasSnapshot) colors.foregroundMuted else colors.foregroundTertiary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
 
             OutlinedTextField(

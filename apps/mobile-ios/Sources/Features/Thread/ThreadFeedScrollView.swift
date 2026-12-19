@@ -36,7 +36,8 @@ public struct ThreadFeedScrollView: View {
 
     private var feedState: ThreadFeedState { viewModel.feedState }
 
-    private var environmentID: String { viewModel.machineID ?? "" }
+    /// The thread's environment: the screen's machine, else the one the loaded thread reports (empty when neither is known).
+    private var environmentID: String { viewModel.machineID ?? detail.summary.machineID }
 
     /// A tapped thread link or child agent opens that thread (RN `useOpenLinkedThread`, U3-19).
     private var openThread: (@MainActor @Sendable (String) -> Void)? {
@@ -52,16 +53,9 @@ public struct ThreadFeedScrollView: View {
 
     /// A chip pushes the artifact viewer (RN `TurnArtifactChip.tsx:22`, U3-30); without a viewer no chip shows.
     private var openArtifact: ((GoatTurnArtifactItem) -> Void)? {
-        if let onOpenArtifact { return onOpenArtifact }
-        guard let navigator, navigator.canOpen(.artifactViewer) else { return nil }
-        let environmentID = environmentID
-        return { item in
-            guard let artifactID = item.artifactId else { return }
-            var params = ["environmentId": environmentID, "artifactId": artifactID]
-            if let machine = item.machineName { params["machineLabel"] = machine }
-            if let version = item.version { params["version"] = String(version) }
-            _ = navigator.navigate(.artifactViewer(GoatRouteParams(params)))
-        }
+        ThreadFeedNavigation.openArtifact(
+            caller: onOpenArtifact, navigator: navigator, environmentID: environmentID, machineLabel: detail.summary.machineName
+        )
     }
 
     public var body: some View {
@@ -124,6 +118,8 @@ public struct ThreadFeedScrollView: View {
             navigator: navigator, thread: GoatThreadRef(environmentId: environmentID, threadId: viewModel.threadID)
         ))
         .environment(\.threadWorkspaceMediaLoader, ThreadFeedNavigation.workspaceMediaLoader(client: viewModel.client, threadID: viewModel.threadID))
+        // Media and file-link menus resolve relative paths against the thread's root (#6617 review P2).
+        .environment(\.threadWorkspaceRoot, detail.workspaceRoot)
         // Use template puts RN's prompt in the draft (ThreadDetailScreen.tsx:1372-1381); focusing the composer needs a
         // composer-lane hook.
         .environment(\.threadUseArtifactTemplate, { [viewModel] template in
@@ -189,6 +185,28 @@ enum ThreadFeedNavigation {
             _ = navigator.navigate(.threadReview(thread))
         }
     }
+
+    /// A turn's artifact chip pushes the viewer with RN's params (`TurnArtifactChip.tsx:20-23`): the environment, the machine
+    /// label ("Machine" when unknown), the artifact and its version. With no environment the viewer cannot open, so no chip
+    /// shows (P7T1b-01).
+    @MainActor
+    static func openArtifact(
+        caller: ((GoatTurnArtifactItem) -> Void)?, navigator: GoatNavigator?, environmentID: String?, machineLabel: String?
+    ) -> ((GoatTurnArtifactItem) -> Void)? {
+        if let caller { return caller }
+        guard let navigator, navigator.canOpen(.artifactViewer), let environmentID, !environmentID.isEmpty else { return nil }
+        let label = machineLabel?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "Machine"
+        return { item in
+            guard let artifactID = item.artifactId else { return }
+            var params = ["environmentId": environmentID, "machineLabel": label, "artifactId": artifactID]
+            if let version = item.version { params["version"] = String(version) }
+            _ = navigator.navigate(.artifactViewer(GoatRouteParams(params)))
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// One feed row (RN `renderFeedEntry`, `features/threads/thread-feed/renderFeedEntry.tsx:34-345`).

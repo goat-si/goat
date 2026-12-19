@@ -27,6 +27,7 @@ use crate::types::{NodeId, Raft, TypeConfig};
 
 mod background;
 mod membership;
+pub use membership::{VOTER_STANDBY_KEY, encode_voter_standby_machines, voter_standby_machines};
 mod proposal;
 mod status;
 

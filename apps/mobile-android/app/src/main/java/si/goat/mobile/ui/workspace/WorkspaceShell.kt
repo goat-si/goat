@@ -1,5 +1,7 @@
 package si.goat.mobile.ui.workspace
 
+import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
+import si.goat.mobile.features.wave11f.wave11fServicesFor
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -60,6 +63,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.artifacts.ArtifactNoticeOverlay
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -188,7 +192,8 @@ fun GoatWorkspaceApp(
     val focusManager = LocalFocusManager.current
     val registry = remember(coreClient, draftStore, isPreviewDemoActive) {
         GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive) { selectedThreadId }
+            // Hook for Wave 11F (N5-201): the host's browser and device stream sources register the two preview routes.
+            registerWorkspaceDestinations(coreClient, draftStore, isPreviewDemoActive, wave11fServicesFor(coreClient).remoteBrowserSource, wave11fServicesFor(coreClient).devicePreviewSource) { selectedThreadId }
         }
     }
     val navigator = remember(navigation, registry) {
@@ -209,7 +214,11 @@ fun GoatWorkspaceApp(
     val threadsState by tabViewModels.threads.uiState.collectAsStateWithLifecycle()
     val inboxState by tabViewModels.inbox.uiState.collectAsStateWithLifecycle()
 
-    GoatNavigationHost(navigator = navigator, modifier = modifier) {
+    // Hook for Wave 11F (N5-201): app-root dictation owner with the edge pill (RN App.tsx:447-482).
+    GlobalVoiceInputControl {
+    // RN draws the artifact notice over the whole stack (Stack.tsx:587).
+    Box(modifier) {
+    GoatNavigationHost(navigator = navigator, modifier = Modifier) {
         val botsNavigator = si.goat.mobile.navigation.LocalGoatNavigator.current
         val botsState = remember(coreClient, botsNavigator) { BotsTabState(coreClient,
             FleetPreferences(context.getSharedPreferences("goat.fleet.ui", 0)), scope,
@@ -223,6 +232,7 @@ fun GoatWorkspaceApp(
             canOpenThread = { botsNavigator.canOpen(si.goat.mobile.navigation.GoatRouteName.Thread) }) }
         LaunchedEffect(botsState) { botsState.observeFleet() }
         SideEffect { botsState.updateVisibility(selectedTab == WorkspaceTab.BOTS && navigation.stack.isEmpty()) }
+
 
 
         BoxWithConstraints(
@@ -335,6 +345,9 @@ fun GoatWorkspaceApp(
             }
         }
     }
+    ArtifactNoticeOverlay(Modifier.align(Alignment.BottomCenter))
+    }
+    } // Hook for Wave 11F (N5-201): end GlobalVoiceInputControl
 }
 
 /** RN thread routes name the machine; the native list rows pass only the thread id. */

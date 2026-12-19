@@ -157,115 +157,6 @@ internal fun PullRequestFilesSheetContent(
     }
 }
 
-/**
- * Reusable overview changed-files section (ports `usePullRequestFilesSection`, PullRequestFiles.tsx:287-395).
- */
-@Composable
-fun PullRequestFilesSection(
-    target: PullRequestTarget,
-    coreClient: GoatCoreClient,
-    modifier: Modifier = Modifier,
-) {
-    val scope = rememberCoroutineScope()
-    val navigator = LocalGoatNavigator.current
-    val holder = rememberRetained(retainedKey("PullRequestFilesStateHolder", coreClient, target)) { retainedScope ->
-        PullRequestFilesStateHolder(
-            target = target,
-            commit = null,
-            coreClient = coreClient,
-            scope = retainedScope,
-            includeBreakdown = true,
-        )
-    }
-    LaunchedEffect(holder) { holder.load() }
-    val state by holder.uiState.collectAsState()
-
-    Column(modifier.fillMaxWidth()) {
-        if (state.unavailableMessage != null) {
-            Text(
-                text = state.unavailableMessage!!,
-                style = MaterialTheme.typography.bodyMedium,
-                color = GoatTheme.colors.foregroundMuted,
-                modifier = Modifier.padding(vertical = 24.dp),
-            )
-            return
-        }
-        if (state.error != null) {
-            PullRequestEmptyState(
-                title = "Couldn't load this ${state.terminology.singular}",
-                detail = state.error,
-            )
-        }
-        if (state.isLoading) {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "Changed files",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = GoatTheme.colors.foreground,
-                        modifier = Modifier.semantics { heading() },
-                    )
-                    state.detail?.let { pr ->
-                        Text(
-                            text = if (pr.changedFiles == 1) "1 file" else "${pr.changedFiles} files",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GoatTheme.colors.foregroundMuted,
-                        )
-                    }
-                }
-                state.detail?.let { pr ->
-                    PullRequestDiffStats(additions = pr.additions, deletions = pr.deletions, compact = true)
-                }
-            }
-            repeat(state.loadingRowCount) { index -> FileRowSkeleton(index = index) }
-        } else {
-            val files = state.parsed as? PullRequestParsedDiff.Files
-            if (files != null) {
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Changed files",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = GoatTheme.colors.foreground,
-                            modifier = Modifier.semantics { heading() },
-                        )
-                        state.summaryDescription?.let { desc ->
-                            Text(
-                                text = desc,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = GoatTheme.colors.foregroundMuted,
-                            )
-                        }
-                        state.breakdown?.let { ChangeBreakdownLine(breakdown = it) }
-                    }
-                    PullRequestDiffStats(additions = files.additions, deletions = files.deletions, compact = true)
-                    FileFilterMenuButton(hideTestFiles = state.hideTestFiles, onToggle = holder::toggleHideTestFiles)
-                }
-            }
-            NoVisibleFilesContent(state = state, onShowAllFiles = holder::showAllFiles)
-            files?.files?.forEach { file ->
-                val route = PullRequestRoutes.file(target, file.path)
-                PullRequestFileRow(
-                    file = file,
-                    viewed = state.isViewed(file.path),
-                    directory = fileDirectory(file.path).ifEmpty { null },
-                    enabled = navigator.canDraw(route),
-                    onClick = { navigator.navigate(route) },
-                )
-            }
-        }
-        FilesFooterContent(state = state, onLoadMore = holder::loadMore, onRetry = holder::retry)
-    }
-}
-
 @Composable
 private fun FilesStatusHeader(
     state: PullRequestFilesUiState,
@@ -309,7 +200,7 @@ private fun FilesStatusHeader(
 }
 
 @Composable
-private fun NoVisibleFilesContent(
+internal fun NoVisibleFilesContent(
     state: PullRequestFilesUiState,
     onShowAllFiles: () -> Unit,
 ) {
@@ -337,7 +228,7 @@ private fun NoVisibleFilesContent(
 }
 
 @Composable
-private fun FilesFooterContent(
+internal fun FilesFooterContent(
     state: PullRequestFilesUiState,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,

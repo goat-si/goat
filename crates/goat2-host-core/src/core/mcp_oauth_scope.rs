@@ -48,6 +48,13 @@ impl McpOAuthScope for HostOAuthScope {
         }
     }
 
+    fn bot_id(&self, thread_id: &str) -> Option<String> {
+        match self.resolve(thread_id)?.2 {
+            OwningBotResolution::Found(bot) => Some(bot.bot_id.as_str().to_owned()),
+            _ => None,
+        }
+    }
+
     fn approval_origin(&self, thread_id: &str) -> Option<ApprovalOrigin> {
         let (_, c, own) = self.resolve(thread_id)?;
         let bot = match own {

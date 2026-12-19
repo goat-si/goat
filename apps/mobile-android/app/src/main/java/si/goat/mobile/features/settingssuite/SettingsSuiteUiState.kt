@@ -3,6 +3,8 @@ package si.goat.mobile.features.settingssuite
 data class SettingsSuiteUiState(
     /** The app's theme preferences when the page is bound to them (N6-302); they win over the host snapshot. */
     val appTheme: SettingsAppTheme? = null,
+    /** The app's per-app locale when bound to [SettingsAppLocaleStore] (N8-205); it wins over the host snapshot. */
+    val appLocale: SettingsLocale? = null,
     val loadState: SettingsSuiteLoadState = SettingsSuiteLoadState.Idle,
     val query: String = "",
     val pendingConfirmation: SettingsConfirmation? = null,
@@ -36,23 +38,37 @@ data class SettingsSuiteUiState(
 ) {
     val isMutating: Boolean get() = activeMutations > 0
 
+    /**
+     * The Settings scope as it applies now: a chosen project that no longer exists drops out, so removing the
+     * selected project clears the scope (pass-8 N9-305). The machine selection stays as chosen, like RN, where an
+     * empty set means no machine and an offline machine keeps its place (settings-environment-filter.logic.ts:3-18).
+     * Every Settings page and lane 12G's Overview and Decision inbox read this one value (SettingsScopeController).
+     */
+    val effectiveScope: SettingsScope
+        get() {
+            val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return scope
+            val project = scope.selectedProjectKey ?: return scope
+            return if (snapshot.projectGroups.any { it.key == project }) scope else scope.copy(selectedProjectKey = null)
+        }
+
     val hubSections: List<SettingsHubSectionRows>
         get() {
             val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot ?: return emptyList()
             val visibility = SettingsSurface.resolve(
                 snapshot.environments,
-                scope,
+                effectiveScope,
                 snapshot.hasCloudConfig,
                 snapshot.goatConnectEnabled,
                 snapshot.legacyPrimarySelection,
             )
-            val projectLabel = if (scope.selectedProjectKey == null) {
+            val chosen = effectiveScope
+            val projectLabel = if (chosen.selectedProjectKey == null) {
                 snapshot.hubInputs.selectedProjectLabel
             } else {
-                SettingsScopeFilter.projectTitle(scope.selectedProjectKey, snapshot.projectGroups)
+                SettingsScopeFilter.projectTitle(chosen.selectedProjectKey, snapshot.projectGroups)
             }
             val inputs = snapshot.hubInputs.copy(
-                languageValue = SettingsLocale.hubValue(snapshot.locale),
+                languageValue = SettingsLocale.hubValue(appLocale ?: snapshot.locale),
                 selectedProjectLabel = projectLabel,
             )
             return SettingsSearch.filter(SettingsHub.build(visibility, inputs), query, snapshot.goatConnectEnabled)
@@ -63,7 +79,10 @@ data class SettingsSuiteUiState(
 
     /** The model of one Settings page for a specific route host (e.g. per-host Memory). */
     fun page(route: SettingsRoute, environmentId: String?): SettingsPage? {
-        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot?.withAppTheme(appTheme) ?: return null
+        val snapshot = (loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
+            ?.withAppTheme(appTheme)
+            ?.withAppLocale(appLocale)
+            ?: return null
         val ui = if (route == SettingsRoute.MEMORY && environmentId != null) {
             pageUi().copy(memoryEnvironmentId = environmentId)
         } else {
@@ -78,7 +97,7 @@ data class SettingsSuiteUiState(
         archivedQuery = archivedQuery,
         archivedNewestFirst = archivedNewestFirst,
         licenseQuery = licenseQuery,
-        scope = scope,
+        scope = effectiveScope,
         testNotificationSent = testNotificationSent,
         selectedVoiceEnvironmentId = selectedVoiceEnvironmentId,
         voiceLinkPath = voiceLinkPath,

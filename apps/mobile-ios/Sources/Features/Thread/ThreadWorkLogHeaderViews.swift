@@ -324,7 +324,7 @@ public struct ThreadSubagentGroupView: View {
             case .completed: done += 1
             case .failed: failed += 1
             case .idle: idle += 1
-            case .stopped: stopped += 1
+            case .cancelled, .interrupted: stopped += 1
             }
         }
         return [("working", working), ("done", done), ("failed", failed), ("stopped", stopped), ("idle", idle)]

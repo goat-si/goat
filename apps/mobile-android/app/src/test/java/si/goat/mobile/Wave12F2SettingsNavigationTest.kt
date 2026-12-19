@@ -107,7 +107,7 @@ class Wave12F2SettingsNavigationTest {
         assertTrue(actions.canOpen(SettingsTarget.Page(SettingsRoute.ABOUT)))
         assertFalse(actions.canOpen(SettingsTarget.Diagnostics))
         assertFalse(actions.canOpen(SettingsTarget.Legal))
-        assertFalse(actions.canOpen(SettingsTarget.PairMachine))
+        assertFalse(actions.canOpen(SettingsTarget.PairMachine()))
         actions.open(SettingsTarget.Diagnostics)
         assertTrue(navigator.stack.isEmpty())
         val urls = mutableListOf<String>()
@@ -117,7 +117,7 @@ class Wave12F2SettingsNavigationTest {
 
     @Test
     fun memoryRowsOpenTheirHostsMemoryPage() {
-        val row = SettingsHubRow(id = "memory-env-studio", label = "Memory \u00b7 Studio Mac", route = SettingsRoute.MEMORY)
+        val row = SettingsHubRow(id = "memory-env-studio", label = "Memory \u00b7 Mac Studio (Office)", route = SettingsRoute.MEMORY)
         val target = hubTarget(row)
         assertEquals(SettingsTarget.Page(SettingsRoute.MEMORY, "env-studio"), target)
         val route = checkNotNull(SettingsSuiteRoutes.goatRoute(target!!))

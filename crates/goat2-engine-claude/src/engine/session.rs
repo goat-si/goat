@@ -610,7 +610,9 @@ impl EngineSession for ClaudeSession {
                 "changing effort, thinking or fast mode needs a new Claude process".into(),
             ));
         }
-        let mode = if settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan {
+        let mode = if inner.bot_api_confined {
+            PermissionMode::Default
+        } else if settings.interaction_mode == goat2_contracts::ProviderInteractionMode::Plan {
             PermissionMode::Plan
         } else if matches!(
             settings.runtime_mode,

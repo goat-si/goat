@@ -1,18 +1,5 @@
 import Foundation
 
-/// One selected option, or a typed custom answer, for an RN user-input question.
-public struct InboxUserInputAnswer: Sendable, Equatable {
-    public let questionID: String
-    public let selectedLabels: [String]
-    public let customAnswer: String?
-
-    public init(questionID: String, selectedLabels: [String], customAnswer: String?) {
-        self.questionID = questionID
-        self.selectedLabels = selectedLabels
-        self.customAnswer = customAnswer
-    }
-}
-
 /// Fields from `SecretRequestCard.tsx`. `declined` is the text Decline action.
 public struct InboxSecretSubmission: Sendable, Equatable {
     public let value: String?
@@ -56,9 +43,12 @@ public struct InboxRoutes {
     public var addEnvironmentAvailable: @MainActor () -> Bool = { true }
     public var openThread: @MainActor (String, String?) -> Void
     public var machineFilterID: @MainActor () -> String?
-    /// Nil until the client can send per-question answers (RN InboxTabScreen.tsx:1192,1541; lane S7's
-    /// answerDecision(decisionID:answers:)). The answer controls are shown only when it is set.
-    public var answerUserInput: (@MainActor (String, [InboxUserInputAnswer]) async throws -> Void)?
+    /// True when machineFilterID is the Machines sheet's shared selection: its nil means All machines
+    /// (InboxTabScreen.tsx:430), not "use the tab's own filter".
+    public var machineFilterIsShared = false
+    /// Sends a question request's answers keyed by question id (RN InboxTabScreen.tsx:1192,1541 through
+    /// `answerDecision(decisionID:answers:)`). The answer controls are shown only when it is set.
+    public var answerUserInput: (@MainActor (String, [String: ThreadUserInputAnswer]) async throws -> Void)?
     /// Nil until the client can answer a secret request (RN SecretRequestCard.tsx:106). The fields, Save securely
     /// and Decline are shown only when it is set.
     public var answerSecretRequest: (@MainActor (String, InboxSecretSubmission) async throws -> Void)?
@@ -72,7 +62,7 @@ public struct InboxRoutes {
         openAddEnvironment: (@MainActor () -> Void)?,
         openThread: @escaping @MainActor (String, String?) -> Void,
         machineFilterID: @escaping @MainActor () -> String?,
-        answerUserInput: (@MainActor (String, [InboxUserInputAnswer]) async throws -> Void)?,
+        answerUserInput: (@MainActor (String, [String: ThreadUserInputAnswer]) async throws -> Void)?,
         answerSecretRequest: (@MainActor (String, InboxSecretSubmission) async throws -> Void)?,
         respondHandoff: (@MainActor (String, InboxHandoffResponse) async throws -> Void)?
     ) {
@@ -109,12 +99,23 @@ public struct InboxRoutes {
             openThread: { threadID, machineID in
                 workspace.openThread(id: threadID, machineID: machineID)
             },
-            machineFilterID: { nil },
-            answerUserInput: nil,
+            machineFilterID: { workspace.fleetUI.selectedEnvironmentId },
+            answerUserInput: { decisionID, answers in
+                try await workspace.client.answerDecision(decisionID: decisionID, answers: answers)
+            },
             answerSecretRequest: nil,
             respondHandoff: nil
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
+        routes.machineFilterIsShared = true
         return routes
     }
+}
+
+/// The machine Inbox filters on: the shared selection when the routes carry it (nil = All machines), else the
+/// route's override, else the tab's own choice.
+@MainActor
+public func inboxMachineFilter(routes: InboxRoutes, localSelection: String?) -> String? {
+    if routes.machineFilterIsShared { return routes.machineFilterID() }
+    return routes.machineFilterID() ?? localSelection
 }

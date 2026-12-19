@@ -257,6 +257,145 @@ extension PreviewGoatCoreClient {
         return try await openTerminal(threadID: threadID, terminalID: "preview-script-build")
     }
 
+    public func loadTerminalLauncherSnapshot() async throws -> TerminalLauncherSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            guard !snapshot.machines.isEmpty else {
+                return TerminalLauncherSnapshot(
+                    machines: [],
+                    threads: [],
+                    executionConfig: TerminalLauncherExecutionConfig(primaryEnvironmentId: nil)
+                )
+            }
+            let primaryId = snapshot.activeMachine?.id ?? snapshot.machines.first?.id ?? "mac-studio"
+            let primaryName = snapshot.activeMachine?.name ?? snapshot.machines.first?.name ?? "Mac Studio"
+            let directMachines: [TerminalLauncherMachineInfo] = snapshot.machines.map { machine in
+                TerminalLauncherMachineInfo(
+                    id: machine.id,
+                    nodeId: machine.id,
+                    label: machine.name,
+                    transportEnvironmentId: machine.id,
+                    isAwake: machine.status == .online || machine.status == .degraded,
+                    canOperateTerminal: true
+                )
+            }
+            let linkedMachine = TerminalLauncherMachineInfo(
+                id: TerminalLauncherLogic.remoteMachineKey(environmentId: primaryId, nodeId: "cc-05"),
+                nodeId: "cc-05",
+                label: "cc-05",
+                transportEnvironmentId: primaryId,
+                isAwake: true,
+                canOperateTerminal: true
+            )
+            let allMachines = directMachines + [linkedMachine]
+            let demoThreads: [TerminalLauncherThreadInfo] = [
+                TerminalLauncherThreadInfo(
+                    threadId: "thr-ios-scaffold",
+                    environmentId: primaryId,
+                    projectId: "proj-goat",
+                    worktreePath: "/Users/jun/Developer/goat",
+                    projectWorkspaceRoot: "/Users/jun/Developer/goat",
+                    updatedAtMs: 1_766_100_000_000
+                ),
+                TerminalLauncherThreadInfo(
+                    threadId: "thr-mobile-ios",
+                    environmentId: primaryId,
+                    projectId: "proj-goat-ios",
+                    worktreePath: "/Users/jun/Developer/goat/apps/mobile-ios",
+                    projectWorkspaceRoot: "/Users/jun/Developer/goat",
+                    updatedAtMs: 1_766_050_000_000
+                ),
+                TerminalLauncherThreadInfo(
+                    threadId: "goat2-remote:cc-05:thr-remote-1",
+                    environmentId: primaryId,
+                    remoteMachineNodeId: "cc-05",
+                    projectId: "proj-srv",
+                    worktreePath: "/home/dev/goat-relay",
+                    projectWorkspaceRoot: "/home/dev/goat-relay",
+                    updatedAtMs: 1_766_000_000_000
+                ),
+            ]
+            var modelOptions: [String: [TerminalLauncherModelOption]] = [:]
+            for machine in directMachines {
+                modelOptions[machine.id] = [
+                    TerminalLauncherModelOption(
+                        selection: TerminalLauncherModelSelection(instanceId: "codex", model: "gpt-5.4"),
+                        isDefault: true
+                    ),
+                ]
+            }
+            var listedByThread: [String: [String]] = [:]
+            for session in devSurfaces.terminalSessions {
+                let key = TerminalLauncherSnapshot.threadKey(
+                    environmentId: session.environmentID,
+                    threadId: session.threadID
+                )
+                listedByThread[key, default: []].append(session.sessionID)
+            }
+            return TerminalLauncherSnapshot(
+                machines: allMachines,
+                threads: demoThreads,
+                executionConfig: TerminalLauncherExecutionConfig(
+                    primaryEnvironmentId: primaryId,
+                    localNodeId: primaryId,
+                    localName: primaryName,
+                    hubNodeId: primaryId,
+                    fleetKnown: true,
+                    defaultExecutionMachineSetting: "last",
+                    settingsKnown: true,
+                    settingsReadFailed: false
+                ),
+                modelOptionsByEnvironmentId: modelOptions,
+                listedTerminalIdsByThreadKey: listedByThread
+            )
+        }
+    }
+
+    public func createTerminalBackingThread(_ request: CreateTerminalBackingThreadRequest) async throws -> String {
+        try checkForcedError()
+        return request.threadId
+    }
+
+    public func openTerminal(
+        environmentID: String,
+        threadID: String?,
+        terminalID: String,
+        cwd: String?,
+        initialInput: String?
+    ) async throws -> TerminalSnapshot {
+        try checkForcedError()
+        return lock.withLock {
+            let resolvedCwd = cwd ?? "/workspace"
+            if !devSurfaces.terminalSessions.contains(where: { $0.sessionID == terminalID }) {
+                var lines: [TerminalOutputLine] = [
+                    TerminalOutputLine(id: "\(terminalID)-boot", text: "\u{1B}[32mConnected to \(resolvedCwd)\u{1B}[0m"),
+                ]
+                if let initialInput, !initialInput.isEmpty {
+                    devSurfaces.nextLineCounter += 1
+                    let trimmed = initialInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                    lines.append(TerminalOutputLine(id: "ln-\(devSurfaces.nextLineCounter)", text: "% \(trimmed)"))
+                }
+                let session = TerminalSessionItem(
+                    sessionID: terminalID,
+                    environmentID: environmentID,
+                    threadID: threadID ?? "preview",
+                    cwd: resolvedCwd,
+                    status: .running,
+                    metadata: TerminalMetadata(title: terminalID, scrollbackLines: lines.count),
+                    outputLines: lines
+                )
+                devSurfaces.terminalSessions.append(session)
+            }
+            devSurfaces.activeTerminalSessionID = terminalID
+            devSurfaces.terminalRevision &+= 1
+            return TerminalSnapshot(
+                revision: devSurfaces.terminalRevision,
+                activeSessionID: terminalID,
+                sessions: devSurfaces.terminalSessions
+            )
+        }
+    }
+
     // MARK: - Pull Requests
 
     public func loadPullRequests(filter: PrFilter) async throws -> PrSnapshot {

@@ -150,17 +150,25 @@ public enum GoatRoute: Sendable, Hashable {
     case noteStartWork(GoatRouteParams)
     case decisions
     case pullRequests
-    case pullRequest(environmentId: String, projectId: String, repository: String, number: Int)
-    case pullRequestGuideStop(GoatRouteParams)
-    case pullRequestFile(GoatRouteParams)
-    case pullRequestFiles(GoatRouteParams)
-    case pullRequestReviewers(GoatRouteParams)
-    case pullRequestLabels(GoatRouteParams)
-    case pullRequestFilterSearch(GoatRouteParams)
-    case pullRequestDiscussion(GoatRouteParams)
-    case pullRequestInlineComment(GoatRouteParams)
-    case pullRequestReview(GoatRouteParams)
-    case pullRequestEdit(GoatRouteParams)
+    case pullRequest(
+        environmentId: String,
+        projectId: String,
+        repository: String,
+        number: Int,
+        host: String? = nil,
+        threadId: String? = nil,
+        navigationUrl: String? = nil
+    )
+    case pullRequestGuideStop(GoatPullRequestGuideStopParams)
+    case pullRequestFile(GoatPullRequestFileParams)
+    case pullRequestFiles(GoatPullRequestDiffParams)
+    case pullRequestReviewers(GoatPullRequestTarget)
+    case pullRequestLabels(GoatPullRequestTarget)
+    case pullRequestFilterSearch(GoatPullRequestFilterSearchParams)
+    case pullRequestDiscussion(GoatPullRequestDiscussionParams)
+    case pullRequestInlineComment(GoatPullRequestInlineCommentParams)
+    case pullRequestReview(GoatPullRequestReviewParams)
+    case pullRequestEdit(GoatPullRequestEditParams)
     /// RN `GoatBot` params: a member bot's `botId` and the roster's environment (`BotsTabScreen.tsx:500-509`);
     /// both empty for GOAT itself.
     case goatBot(botId: String? = nil, rosterEnvironmentId: String? = nil)

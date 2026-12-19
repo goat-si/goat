@@ -109,7 +109,7 @@ public struct ThreadWorkActivityRowView: View {
         if isExpanded, activity.kind == .reasoning {
             return activity.lifecycle == .inProgress ? "Thinking" : "Thought"
         }
-        return row.standInLabel ?? activity.label
+        return row.standInLabel ?? activity.displayLabel
     }
 
     private var header: some View {
@@ -256,7 +256,7 @@ public struct ThreadWorkActivityRowView: View {
             HStack(spacing: ThreadWorkLogMetrics.iconGap) {
                 ThreadWorkLogGlyphView(.symbol("exclamationmark.circle"), color: activity.isUsageLimit ? palette.warning.color : palette.danger.color)
                     .frame(width: ThreadWorkLogMetrics.iconSlot, height: ThreadWorkLogMetrics.iconSlot)
-                Text(activity.label)
+                Text(activity.displayLabel)
                     .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                     .foregroundStyle(activity.isUsageLimit ? palette.warning.color : palette.danger.color)
                     .frame(maxWidth: .infinity, alignment: .leading)

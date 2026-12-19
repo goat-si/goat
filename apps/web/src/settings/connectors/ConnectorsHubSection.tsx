@@ -3,9 +3,13 @@
 // Strictly zero useEffect, zero manual memo hooks, zero raw hex, monochrome ink primary CTAs,
 // IME-safe forms, and Light/Dark semantic token parity.
 import type {
+  BotReadOnlyAllowRecord,
   ConnectorHealthStatus,
   ConnectorManifestRecord,
   ConnectorOnboardingState,
+  ConnectorToolSummary,
+  ToolApprovalTier,
+  ToolApprovalTierRecord,
 } from "@goat2/contracts-rs";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { SettingsRow, SettingsSection } from "../../components/settings/settingsLayout.tsx";
@@ -21,6 +25,7 @@ import { ConnectorApprovalCard } from "./ConnectorApprovalCard.tsx";
 import { ConnectorBrandChip } from "./ConnectorBrandChip.tsx";
 import { ConnectorSidecarStatus } from "./ConnectorSidecarStatus.tsx";
 import { StarterCatalogDialog } from "./StarterCatalogDialog.tsx";
+import { DefaultWriteTierControl, ToolApprovalTierPicker } from "./ToolApprovalTierPicker.tsx";
 import {
   decideConnectorApproval,
   refreshConnectors,
@@ -128,11 +133,19 @@ function InstalledConnectorCard({
   remoteMachineId,
   readOnlyRemote,
   busyKey,
+  tools,
+  toolTiers,
+  botReadOnlyAllows,
+  defaultWriteTier,
 }: {
   readonly connector: ConnectorManifestRecord;
   readonly remoteMachineId: string | null;
   readonly readOnlyRemote: boolean;
   readonly busyKey: string | null;
+  readonly tools: ReadonlyArray<ConnectorToolSummary>;
+  readonly toolTiers: ReadonlyArray<ToolApprovalTierRecord>;
+  readonly botReadOnlyAllows: ReadonlyArray<BotReadOnlyAllowRecord>;
+  readonly defaultWriteTier: ToolApprovalTier | undefined;
 }) {
   const t = useWebT();
   const [expanded, setExpanded] = useState(false);
@@ -369,6 +382,16 @@ function InstalledConnectorCard({
         </div>
       </div>
 
+      <ToolApprovalTierPicker
+        connectorId={connector.id}
+        remoteMachineId={remoteMachineId}
+        tools={tools}
+        tiers={toolTiers}
+        botReadOnlyAllows={botReadOnlyAllows}
+        defaultWriteTier={defaultWriteTier}
+        disabled={locked}
+      />
+
       {expanded ? (
         <div className="flex flex-col gap-4 rounded-lg border border-border/70 bg-muted/30 p-3">
           <form onSubmit={handleSaveInstructions} {...instructionsFormProps} className="flex flex-col gap-2">
@@ -594,11 +617,12 @@ export function ConnectorsHubSection({
               key={preview.approvalId}
               preview={preview}
               busy={snap.busyKey !== null || readOnlyRemote}
-              onDecide={(id, hash, approve) =>
+              onDecide={(id, hash, approve, scope) =>
                 void decideConnectorApproval(remoteMachineId, {
                   approvalId: id,
                   approvalHash: hash,
                   approve,
+                  ...(scope ? { scope } : {}),
                 })
               }
             />
@@ -624,6 +648,11 @@ export function ConnectorsHubSection({
           />
         ) : (
           <div>
+            <DefaultWriteTierControl
+              remoteMachineId={remoteMachineId}
+              value={snap.data?.defaultWriteTier}
+              disabled={snap.busyKey !== null || readOnlyRemote}
+            />
             {connectors.map((connector) => (
               <InstalledConnectorCard
                 key={`${remoteMachineId ?? "local"}:${connector.id}`}
@@ -631,6 +660,10 @@ export function ConnectorsHubSection({
                 remoteMachineId={remoteMachineId}
                 readOnlyRemote={readOnlyRemote}
                 busyKey={snap.busyKey}
+                tools={snap.data?.connectorTools?.[connector.id] ?? []}
+                toolTiers={snap.data?.toolTiers ?? []}
+                botReadOnlyAllows={snap.data?.botReadOnlyAllows ?? []}
+                defaultWriteTier={snap.data?.defaultWriteTier}
               />
             ))}
           </div>

@@ -1,0 +1,161 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lane A8 localized strings from RN apps/mobile/src/i18n/translations/*.json (pass-7 N8-307). -->
+<resources>
+    <string name="a8_media_title">미디어</string>
+    <string name="a8_media_connect_host_title">호스트 연결</string>
+    <string name="a8_media_connect_host_message">GOAT 호스트를 연결하면 라이브러리를 보고 미디어를 생성할 수 있습니다.</string>
+    <string name="a8_media_filter_all">전체</string>
+    <string name="a8_media_filter_images">이미지</string>
+    <string name="a8_media_filter_videos">동영상</string>
+    <string name="a8_media_filter_saved">저장됨</string>
+    <string name="a8_media_cancel">취소</string>
+    <string name="a8_media_providers">프로바이더</string>
+    <string name="a8_media_choose_image">이미지 선택</string>
+    <string name="a8_media_load_failed">불러오지 못했어요</string>
+    <string name="a8_media_load_failed_message">호스트 연결을 확인하고 다시 시도하세요.</string>
+    <string name="a8_media_retry">다시 시도</string>
+    <string name="a8_media_empty_filtered_title">아직 없어요</string>
+    <string name="a8_media_empty_title">미디어 없음</string>
+    <string name="a8_media_empty_filtered_message">이 필터와 일치하는 항목이 여기에 표시됩니다.</string>
+    <string name="a8_media_empty_message">아래에 이미지나 동영상을 설명하거나 아이디어로 시작해 보세요.</string>
+    <string name="a8_media_show_all">모두 보기</string>
+    <string name="a8_media_starter_landscape">고요한 풍경</string>
+    <string name="a8_media_starter_sculpture">종이 조각</string>
+    <string name="a8_media_starter_night_city">밤의 도시</string>
+    <string name="a8_media_generating">생성 중</string>
+    <string name="a8_media_generation_failed">생성 실패</string>
+    <string name="a8_media_seconds">%1$d초</string>
+    <string name="a8_media_dismiss">닫기</string>
+    <string name="a8_media_remove_image">이미지 제거</string>
+    <string name="a8_media_mode_image">이미지</string>
+    <string name="a8_media_mode_video">비디오</string>
+    <string name="a8_media_mode_edit">편집</string>
+    <string name="a8_media_pick_image">이미지 선택</string>
+    <string name="a8_media_no_enabled_models">활성 모델 없음</string>
+    <string name="a8_media_too_many_refs">참조 이미지가 너무 많습니다</string>
+    <string name="a8_media_library">라이브러리</string>
+    <string name="a8_media_photos">사진</string>
+    <string name="a8_media_could_not_add_image">이미지를 추가하지 못했어요</string>
+    <string name="a8_media_add_image">이미지 추가</string>
+    <string name="a8_media_describe_placeholder">설명 입력…</string>
+    <string name="a8_media_prompt">프롬프트</string>
+    <string name="a8_media_connect_key">키 연결</string>
+    <string name="a8_media_choose_model">모델 선택</string>
+    <string name="a8_media_count_times">×%1$d</string>
+    <string name="a8_media_generate">생성</string>
+    <string name="a8_media_err_update_provider">프로바이더를 업데이트할 수 없습니다</string>
+    <string name="a8_media_err_save_api_key">API 키를 저장할 수 없습니다</string>
+    <string name="a8_media_err_remove_api_key">API 키를 삭제할 수 없습니다</string>
+    <string name="a8_media_status_key_saved">키 저장됨</string>
+    <string name="a8_media_status_from_env">환경 변수</string>
+    <string name="a8_media_status_not_set">미설정</string>
+    <string name="a8_media_status_not_installed">설치되지 않음</string>
+    <string name="a8_media_status_not_signed_in">로그인 안 됨</string>
+    <string name="a8_media_status_signed_in">로그인됨</string>
+    <string name="a8_media_provider_api_key_a11y">%1$s API 키</string>
+    <string name="a8_media_replace_key">키 교체</string>
+    <string name="a8_media_enter_api_key">API 키 입력</string>
+    <string name="a8_media_save">저장</string>
+    <string name="a8_media_remove">제거</string>
+    <string name="a8_media_providers_hint">켜져 있고 준비된 프로바이더만 모델 선택창에 표시됩니다.</string>
+    <string name="a8_media_no_providers">이 호스트에서 사용할 수 있는 미디어 프로바이더가 없습니다.</string>
+    <string name="a8_media_section_subscription_local">구독 및 로컬 CLI</string>
+    <string name="a8_media_section_api_keys">API 키</string>
+    <string name="a8_media_route_subscription_cli">구독 CLI</string>
+    <string name="a8_media_route_api_key">API 키</string>
+    <string name="a8_media_route_short_cli">CLI</string>
+    <string name="a8_media_route_short_api">API</string>
+    <string name="a8_media_option_mode">모드</string>
+    <string name="a8_media_option_model">모델</string>
+    <string name="a8_media_option_ratio">비율</string>
+    <string name="a8_media_option_resolution">해상도</string>
+    <string name="a8_media_option_count">개수</string>
+    <string name="a8_media_option_duration">길이</string>
+    <string name="a8_media_unavailable">미디어를 사용할 수 없어요</string>
+    <string name="a8_media_loading">불러오는 중</string>
+    <string name="a8_media_unable_to_share">공유할 수 없어요</string>
+    <string name="a8_media_please_try_again">다시 시도해 주세요.</string>
+    <string name="a8_media_delete_title">미디어를 삭제할까요?</string>
+    <string name="a8_media_delete_message">이 작업은 되돌릴 수 없어요.</string>
+    <string name="a8_media_delete">삭제</string>
+    <string name="a8_media_close">닫기</string>
+    <string name="a8_media_info">정보</string>
+    <string name="a8_media_before">이전</string>
+    <string name="a8_media_after">이후</string>
+    <string name="a8_media_share">공유</string>
+    <string name="a8_media_favorite">즐겨찾기</string>
+    <string name="a8_media_reuse">다시 사용</string>
+    <string name="a8_media_copied">복사됨</string>
+    <string name="a8_media_copy">복사</string>
+    <string name="a8_media_unable_to_copy">복사할 수 없어요</string>
+    <string name="a8_media_video_unavailable">동영상을 사용할 수 없어요</string>
+    <string name="a8_media_video_retry">동영상 다시 시도</string>
+    <string name="a8_media_video_loading">동영상 불러오는 중</string>
+    <string name="a8_media_video_play">재생</string>
+    <string name="a8_media_video_pause">일시정지</string>
+    <string name="a8_media_ratio_square">사각형</string>
+    <string name="a8_media_ratio_widescreen">와이드</string>
+    <string name="a8_media_ratio_vertical">세로형</string>
+    <string name="a8_media_ratio_classic">클래식</string>
+    <string name="a8_media_ratio_portrait">세로</string>
+    <string name="a8_media_ratio_landscape">가로</string>
+    <string name="a8_media_ratio_cinema">시네마</string>
+    <string name="a8_media_err_rate_limit">요청이 너무 많습니다. 잠시 후 다시 시도하세요.</string>
+    <string name="a8_media_err_auth">인증에 실패했습니다. 프로바이더 계정 또는 API 키를 확인하세요.</string>
+    <string name="a8_media_err_network">호스트에 연결할 수 없습니다. 연결 상태를 확인하고 다시 시도하세요.</string>
+    <string name="a8_media_err_safety">안전 필터에 의해 요청이 차단되었습니다. 프롬프트를 수정해 보세요.</string>
+    <string name="a8_media_err_timeout">요청 시간이 초과되었습니다. 다시 시도하세요.</string>
+    <!-- Copy RN does not wrap in gt(); stays English in every locale. -->
+    <!-- RN untranslated (Dialog.alert default) -->
+    <string name="a8_media_ok">OK</string>
+    <!-- RN untranslated (Android modal sheet scrim TalkBack label (not in RN en.json)) -->
+    <string name="a8_media_close_sheet">Close sheet</string>
+    <!-- RN untranslated (Android viewer dialog scrim TalkBack label (not in RN en.json)) -->
+    <string name="a8_media_dismiss_dialog">Dismiss dialog</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_load_library">Could not load the library.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_load_more">Could not load more.</string>
+    <!-- RN untranslated (capabilitiesStore.ts) -->
+    <string name="a8_media_err_load_capabilities">Failed to load media capabilities.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_update_item">Could not update the item.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_delete_item">Could not delete the item.</string>
+    <!-- RN untranslated (useMobileMediaStudio.ts) -->
+    <string name="a8_media_err_generation_failed_period">Generation failed.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_output_control_chars">Output path cannot contain control characters.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_output_parent_dir">Output path cannot traverse parent directories (\'..\').</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_empty_image_prompt">Enter a prompt to generate an image.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_sunset_model">That model has been retired by its provider.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_transparent_jpeg">Transparent backgrounds require PNG or WebP output.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_too_many_refs">This model accepts at most %1$d reference images.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_empty_video_prompt">Enter a prompt to generate a video.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_sora_retired">OpenAI Sora video API is retired. Choose xAI Grok Imagine Video or Google Veo / Gemini Omni.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_r2v_cap">Reference-to-video on this model is capped at 720p.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_keyframe_range">Keyframe at %1$ss is outside 0-%2$ds.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaGen.ts) -->
+    <string name="a8_media_val_keyframe_collision">Keyframes must be separated by at least 1/3 second.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
+    <string name="a8_media_val_no_model">No model is available.</string>
+    <!-- RN untranslated (packages/goat2-client/src/mediaStudioDraft.ts) -->
+    <string name="a8_media_val_pick_edit_image">Pick an image to edit.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_unsupported_type">Unsupported file type for \'%1$s\'.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_too_large">\'%1$s\' exceeds the 10 MB attachment limit.</string>
+    <!-- RN untranslated (apps/mobile/src/lib/composerImages.ts) -->
+    <string name="a8_media_pick_unreadable">Failed to read \'%1$s\'.</string>
+    <!-- RN untranslated (MediaAndroidShare.kt) -->
+    <string name="a8_media_err_share_prepare">Unable to prepare media for sharing</string>
+</resources>
