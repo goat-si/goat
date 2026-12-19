@@ -374,3 +374,57 @@ fn genui_relative_path_refuses_home_folder_paths() {
     }
     assert!(super::validate_genui_relative_path("docs/~draft.md").is_ok());
 }
+
+/// Shared with packages/goat2-client/src/genui/genui.test.ts: both validators must agree on every
+/// vector (ASCII-only case folding, the same protocol-relative host scan, the same path rules).
+const CONFORMANCE_VECTORS: &str = include_str!("text_vectors.json");
+
+#[test]
+fn shared_zero_egress_text_vectors_match_the_typescript_validator() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    for vector in vectors["text"].as_array().unwrap() {
+        let text = vector["text"].as_str().unwrap();
+        let blocked = vector["blocked"].as_bool().unwrap();
+        let mut card = sample_all_features_card();
+        card.title = Some(text.to_owned());
+        let result = validate_genui_card(&card);
+        if blocked {
+            assert_eq!(
+                result.unwrap_err().code,
+                "egress_or_script_blocked",
+                "{text:?}"
+            );
+        } else {
+            assert!(result.is_ok(), "{text:?}: {result:?}");
+        }
+    }
+}
+
+#[test]
+fn shared_relative_path_vectors_match_the_typescript_validator() {
+    let vectors: serde_json::Value = serde_json::from_str(CONFORMANCE_VECTORS).unwrap();
+    for vector in vectors["paths"].as_array().unwrap() {
+        let path = vector["path"].as_str().unwrap();
+        let ok = vector["ok"].as_bool().unwrap();
+        assert_eq!(
+            super::validate_genui_relative_path(path).is_ok(),
+            ok,
+            "{path:?}"
+        );
+    }
+    // Lengths are UTF-8 bytes: 300 two-byte characters exceed 512.
+    assert!(super::validate_genui_relative_path(&"\u{e9}".repeat(256)).is_ok());
+    assert!(super::validate_genui_relative_path(&"\u{e9}".repeat(257)).is_err());
+}
+
+#[test]
+fn text_length_counts_characters_like_the_typescript_validator() {
+    let mut card = sample_all_features_card();
+    card.title = Some("\u{1F642}".repeat(MAX_GENUI_STRING_CHARS));
+    assert!(validate_genui_card(&card).is_ok());
+    card.title = Some("\u{1F642}".repeat(MAX_GENUI_STRING_CHARS + 1));
+    assert_eq!(
+        validate_genui_card(&card).unwrap_err().code,
+        "string_too_long"
+    );
+}

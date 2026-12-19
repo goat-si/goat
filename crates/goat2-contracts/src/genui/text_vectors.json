@@ -1,0 +1,171 @@
+{
+  "_comment": "GenUI zero-egress conformance vectors shared by crates/goat2-contracts/src/genui/tests.rs and packages/goat2-client/src/genui/genui.test.ts. Rust validate.rs is the reference: ASCII-only case folding, Unicode scalar character counts, UTF-8 byte path lengths.",
+  "text": [
+    {
+      "text": "//localhost?x",
+      "blocked": true
+    },
+    {
+      "text": "//localhost next",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example?x=1",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example next",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example#f",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example\"",
+      "blocked": true
+    },
+    {
+      "text": "//localhostİ",
+      "blocked": true
+    },
+    {
+      "text": "//localhostK",
+      "blocked": true
+    },
+    {
+      "text": "see (//localhostK/a)",
+      "blocked": true
+    },
+    {
+      "text": "//LOCALHOST",
+      "blocked": true
+    },
+    {
+      "text": "//localhost:8080",
+      "blocked": true
+    },
+    {
+      "text": "//[::1]/x",
+      "blocked": true
+    },
+    {
+      "text": "Load //evil.example/pixel.png",
+      "blocked": true
+    },
+    {
+      "text": "src=//a.b",
+      "blocked": true
+    },
+    {
+      "text": "'//cdn.example'",
+      "blocked": true
+    },
+    {
+      "text": "JavaScript:alert(1)",
+      "blocked": true
+    },
+    {
+      "text": "javascript:İ",
+      "blocked": true
+    },
+    {
+      "text": "İ vbscript:x",
+      "blocked": true
+    },
+    {
+      "text": "K DATA:text/html",
+      "blocked": true
+    },
+    {
+      "text": "<SCRIPT>",
+      "blocked": true
+    },
+    {
+      "text": "// just a comment",
+      "blocked": false
+    },
+    {
+      "text": "line one\n// comment two",
+      "blocked": false
+    },
+    {
+      "text": "a//b",
+      "blocked": false
+    },
+    {
+      "text": "a//evil.example",
+      "blocked": false
+    },
+    {
+      "text": "x://evil.example",
+      "blocked": false
+    },
+    {
+      "text": "//",
+      "blocked": false
+    },
+    {
+      "text": "x //",
+      "blocked": false
+    },
+    {
+      "text": "// localhost",
+      "blocked": false
+    },
+    {
+      "text": "//localhosK",
+      "blocked": false
+    },
+    {
+      "text": "javascrİpt is not a scheme",
+      "blocked": false
+    },
+    {
+      "text": "Plan: 3 steps",
+      "blocked": false
+    }
+  ],
+  "paths": [
+    {
+      "path": "docs/readme.md",
+      "ok": true
+    },
+    {
+      "path": "docs/İndex.md",
+      "ok": true
+    },
+    {
+      "path": "docs/~draft.md",
+      "ok": true
+    },
+    {
+      "path": "mailto:x",
+      "ok": false
+    },
+    {
+      "path": "Git+SSH:repo",
+      "ok": false
+    },
+    {
+      "path": "FILE:x",
+      "ok": false
+    },
+    {
+      "path": "c:notes.md",
+      "ok": false
+    },
+    {
+      "path": "../x",
+      "ok": false
+    },
+    {
+      "path": "~/x",
+      "ok": false
+    },
+    {
+      "path": "a/%2E%2E/b",
+      "ok": false
+    }
+  ]
+}

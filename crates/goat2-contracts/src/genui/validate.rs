@@ -140,6 +140,24 @@ fn validate_zero_egress_text(field: &str, value: &str) -> Result<(), GenUiValida
     Ok(())
 }
 
+/// Whether `lower` starts with a URI scheme (`[a-z][a-z0-9+.-]*:`), which the TypeScript validator
+/// also refuses.
+fn has_uri_scheme(lower: &str) -> bool {
+    let mut bytes = lower.bytes();
+    if !bytes.next().is_some_and(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    for b in bytes {
+        if b == b':' {
+            return true;
+        }
+        if !(b.is_ascii_alphanumeric() || matches!(b, b'+' | b'.' | b'-')) {
+            return false;
+        }
+    }
+    false
+}
+
 /// Validates that an `open_file` path is strictly workspace-relative with no traversal.
 pub fn validate_genui_relative_path(path: &str) -> Result<(), GenUiValidationError> {
     if path.is_empty() || path.len() > 512 {
@@ -159,6 +177,7 @@ pub fn validate_genui_relative_path(path: &str) -> Result<(), GenUiValidationErr
     if normalized.starts_with('/')
         || normalized.starts_with("//")
         || lower.starts_with("file:")
+        || has_uri_scheme(&lower)
         || lower.contains("%2e")
         || lower.contains("%2f")
         || lower.contains("%5c")

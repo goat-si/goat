@@ -110,14 +110,14 @@ export function isValidGenUiIdentifier(value: unknown): value is string {
       c === 46;
     if (!ok) return false;
   }
-  return !FORBIDDEN_KEYS.has(value.toLowerCase());
+  return !FORBIDDEN_KEYS.has(asciiLower(value));
 }
 
 function assertIdentifier(field: string, value: unknown): string {
   if (typeof value !== "string" || value.length === 0 || value.length > 64) {
     fail("invalid_identifier", `${field} must be 1..=64 ASCII characters`);
   }
-  if (FORBIDDEN_KEYS.has(value.toLowerCase())) {
+  if (FORBIDDEN_KEYS.has(asciiLower(value))) {
     fail("forbidden_key", `${field} uses a forbidden key`);
   }
   if (!isValidGenUiIdentifier(value)) {
@@ -126,15 +126,54 @@ function assertIdentifier(field: string, value: unknown): string {
   return value;
 }
 
+/** ASCII-only lowercasing, like Rust's `to_ascii_lowercase` (no Unicode case folding: U+0130 and U+212A stay). */
+function asciiLower(value: string): string {
+  return value.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+/** Unicode scalar values, like Rust's `chars().count()` (an emoji is one, not two UTF-16 units). */
+function charCount(value: string): number {
+  let count = 0;
+  for (const _ of value) count += 1;
+  return count;
+}
+
+function isProtocolRelativeBoundary(c: string): boolean {
+  return c === " " || c === "\t" || c === "\n" || c === "\r" || c === "(" || c === '"' || c === "'" || c === "=";
+}
+
+/** ASCII alphanumerics and `.`, `-`, `[`, `]`, `:` (Rust's host token characters). */
+function isHostChar(c: string): boolean {
+  return /^[A-Za-z0-9.\-[\]:]$/.test(c);
+}
+
+/**
+ * Same scan as Rust `has_protocol_relative_url` (crates/goat2-contracts/src/genui/validate.rs): a `//`
+ * at the start or after a boundary character, followed by an ASCII host token that contains a dot, is
+ * `localhost`, or starts with `localhost:` or `[::1]`, whatever comes after the token.
+ */
 function hasProtocolRelativeUrl(lower: string): boolean {
-  return /(?:^|[\s("'=])\/\/(?:localhost(?:[:/]|$)|\[::1\](?:[:/]|$)|[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:[:/]|$))/.test(lower);
+  for (let i = 0; i + 2 < lower.length; i += 1) {
+    if (lower[i] !== "/" || lower[i + 1] !== "/") continue;
+    if (i !== 0 && !isProtocolRelativeBoundary(lower.charAt(i - 1))) continue;
+    let end = i + 2;
+    while (end < lower.length && isHostChar(lower.charAt(end))) end += 1;
+    const host = lower.slice(i + 2, end);
+    if (
+      host.length > 0 &&
+      (host.includes(".") || host === "localhost" || host.startsWith("localhost:") || host.startsWith("[::1]"))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function assertSafeText(field: string, value: unknown): string {
   if (typeof value !== "string") fail("invalid_string", `${field} must be a string`);
-  if (value.length > MAX_STRING_CHARS) fail("string_too_long", `${field} exceeds ${MAX_STRING_CHARS} chars`);
+  if (charCount(value) > MAX_STRING_CHARS) fail("string_too_long", `${field} exceeds ${MAX_STRING_CHARS} chars`);
   if (value.includes("\0")) fail("invalid_control_char", `${field} contains NUL byte`);
-  const lower = value.toLowerCase();
+  const lower = asciiLower(value);
   for (const marker of EGRESS_AND_SCRIPT_MARKERS) {
     if (lower.includes(marker)) {
       fail("egress_or_script_blocked", `${field} contains disallowed token ${marker}`);
@@ -165,15 +204,15 @@ function optionalEnum<T extends string>(field: string, value: unknown, allowed: 
 
 /** Validates that a workspace-relative path for `open_file` has no traversal, scheme, or drive prefix. */
 export function validateGenUiRelativePath(raw: unknown): string {
-  if (typeof raw !== "string" || raw.length === 0 || raw.length > 512) {
-    fail("invalid_path", "relativePath must be 1..=512 characters");
+  if (typeof raw !== "string" || raw.length === 0 || new TextEncoder().encode(raw).byteLength > 512) {
+    fail("invalid_path", "relativePath must be 1..=512 bytes");
   }
   for (let i = 0; i < raw.length; i += 1) {
     const code = raw.charCodeAt(i);
     if (code < 0x20 || code === 0x7f) fail("invalid_path", "relativePath contains control characters");
   }
   const normalized = raw.replaceAll("\\", "/");
-  const lower = normalized.toLowerCase();
+  const lower = asciiLower(normalized);
   if (
     normalized.startsWith("/") ||
     normalized.startsWith("//") ||
