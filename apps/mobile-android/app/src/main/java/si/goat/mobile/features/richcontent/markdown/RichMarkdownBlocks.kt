@@ -1,7 +1,5 @@
 package si.goat.mobile.features.richcontent.markdown
 
-import java.util.Locale
-
 /**
  * Block structure of assistant and artifact Markdown, the subset RN's native renderer draws
  * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
@@ -39,23 +37,23 @@ sealed interface RichBlock {
         val closed: Boolean,
         override val sourceOffset: Int,
     ) : RichBlock {
-        /** The first word of the info string, lower case (CommonMark language). */
-        val language: String get() = info.trim().substringBefore(' ').substringBefore('\t').lowercase(Locale.ROOT)
+        /** The first word of the info string, lower case, split as RN splits it (N17-204). */
+        val language: String get() = fenceInfoLanguage(info)
 
-        /** The info string after the language (live-html and chart-json meta). */
-        val meta: String get() = info.trim().let { t -> t.indexOfFirst { it == ' ' || it == '\t' }.let { if (it < 0) "" else t.substring(it + 1).trim() } }
+        /** The info string after the language (live-html, chart-json and genui meta). */
+        val meta: String get() = fenceInfoMeta(info)
     }
 }
 
 private const val MAX_DETAILS_NESTING_DEPTH = 16
 
-private val FENCE_OPEN = Regex("""^ {0,3}(`{3,}|~{3,})([^\r\n]*)$""")
-private val HEADING = Regex("""^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*#*[ \t]*$""")
-private val BULLET = Regex("""^ {0,3}([-*+])[ \t]+(.*)$""")
-private val ORDERED = Regex("""^ {0,3}(\d{1,9})[.)][ \t]+(.*)$""")
+// Linear-time forms (MarkdownLinearScanners.kt): the regexes these replace backtracked over long lines.
+private val FENCE_OPEN = MARKDOWN_FENCE_OPEN
+private val BULLET = MARKDOWN_BULLET
+private val ORDERED = MARKDOWN_ORDERED
 private val RULE = Regex("""^ {0,3}((?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$""")
 private val QUOTE = Regex("""^ {0,3}>[ ]?(.*)$""")
-private val TABLE_DIVIDER = Regex("""^ {0,3}\|?[ \t]*:?-{1,}:?[ \t]*(\|[ \t]*:?-{1,}:?[ \t]*)*\|?[ \t]*$""")
+private val TABLE_DIVIDER = MARKDOWN_TABLE_DIVIDER
 private val DISPLAY_MATH_START = Regex("""^ {0,3}\$\$(.*)$""")
 private val BLANK_LINE_BETWEEN = Regex("""\n[ \t]*\n""")
 
@@ -163,9 +161,9 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
             i++
             continue
         }
-        val heading = HEADING.matchEntire(line)
+        val heading = matchAtxHeading(line)
         if (heading != null) {
-            blocks += RichBlock.Heading(heading.groupValues[1].length, heading.groupValues[2].trim(), start)
+            blocks += RichBlock.Heading(heading.level, heading.text.trim(), start)
             i++
             continue
         }
@@ -217,7 +215,7 @@ private fun parseLeafBlocks(markdown: String, baseOffset: Int, blocks: MutableLi
         i++
         while (i < lines.size) {
             val next = lines[i].first
-            if (next.isBlank() || FENCE_OPEN.matches(next) || HEADING.matches(next) || RULE.matches(next) ||
+            if (next.isBlank() || FENCE_OPEN.matches(next) || matchAtxHeading(next) != null || RULE.matches(next) ||
                 QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
                 matchDisplayMathBlock(lines, i, closings) != null
             ) {

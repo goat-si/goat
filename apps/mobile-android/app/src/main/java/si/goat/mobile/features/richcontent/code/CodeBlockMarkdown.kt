@@ -1,5 +1,7 @@
 package si.goat.mobile.features.richcontent.code
 
+import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_LINE
+
 /**
  * Fences RN's enriched-markdown colours natively (`cpp/highlight/CodeBlockLanguages.cpp` entries
  * with a default grammar). Ported from `apps/mobile/src/native/codeBlockMarkdown.ts`.
@@ -45,7 +47,7 @@ const val MAX_CHAT_HIGHLIGHT_CHARACTERS: Int = 16_000
 const val MAX_HIGHLIGHTED_LINE_LENGTH: Int = 1_000
 
 private val BACKTICK_RUN = Regex("`+")
-private val FENCE_LINE = Regex("^ {0,3}(`{3,}|~{3,})(.*)$")
+private val FENCE_LINE = MARKDOWN_FENCE_LINE
 
 /**
  * Header display names matching RN's `CodeBlockLanguages.cpp` (`kLanguageNames`) and
