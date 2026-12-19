@@ -60,7 +60,9 @@ final class ThreadMcpAppReviewP2Tests: XCTestCase {
             hostVersion: "1", sandbox: [:], post: { _ in }, hostContext: { [:] },
             callTool: { _, _ in
                 // Never answers on its own; only cancellation ends it.
-                for await _ in AsyncStream<Int>({ _ in }) {}
+                let (stream, continuation) = AsyncStream.makeStream(of: Int.self)
+                for await _ in stream {}
+                withExtendedLifetime(continuation) {}
                 cancelled = Task.isCancelled
                 throw CancellationError()
             },
