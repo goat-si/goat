@@ -331,3 +331,7 @@ enum LiveThreadTitleSeed {
         pattern: #"(^|\s)\[([^\[\]\n]{1,512})\]\(([^)\s]+)\)(?=\s|$)"#
     )
 }
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}
