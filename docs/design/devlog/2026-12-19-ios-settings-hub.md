@@ -33,3 +33,10 @@ Lane s9 owns Settings in `apps/mobile-ios`: `Features/SettingsSuite`, `Settings`
 - P10T2-12: backup rows "{n}. {model}" with "{provider} · Remove" or "{provider} · another provider · Remove" below.
 - P10T2-13: Save with nothing changed closes the sheet and clears an earlier photo error; a save that goes through already cleared it (checked: that test passed before the change, so it is not claimed as red).
 - #6689 review P2: shared-row actions use `SettingsRowActionButtonStyle` (borderless, label at least 44 pt). Usage "Manage usage" uses it too.
+
+## OAuth return schemes and device-walk demo data (P12U-02, pass-13 items C and D)
+- Connector sign-in, the connector return URL and Slack/Discord channel sign-in check `GoatDeepLink.acceptsScheme(_:)`, the schemes this build registers, instead of RN's scheme names. Preview (`goat2-native`) and Dev (`goat2-native-dev`) now offer connector, Slack and Discord sign-in.
+- Connector sign-in needs a host with goat2 #6717. The client cannot tell an older host, so the button shows and the host's refusal message is shown, or "Request failed." when it sends none (RN `useMobileConnectors.ts:358-376`).
+- The channels bridge accepts the native schemes since its redeploy from goat2 d5287d171323, so Slack and Discord follow the scheme check alone. Telegram links by code and needs no return URL.
+- GOAT Cloud account sign-in has no native entry: RN's only one is `MobileAccountSignInCard` on Add Environment (`ConnectionsNewRouteScreen.tsx:900`), which is the pairing lane's screen.
+- Preview demo: one pending connector approval and an account with one web session, so Deny, Approve and Revoke can be tapped on a device.

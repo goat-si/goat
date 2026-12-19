@@ -65,11 +65,10 @@ final class SettingsBotChannelsModel {
         self.load = load; self.perform = run; self.callbackScheme = callbackScheme; self.acceptsScheme = acceptsScheme
     }
     /// Whether this build registers a URL scheme (P12U-02: the one check for every return URL). The Settings builders
-    /// pass GoatDeepLink.acceptsScheme; tests pass the set they need.
+    /// pass GoatDeepLink.acceptsScheme; tests pass the set they need. The channels bridge accepts goat2-native and
+    /// goat2-native-dev returns since its redeploy from goat2 d5287d171323 (issue #6662), so Slack and Discord follow
+    /// this check alone.
     @ObservationIgnored private let acceptsScheme: @MainActor (String) -> Bool
-    /// Return schemes the deployed channels bridge accepts for Slack and Discord. goat2-native and goat2-native-dev
-    /// join after the bridge redeploy (issue #6662); until then those builds keep the sign-in buttons hidden.
-    static let channelBridgeReturnSchemes: Set<String> = ["goat2"]
     var canRetry: Bool { error != nil }
     var showsPlatforms: Bool { if case .available = snapshot { return true }; return false }
     var platforms: [SettingsBotChannelPlatform] { SettingsBotChannelPlatform.allCases }
@@ -92,8 +91,7 @@ final class SettingsBotChannelsModel {
         self.authorize = authorize; self.openTelegram = openTelegram
     }
     func canConnect(_ platform: SettingsBotChannelPlatform) -> Bool {
-        platform == .telegram
-            || (acceptsScheme(callbackScheme) && Self.channelBridgeReturnSchemes.contains(callbackScheme.lowercased()))
+        platform == .telegram || acceptsScheme(callbackScheme)
     }
     func connect(_ platform: SettingsBotChannelPlatform) async {
         let key = "connect:" + platform.rawValue

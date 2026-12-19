@@ -2,8 +2,9 @@ import Foundation
 import Testing
 @testable import GoatMobileiOSCore
 
-/// P12U-02: OAuth return schemes follow the build's own registered schemes (GoatDeepLink.acceptsScheme), host
-/// #6717 accepts goat2-native and goat2-native-dev for connector sign-in, and the channels bridge does not yet.
+/// P12U-02: OAuth return schemes follow the build's own registered schemes (GoatDeepLink.acceptsScheme). Hosts with
+/// goat2 #6717 accept goat2-native and goat2-native-dev for connector sign-in, and the channels bridge accepts them
+/// since its redeploy from goat2 d5287d171323.
 @MainActor
 @Suite("Settings OAuth return schemes")
 struct SettingsOAuthSchemeTests {
