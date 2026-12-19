@@ -6,7 +6,7 @@ import SwiftUI
 /// - Flat opaque `16pt` raised card (`palette.card`, `1pt` `palette.border` rim), zero nested boxes.
 /// - Plain `.textFieldStyle(.plain)` query field, `3/12` tabular match counter,
 ///   previous/next/close controls all meeting the `>= 44x44pt` touch floor (RN has no clear button).
-/// - Refocuses on `openGeneration` changes and auto-reveals once per settled query.
+/// - Focuses the field when shown and on every `openGeneration` change; auto-reveals once per settled query.
 public struct ConversationFindBarView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ConversationFindViewModel
@@ -174,7 +174,9 @@ public struct ConversationFindBarView: View {
             }
         }
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
-        .onChange(of: viewModel.openGeneration) { _, _ in
+        // RN focuses the field when the bar mounts (`ConversationFindBar.tsx:161` autoFocus) and again on every open
+        // (`:120-123`), so the first open types at once and the field is in the accessibility tree (P17D-02).
+        .onChange(of: viewModel.openGeneration, initial: true) { _, _ in
             isQueryFocused = true
         }
         .task(id: "\(viewModel.query)#\(viewModel.matches.count)") {

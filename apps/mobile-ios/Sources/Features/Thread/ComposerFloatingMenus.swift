@@ -9,7 +9,15 @@ extension View {
             VStack(alignment: .leading, spacing: spacing) { menus() }
                 .fixedSize(horizontal: false, vertical: true)
                 .threadFeedTapExcluded()
+                // The thread screen lifts its floating control above the open menu (RN composerPopoverLift).
+                .background(GeometryReader { Color.clear.preference(key: ComposerPopoverHeightKey.self, value: $0.size.height) })
                 .alignmentGuide(.top) { dimensions in dimensions[.bottom] + spacing }
         }
     }
+}
+
+/// The height of the composer's open '@' or '/' menu; 0 while none is open.
+struct ComposerPopoverHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

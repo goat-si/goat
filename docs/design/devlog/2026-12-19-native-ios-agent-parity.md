@@ -85,3 +85,44 @@ for agents and background work (`LiveGoatCoreClient` from #6568 does not impleme
   by the Live Surfaces lane's design. (4) A background Stop interrupts the demo's working agents in the open list.
 
 NOT RUN: iPad; live host; the band move (waits on #6702).
+
+## Band reserve, menu lift and pass 16 (branch goat2_nt_ios_s6m_band)
+
+- P16N-03: a failed workflow member's error uses the failed tone, rose, on one line (RN `ThreadWorkflowGroup.tsx:270-274`).
+- P16N-02: the column keeps the band's coverage above a pending card (`pendingTopReserve`, #6702), so with the keyboard
+  up the band sits at the card's top edge below the header. An open find bar adds its own height, so it and the band
+  never overlap. An open '@' or '/' menu lifts the band by its height plus 8 pt (RN `composerPopoverLift`,
+  `ThreadDetailScreen.tsx:1180-1197`); the menus publish their height (`ComposerPopoverHeightKey`).
+- Find field: VoiceOver reaches the find bar's controls over the feed. Phone Use's `observe()` leaves the bar out when
+  feed rows lie behind it and lists it otherwise, as with the Git toast (backlog P2).
+
+Device run on GOAT Dev iPhone, Preview demo, trunk `fa7adac74b` against the branch:
+
+- Before: with the keyboard up, the pending card and Find open on M3-A, the find bar covers the band's device and
+  browser counts. On Direct Tailscale the open '@' menu draws over the band.
+- After: the find bar, the band and the card stack without overlap, and the band stays below the header. The card's
+  own cap shrinks by the reserve, so with the keyboard up its Submit row sits at the keyboard edge inside the card's
+  scroll view (#6702's cap). The band sits 10 pt above the '@' menu, and the menu's Files row is listed as an element.
+- Phone Use refused the card's custom-answer field and the composer by ref with `target_covered` while their
+  coordinates were free; point taps worked (backlog P2 entry).
+
+Checks on `b47103d987`: `swift build --build-tests -Xswiftc -warnings-as-errors` passed; `swift test` 2287 XCTest,
+66 skipped, 0 failures, 379 Swift Testing passed; GOAT Dev iPhone `ThreadGitToastAccessibilityTests` and
+`ThreadBandReserveTests` 6 tests, 0 failures; generic iOS Simulator build with `-warnings-as-errors` succeeded;
+`check-discipline` 0 findings.
+
+NOT RUN: iPad; live host; Dark "before" captures (the before set is Light only).
+
+### Pass 17 on #6761
+
+- P17D-02: the Find bar focuses its field when it appears and on every later open, as RN `autoFocus`
+  (`ConversationFindBar.tsx:120-123,161`). Red first on GOAT Dev iPhone: `testTheFindFieldTakesFocusWhenTheBarOpens`
+  failed both assertions (no first responder) on the pre-fix build and passed after.
+- P17D-04: S8 clips the card slot to its frame (its follow-up). This lane keeps `pendingTopReserve` and the band
+  placement and does not clip the feed: RN's thread header is transparent with scroll edge effects on Liquid Glass
+  (`Stack.tsx:94-95`), so RN's feed also scrolls under the header glass.
+- P17B-08 (View PR falls back to the browser from the header) waits for S10's #6747 on the trunk.
+
+Checks on the merged head (trunk `8938b40785`, with #6735): strict build passed; `swift test` 2311 XCTest, 69 skipped,
+0 failures, 401 Swift Testing passed; GOAT Dev iPhone `ThreadGitToastAccessibilityTests` and `ThreadBandReserveTests`
+7 tests, 0 failures; generic iOS Simulator build with `-warnings-as-errors` succeeded; `check-discipline` 0 findings.
