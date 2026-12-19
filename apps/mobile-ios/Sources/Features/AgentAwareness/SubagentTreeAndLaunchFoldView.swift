@@ -14,6 +14,13 @@ public struct AgentStatusDot: View {
     }
 }
 
+/// RN's model label falls back to "Not reported" (`subagentDisplay.ts:79-83`), so the metadata line beside the
+/// provider icon is never empty (`SubagentRow.tsx:213-225`).
+func agentMetadataLabel(_ metadata: String?) -> String? {
+    let trimmed = metadata?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? "Not reported" : trimmed
+}
+
 /// RN SubagentStatusDot.tsx:6-18: adaptive-sky, -emerald and -rose (Tailwind 600 in Light, 400 in Dark), fixed
 /// across themes; stopped (nil) uses the muted foreground.
 func agentToneHex(_ tone: AgentRowTone, dark: Bool) -> GoatHexColor? {
@@ -157,8 +164,8 @@ public struct SubagentRowView: View {
                     } else {
                         Image(systemName: "person.2").font(.system(size: 11))
                     }
-                    if let metadata, !metadata.isEmpty {
-                        Text(metadata).agentText(size: 12, relativeTo: .caption).lineLimit(1)
+                    if let label = agentMetadataLabel(metadata) {
+                        Text(label).agentText(size: 12, relativeTo: .caption).lineLimit(1)
                     }
                     if let branch = details?.branch, !branch.isEmpty {
                         workspaceItem("Branch", value: branch, symbol: "arrow.triangle.branch")
@@ -174,7 +181,10 @@ public struct SubagentRowView: View {
                 if let detail = row.detail, !detail.isEmpty {
                     Text(detail)
                         .agentText(size: 12, relativeTo: .caption)
-                        .foregroundStyle(row.tone == .failed ? palette.danger.color : palette.foregroundMuted.color)
+                        // RN colors a failed agent's detail with the failed tone's adaptive rose (SubagentRow.tsx:118-126).
+                        .foregroundStyle(row.tone == .failed
+                            ? agentToneColor(.failed, palette: palette, scheme: colorScheme)
+                            : palette.foregroundMuted.color)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
