@@ -71,6 +71,9 @@ public final class PairingViewModel: Identifiable {
     public var accountCard: CloudWorkspacesViewModel?
     /// RN `<MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />` (ConnectionsNewRouteScreen.tsx:900).
     public var accountCardDisabled: Bool { isSubmitting || penPairingActive }
+    /// RN `NoAccountPairingNotes` drops "Without an account…" when the phone has an account
+    /// (PairingScanCard.tsx:23-38, ConnectionsNewRouteScreen.tsx:104,941).
+    public var showsNoAccountNote: Bool { true }
     /// The page's next scroll (`PairingScrollRequest`).
     public private(set) var scrollRequest: PairingScrollRequest?
     public private(set) var hostInput = ""

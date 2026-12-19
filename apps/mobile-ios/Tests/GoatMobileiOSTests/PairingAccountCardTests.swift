@@ -58,4 +58,30 @@ final class PairingAccountCardTests: XCTestCase {
         defaults.removePersistentDomain(forName: name)
         return defaults
     }
+
+    /// P17B-04: RN hides "Without an account, this phone gets alerts only while GOAT is open on it." once the phone has
+    /// an account (PairingScanCard.tsx:32-36, ConnectionsNewRouteScreen.tsx:941); the Tailscale note stays.
+    func testTheNoAccountNoteHidesOnceTheCardHasAnAccount() async throws {
+        let model = PairingViewModel(
+            client: SpyPairingClient(), identity: .preview, route: AddEnvironmentRoute(),
+            services: PairingServices(
+                pen: SpyPenPairingService(), approvalScan: { _ in .notApprovalQR }, camera: SpyCameraAccess(),
+                clipboard: SpyClipboard(), hubStore: SpyHubStore(), isNetworkOffline: { false }
+            )
+        )
+        XCTAssertTrue(model.showsNoAccountNote, "no card: no account")
+
+        let signedOut = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient(snapshot: .signedOut)))
+        await signedOut.refresh()
+        model.accountCard = signedOut
+        XCTAssertTrue(model.showsNoAccountNote)
+
+        let signedIn = try XCTUnwrap(PairingAccountCard.model(for: PreviewCloudAccountClient()))
+        await signedIn.refresh()
+        model.accountCard = signedIn
+        XCTAssertFalse(model.showsNoAccountNote, "signed in: the note goes")
+
+        await signedIn.signOut()
+        XCTAssertTrue(model.showsNoAccountNote, "and comes back after signing out")
+    }
 }
