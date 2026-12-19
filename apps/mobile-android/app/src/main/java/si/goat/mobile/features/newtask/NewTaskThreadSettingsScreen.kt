@@ -107,6 +107,8 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
                 picker = picker.toggleFavorite(modelId)
                 ModelPickerFavoritesStore.save(context, picker.favoriteModelIds)
             },
+            modifier = Modifier.weight(1f),
+            listModifier = Modifier.weight(1f),
         )
     }
 }

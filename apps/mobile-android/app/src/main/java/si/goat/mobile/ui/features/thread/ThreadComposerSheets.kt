@@ -875,6 +875,8 @@ internal fun PickerModelStage(
     onBack: () -> Unit,
     onChoose: (ComposerModelOption) -> Unit,
     onToggleFavorite: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    listModifier: Modifier = Modifier.height(360.dp),
 ) {
     val colors = GoatTheme.colors
     val tabs = ModelPickerState.dockTabs(models)
@@ -888,7 +890,7 @@ internal fun PickerModelStage(
         }
     }
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
             .padding(bottom = 24.dp),
@@ -923,12 +925,13 @@ internal fun PickerModelStage(
             placeholder = picker.searchPlaceholder(models),
             onQueryChange = onQueryChange,
         )
-        // Fixed list height so switching tabs or filtering never resizes the sheet (PHIL-04).
+        // Fixed list height in the sheet so switching tabs or filtering never resizes it (PHIL-04);
+        // full-screen callers pass Modifier.weight(1f).
         LazyColumn(
             state = listState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(360.dp)
+                .then(listModifier)
                 .selectableGroup(),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
