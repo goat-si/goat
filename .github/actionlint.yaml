@@ -10,3 +10,5 @@ self-hosted-runner:
     - x64
     - ubuntu-24.04-arm
     - windows-11-arm
+    # GitHub-hosted Xcode 27 image (arm64, macOS 27): native-ios.yml.
+    - xcode-27
