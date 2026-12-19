@@ -77,9 +77,10 @@ private const val MAX_ORBIT_NODES = 8
 fun UsageFleetPane(
     state: UsageScreenUiState,
     onSelectPeerTokens: (nodeId: String, name: String) -> Unit,
-    onOpenThread: (environmentId: String, threadId: String) -> Unit,
-    onOpenConnections: () -> Unit,
-    onNewThread: () -> Unit,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onOpenConnections: (() -> Unit)? = null,
+    onOpenScanQr: ((environmentId: String) -> Unit)? = null,
+    onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -135,7 +136,7 @@ fun UsageFleetPane(
             }
         }
         items(items = fleet.hubNotices, key = { "hub-notice-${it.environmentId}" }) { notice ->
-            HubNoticeCard(notice, onOpenConnections)
+            HubNoticeCard(notice, onOpenScanQr)
         }
         if (fleet.machineCount == 0 || (selectedMachine == null && busyMachines.isEmpty() && fleet.answeringCount == 0)) {
             item(key = "fleet-empty-disconnected") {
@@ -340,25 +341,35 @@ private fun UsageFleetGraph(
 }
 
 @Composable
-private fun HubNoticeCard(notice: UsageHubAccessNotice, onOpenConnections: () -> Unit) {
+private fun HubNoticeCard(
+    notice: UsageHubAccessNotice,
+    onOpenScanQr: ((environmentId: String) -> Unit)?,
+) {
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(notice.environmentLabel, style = MaterialTheme.typography.titleMedium, color = colors.foreground)
             Text(notice.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
-            Button(
-                onClick = onOpenConnections,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-            ) {
-                Text("Scan new QR", style = MaterialTheme.typography.labelLarge)
+            if (onOpenScanQr != null) {
+                Button(
+                    onClick = { onOpenScanQr(notice.environmentId) },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text("Scan new QR", style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun FleetEmptyCard(title: String, detail: String, actionLabel: String, onAction: () -> Unit) {
+private fun FleetEmptyCard(
+    title: String,
+    detail: String,
+    actionLabel: String,
+    onAction: (() -> Unit)?,
+) {
     val colors = GoatTheme.colors
     UsageInsetCard {
         Column(
@@ -368,12 +379,14 @@ private fun FleetEmptyCard(title: String, detail: String, actionLabel: String, o
         ) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.foreground, textAlign = TextAlign.Center)
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted, textAlign = TextAlign.Center)
-            Button(
-                onClick = onAction,
-                colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-                modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
-            ) {
-                Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+            if (onAction != null) {
+                Button(
+                    onClick = onAction,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                    modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
+                ) {
+                    Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+                }
             }
         }
     }
@@ -382,7 +395,7 @@ private fun FleetEmptyCard(title: String, detail: String, actionLabel: String, o
 @Composable
 private fun BusyMachineSection(
     machine: UsageFleetMachine,
-    onOpenThread: (environmentId: String, threadId: String) -> Unit,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -407,7 +420,7 @@ private fun BusyMachineSection(
 @Composable
 private fun FleetThreadRow(
     thread: UsageFleetThread,
-    onOpenThread: (environmentId: String, threadId: String) -> Unit,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val meta = buildList {
@@ -427,7 +440,7 @@ private fun FleetThreadRow(
         leading = { Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp)) },
         title = thread.title,
         meta = meta,
-        onClick = if (envId != null) ({ onOpenThread(envId, thread.threadId) }) else null,
+        onClick = if (envId != null && onOpenThread != null) ({ onOpenThread(envId, thread.threadId) }) else null,
     )
 }
 
@@ -435,7 +448,7 @@ private fun FleetThreadRow(
 private fun CloudRunsSection(
     providerLabel: String,
     runs: List<UsageFleetCloudRun>,
-    onOpenThread: (environmentId: String, threadId: String) -> Unit,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     val running = runs.count { it.isRunning }
@@ -469,7 +482,11 @@ private fun CloudRunsSection(
                     },
                     title = run.title,
                     meta = meta,
-                    onClick = if (envId != null && threadId != null) ({ onOpenThread(envId, threadId) }) else null,
+                    onClick = if (envId != null && threadId != null && onOpenThread != null) {
+                        { onOpenThread(envId, threadId) }
+                    } else {
+                        null
+                    },
                 )
             }
         }
@@ -480,7 +497,7 @@ private fun CloudRunsSection(
 private fun QuietMachinesSection(
     title: String,
     machines: List<UsageFleetMachine>,
-    onOpenConnections: () -> Unit,
+    onOpenConnections: (() -> Unit)?,
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -499,7 +516,7 @@ private fun QuietMachinesSection(
                     leading = { UsageColorDot(if (machine.answering) colors.statusOnline else colors.foregroundTertiary) },
                     title = machine.label,
                     meta = meta,
-                    onClick = if (!machine.answering) onOpenConnections else null,
+                    onClick = if (!machine.answering && onOpenConnections != null) onOpenConnections else null,
                 )
             }
         }

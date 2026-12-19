@@ -3,6 +3,7 @@ package si.goat.mobile.features.usage
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.UsageLimitWindowKind
 import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRouteParams
@@ -10,6 +11,82 @@ import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.features.pairing.openAddEnvironment
+
+internal data class UsageFleetNavigationActions(
+    val onOpenConnections: (() -> Unit)?,
+    val onOpenScanQr: ((environmentId: String) -> Unit)?,
+    val onOpenThread: ((environmentId: String, threadId: String) -> Unit)?,
+    val onNewThread: (() -> Unit)?,
+)
+
+/**
+ * Resolves nullable Fleet navigation callbacks gated on what the active [GoatNavigator] can draw,
+ * so buttons and row chevrons whose destination is unregistered stay hidden instead of acting as no-ops.
+ */
+internal fun resolveUsageFleetNavigationActions(
+    navigator: GoatNavigator,
+): UsageFleetNavigationActions {
+    val onOpenConnections: (() -> Unit)? = when {
+        navigator.canOpen(GoatRouteName.SettingsEnvironments) -> {
+            {
+                val page = GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)
+                if (page != null) {
+                    if (navigator.canOpen(GoatRouteName.Settings)) {
+                        navigator.openSettings(page)
+                    } else {
+                        navigator.navigate(page)
+                    }
+                }
+            }
+        }
+        navigator.canOpen(GoatRouteName.Connections) -> {
+            { navigator.navigate(GoatRoute.Connections) }
+        }
+        else -> null
+    }
+
+    val onOpenScanQr: ((String) -> Unit)? = if (navigator.canOpen(GoatRouteName.SettingsEnvironmentNew)) {
+        { environmentId ->
+            navigator.openAddEnvironment(
+                GoatRouteParams(
+                    mapOf(
+                        "routeFor" to environmentId,
+                        "preferRoute" to "true",
+                    ),
+                ),
+            )
+        }
+    } else {
+        null
+    }
+
+    val sampleExistingThread = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef("_", "_")))
+    val onOpenThread: ((String, String) -> Unit)? = if (navigator.canDraw(sampleExistingThread)) {
+        { environmentId, threadId ->
+            val target = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId)))
+            if (navigator.canDraw(target)) {
+                navigator.navigate(target)
+            }
+        }
+    } else {
+        null
+    }
+
+    val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
+    val onNewThread: (() -> Unit)? = if (navigator.canDraw(draftRoute)) {
+        { navigator.navigate(draftRoute) }
+    } else {
+        null
+    }
+
+    return UsageFleetNavigationActions(
+        onOpenConnections = onOpenConnections,
+        onOpenScanQr = onOpenScanQr,
+        onOpenThread = onOpenThread,
+        onNewThread = onNewThread,
+    )
+}
 
 /**
  * Registers RN `SettingsUsage` (`Stack.tsx:506`) and `SettingsUsageAccount` (`Stack.tsx:486`)
@@ -19,6 +96,7 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
     register(GoatRouteName.SettingsUsage) { route ->
         val navigator = LocalGoatNavigator.current
         val tabParam = (route as? GoatRoute.SettingsPage)?.params?.get("tab")
+        val fleetActions = resolveUsageFleetNavigationActions(navigator)
         UsageScreen(
             coreClient = coreClient,
             initialTabParam = tabParam,
@@ -38,25 +116,10 @@ internal fun GoatDestinationRegistry.registerUsageDestinations(coreClient: GoatC
                     navigator.navigate(accountRoute)
                 }
             },
-            onOpenConnections = {
-                if (navigator.canOpen(GoatRouteName.SettingsEnvironments)) {
-                    GoatRoute.settingsPageRoute(GoatRouteName.SettingsEnvironments)
-                        ?.let(navigator::openSettings)
-                } else if (navigator.canOpen(GoatRouteName.Connections)) {
-                    navigator.navigate(GoatRoute.Connections)
-                }
-            },
-            onOpenThread = { environmentId, threadId ->
-                navigator.navigate(
-                    GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId))),
-                )
-            },
-            onNewThread = {
-                val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
-                if (navigator.canDraw(draftRoute)) {
-                    navigator.navigate(draftRoute)
-                }
-            },
+            onOpenConnections = fleetActions.onOpenConnections,
+            onOpenScanQr = fleetActions.onOpenScanQr,
+            onOpenThread = fleetActions.onOpenThread,
+            onNewThread = fleetActions.onNewThread,
         )
     }
     register(GoatRouteName.SettingsUsageAccount) { route ->

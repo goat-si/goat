@@ -71,9 +71,10 @@ fun UsageScreen(
         windowKind: UsageLimitWindowKind?,
         environmentIds: Set<String>?,
     ) -> Unit = { _, _, _, _ -> },
-    onOpenConnections: () -> Unit = {},
-    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
-    onNewThread: () -> Unit = {},
+    onOpenConnections: (() -> Unit)? = null,
+    onOpenScanQr: ((environmentId: String) -> Unit)? = null,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -154,6 +155,7 @@ fun UsageScreen(
         onOpenExternalUrl = openExternalUrl,
         onOpenAccount = onOpenAccount,
         onOpenConnections = onOpenConnections,
+        onOpenScanQr = onOpenScanQr,
         onOpenThread = onOpenThread,
         onNewThread = onNewThread,
         modifier = modifier,
@@ -184,9 +186,10 @@ fun UsageScreenContent(
         windowKind: UsageLimitWindowKind?,
         environmentIds: Set<String>?,
     ) -> Unit = { _, _, _, _ -> },
-    onOpenConnections: () -> Unit = {},
-    onOpenThread: (environmentId: String, threadId: String) -> Unit = { _, _ -> },
-    onNewThread: () -> Unit = {},
+    onOpenConnections: (() -> Unit)? = null,
+    onOpenScanQr: ((environmentId: String) -> Unit)? = null,
+    onOpenThread: ((environmentId: String, threadId: String) -> Unit)? = null,
+    onNewThread: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
@@ -307,6 +310,7 @@ fun UsageScreenContent(
                     },
                     onOpenThread = onOpenThread,
                     onOpenConnections = onOpenConnections,
+                    onOpenScanQr = onOpenScanQr,
                     onNewThread = onNewThread,
                     modifier = Modifier
                         .weight(1f)
