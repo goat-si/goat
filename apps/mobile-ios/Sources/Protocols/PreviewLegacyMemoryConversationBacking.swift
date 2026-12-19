@@ -21,9 +21,9 @@ final class PreviewLegacyMemoryConversationBacking: @unchecked Sendable {
     }
     func update(environmentID: String, patch: GoatCoreLegacyMemoryConversationPatch) throws {
         try validate(environmentID)
-        let (updated, listeners) = try lock.withLock { () throws -> (GoatCoreLegacyMemoryConversationSettings, [Continuation]) in
+        let (updated, listeners) = lock.withLock { () -> (GoatCoreLegacyMemoryConversationSettings, [Continuation]) in
             guard patch.conversationMemoryEnabled != nil || patch.memoryEnabled != nil || patch.enableAgentMemoryAccess != nil else {
-                throw GoatCoreError.rpcFailure(message: "Empty memory settings patch")
+                return (current, [])
             }
             current = .init(conversationMemoryEnabled: patch.conversationMemoryEnabled ?? current.conversationMemoryEnabled,
                 memoryEnabled: patch.memoryEnabled ?? current.memoryEnabled,
