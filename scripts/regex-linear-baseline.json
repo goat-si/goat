@@ -231,12 +231,6 @@
       "family": "trailing-run-trim"
     },
     {
-      "file": "packages/goat2-client/src/shared/fleetHostHealth.ts",
-      "pattern": "/did not answer .* within \\d+s\\.?$/u",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
       "file": "packages/goat2-client/src/shared/goatMcpToolLabel.ts",
       "pattern": "/\\s+(?:complete|completed)\\s*$/i",
       "count": 1,
@@ -245,12 +239,6 @@
     {
       "file": "packages/goat2-client/src/shared/hostClassification.ts",
       "pattern": "/\\.+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/htmlRenderLinkGuard.ts",
-      "pattern": "/^[\\u0000-\\u0020]+|[\\u0000-\\u0020]+$/g",
       "count": 1,
       "family": "trailing-run-trim"
     },
@@ -277,18 +265,6 @@
       "pattern": "/\\(.*?\\)/g",
       "count": 1,
       "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/oklabMix.ts",
-      "pattern": "/^oklch\\(\\s*([\\d.]+)(%?)\\s+([\\d.]+)\\s+(-?[\\d.]+)(?:deg)?(?:\\s*\\/[^)]+)?\\s*\\)$/i",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/oklabMix.ts",
-      "pattern": "/^rgba?\\(\\s*([\\d.]+%?)[,\\s]+([\\d.]+%?)[,\\s]+([\\d.]+%?)(?:\\s*[,/][^)]+)?\\s*\\)$/i",
-      "count": 1,
-      "family": "overlapping-quantifiers"
     },
     {
       "file": "packages/goat2-client/src/shared/path.ts",
@@ -345,18 +321,6 @@
       "family": "trailing-run-trim"
     },
     {
-      "file": "packages/goat2-client/src/shared/remoteReports.ts",
-      "pattern": "/\\[([^\\]]*)\\]\\([^)]*\\)/g",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/remoteReports.ts",
-      "pattern": "/^\\n+|\\s+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
       "pattern": "/[.,;:!?'\"]+$/",
       "count": 2,
@@ -365,12 +329,6 @@
     {
       "file": "packages/goat2-client/src/shared/threadLinkPaste.ts",
       "pattern": "/\\[(?<wrappedLabel>[^[\\]\\n]*)\\]\\(<(?:goat-thread|t3-thread):\\/\\/v1\\/(?<wrappedId>[^<>\\s]+)>\\)|\\[(?<label>[^[\\]\\n]*)\\]\\((?:goat-thread|t3-thread):\\/\\/v1\\/(?<id>[^\\s()<>[\\]]+)\\)|\\[Thread:\\s*(?<chipLabel>[^[\\]\\n]*)\\]\\(thread:(?<chipFirst>[^\\s():]+)(?::(?<chipSecond>[^\\s()]+))?\\)|(?:goat-thread|t3-thread):\\/\\/v1\\/(?<bareId>[^\\s()<>[\\]]+)/g",
-      "count": 1,
-      "family": "overlapping-quantifiers"
-    },
-    {
-      "file": "packages/goat2-client/src/shared/vizChartRuntime.ts",
-      "pattern": "/<script\\b[^>]*\\bsrc\\s*=\\s*(?:\"[^\"]*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^\"]*\"|'[^']*(?:cdn\\.jsdelivr\\.net\\/npm\\/chart\\.js|cdnjs\\.cloudflare\\.com\\/ajax\\/libs\\/Chart\\.js|unpkg\\.com\\/chart\\.js|chart(?:\\.umd)?(?:\\.min)?\\.js)[^']*')[^>]*>\\s*<\\/script>/gi",
       "count": 1,
       "family": "overlapping-quantifiers"
     },
@@ -411,92 +369,14 @@
       "family": "trailing-run-trim"
     },
     {
-      "file": "packages/shared/src/assistantReplyText.ts",
-      "pattern": "/^[\\s\\u0085\\uFEFF]+|[\\s\\u0085\\uFEFF]+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/shared/src/codexFileCitations.ts",
       "pattern": "/\\/+$/",
       "count": 1,
       "family": "trailing-run-trim"
     },
     {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/([a-zA-Z][a-zA-Z0-9_-]*)=\"([^\"]*)\"/g",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/\\n*<element_context>\\n((?:(?!\\n<\\/element_context>)[\\s\\S])*)\\n<\\/element_context>\\s*$/",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/\\n*<preview_annotation>\\n((?:(?!\\n<\\/preview_annotation>)[\\s\\S])*)\\n<\\/preview_annotation>\\s*$/",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/\\n*<terminal_context>\\n((?:(?!\\n<\\/terminal_context>)[\\s\\S])*)\\n<\\/terminal_context>\\s*$/",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/\\n+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/<element_context>\\n([\\s\\S]*?)\\n<\\/element_context>/g",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/shared/src/composerContextLegacy.ts",
-      "pattern": "/<review_comment\\b([^>]*)>|^<(terminal_context|element_context|preview_annotation)>\\n[\\s\\S]*?\\n<\\/\\2>/gm",
-      "count": 1,
-      "family": "unanchored-scan"
-    },
-    {
-      "file": "packages/shared/src/composerContextReferences.ts",
-      "pattern": "/\\n+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
       "file": "packages/shared/src/composerContextReferences.ts",
       "pattern": "/^-+|-+$/g",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/markdownAssistantInsights.ts",
-      "pattern": "/[\\r\\n]+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/markdownPipeline.ts",
-      "pattern": "/,+$/",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/markdownPipeline.ts",
-      "pattern": "/[ \\t]*(?:\\r\\n|\\r|\\n)[ \\t]*$/",
-      "count": 1,
-      "family": "unanchored-run"
-    },
-    {
-      "file": "packages/shared/src/markdownPipeline.ts",
-      "pattern": "/[!\"'*,.:;?_~]+$/",
       "count": 1,
       "family": "trailing-run-trim"
     },
@@ -511,18 +391,6 @@
       "pattern": "/^\\s*[\"'`“”‘’]+|[\"'`“”‘’]+\\s*$/g",
       "count": 1,
       "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/threadLinks.ts",
-      "pattern": "/[\\r\\n]+$/u",
-      "count": 1,
-      "family": "trailing-run-trim"
-    },
-    {
-      "file": "packages/shared/src/threadLinks.ts",
-      "pattern": "/\\[\\^[^\\]\\r\\n]+\\]/",
-      "count": 1,
-      "family": "unanchored-scan"
     }
   ]
 }
