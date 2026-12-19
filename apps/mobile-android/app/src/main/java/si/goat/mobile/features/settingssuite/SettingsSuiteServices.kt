@@ -51,6 +51,18 @@ interface SettingsSuiteService {
     /** Link existing local voice model files on an environment (RN VoiceEnvironmentSettings.tsx:266, linkEnvironmentSpeechModelsEffect). */
     suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("linkVoiceModels"))
+    /**
+     * Permanently or soft-deletes an archived thread on its host environment.
+     * RN call site: `apps/mobile/src/features/archive/ArchivedThreadsRouteScreen.tsx:66-67,81` ->
+     * `apps/mobile/src/features/home/useThreadListActions.ts:160,219-223,306-312,978-979`
+     * (`threadEnvironment.delete({ environmentId, input: { threadId } })`).
+     */
+    suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteArchivedThread"))
+
     /** Remove a memory item with backup content for undo (RN Goat2Memory.ts:20-24, readFile + removeFile). */
     suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeMemoryWithUndo"))
@@ -179,6 +191,12 @@ class UnconfiguredSettingsSuiteService : SettingsSuiteService {
 
     override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("linkVoiceModels"))
+
+    override suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("deleteArchivedThread"))
 
     override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("removeMemoryWithUndo"))
@@ -382,6 +400,14 @@ class PreviewSettingsSuiteService(
         current = current.copy(voiceModelsByEnvironment = current.voiceModelsByEnvironment + (environmentId to updated))
         return M4CResult.Success(current)
     }
+
+    override suspend fun deleteArchivedThread(
+        environmentId: String,
+        threadId: String,
+    ): M4CResult<SettingsSuiteSnapshot> =
+        previewDeleteArchivedThread(current, environmentId, threadId).also {
+            if (it is M4CResult.Success) current = it.value
+        }
 
     override suspend fun removeMemoryWithUndo(environmentId: String, memoryId: String): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> =
         PreviewMemoryUndoHelpers.removeWithUndo(current, environmentId, memoryId).also {

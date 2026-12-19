@@ -100,7 +100,9 @@ internal object GoatLinkMatcher {
             GoatRouteName.AddProjectNew -> GoatRoute.AddProjectNew(bag)
             GoatRouteName.NewTaskFiles -> GoatRoute.NewTaskFiles
             GoatRouteName.NewTaskFile -> p["path"]?.let { GoatRoute.NewTaskFile(it) }
-            GoatRouteName.NewTaskAttachment -> p["attachmentId"]?.let { GoatRoute.NewTaskAttachment(it) }
+            GoatRouteName.NewTaskAttachment -> p["attachmentId"]?.let {
+                GoatRoute.NewTaskAttachment(it, query["name"], query["mimeType"], attachmentSizeParam(query["sizeBytes"]))
+            }
             GoatRouteName.NewTaskThreadSettings -> GoatRoute.NewTaskThreadSettings
             GoatRouteName.ThreadTerminal -> ref()?.let { GoatRoute.ThreadTerminal(it) }
             // Hook for Wave 11F (N5-203/N5-205): parse deviceKey (RN DevicePreviewRouteScreen.tsx:61-83).
@@ -138,7 +140,13 @@ internal object GoatLinkMatcher {
             }
             GoatRouteName.ThreadAttachment -> {
                 val ref = ref() ?: return null
-                GoatRoute.ThreadAttachment(ref, p["attachmentId"] ?: return null)
+                GoatRoute.ThreadAttachment(
+                    ref = ref,
+                    attachmentId = p["attachmentId"] ?: return null,
+                    fileName = query["name"],
+                    mimeType = query["mimeType"],
+                    sizeBytes = attachmentSizeParam(query["sizeBytes"]),
+                )
             }
             GoatRouteName.GitOverview -> ref()?.let { GoatRoute.GitOverview(it) }
             GoatRouteName.ThreadPullRequests -> ref()?.let { GoatRoute.ThreadPullRequests(it) }
@@ -159,4 +167,7 @@ internal object GoatLinkMatcher {
     /** `decodeURIComponent` for a path segment: percent escapes only, a `+` stays a plus. */
     fun decodePathSegment(segment: String): String =
         runCatching { URLDecoder.decode(segment.replace("+", "%2B"), Charsets.UTF_8.name()) }.getOrDefault(segment)
+
+    /** RN's string `sizeBytes` param (AttachmentFileScreen.tsx:63): a whole number of bytes, else none. */
+    private fun attachmentSizeParam(raw: String?): Long? = raw?.toLongOrNull()?.takeIf { it >= 0 }
 }

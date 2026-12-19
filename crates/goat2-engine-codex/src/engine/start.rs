@@ -23,11 +23,30 @@ pub(super) fn goat_instructions(spec: &SessionSpec) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
+/// How a Codex thread is opened. Strict MCP keeps one allow-listed GOAT server and is
+/// ephemeral. Bot API confinement has zero tools and zero MCP servers, and stays resumable.
+#[derive(Clone, Debug)]
+pub(super) enum CodexOpenMode {
+    Normal,
+    StrictMcp(Vec<String>),
+    BotApiConfined,
+}
+
+impl CodexOpenMode {
+    fn parts(&self) -> (Option<Vec<String>>, bool) {
+        match self {
+            Self::Normal => (None, false),
+            Self::StrictMcp(tools) => (Some(tools.clone()), false),
+            Self::BotApiConfined => (None, true),
+        }
+    }
+}
+
 pub(super) async fn start_codex_session(
     options: CodexEngineOptions,
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
-    strict_mcp_only_tools: Option<Vec<String>>,
+    mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<
@@ -42,14 +61,24 @@ pub(super) async fn start_codex_session(
     let hooks_gen = hooks_generations.counter(&config_home);
     let spawn_hooks_gen = hooks_gen.load(std::sync::atomic::Ordering::Acquire);
     let hook_trust = super::hook_trust::HookTrust::new(hooks_generations, &config_home);
-    let (launch, redact) = launch_for(&options, &spec)?;
+    let (mut launch, redact) = launch_for(&options, &spec)?;
+    // B-14: a narrowed skill scope starts its own app-server with the other skills off (a warm
+    // one was started without them).
+    let mut warm = warm;
+    if !matches!(mode, CodexOpenMode::StrictMcp(_)) && !spec.skills.skill_scope.is_all() {
+        let off = super::skill_scope::disallowed_paths(&options, &spec, &launch)
+            .await
+            .map_err(|e| redact_error(&redact, e))?;
+        launch.args.extend(super::skill_scope::config_args(&off));
+        warm = None;
+    }
     start_launched_codex(
         options,
         spec,
         launch,
         redact.clone(),
         rejected,
-        strict_mcp_only_tools,
+        mode,
         hooks_gen,
         spawn_hooks_gen,
         hook_trust,
@@ -63,19 +92,12 @@ pub(super) async fn start_session(
     options: CodexEngineOptions,
     spec: SessionSpec,
     rejected: Arc<crate::auth::Rejections>,
-    strict_mcp_only_tools: Option<Vec<String>>,
+    mode: CodexOpenMode,
     hooks_generations: Arc<crate::hooks::HooksGenerations>,
     warm: Option<Arc<prewarm::Reservation>>,
 ) -> Result<EngineHandle, EngineError> {
-    let (session, events, engine_ref) = start_codex_session(
-        options,
-        spec,
-        rejected,
-        strict_mcp_only_tools,
-        hooks_generations,
-        warm,
-    )
-    .await?;
+    let (session, events, engine_ref) =
+        start_codex_session(options, spec, rejected, mode, hooks_generations, warm).await?;
     Ok(EngineHandle {
         session: Box::new(session),
         events,
@@ -90,7 +112,7 @@ pub(super) async fn start_launched_codex(
     mut launch: Launch,
     redact: Redactor,
     rejected: Arc<crate::auth::Rejections>,
-    strict_mcp_only_tools: Option<Vec<String>>,
+    mode: CodexOpenMode,
     hooks_gen: Arc<std::sync::atomic::AtomicU64>,
     spawn_hooks_gen: u64,
     hook_trust: super::hook_trust::HookTrust,
@@ -103,6 +125,7 @@ pub(super) async fn start_launched_codex(
     ),
     EngineError,
 > {
+    let (strict_mcp_only_tools, bot_api_confined) = mode.parts();
     // PERF-P1-07: the session's app-server gets its own memory-limited scope.
     launch.memory_limit = goat2_engine_api::agent_memory_limit::MemoryLimit::Own;
     // The zone this Codex process prints its reset times in: from the launch it really gets
@@ -162,6 +185,7 @@ pub(super) async fn start_launched_codex(
                     &options,
                     &spec,
                     strict_mcp_only_tools.as_deref(),
+                    bot_api_confined,
                 )
                 .await
             }
@@ -252,7 +276,11 @@ pub(super) async fn start_launched_codex(
             .and_then(|text| crate::context::additional_context(&text)),
         process_generation: spec.process_generation,
         codex_thread: codex_thread_id.clone(),
-        runtime_mode: spec.engine.runtime_mode,
+        runtime_mode: if bot_api_confined {
+            RuntimeMode::ApprovalRequired
+        } else {
+            spec.engine.runtime_mode.clone()
+        },
         child: Some(child),
         conn: conn.clone(),
         inbound,
@@ -306,6 +334,7 @@ pub(super) async fn start_launched_codex(
         native_code_mode_reported: native_code_mode,
         start_hold: None,
         strict_mcp_only_tools,
+        bot_api_confined,
         hook_trust,
         exited: false,
     };
@@ -504,10 +533,25 @@ pub(super) async fn open_thread(
     let initialized = initialize(conn, options)
         .await
         .map_err(|e| ("initialize", e.to_string()))?;
-    open_initialized_thread(conn, initialized, options, spec, None).await
+    open_initialized_thread(conn, initialized, options, spec, None, false).await
 }
 
-async fn initialize(conn: &Connection, options: &CodexEngineOptions) -> Result<Value, CallError> {
+#[cfg(test)]
+pub(super) async fn open_thread_bot_api(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+    spec: &SessionSpec,
+) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
+    let initialized = initialize(conn, options)
+        .await
+        .map_err(|e| ("initialize", e.to_string()))?;
+    open_initialized_thread(conn, initialized, options, spec, None, true).await
+}
+
+pub(super) async fn initialize(
+    conn: &Connection,
+    options: &CodexEngineOptions,
+) -> Result<Value, CallError> {
     conn.request(
         methods::INITIALIZE,
         &InitializeParams::goat(&options.client_version),
@@ -521,6 +565,7 @@ async fn open_initialized_thread(
     options: &CodexEngineOptions,
     spec: &SessionSpec,
     strict_mcp_only_tools: Option<&[String]>,
+    bot_api_confined: bool,
 ) -> Result<(String, bool, Option<bool>), (&'static str, String)> {
     // The Codex version decides which subagent keys it accepts (v1 CodexAdapterV2.ts:951).
     let codex_version = initialized
@@ -531,7 +576,8 @@ async fn open_initialized_thread(
         .map_err(|e| ("initialized", e.to_string()))?;
     let mut native_code_mode = None;
     let mut disabled_user_mcp_servers = Vec::new();
-    let external_mcp = if strict_mcp_only_tools.is_some() {
+    let isolate = strict_mcp_only_tools.is_some() || bot_api_confined;
+    let external_mcp = if isolate {
         let configured_result = conn
             .request_value(
                 methods::CONFIG_READ,
@@ -600,7 +646,7 @@ async fn open_initialized_thread(
         }
         kept
     };
-    let extra_skill_roots = if strict_mcp_only_tools.is_some() {
+    let extra_skill_roots = if isolate {
         Vec::new()
     } else {
         collect_codex_skill_extra_roots(&spec.skills)
@@ -643,24 +689,29 @@ async fn open_initialized_thread(
             Ok(Err(err)) => return Err((SKILLS_EXTRA_ROOTS_SET, err.to_string())),
         }
     }
+    if strict_mcp_only_tools.is_none() && !spec.skills.skill_scope.is_all() {
+        super::skill_scope::check_scope(conn, spec).await?;
+    }
     let thread = ThreadOptions {
         model: Some(spec.engine.model_selection.model.clone()),
         cwd: spec.engine.cwd.clone(),
-        approval_policy: None,
-        sandbox: None,
+        approval_policy: bot_api_confined.then(|| "untrusted".to_string()),
+        sandbox: bot_api_confined.then(|| "read-only".to_string()),
         // v1 never sets developerInstructions (model-catalog mode text overrides it): GOAT's
         // instructions go with every turn as additionalContext (crate::context).
         developer_instructions: None,
-        goat_mcp: Some((spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
+        goat_mcp: (!bot_api_confined)
+            .then(|| (spec.mcp.url.clone(), spec.mcp.bearer_token.clone())),
         thread_id: Some(spec.thread_id.to_string()),
         external_mcp,
-        native_subagent_limit: if strict_mcp_only_tools.is_some() {
+        native_subagent_limit: if strict_mcp_only_tools.is_some() || bot_api_confined {
             Some(0)
         } else {
             spec.native_subagent_limit
         },
         codex_version,
         strict_mcp_only_tools: strict_mcp_only_tools.map(<[String]>::to_vec),
+        bot_api_confined,
         disabled_user_mcp_servers,
     };
     let opened: ThreadOpenResponse = match &spec.resume {

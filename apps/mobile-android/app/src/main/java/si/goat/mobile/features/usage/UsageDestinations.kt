@@ -71,22 +71,25 @@ internal fun resolveUsageFleetNavigationActions(
         { environmentId, threadId ->
             val target = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(environmentId, threadId)))
             if (navigator.canDraw(target)) {
-                navigator.navigate(target)
+                navigator.selectDetail(target)
             }
         }
     } else {
         null
     }
 
+    // N7-202: RN UsageFleetSection.tsx:60,180 invokes useAdaptiveWorkspaceLayout().startNewTask
+    // (AdaptiveWorkspaceLayout.tsx:504-567), opening a project-scoped draft or NewTaskProject(defaultMachine = true)
+    // and never an empty GoatThreadDraft(). Without coreClient, fall back to NewTaskProject(defaultMachine = true)
+    // when drawable (A13 #6688); otherwise null hides the button.
     val draftRoute = GoatRoute.Thread(GoatThreadTarget.Draft(GoatThreadDraft()))
+    val newTaskProjectRoute = GoatRoute.NewTaskProject(defaultMachine = true)
     val onNewThread: (() -> Unit)? = when {
-        coreClient != null && (navigator.canDraw(draftRoute) || navigator.canOpen(GoatRouteName.NewTaskProject)) -> {
-            // Lane A9 hook (lane A13 owns this file): RN useAdaptiveWorkspaceLayout().startNewTask (UsageFleetSection.tsx:60,66)
-            // opens the draft in a chosen project or Choose project, never an empty draft (pass 6 N7-202).
+        coreClient != null && (navigator.canDraw(draftRoute) || navigator.canDraw(newTaskProjectRoute)) -> {
             { navigator.startNewTask(coreClient.newTaskCatalog.value) }
         }
-        navigator.canDraw(draftRoute) -> {
-            { navigator.navigate(draftRoute) }
+        navigator.canDraw(newTaskProjectRoute) -> {
+            { navigator.navigate(newTaskProjectRoute) }
         }
         else -> null
     }

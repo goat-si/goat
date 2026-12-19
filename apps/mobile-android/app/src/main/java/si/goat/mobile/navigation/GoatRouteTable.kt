@@ -62,7 +62,8 @@ val GoatRouteName.presentation: GoatRoutePresentation
         GoatRouteName.GitBranches,
         -> GoatRoutePresentation.rnFormSheet(0.55f) // Stack.tsx:1012-1031, 1042-1051
         GoatRouteName.GitCommit -> GoatRoutePresentation.rnFormSheet(0.8f) // Stack.tsx:1032-1041
-        GoatRouteName.GitConfirm,
+        // RN Android GitConfirmSheet.tsx:138-145 overrides Stack.tsx:1057 with sheetAllowedDetents "fitToContents".
+        GoatRouteName.GitConfirm -> GoatRoutePresentation.FormSheet(listOf(GoatSheetDetent.FitToContents), grabberVisible = true)
         GoatRouteName.Pair,
         -> GoatRoutePresentation.FormSheet(
             listOf(GoatSheetDetent.Fraction(0.55f), GoatSheetDetent.Fraction(0.7f)),

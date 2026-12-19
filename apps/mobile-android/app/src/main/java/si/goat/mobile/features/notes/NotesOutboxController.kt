@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NoteDocumentItem
@@ -43,7 +44,7 @@ data class NoteSavedSnapshot(
 sealed interface NoteDelivery {
     data class Saved(val note: NoteDocumentItem) : NoteDelivery
     data class Conflict(val current: NoteDocumentItem) : NoteDelivery
-    data class Retry(val message: String) : NoteDelivery
+    data class Retry(val message: NotesText) : NoteDelivery
 }
 
 enum class NoteConflictChoice {
@@ -123,8 +124,9 @@ fun noteWriteInput(row: NoteOutboxRow): NoteWriteRequest {
     }
 }
 
-fun notesErrorMessage(error: Throwable?): String =
-    error?.message?.takeIf { it.isNotBlank() } ?: "Notes could not be loaded. Try again when connected."
+fun notesErrorMessage(error: Throwable?): NotesText =
+    error?.message?.takeIf { it.isNotBlank() }?.let(NotesText::Raw)
+        ?: NotesText.Res(R.string.a8_notes_err_could_not_load)
 
 /** Exact port of `apps/mobile/src/features/notes/rpc/delivery.ts` `deliverNoteWrite`. */
 suspend fun deliverNoteWrite(
@@ -169,8 +171,8 @@ class NotesOutboxController(
     private val _rows = MutableStateFlow<List<NoteOutboxRow>>(emptyList())
     val rows: StateFlow<List<NoteOutboxRow>> = _rows.asStateFlow()
 
-    private val _errors = MutableStateFlow<Map<String, String>>(emptyMap())
-    val errors: StateFlow<Map<String, String>> = _errors.asStateFlow()
+    private val _errors = MutableStateFlow<Map<String, NotesText>>(emptyMap())
+    val errors: StateFlow<Map<String, NotesText>> = _errors.asStateFlow()
 
     private val flushingEnvs = mutableMapOf<String, Deferred<Unit>>()
     private val changedDuringFlush = mutableSetOf<String>()
@@ -179,7 +181,7 @@ class NotesOutboxController(
 
     fun getSnapshot(): List<NoteOutboxRow> = _rows.value
 
-    fun error(environmentId: String): String? = _errors.value[environmentId]
+    fun error(environmentId: String): NotesText? = _errors.value[environmentId]
 
     suspend fun restore() {
         restoreMutex.withLock {
@@ -352,7 +354,10 @@ class NotesOutboxController(
             val delivery = try {
                 send(noteWriteInput(sent))
             } catch (err: Throwable) {
-                NoteDelivery.Retry(err.message?.takeIf { it.isNotBlank() } ?: "Note could not sync.")
+                NoteDelivery.Retry(
+                    err.message?.takeIf { it.isNotBlank() }?.let(NotesText::Raw)
+                        ?: NotesText.Res(R.string.a8_notes_err_could_not_sync),
+                )
             }
             writeMutex.withLock {
                 val row = findLocked(environmentId, sent.path) ?: return@withLock

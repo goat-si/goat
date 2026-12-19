@@ -684,4 +684,9 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">En vivo</string>
+    <string name="files_add_to_chat">Añadir al chat</string>
+    <string name="files_add_to_chat_failed_title">No se pudo añadir el archivo al chat</string>
+    <string name="rich_thread_link_unavailable_title">Hilo no disponible</string>
+    <string name="rich_thread_link_ambiguous">Más de una máquina tiene un hilo con este ID.</string>
+    <string name="rich_thread_link_unplaced">Esta app no puede saber en qué máquina se ejecuta este hilo.</string>
 </resources>

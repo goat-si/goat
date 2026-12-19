@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchRef
 import si.goat.mobile.core.GitHostCalls
@@ -62,15 +64,16 @@ data class GitBranchesUiState(
     val worktreeBaseBranchOverride: String? = null,
     val worktreeBranchName: String = "",
 ) {
-    val currentBranchLabel: String
-        get() = status?.refName ?: status?.threadBranch ?: "Detached HEAD"
+    val currentBranchLabel: GitText
+        get() = (status?.refName ?: status?.threadBranch)?.let(GitText::Raw)
+            ?: GitText.Res(R.string.a8_git_detached_head)
 
     val currentWorktreePath: String?
         get() = status?.cwd
 
     val worktreeBaseBranch: String
         get() = worktreeBaseBranchOverride
-            ?: if (currentBranchLabel == "Detached HEAD") "main" else currentBranchLabel
+            ?: (status?.refName ?: status?.threadBranch ?: "main")
 
     val localBranches: List<GitBranchRef>
         get() = branches.filterNot { it.isRemote }
@@ -89,16 +92,16 @@ data class GitBranchesUiState(
     fun isBranchOccupiedElsewhere(branch: GitBranchRef): Boolean =
         branch.worktreePath != null && branch.worktreePath != currentWorktreePath
 
-    fun branchSubtitle(branch: GitBranchRef): String = when {
+    fun branchSubtitle(branch: GitBranchRef): GitText = when {
         branch.worktreePath != null -> {
             if (branch.worktreePath == currentWorktreePath) {
-                "Checked out in this thread"
+                GitText.Res(R.string.a8_git_branch_checked_out_here)
             } else {
-                "Checked out in another worktree"
+                GitText.Res(R.string.a8_git_branch_checked_out_other)
             }
         }
-        branch.isDefault -> "Default branch"
-        else -> "Local branch"
+        branch.isDefault -> GitText.Res(R.string.a8_git_branch_default)
+        else -> GitText.Res(R.string.a8_git_branch_local)
     }
 }
 
@@ -310,6 +313,7 @@ fun GitBranchesDestination(
     val colors = GoatTheme.colors
     val busy = actionSnapshot.operationLabels[route.ref] != null
     val notification = actionSnapshot.notifications[route.ref]
+    val newBranchHeading = stringResource(R.string.a8_git_new_branch)
 
     fun isStillFocused(): Boolean =
         active && (navigator.topRoute == null || navigator.topRoute == route)
@@ -320,7 +324,7 @@ fun GitBranchesDestination(
             .background(colors.card),
     ) {
         DomainHeader(
-            title = "Branches & worktrees",
+            title = stringResource(R.string.a8_git_branches_and_worktrees),
             onBack = { navigator.goBack() },
             showBottomBorder = false,
         )
@@ -340,19 +344,19 @@ fun GitBranchesDestination(
 
             GitSheetCard {
                 Text(
-                    text = "New branch",
+                    text = newBranchHeading,
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
                 GitSheetTextField(
                     value = uiState.newBranchName,
                     onValueChange = controller::updateNewBranchName,
-                    placeholder = "feature/mobile-polish",
-                    accessibilityLabel = "New branch name",
+                    placeholder = stringResource(R.string.a8_git_placeholder_new_branch),
+                    accessibilityLabel = stringResource(R.string.a8_git_new_branch_name),
                     enabled = !busy,
                 )
                 GitSheetActionButton(
-                    label = "Create & checkout",
+                    label = stringResource(R.string.a8_git_create_and_checkout),
                     icon = Icons.Rounded.Add,
                     tone = DomainButtonTone.Primary,
                     enabled = uiState.canManageBranchRefs && !busy && uiState.newBranchName.trim().isNotEmpty(),
@@ -367,36 +371,36 @@ fun GitBranchesDestination(
 
             GitSheetCard {
                 Text(
-                    text = "New worktree",
+                    text = stringResource(R.string.a8_git_new_worktree),
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.foreground,
                 )
                 Text(
-                    text = "Base branch",
+                    text = stringResource(R.string.a8_git_base_branch),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
                 GitSheetTextField(
                     value = uiState.worktreeBaseBranch,
                     onValueChange = controller::updateWorktreeBaseBranch,
-                    placeholder = "main",
-                    accessibilityLabel = "Worktree base branch",
+                    placeholder = stringResource(R.string.a8_git_placeholder_base_branch),
+                    accessibilityLabel = stringResource(R.string.a8_git_worktree_base_branch),
                     enabled = !busy,
                 )
                 Text(
-                    text = "New branch",
+                    text = newBranchHeading,
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
                 GitSheetTextField(
                     value = uiState.worktreeBranchName,
                     onValueChange = controller::updateWorktreeBranchName,
-                    placeholder = "feature/mobile-thread",
-                    accessibilityLabel = "Worktree branch name",
+                    placeholder = stringResource(R.string.a8_git_placeholder_worktree_branch),
+                    accessibilityLabel = stringResource(R.string.a8_git_worktree_branch_name),
                     enabled = !busy,
                 )
                 GitSheetActionButton(
-                    label = "Create worktree",
+                    label = stringResource(R.string.a8_git_create_worktree),
                     icon = Icons.Rounded.ViewColumn,
                     tone = DomainButtonTone.Primary,
                     enabled = uiState.canCreateWorktree &&
@@ -414,7 +418,7 @@ fun GitBranchesDestination(
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Existing branches",
+                    text = stringResource(R.string.a8_git_existing_branches),
                     style = MaterialTheme.typography.labelLarge,
                     color = colors.foregroundMuted,
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
@@ -422,7 +426,7 @@ fun GitBranchesDestination(
                 when {
                     uiState.branchesLoading -> {
                         Text(
-                            text = "Loading branches...",
+                            text = stringResource(R.string.a8_git_loading_branches),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -430,7 +434,7 @@ fun GitBranchesDestination(
                     }
                     uiState.localBranches.isEmpty() -> {
                         Text(
-                            text = "No local branches found.",
+                            text = stringResource(R.string.a8_git_no_local_branches),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -440,7 +444,7 @@ fun GitBranchesDestination(
                         uiState.localBranches.forEach { branch ->
                             val occupiedElsewhere = uiState.isBranchOccupiedElsewhere(branch)
                             val rowEnabled = uiState.canManageBranchRefs && !busy && !occupiedElsewhere
-                            val subtitle = uiState.branchSubtitle(branch)
+                            val subtitle = uiState.branchSubtitle(branch).resolve()
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -475,7 +479,7 @@ fun GitBranchesDestination(
 
                 if (uiState.nextCursor != null) {
                     GitSheetActionButton(
-                        label = "Load more",
+                        label = stringResource(R.string.a8_git_load_more),
                         icon = Icons.Rounded.ArrowCircleDown,
                         tone = DomainButtonTone.Secondary,
                         enabled = !uiState.isFetchingNextPage,

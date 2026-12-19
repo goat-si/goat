@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.detail
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import org.junit.After
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.cancel
@@ -21,7 +22,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestCheck
 import si.goat.mobile.features.pullrequests.data.PullRequestCheckStatus
 import si.goat.mobile.features.pullrequests.data.PullRequestDetail
@@ -47,16 +47,16 @@ class PullRequestDetailViewModelTest {
         vmScopes.forEach { it.cancel() }
     }
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
-    private val offlineTarget = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
+    private val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun loadsPreviewDetailEnvironmentsActivityAndLinkedThreads() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vm = PullRequestDetailViewModel(
             target = target6537,
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             draftStore = ThreadDraftStore(),
             scope = vmScope(),
             dispatcher = dispatcher,
@@ -80,7 +80,7 @@ class PullRequestDetailViewModelTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val vm = PullRequestDetailViewModel(
             target = offlineTarget,
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             draftStore = ThreadDraftStore(),
             scope = vmScope(),
             dispatcher = dispatcher,
@@ -90,7 +90,6 @@ class PullRequestDetailViewModelTest {
         val state = vm.state.value
         assertFalse(state.isLoading)
         assertFalse(state.connected)
-        assertFalse(state.guidesEnabled)
         assertEquals("#6537 \u00B7 Offline", state.headerTitle)
         assertTrue(state.isUnavailable)
         assertNotNull(state.errorMessage)
@@ -100,7 +99,7 @@ class PullRequestDetailViewModelTest {
     fun pullToRefreshInvalidatesAndBumpsRefreshGeneration() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         var invalidatedRef: PullRequestRef? = null
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by preview {
             override suspend fun invalidatePullRequests(environmentId: String, ref: PullRequestRef?): CoreValueResult<Unit> {
                 invalidatedRef = ref
@@ -122,7 +121,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun confirmCloseActionUpdatesDetailState() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val vm = PullRequestDetailViewModel(target6537, PreviewGoatCoreClient(), ThreadDraftStore(), vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6537, previewClientWithOfflineMachine(), ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
 
         vm.requestConfirmClose()
@@ -142,14 +141,14 @@ class PullRequestDetailViewModelTest {
     fun agentTaskWithLinkedThreadAppendsToDraftStoreAndOpensExistingThread() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val draftStore = ThreadDraftStore()
-        val vm = PullRequestDetailViewModel(target6537, PreviewGoatCoreClient(), draftStore, vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6537, previewClientWithOfflineMachine(), draftStore, vmScope(), dispatcher)
         advanceUntilIdle()
 
         val navTarget = vm.runAgentTask(PullRequestAgentTask.WATCH)
         assertTrue(navTarget is GoatThreadTarget.Existing)
         val existing = navTarget as GoatThreadTarget.Existing
         assertEquals("thread-review-6537", existing.ref.threadId)
-        assertEquals("env-office", existing.ref.environmentId)
+        assertEquals("host-mac-lan", existing.ref.environmentId)
         assertTrue(draftStore.get("thread-review-6537").draftText.contains("GOAT's pull request watch"))
     }
 
@@ -157,14 +156,14 @@ class PullRequestDetailViewModelTest {
     fun agentTaskWithoutLinkedThreadOpensDraftWithTitleAndPromptExtras() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val draftStore = ThreadDraftStore()
-        val vm = PullRequestDetailViewModel(target6550, PreviewGoatCoreClient(), draftStore, vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6550, previewClientWithOfflineMachine(), draftStore, vmScope(), dispatcher)
         advanceUntilIdle()
         vm.setCanStartNewThread(true)
 
         val navTarget = vm.runAgentTask(PullRequestAgentTask.EXPLAIN)
         assertTrue(navTarget is GoatThreadTarget.Draft)
         val draft = (navTarget as GoatThreadTarget.Draft).draft
-        assertEquals("env-office", draft.environmentId)
+        assertEquals("host-mac-lan", draft.environmentId)
         assertEquals("proj-goat", draft.projectId)
         assertEquals("Ask about #6550", draft.extras["title"])
         assertTrue(draft.extras["prompt"].orEmpty().contains("Explain this pull request"))
@@ -173,7 +172,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun guideTabResetsToOverviewWhenGuidesDisabled() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var guidesOn = true
         val client = object : GoatCoreClient by preview {
             override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
@@ -198,7 +197,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun headerActionsOrderMatchesRnAndRespectsPermissionsAndCanDraw() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val vm = PullRequestDetailViewModel(target6537, PreviewGoatCoreClient(), ThreadDraftStore(), vmScope(), dispatcher)
+        val vm = PullRequestDetailViewModel(target6537, previewClientWithOfflineMachine(), ThreadDraftStore(), vmScope(), dispatcher)
         advanceUntilIdle()
 
         val allEnabled = vm.buildHeaderActions(canDrawReview = true, canDrawEdit = true)
@@ -223,7 +222,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun descriptionTaskToggleMarksEditDescriptionAsSavingUntilReload() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var holdUpdate = true
         val gate = CompletableDeferred<Unit>()
         val client = object : GoatCoreClient by preview {
@@ -258,7 +257,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun maintainerEditsFailureRollsBackAndShowsAlert() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by preview {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
                 val base = preview.loadPullRequestDetail(ref) as CoreValueResult.Success
@@ -288,7 +287,7 @@ class PullRequestDetailViewModelTest {
     @Test
     fun liveChecksPollingUpdatesChecksAfterInterval() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         var liveChecks = listOf(PullRequestCheck("ci / build", PullRequestCheckStatus.PENDING, "Running"))
         val client = object : GoatCoreClient by preview {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {

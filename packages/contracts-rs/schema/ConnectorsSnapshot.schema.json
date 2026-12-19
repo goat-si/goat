@@ -1,5 +1,25 @@
 {
   "$defs": {
+    "ApprovalDecisionScope": {
+      "description": "What a person's approval covers on a connector approval card.",
+      "oneOf": [
+        {
+          "const": "once",
+          "description": "This one call only (a single-use receipt bound to the card's request id and payload hash).",
+          "type": "string"
+        },
+        {
+          "const": "always_for_this_bot_read_only",
+          "description": "Every later call of this exact read-only tool by this bot on this account.",
+          "type": "string"
+        },
+        {
+          "const": "standing_grant_exact",
+          "description": "An exact 4-tuple standing grant (account, connector, action, recipient or target).",
+          "type": "string"
+        }
+      ]
+    },
     "ApprovalOrigin": {
       "description": "Subagent / child-thread attribution attached to connector and external-send approval cards.",
       "properties": {
@@ -38,6 +58,30 @@
       },
       "required": [
         "threadId"
+      ],
+      "type": "object"
+    },
+    "BotReadOnlyAllowRecord": {
+      "description": "A per-bot \"always allow\" for one exact read-only tool on one account. Kept apart from standing\ngrants; the host refuses to store one for a write or external-send tool.",
+      "properties": {
+        "accountId": {
+          "type": "string"
+        },
+        "botId": {
+          "type": "string"
+        },
+        "connectorId": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "botId",
+        "connectorId",
+        "accountId",
+        "toolName"
       ],
       "type": "object"
     },
@@ -298,6 +342,105 @@
             "effectivePayloadHash",
             "policyVersion",
             "enforcedEvenAtFullAccess",
+            "expiresAtMs"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A connector tool call held for a person: an external send, a high-risk one-shot action, or\na write whose tier is [ToolApprovalTier::NeedsApproval] (or an auto review that did not\nallow it). Approving issues a single-use receipt bound to `request_id` and\n`effective_payload_hash` (1 hour); the agent's identical retry consumes it at dispatch.",
+          "properties": {
+            "accountId": {
+              "type": "string"
+            },
+            "actionClass": {
+              "$ref": "#/$defs/ExternalActionClass"
+            },
+            "allowedScopes": {
+              "description": "Scopes the host accepts for this card; always contains [ApprovalDecisionScope::Once].",
+              "items": {
+                "$ref": "#/$defs/ApprovalDecisionScope"
+              },
+              "type": "array"
+            },
+            "approvalHash": {
+              "type": "string"
+            },
+            "approvalId": {
+              "type": "string"
+            },
+            "argumentsPreview": {
+              "description": "Canonical JSON of the call's arguments, cut to 2,000 characters.",
+              "type": "string"
+            },
+            "botId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "connectorId": {
+              "type": "string"
+            },
+            "effectivePayloadHash": {
+              "type": "string"
+            },
+            "expiresAtMs": {
+              "format": "int64",
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            },
+            "kind": {
+              "const": "external_action",
+              "type": "string"
+            },
+            "origin": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ApprovalOrigin"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "policyVersion": {
+              "format": "uint64",
+              "maximum": 9007199254740991,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "reason": {
+              "description": "Why the call was held (`needs_approval`, `auto_review_escalated`, `external_send`,\n`high_risk_one_shot`).",
+              "type": "string"
+            },
+            "recipientOrTarget": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "requestId": {
+              "$ref": "#/$defs/RequestId"
+            },
+            "toolName": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "approvalId",
+            "approvalHash",
+            "requestId",
+            "connectorId",
+            "accountId",
+            "toolName",
+            "actionClass",
+            "argumentsPreview",
+            "effectivePayloadHash",
+            "policyVersion",
+            "allowedScopes",
+            "reason",
             "expiresAtMs"
           ],
           "type": "object"
@@ -624,6 +767,23 @@
         }
       ]
     },
+    "ConnectorToolSummary": {
+      "description": "One tool on a connector's consented surface, as the tier picker shows it.",
+      "properties": {
+        "actionClass": {
+          "$ref": "#/$defs/ExternalActionClass",
+          "description": "The host's own classification (never the server's hints). Only [ExternalActionClass::ReadOnly]\ntools may get [ToolApprovalTier::AlwaysAllow]."
+        },
+        "toolName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "toolName",
+        "actionClass"
+      ],
+      "type": "object"
+    },
     "DeclarativeRecipeKind": {
       "description": "Non-Turing Phase 2 declarative recipe classification (D2=A metadata hook).",
       "enum": [
@@ -631,6 +791,35 @@
         "inbound_outbound_webhook",
         "smart_home_rest"
       ],
+      "type": "string"
+    },
+    "ExternalActionClass": {
+      "description": "Host classification shown on an [ConnectorApprovalPreview::ExternalAction] card.",
+      "oneOf": [
+        {
+          "const": "read_only",
+          "description": "Read-only by the host's verified tool-name check (held only by an explicit tier).",
+          "type": "string"
+        },
+        {
+          "const": "write",
+          "description": "A write that is not an external send.",
+          "type": "string"
+        },
+        {
+          "const": "external_send",
+          "description": "A message, invite, share or publish that leaves the account.",
+          "type": "string"
+        },
+        {
+          "const": "high_risk_one_shot",
+          "description": "Payments, account deletion and other one-shot effects (never a standing grant).",
+          "type": "string"
+        }
+      ]
+    },
+    "RequestId": {
+      "description": "A human-in-the-loop request (approval, question, sign-in).",
       "type": "string"
     },
     "StandingGrantRecord": {
@@ -773,6 +962,58 @@
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
       "type": "string"
+    },
+    "ToolApprovalTier": {
+      "description": "Per-tool approval tier chosen in the Connectors Hub.\n\nPrecedence is fixed and never relaxed by a tier: the host's non-consuming D5 check runs first\n(permanent email deletion stays blocked, email sends and high-risk one-shot actions always need\na human receipt), then the tier, then the single-use receipt is consumed at dispatch.",
+      "oneOf": [
+        {
+          "const": "always_allow",
+          "description": "Runs without asking. Only for host-verified read-only tool names.",
+          "type": "string"
+        },
+        {
+          "const": "auto_review",
+          "description": "A tool-less classifier decides; any untrusted input in the run, a timeout, an error or low\nconfidence falls back to [ToolApprovalTier::NeedsApproval].",
+          "type": "string"
+        },
+        {
+          "const": "needs_approval",
+          "description": "Every call waits for a person.",
+          "type": "string"
+        },
+        {
+          "const": "blocked",
+          "description": "Never runs and is hidden from the agent's tool list.",
+          "type": "string"
+        }
+      ]
+    },
+    "ToolApprovalTierRecord": {
+      "description": "One per-tool tier (`connector_id`, `tool_name`) set in the Connectors Hub.",
+      "properties": {
+        "connectorId": {
+          "type": "string"
+        },
+        "tier": {
+          "$ref": "#/$defs/ToolApprovalTier"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "updatedAtMs": {
+          "format": "int64",
+          "maximum": 9007199254740991,
+          "minimum": -9007199254740991,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "connectorId",
+        "toolName",
+        "tier",
+        "updatedAtMs"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -781,6 +1022,14 @@
     "botConnectorScopesSupported": {
       "default": false,
       "type": "boolean"
+    },
+    "botReadOnlyAllows": {
+      "default": [],
+      "description": "Per-bot read-only \"always allow\" records.",
+      "items": {
+        "$ref": "#/$defs/BotReadOnlyAllowRecord"
+      },
+      "type": "array"
     },
     "catalog": {
       "default": [],
@@ -796,12 +1045,34 @@
       },
       "type": "array"
     },
+    "connectorTools": {
+      "additionalProperties": {
+        "items": {
+          "$ref": "#/$defs/ConnectorToolSummary"
+        },
+        "type": "array"
+      },
+      "default": {},
+      "description": "Tools each connector has shown on its consented surface (any account), for the per-tool\ntier picker. Keyed by connector id; tool names sorted.",
+      "type": "object"
+    },
     "connectors": {
       "default": [],
       "items": {
         "$ref": "#/$defs/ConnectorManifestRecord"
       },
       "type": "array"
+    },
+    "defaultWriteTier": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ToolApprovalTier"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The tier a write tool without its own tier gets. Absent keeps the D5 defaults (external\nsends and high-risk actions ask, other writes run)."
     },
     "isLocal": {
       "type": "boolean"
@@ -820,6 +1091,14 @@
       "default": [],
       "items": {
         "$ref": "#/$defs/StandingGrantRecord"
+      },
+      "type": "array"
+    },
+    "toolTiers": {
+      "default": [],
+      "description": "Per-tool approval tiers set in the Connectors Hub.",
+      "items": {
+        "$ref": "#/$defs/ToolApprovalTierRecord"
       },
       "type": "array"
     }

@@ -1,0 +1,6 @@
+{
+  "accountId": "default",
+  "botId": "bot_1",
+  "connectorId": "github",
+  "toolName": "list_issues"
+}

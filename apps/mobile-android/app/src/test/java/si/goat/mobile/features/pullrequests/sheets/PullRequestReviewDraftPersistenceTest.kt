@@ -51,7 +51,7 @@ class PullRequestReviewDraftPersistenceTest {
 
     @Test
     fun roundTripsAllPositionsAndOptionalFieldsAtomically() {
-        val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537, host = "github.com")
+        val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537, host = "github.com")
         val key = PullRequestReviewDraftStore.key(target)
         val comments = listOf(
             PendingReviewComment(
@@ -117,7 +117,7 @@ class PullRequestReviewDraftPersistenceTest {
         assertSame(first, second)
         assertTrue(first.state.value.ready)
 
-        val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+        val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
         first.update(target) { it.copy(summary = "Persisted across restart") }
         assertTrue(first.flush())
         assertTrue(targetFile.exists())

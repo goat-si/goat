@@ -108,3 +108,33 @@ NOT RUN: live host calls (the live client, M3-INT, does not implement `PullReque
   `--rerun`); contactSheetPreviewDebug 9 / 0; `assemblePreviewDebug` built; check-discipline 0 findings.
 - Hooks added: `MainActivity.kt` (DemoClientHolder), `DemoLaunchDebugTest.kt`, lane A1's `ComposeWindowDriver.kt`
   (`typeInto`, `editableText`).
+
+## Pass-6 follow-up (branch goat2_nt_android_a7_pass6)
+
+Cut from `goat2_native_android_trunk` `a57dcb5ee0` after #6616 landed, then merged with trunk `a29569620c`
+(one conflict, the Preview client's delegate list: both the pull request hosts and lane A8's host calls kept).
+Scope: parity pass 6 rows N7-301..N7-308, the keeper's emulator finding, and lane A4's shared menu and header.
+One commit per row, each with a test that failed on the code before it.
+
+| Row | Commit | Fix | Red-first test (failure seen on the old code) |
+| --- | --- | --- | --- |
+| Walk finding | `bd23cb5157` | Preview PR environments are the Preview workspace's machines, so a streaming thread on an online machine lists its linked PRs | `ThreadPullRequestsMachineTest` ("Environment offline" for an online machine) |
+| N7-301 | `e9b73e1b27` | A pushed list pushes the PR (and Request review) on wide screens too; only the embedded list selects the detail | `PullRequestListNavigationTest` (stack `[PullRequest]` instead of `[PullRequests, PullRequest]`) |
+| N7-302 | `eaf1fb617d` + review fix | The split-pane thread shows the PRs pill and opens ThreadPullRequests | `SplitThreadPullRequestsTest` (no "PRs"), `ThreadPullRequestsRefTest` |
+| N7-303 | `e5518728e2` | Overview lists changed files inline (header, breakdown, filter, viewed state, rows, footer); the toolbar Changed files button switches to Overview and scrolls there | `PullRequestOverviewFilesTest` (top route PullRequestFiles) |
+| N7-304 | `b6a39bdd69` | The PR header is the first row of the Guide and Activity lists | `PullRequestTabHeaderScrollTest` (Activity title had no scrolling ancestor) |
+| N7-305 | `f3c52da01e` | Guide and Activity lists end 104dp above the bottom (`PullRequestToolbarClearance`, shared with Overview) | `PullRequestTabToolbarClearanceTest` (last row 1212px, toolbar 1148px) |
+| N7-306 | `3cbafa68ef` | The list loads its next page near the end (half-screen threshold) | `PullRequestListEndReachedTest` (page two never loaded), `PullRequestListPagingTest` |
+| N7-307 | `fbfec05456` | A submitting review or edit sheet ignores scrim taps and drags (`GoatBeforeRemove`) | `PullRequestBusySheetDismissTest` ("busy blocks removal") |
+| N7-308 | `68f33e7b07` | The wrench shows only when one of its actions can run | `PullRequestAgentWrenchTest` (wrench with archived-only links) |
+| A4 look | `042ac7a95e` | Menus on `GoatMenu` / `GoatHeaderMenuButton`, card headers on `GoatTabHeader`, sheet headers on `GoatSheetHeader` | `PullRequestMenuMappingTest` |
+
+- U5-19: the audit kept it partial only for N7-303, N7-304 and N7-305; with those closed, U5-19 is closed.
+- Guide-disabled case: the assertion dropped from the walk-finding commit is covered by
+  `PullRequestDetailViewModelTest.guideTabResetsToOverviewWhenGuidesDisabled` (turns guides off, refreshes, expects
+  Overview).
+- Known gap, asked of lane A4: `GoatMenuAction` has no tinted icon, so label filter rows lose RN's colour dot.
+- Hooks in files A7 does not own: `ui/workspace/WorkspaceRailLayout.kt` (split-pane PRs pill, N7-302).
+- Review: gpt-6.1-terra xhigh, round 1 FAIL with one P1 (the split pane named an empty machine for a thread missing
+  from the list). Fixed by resolving the machine as the thread screen does (thread list, then the connected
+  machine) and hiding the pill when none is known.

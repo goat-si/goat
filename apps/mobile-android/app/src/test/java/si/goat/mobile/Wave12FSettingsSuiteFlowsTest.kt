@@ -164,20 +164,20 @@ class Wave12FSettingsSuiteFlowsTest {
 
     @Test
     fun s7ConfirmationsMatchRnAndRevokeOnSameValue() = runTest(dispatcher) {
-        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Studio Mac")
+        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Mac Studio (Office)")
         assertEquals("Sign out", signOut.title)
         assertEquals("Sign out", signOut.confirmLabel)
         assertEquals("Cancel", signOut.cancelLabel)
         assertTrue(signOut.destructive)
         assertEquals(
-            "Sign out of Avery Chen on Studio Mac? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect.",
+            "Sign out of Avery Chen on Mac Studio (Office)? Local projects and thread history stay on that computer, while cloud relay and account sync disconnect.",
             signOut.message,
         )
-        val unbind = SettingsConfirmation.UnbindMesh("Studio Mac")
+        val unbind = SettingsConfirmation.UnbindMesh("Mac Studio (Office)")
         assertEquals("Unbind mesh from account", unbind.title)
         assertEquals("Unbind mesh", unbind.confirmLabel)
         assertEquals(
-            "Detach this mesh from your GOAT Cloud account and sign out Studio Mac? Local files stay on each computer, but other machines will stop syncing with this account.",
+            "Detach this mesh from your GOAT Cloud account and sign out Mac Studio (Office)? Local files stay on each computer, but other machines will stop syncing with this account.",
             unbind.message,
         )
         val revokeCopy = SettingsConfirmation.RevokeDevice("phone-1", "Avery Phone")
@@ -187,8 +187,8 @@ class Wave12FSettingsSuiteFlowsTest {
             "Immediately revoke Avery Phone's keys and disconnect its active sessions? You can pair it again later if needed.",
             revokeCopy.message,
         )
-        val clearOne = SettingsConfirmation.ClearEnvironmentCache("env-studio", "Studio Mac")
-        assertEquals("Clear cache for Studio Mac?", clearOne.title)
+        val clearOne = SettingsConfirmation.ClearEnvironmentCache("env-studio", "Mac Studio (Office)")
+        assertEquals("Clear cache for Mac Studio (Office)?", clearOne.title)
         assertEquals("Clear Cache", clearOne.confirmLabel)
         assertEquals(
             "This removes offline threads, server metadata, and cached branches for this environment. The saved connection and credentials stay intact.",
@@ -498,7 +498,7 @@ class Wave12FSettingsSuiteFlowsTest {
         providerLabel = "Google",
         plan = si.goat.mobile.features.settingssuite.SettingsAccountPlan.PRO,
         meshBound = true,
-        machineName = "Studio Mac",
+        machineName = "Mac Studio (Office)",
         deletionPending = false,
         activeRunsCount = 0,
     )

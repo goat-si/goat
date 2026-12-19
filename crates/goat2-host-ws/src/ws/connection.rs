@@ -345,6 +345,15 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
+                        // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
+                        if let Some(ref p) = phone
+                            && matches!(frame, ClientFrame::SendChatApproval { .. })
+                            && !p.may_answer_chat_approval()
+                        {
+                            let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
+                            phone::deny_frame(&tx, &frame, req_id, sub_id);
+                            continue;
+                        }
                         // Consume every phone list here, before generic settings or local dispatch.
                         if let Some(ref p) = phone
                             && let ClientFrame::ListBots { req_id, machine, .. } = &frame
@@ -644,7 +653,9 @@ pub(super) async fn connection(
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
-                                        if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        // B-08: Settings > Bots > API is answered here (keys never reach the command path).
+                                        if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {

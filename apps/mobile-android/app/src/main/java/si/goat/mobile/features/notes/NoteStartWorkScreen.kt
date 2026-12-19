@@ -25,12 +25,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NoteModelOption
@@ -209,9 +211,15 @@ fun NoteStartWorkDestination(
         }
     }
 
+    val startWorkTitle = stringResource(R.string.a8_notes_start_work_title)
+    val thisHubLabel = stringResource(R.string.a8_notes_this_hub)
+    val chooseNodeLabel = stringResource(R.string.a8_notes_start_work_choose_node)
+    val hubDefaultLabel = stringResource(R.string.a8_notes_start_work_hub_default)
+    val chooseModelLabel = stringResource(R.string.a8_notes_start_work_choose_model)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         DomainHeader(
-            title = "Start work",
+            title = startWorkTitle,
             onClose = { if (!pending) navigator.goBack() },
             showBottomBorder = true,
         )
@@ -230,14 +238,14 @@ fun NoteStartWorkDestination(
 
             // Node picker
             Text(
-                text = "Node",
+                text = stringResource(R.string.a8_notes_start_work_node),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
             )
             Box(Modifier.fillMaxWidth()) {
                 val nodeLabel = if (selectedHost == null) {
-                    "This hub"
+                    thisHubLabel
                 } else {
                     sortedHosts.find { it.host == selectedHost }?.label ?: selectedHost!!
                 }
@@ -248,14 +256,14 @@ fun NoteStartWorkDestination(
                     onClick = { nodeMenuExpanded = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Choose node" },
+                        .semantics { contentDescription = chooseNodeLabel },
                 )
                 DropdownMenu(
                     expanded = nodeMenuExpanded,
                     onDismissRequest = { nodeMenuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text(if (selectedHost == null) "✓ This hub" else "This hub") },
+                        text = { Text(if (selectedHost == null) "✓ $thisHubLabel" else thisHubLabel) },
                         enabled = !frozen,
                         onClick = {
                             nodeMenuExpanded = false
@@ -288,7 +296,7 @@ fun NoteStartWorkDestination(
 
             // Project picker
             Text(
-                text = "Project",
+                text = stringResource(R.string.a8_notes_start_work_project),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
@@ -297,7 +305,11 @@ fun NoteStartWorkDestination(
                 hubProjects.forEach { project ->
                     val isSelected = effectiveTarget is NoteWorkTarget.Hub && effectiveTarget.projectId == project.projectId
                     DomainButton(
-                        label = if (isSelected) "${project.title} · Selected" else project.title,
+                        label = if (isSelected) {
+                            stringResource(R.string.a8_notes_start_work_project_selected, project.title)
+                        } else {
+                            project.title
+                        },
                         tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
                         enabled = !frozen,
                         onClick = {
@@ -312,7 +324,11 @@ fun NoteStartWorkDestination(
                         effectiveTarget.host == selectedHost &&
                         effectiveTarget.projectPath == project.path
                     DomainButton(
-                        label = if (isSelected) "${project.title} · Selected" else project.title,
+                        label = if (isSelected) {
+                            stringResource(R.string.a8_notes_start_work_project_selected, project.title)
+                        } else {
+                            project.title
+                        },
                         tone = if (isSelected) DomainButtonTone.Primary else DomainButtonTone.Secondary,
                         enabled = !frozen,
                         onClick = {
@@ -324,7 +340,7 @@ fun NoteStartWorkDestination(
             }
             if (loadingProjects) {
                 Text(
-                    text = "Loading projects…",
+                    text = stringResource(R.string.a8_notes_start_work_loading_projects),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -335,7 +351,7 @@ fun NoteStartWorkDestination(
                     (selectedHost != null && remoteProjects.orEmpty().isEmpty()))
             ) {
                 Text(
-                    text = "No projects available on this node.",
+                    text = stringResource(R.string.a8_notes_start_work_no_projects),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -343,7 +359,7 @@ fun NoteStartWorkDestination(
 
             // Model picker
             Text(
-                text = "Model",
+                text = stringResource(R.string.a8_notes_start_work_model),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                 color = colors.foreground,
                 modifier = Modifier.semantics { heading() },
@@ -352,7 +368,7 @@ fun NoteStartWorkDestination(
                 val modelLabel = if (selectedModel != null) {
                     "${selectedModelOption?.providerLabel ?: selectedModel!!.instanceId} · ${selectedModelOption?.label ?: selectedModel!!.model}"
                 } else {
-                    "Hub default"
+                    hubDefaultLabel
                 }
                 DomainButton(
                     label = modelLabel,
@@ -361,14 +377,14 @@ fun NoteStartWorkDestination(
                     onClick = { modelMenuExpanded = true },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .semantics { contentDescription = "Choose model" },
+                        .semantics { contentDescription = chooseModelLabel },
                 )
                 DropdownMenu(
                     expanded = modelMenuExpanded,
                     onDismissRequest = { modelMenuExpanded = false },
                 ) {
                     DropdownMenuItem(
-                        text = { Text(if (selectedModel == null) "✓ Hub default" else "Hub default") },
+                        text = { Text(if (selectedModel == null) "✓ $hubDefaultLabel" else hubDefaultLabel) },
                         enabled = !frozen,
                         onClick = {
                             modelMenuExpanded = false
@@ -397,20 +413,20 @@ fun NoteStartWorkDestination(
             }
 
             Text(
-                text = "Work starts in the project folder with the hub's default runtime mode.",
+                text = stringResource(R.string.a8_notes_start_work_runtime_note),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.foregroundMuted,
             )
             if (attempt.input != null) {
                 Text(
-                    text = "This attempt keeps the selected node, project and model when retried.",
+                    text = stringResource(R.string.a8_notes_start_work_retry_note),
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.foregroundMuted,
                 )
             }
             if (attempt.ambiguous) {
                 GoatFeedbackBanner(
-                    message = "The launch outcome is unknown. Check the host's threads before choosing Start again. A retry will not launch another thread automatically.",
+                    message = stringResource(R.string.a8_notes_start_work_ambiguous),
                     isDanger = true,
                 )
             }
@@ -421,9 +437,9 @@ fun NoteStartWorkDestination(
 
             DomainButton(
                 label = when {
-                    pending -> "Starting…"
-                    attempt.input != null -> "Retry this attempt"
-                    else -> "Start work"
+                    pending -> stringResource(R.string.a8_notes_start_work_starting)
+                    attempt.input != null -> stringResource(R.string.a8_notes_start_work_retry)
+                    else -> startWorkTitle
                 },
                 tone = DomainButtonTone.Primary,
                 enabled = allowed && effectiveTarget != null && !pending && !completed && !discoveryBlocked && !attempt.ambiguous,
@@ -432,7 +448,7 @@ fun NoteStartWorkDestination(
             )
             if (attempt.input != null) {
                 DomainButton(
-                    label = "Start again",
+                    label = stringResource(R.string.a8_notes_start_work_start_again),
                     tone = DomainButtonTone.Secondary,
                     enabled = !pending && !completed,
                     onClick = {
@@ -443,7 +459,7 @@ fun NoteStartWorkDestination(
                 )
             }
             DomainButton(
-                label = "Reload targets",
+                label = stringResource(R.string.a8_notes_start_work_reload_targets),
                 tone = DomainButtonTone.Secondary,
                 enabled = !pending && !completed,
                 onClick = { reloadNonce += 1 },

@@ -8,10 +8,17 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 async fn run_adb(args: &[&str], timeout: Duration) -> Result<std::process::Output, String> {
-    run_direct_command("adb", args, None, timeout).await
+    let program = super::android_env::find_android_sdk()
+        .map(|s| s.adb.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "adb".to_owned());
+    run_direct_command(&program, args, None, timeout).await
 }
 async fn run_emulator(args: &[&str], timeout: Duration) -> Result<std::process::Output, String> {
-    run_direct_command("emulator", args, None, timeout).await
+    let program = super::android_env::find_android_sdk()
+        .and_then(|s| s.emulator)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "emulator".to_owned());
+    run_direct_command(&program, args, None, timeout).await
 }
 const SHORT: Duration = Duration::from_secs(10);
 pub(crate) fn valid_serial(serial: &str) -> bool {

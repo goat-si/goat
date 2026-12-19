@@ -53,6 +53,11 @@ interface MemoryUndoNoticeStore {
     fun clear()
 }
 
+/**
+ * In-memory [MemoryUndoNoticeStore] for unit tests and context-less fallbacks.
+ * Production Settings screens inject [SharedPreferencesMemoryUndoNoticeStore] via
+ * [SettingsSuiteViewModelHolder] so queued undos survive process restarts (N8-207).
+ */
 class InMemoryUndoNoticeStore(
     initial: MemoryInterruptedUndoNotice? = null,
 ) : MemoryUndoNoticeStore {

@@ -173,6 +173,7 @@ fn native_provider_name_excludes_only_its_colliding_host_skill() {
         search_roots: &roots,
         discovered_roots: &[],
         workspace_boundary: None,
+        skill_scope: None,
     };
     let rendered =
         skills.prepare_turn_text_excluding("$review $other", &ctx, |_| false, &["review".into()]);
@@ -224,6 +225,7 @@ fn read_for_turn_with_roots_discovers_workspace_host_user_and_builtin_skills() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&workspace),
+        skill_scope: None,
     };
     let prompt = skills.prepare_turn_text(
         "$cxc-loop $ws-only $codex-skill $goat:team-rules $goat-discipline $goat-docs $HOME $nonexistent-skill",
@@ -274,6 +276,7 @@ fn read_for_turn_with_roots_discovers_workspace_host_user_and_builtin_skills() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&workspace),
+        skill_scope: None,
     };
     let withheld = skills.prepare_turn_text(
         "$cxc-loop $goat:team-rules $goat-discipline",
@@ -308,6 +311,7 @@ fn read_for_turn_with_roots_caps_oversized_lists_and_rejects_traversal() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     // Traversal tokens are ignored cleanly.
     let names = vec!["../secret".into(), "goat:../secret".into()];
@@ -343,6 +347,7 @@ fn skill_body_neutralizes_closing_goat_skill_tags() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let rendered = skills.prepare_turn_text("$evil", &ctx, |_| false);
     // Exactly ONE closing `</goat_skill>` tag (the real wrapper at the end of the block).
@@ -384,6 +389,7 @@ fn workspace_symlink_escapes_are_blocked_for_both_skill_dir_and_skill_md() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let rendered = skills.prepare_turn_text("$dir-escape $file-escape", &ctx, |_| false);
     assert!(
@@ -559,6 +565,7 @@ fn list_unified_discovers_all_roots_preserves_distinct_harnesses_and_matches_rea
         search_roots: &[],
         discovered_roots: &discovered_roots,
         workspace_boundary: effective_workspace_cwd(Some(&ws), Some(&fake_home)),
+        skill_scope: None,
     };
     for entry in &inv.skills {
         let token = entry.slug.as_deref().unwrap_or(&entry.name);
@@ -608,6 +615,7 @@ fn builtin_skill_turn_budget_is_isolated_and_never_evicts_custom_skills() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     // Mention ALL 3 named built-ins (~21k+ total) BEFORE both custom skills (~27k total).
     // Without built-in 20k isolation, built-ins consume >20k and push custom-beta past MAX_TOTAL (48k).
@@ -699,6 +707,7 @@ fn named_builtin_skills_alone_load_in_full() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: None,
+        skill_scope: None,
     };
     let names = ["phone-use", "goat-discipline", "goat-docs"];
     let rendered = skills.read_for_turn_with_roots(
@@ -747,6 +756,7 @@ fn a_skill_that_does_not_fit_is_left_out_whole_so_later_skills_still_load() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     let rendered = skills.read_for_turn_with_roots(
         &[
@@ -794,6 +804,7 @@ fn a_custom_skill_that_cannot_load_takes_no_room_from_builtins() {
         search_roots: &search_roots,
         discovered_roots: &[],
         workspace_boundary: Some(&ws),
+        skill_scope: None,
     };
     // Only one of the two over-long custom skills can ever fit, so the other must not shrink the
     // built-in pool: all three built-ins and the first custom load, as on the baseline.
@@ -854,4 +865,139 @@ fn a_custom_skill_that_cannot_load_takes_no_room_from_builtins() {
     assert!(!rendered_med.contains("MED_B_START"));
     assert!(!rendered_med.contains("MED_C_START"));
     assert!(rendered_med.encode_utf16().count() <= MAX_TOTAL);
+}
+
+/// B-14 review: a bot's skill limits are checked against the skill's own name after it is
+/// resolved, so a folder whose SKILL.md is named otherwise cannot slip a skill past them.
+#[test]
+fn a_skill_scope_is_checked_against_the_resolved_skill_name_not_the_mention() {
+    use goat2_engine_api::SkillScope;
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let ws = tmp.path().join("ws");
+    let dir = ws.join(".agents/skills/alias");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("SKILL.md"),
+        "---\nname: denied\ndescription: x\n---\nDENIED_BODY\n",
+    )
+    .unwrap();
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    let search_roots = discover_skill_roots(&data_dir, Some(&ws), None, true);
+    let read = |scope: &SkillScope| {
+        let ctx = TurnSkillContext {
+            search_roots: &search_roots,
+            workspace_boundary: Some(&ws),
+            skill_scope: Some(scope),
+            ..Default::default()
+        };
+        skills.prepare_turn_text("$alias please", &ctx, |_| false)
+    };
+    let names = |n: &[&str]| n.iter().map(|s| (*s).to_owned()).collect();
+    assert!(!read(&SkillScope::Except(names(&["denied"]))).contains("DENIED_BODY"));
+    assert!(!read(&SkillScope::Only(names(&["alias"]))).contains("DENIED_BODY"));
+    assert!(read(&SkillScope::Only(names(&["denied"]))).contains("DENIED_BODY"));
+    assert!(read(&SkillScope::All).contains("DENIED_BODY"));
+}
+
+/// B-14 review round 3: a GOAT global skill is one skill under both of its spellings (`report`,
+/// `goat:report`): limits written either way apply to a mention written either way.
+#[test]
+fn a_skill_scope_treats_both_spellings_of_a_goat_skill_as_one_skill() {
+    use goat2_engine_api::SkillScope;
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    write_skill(
+        skills.dir(),
+        "report",
+        "---\nname: report\ndescription: x\n---\nREPORT_BODY\n",
+    );
+    let search_roots = discover_skill_roots(&data_dir, None, None, true);
+    let read = |scope: &SkillScope, mention: &str| {
+        let ctx = TurnSkillContext {
+            search_roots: &search_roots,
+            skill_scope: Some(scope),
+            ..Default::default()
+        };
+        skills
+            .prepare_turn_text(&format!("{mention} now"), &ctx, |_| false)
+            .contains("REPORT_BODY")
+    };
+    let set = |n: &str| [n.to_owned()].into_iter().collect();
+    for name in ["report", "goat:report"] {
+        for mention in ["$report", "$goat:report"] {
+            assert!(
+                !read(&SkillScope::Except(set(name)), mention),
+                "{name} {mention}"
+            );
+            assert!(
+                read(&SkillScope::Only(set(name)), mention),
+                "{name} {mention}"
+            );
+            assert!(
+                read(&SkillScope::Except(set("other")), mention),
+                "{mention}"
+            );
+            assert!(!read(&SkillScope::Only(set("other")), mention), "{mention}");
+        }
+    }
+}
+
+/// B-14 review round 5: a skill folder in another root that links to a GOAT global skill is that
+/// GOAT skill, whatever its folder or frontmatter name: a scope that keeps `goat:report` out keeps
+/// `$shortcut` out too. A separate skill of its own stays allowed (control).
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_goat_skill_is_limited_as_that_goat_skill() {
+    use goat2_engine_api::SkillScope;
+    let tmp = tempfile::tempdir().unwrap();
+    let data_dir = tmp.path().join("data");
+    let home = tmp.path().join("home");
+    let skills = GlobalSkills::for_data_dir(&data_dir);
+    write_skill(
+        skills.dir(),
+        "report",
+        "---\nname: daily\ndescription: x\n---\nREPORT_BODY\n",
+    );
+    let codex = home.join(".codex/skills");
+    std::fs::create_dir_all(&codex).unwrap();
+    std::os::unix::fs::symlink(skills.dir().join("report"), codex.join("shortcut")).unwrap();
+    write_skill(
+        &codex,
+        "plain",
+        "---\nname: plain\ndescription: x\n---\nPLAIN_BODY\n",
+    );
+    let search_roots = discover_skill_roots(&data_dir, None, Some(&home), true);
+    let read = |scope: &SkillScope, mention: &str| {
+        let ctx = TurnSkillContext {
+            search_roots: &search_roots,
+            skill_scope: Some(scope),
+            ..Default::default()
+        };
+        skills.prepare_turn_text(&format!("{mention} now"), &ctx, |_| false)
+    };
+    let set = |n: &str| [n.to_owned()].into_iter().collect();
+    for denied in ["goat:report", "report"] {
+        let text = read(&SkillScope::Except(set(denied)), "$shortcut");
+        assert!(!text.contains("REPORT_BODY"), "{denied}: {text}");
+        assert!(read(&SkillScope::Except(set(denied)), "$plain").contains("PLAIN_BODY"));
+    }
+    // The frontmatter name is not the GOAT skill's identity either way.
+    assert!(!read(&SkillScope::Only(set("daily")), "$shortcut").contains("REPORT_BODY"));
+    assert!(read(&SkillScope::Only(set("goat:report")), "$shortcut").contains("REPORT_BODY"));
+    assert!(read(&SkillScope::All, "$shortcut").contains("REPORT_BODY"));
+
+    // B-14 round 6: a link inside the GOAT root itself is the skill it points to, under every
+    // mention; the target's own spellings stay the positive control.
+    std::os::unix::fs::symlink(skills.dir().join("report"), skills.dir().join("alias")).unwrap();
+    for mention in ["$alias", "$goat:alias", "$report", "$goat:report"] {
+        for denied in ["goat:report", "report"] {
+            let text = read(&SkillScope::Except(set(denied)), mention);
+            assert!(!text.contains("REPORT_BODY"), "{denied} {mention}: {text}");
+        }
+        assert!(!read(&SkillScope::Only(set("goat:alias")), mention).contains("REPORT_BODY"));
+        let only = read(&SkillScope::Only(set("goat:report")), mention);
+        assert!(only.contains("REPORT_BODY"), "{mention}: {only}");
+    }
 }

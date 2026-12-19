@@ -33,8 +33,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NoteDeleteOutcome
@@ -70,6 +73,7 @@ fun NoteDestination(
     coreClient: GoatCoreClient,
 ) {
     val navigator = LocalGoatNavigator.current
+    val context = LocalContext.current
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -150,7 +154,7 @@ fun NoteDestination(
                     undoHistory.reset(restoredRow.body)
                 }
             }
-            .onFailure { err -> error = notesErrorMessage(err) }
+            .onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
     }
 
     LaunchedEffect(coreClient, environmentId, hostOnline) {
@@ -226,7 +230,7 @@ fun NoteDestination(
                 }
                 .onFailure { err ->
                     editorState = editorState.copy(dirty = true)
-                    error = notesErrorMessage(err)
+                    error = notesErrorMessage(err).resolve(context.resources)
                 }
                 .isSuccess
             if (stored) {
@@ -240,7 +244,7 @@ fun NoteDestination(
                 error = null
                 runCatching {
                     flushNotesOutbox(coreClient, environmentId) { access.canWrite && connected }
-                }.onFailure { err -> error = notesErrorMessage(err) }
+                }.onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
             }
             saving = false
         }
@@ -249,12 +253,12 @@ fun NoteDestination(
     fun deleteTarget(target: NoteDocumentItem) {
         if (deleting) return
         if (editing || bodyField.text != target.body || status != target.status) {
-            error = "This note has edits on this phone. Save or discard them before deleting."
+            error = context.getString(R.string.a8_notes_delete_has_local_edits)
             return
         }
         val hasDraft = outboxController.getSnapshot().any { it.environmentId == environmentId && it.path == path }
         if (hasDraft) {
-            error = "This phone has edits for this note. Sync or discard them before deleting."
+            error = context.getString(R.string.a8_notes_delete_has_outbox_edits)
             return
         }
         scope.launch {
@@ -264,7 +268,7 @@ fun NoteDestination(
                     is NoteDeleteOutcome.Deleted -> navigator.goBack()
                     is NoteDeleteOutcome.Conflict -> {
                         adopt(outcome.current)
-                        error = "This note changed on the hub. Review it, then delete it again if you still want to."
+                        error = context.getString(R.string.a8_notes_delete_conflict)
                     }
                 }
                 is CoreValueResult.Failure -> error = result.message
@@ -275,19 +279,19 @@ fun NoteDestination(
 
     val bodyAvailable = hasSnapshot || note != null || row != null || isCreate
     val support = remember(bodyField.text) { noteEditorSupport(bodyField.text) }
-    val sourceReason = (support as? NoteEditorSupport.Source)?.reason
+    val sourceReason = (support as? NoteEditorSupport.Source)?.reason?.resolve()
     val canDelete = canStart && restored && note != null && row == null && !editing && !dirty && !busy
     val canOpenConflict = navigator.canOpen(GoatRouteName.NoteConflict)
     val canOpenStartWork = navigator.canOpen(GoatRouteName.NoteStartWork)
     val syncText = when {
-        saving -> "Saving on phone…"
-        dirty -> "Unsaved edits"
-        row != null -> noteSyncLabel(noteSyncState(row)).orEmpty()
-        !restored -> "Loading saved edits…"
-        isCreate && note == null -> "New note · save on phone to create"
-        !bodyAvailable -> "Not loaded"
-        !connected -> "Offline · showing last loaded note"
-        else -> "Synced with hub"
+        saving -> stringResource(R.string.a8_notes_sync_saving_on_phone)
+        dirty -> stringResource(R.string.a8_notes_sync_unsaved)
+        row != null -> noteSyncLabel(noteSyncState(row))?.resolve().orEmpty()
+        !restored -> stringResource(R.string.a8_notes_sync_loading_saved)
+        isCreate && note == null -> stringResource(R.string.a8_notes_sync_new_note)
+        !bodyAvailable -> stringResource(R.string.a8_notes_sync_not_loaded)
+        !connected -> stringResource(R.string.a8_notes_sync_offline_last_loaded)
+        else -> stringResource(R.string.a8_notes_sync_synced)
     }
 
     Column(
@@ -322,7 +326,7 @@ fun NoteDestination(
                 color = colors.foregroundMuted,
             )
             error?.let { GoatFeedbackBanner(message = it, isDanger = true) }
-            outboxErrors[environmentId]?.let { GoatFeedbackBanner(message = it, isDanger = true) }
+            outboxErrors[environmentId]?.let { GoatFeedbackBanner(message = it.resolve(), isDanger = true) }
             if (bodyAvailable && sourceReason != null && !editing) {
                 Text(
                     text = sourceReason,
@@ -336,7 +340,7 @@ fun NoteDestination(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 DomainButton(
-                    label = "Refresh / sync",
+                    label = stringResource(R.string.a8_notes_refresh_sync),
                     tone = DomainButtonTone.Secondary,
                     enabled = !busy && !dirty,
                     onClick = {
@@ -344,13 +348,13 @@ fun NoteDestination(
                         scope.launch {
                             runCatching {
                                 flushNotesOutbox(coreClient, environmentId) { access.canWrite && connected }
-                            }.onFailure { err -> error = notesErrorMessage(err) }
+                            }.onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
                         }
                     },
                 )
                 if (row != null) {
                     DomainButton(
-                        label = "Discard saved edits",
+                        label = stringResource(R.string.a8_notes_discard_saved_edits),
                         tone = DomainButtonTone.Secondary,
                         enabled = !busy && row.inFlight == null,
                         onClick = { showDiscardDialog = true },
@@ -358,7 +362,7 @@ fun NoteDestination(
                 }
                 if (row?.state == NoteOutboxState.CONFLICT && canOpenConflict) {
                     DomainButton(
-                        label = "Compare versions",
+                        label = stringResource(R.string.a8_notes_compare_versions),
                         tone = DomainButtonTone.Primary,
                         onClick = {
                             navigator.navigate(
@@ -371,7 +375,7 @@ fun NoteDestination(
 
             if (dirty && !editing) {
                 DomainButton(
-                    label = "Retry saving on phone",
+                    label = stringResource(R.string.a8_notes_retry_saving),
                     tone = DomainButtonTone.Primary,
                     enabled = !saving && canWrite,
                     onClick = { save(bodyField.text, status) },
@@ -383,7 +387,7 @@ fun NoteDestination(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     NoteStatus.entries.forEach { option ->
                         DomainButton(
-                            label = localizeNoteStatus(option),
+                            label = stringResource(localizeNoteStatus(option)),
                             tone = if (status == option) DomainButtonTone.Primary else DomainButtonTone.Secondary,
                             enabled = canWrite && !busy && row?.state != NoteOutboxState.CONFLICT,
                             onClick = {
@@ -418,7 +422,7 @@ fun NoteDestination(
                         )
                     }
                     DomainButton(
-                        label = if (saving) "Saving…" else "Save on phone",
+                        label = stringResource(if (saving) R.string.a8_notes_saving else R.string.a8_notes_save_on_phone),
                         tone = DomainButtonTone.Primary,
                         enabled = canWrite && !saving && restored,
                         onClick = { save(bodyField.text, status) },
@@ -443,19 +447,19 @@ fun NoteDestination(
                                         is CoreValueResult.Success -> {
                                             runCatching { uriHandler.openUri(minted.value.url) }
                                                 .onSuccess { error = null }
-                                                .onFailure { err -> error = err.message ?: "Could not open file" }
+                                                .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
                                         }
                                         is CoreValueResult.Failure -> error = minted.message
                                     }
                                 }
                             } else if (href.startsWith("http://", ignoreCase = true) || href.startsWith("https://", ignoreCase = true)) {
                                 runCatching { uriHandler.openUri(href) }
-                                    .onFailure { err -> error = err.message ?: "Could not open file" }
+                                    .onFailure { err -> error = err.message ?: context.getString(R.string.a8_notes_err_could_not_open_file) }
                             }
                         },
                     )
                     DomainButton(
-                        label = "Edit markdown",
+                        label = stringResource(R.string.a8_notes_edit_markdown),
                         tone = DomainButtonTone.Secondary,
                         enabled = canWrite && !busy && row?.state != NoteOutboxState.CONFLICT,
                         onClick = {
@@ -472,7 +476,7 @@ fun NoteDestination(
 
                 if (canOpenStartWork) {
                     DomainButton(
-                        label = "Start work from this note",
+                        label = stringResource(R.string.a8_notes_start_work_from_note),
                         tone = DomainButtonTone.Primary,
                         enabled = canStart && note != null && row == null && !editing && !busy && !dirty,
                         onClick = {
@@ -484,7 +488,7 @@ fun NoteDestination(
                     )
                 }
                 DomainButton(
-                    label = if (deleting) "Deleting…" else "Delete note",
+                    label = stringResource(if (deleting) R.string.a8_notes_deleting else R.string.a8_notes_delete_note),
                     tone = DomainButtonTone.Destructive,
                     enabled = canDelete,
                     onClick = { if (note != null) showDeleteDialog = true },
@@ -509,7 +513,7 @@ fun NoteDestination(
                 )
             } else {
                 Text(
-                    text = "Connect to the hub to open this note.",
+                    text = stringResource(R.string.a8_notes_connect_to_open),
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.foregroundMuted,
                 )
@@ -525,7 +529,7 @@ fun NoteDestination(
                     canUndo = undoHistory.canUndo,
                     canRedo = undoHistory.canRedo,
                     saveLabel = if (dirty || (isCreate && note == null && row == null)) {
-                        if (saving) "Saving…" else "Save on phone"
+                        stringResource(if (saving) R.string.a8_notes_saving else R.string.a8_notes_save_on_phone)
                     } else {
                         null
                     },
@@ -582,9 +586,9 @@ fun NoteDestination(
                 runCatching { outboxController.discard(environmentId, path, targetVersion) }
                     .onSuccess { removed ->
                         if (removed) navigator.goBack()
-                        else error = "The draft changed or started syncing. Review it before discarding."
+                        else error = context.getString(R.string.a8_notes_discard_changed)
                     }
-                    .onFailure { err -> error = notesErrorMessage(err) }
+                    .onFailure { err -> error = notesErrorMessage(err).resolve(context.resources) }
             }
         },
         onDismissDelete = { showDeleteDialog = false },

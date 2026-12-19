@@ -38,14 +38,14 @@ class GitActionProgressTest {
     @Test
     fun runningShowsTheLabelAndElapsedSecondsFromTwoSeconds() {
         val running = GitActionStateStore.Snapshot(
-            operationLabels = mapOf(ref to "Pushing\u2026"),
+            operationLabels = mapOf(ref to GitText.Raw("Pushing\u2026")),
             operationStartedAtMs = mapOf(ref to 10_000L),
         )
         assertEquals(
-            GitActionProgress(GitActionProgressPhase.RUNNING, "Pushing\u2026", null),
+            GitActionProgress(GitActionProgressPhase.RUNNING, GitText.Raw("Pushing\u2026"), null),
             gitActionProgressFor(running, ref, nowMs = 11_900L),
         )
-        assertEquals("Running for 2s", gitActionProgressFor(running, ref, nowMs = 12_000L).description)
+        assertEquals("Running for 2s", gitActionProgressFor(running, ref, nowMs = 12_000L).description?.resolveEnglish())
         assertEquals(GitActionProgressPhase.IDLE, gitActionProgressFor(running, other, nowMs = 12_000L).phase)
     }
 
@@ -60,11 +60,14 @@ class GitActionProgressTest {
         val success = gitActionProgressFor(done, ref, nowMs = 0L)
         assertEquals(GitActionProgressPhase.SUCCESS, success.phase)
         assertEquals("https://github.com/o/r/pull/7", success.prUrl)
-        assertEquals("Open PR", gitActionProgressOpenLabel(success.prUrl))
-        assertEquals("Open MR", gitActionProgressOpenLabel("https://gitlab.com/o/r/-/merge_requests/3"))
+        assertEquals("Open PR", gitActionProgressOpenLabel(success.prUrl)?.resolveEnglish())
+        assertEquals("Open MR", gitActionProgressOpenLabel("https://gitlab.com/o/r/-/merge_requests/3")?.resolveEnglish())
         assertNull(gitActionProgressOpenLabel(null))
         val error = gitActionProgressFor(done, other, nowMs = 0L)
-        assertEquals(GitActionProgress(GitActionProgressPhase.ERROR, "Git action failed", "rejected"), error)
+        assertEquals(
+            GitActionProgress(GitActionProgressPhase.ERROR, GitText.Raw("Git action failed"), GitText.Raw("rejected")),
+            error,
+        )
     }
 
     @Test

@@ -112,6 +112,7 @@ pub(super) fn waits_for_actor(host: &Host, frame: &Command) -> bool {
         | Command::ResumeQueue { thread_id, .. }
         | Command::PromoteToSteer { thread_id, .. }
         | Command::ResolveRequest { thread_id, .. }
+        | Command::SendChatApproval { thread_id, .. }
         | Command::GoalControl { thread_id, .. }
         | Command::StopThread { thread_id, .. } => thread_id,
         _ => return false,

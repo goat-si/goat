@@ -2,7 +2,6 @@
 //! `mcp/remote_dispatch.rs`, PART_HOT Wave 2 W2-ports): the router runs them before it reserves a
 //! `clientRequestId`; the rest of `remote_dispatch` is host side.
 
-use crate::unshipped::Unshipped;
 use goat2_contracts::limits::BLOB_THRESHOLD_BYTES;
 use goat2_contracts::{ProjectId, StartMode, ThreadKind, WorkspaceStrategy};
 
@@ -13,9 +12,30 @@ mod board_call;
 pub use board_call::serve_board_call;
 
 use crate::api::{
-    Caller, ErrorCode, OriginReportArgs, ReportDeliveryMode, SurfaceResult, TaskCreateArgs,
-    ThreadLaunchArgs, ThreadSendArgs,
+    Caller, ErrorCode, OriginReportArgs, SurfaceResult, TaskCreateArgs, ThreadLaunchArgs,
+    ThreadSendArgs,
 };
+
+#[cfg(test)]
+mod inbox_precheck_tests {
+    use super::*;
+    use goat2_contracts::{RunId, ThreadId};
+
+    #[test]
+    fn remote_inbox_launch_passes_precheck() {
+        let caller = Caller {
+            thread_id: ThreadId::new("launcher"),
+            run_id: RunId::new("run"),
+            process_generation: 1,
+            kind: ThreadKind::User,
+        };
+        let args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+            "title": "child", "host": "peer", "reportDelivery": "inbox"
+        }))
+        .unwrap();
+        assert!(precheck_thread_launch(&caller, &args).is_ok());
+    }
+}
 
 /// Maximum UTF-16 code units permitted for an `origin.report` summary (v1 `origin.ts`).
 pub const MAX_ORIGIN_REPORT_SUMMARY_UTF16: usize = 4_000;
@@ -106,9 +126,6 @@ pub fn precheck_thread_launch(
             "message exceeds 120000 UTF-16 code units",
             false,
         ));
-    }
-    if args.report_delivery == Some(ReportDeliveryMode::Inbox) {
-        return Err(Unshipped::InboxReportDelivery.surface());
     }
     validate_worktree_repo_source_args(
         args.project_id.as_ref(),
