@@ -13,9 +13,9 @@ final class ThreadsLinkedPullRequestsTests: XCTestCase {
     func testTheListLoadsLinkedPullRequestsForItsRows() async {
         let client = PreviewGoatCoreClient()
         let vm = ThreadListFixtures.viewModel()
-        await vm.loadLinkedPullRequests(threads: [thread("thr-ios-scaffold"), thread("thr-keychain")], client: client)
+        await vm.loadLinkedPullRequests(threads: [thread("thr-ios-scaffold"), thread("thr-pen-route")], client: client)
         XCTAssertEqual(vm.linkedPullRequests["thr-ios-scaffold"]?.map(\.number), [6528, 6539], "Preview seeds a two-layer stack")
-        XCTAssertEqual(vm.linkedPullRequests["thr-keychain"], [], "a thread with no links has none")
+        XCTAssertEqual(vm.linkedPullRequests["thr-pen-route"], [], "a thread with no links has none")
         let badge = ThreadRowPullRequest.resolve(for: thread("thr-ios-scaffold"),
                                                  links: vm.linkedPullRequests["thr-ios-scaffold"] ?? [],
                                                  canOpen: { _ in true })
@@ -35,18 +35,18 @@ final class ThreadsLinkedPullRequestsTests: XCTestCase {
     func testARefreshPicksUpALinkOnAnUnchangedThread() async throws {
         let client = PreviewGoatCoreClient()
         let vm = ThreadListFixtures.viewModel()
-        let rows = [thread("thr-keychain")]
+        let rows = [thread("thr-pen-route")]
         await vm.refreshRowData(threads: rows, client: client)
-        XCTAssertEqual(vm.linkedPullRequests["thr-keychain"], [])
+        XCTAssertEqual(vm.linkedPullRequests["thr-pen-route"], [])
         _ = try await client.linkThreadPullRequest(
-            thread: GoatThreadRef(environmentId: "mac-studio", threadId: "thr-keychain"),
+            thread: GoatThreadRef(environmentId: "mac-studio", threadId: "thr-pen-route"),
             input: "https://github.com/goat-si/goat/pull/6528")
         await vm.refreshRowData(threads: rows, client: client)
-        XCTAssertEqual(vm.linkedPullRequests["thr-keychain"]?.count, 1, "the new link reaches the row")
+        XCTAssertEqual(vm.linkedPullRequests["thr-pen-route"]?.count, 1, "the new link reaches the row")
 
         let key = vm.rowDataKey(threads: rows)
         vm.noteWorkspace(WorkspaceSnapshot(accountInitials: "J", activeMachine: nil, machines: [], bots: [],
-                                           threads: [thread("thr-keychain").renamed("Renamed")], inboxItems: [],
+                                           threads: [thread("thr-pen-route").renamed("Renamed")], inboxItems: [],
                                            librarySections: []))
         XCTAssertNotEqual(vm.rowDataKey(threads: rows), key, "a workspace update reloads the row data")
     }

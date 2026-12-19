@@ -62,40 +62,42 @@ public struct PullRequestLabelsView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            headerBar
-            GoatSearchField("Search labels", text: $query)
-                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                .padding(.bottom, 10)
-            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
             contentBody
         }
         .background(palette.sheet.color.ignoresSafeArea())
+        .navigationTitle("Labels")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .searchable(text: $query, prompt: "Search labels")
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text("Labels")
+                        .font(GoatTokens.Typography.rowTitle)
+                        .foregroundStyle(palette.foreground.color)
+                    Text("#\(target.number) \u{00B7} \(target.repository)")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                        .goatTabularDigits()
+                }
+            }
+            ToolbarItem(placement: .cancellationAction) {
+                Button { closeSheet() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                }
+                .accessibilityLabel("Close labels")
+            }
+        }
         .presentationDetents([.fraction(0.75), .large])
         .task(id: target.storageKey) {
             if candidates.isEmpty || detail == nil {
                 await load()
             }
         }
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Labels")
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text("#\(target.number) · \(target.repository)")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            GoatIconButton(systemImage: "xmark", accessibilityLabel: "Close labels") {
-                closeSheet()
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 12)
     }
 
     @ViewBuilder
@@ -258,5 +260,61 @@ public struct PullRequestLabelsView: View {
         let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? fallback : raw
+    }
+}
+
+/// Non-ScrollView labels sheet content for `ImageRenderer` headless snapshots.
+public struct PullRequestLabelsContentView: View {
+    @Environment(\.goatPalette) private var palette
+    public let number: Int
+    public let repository: String
+    public let candidates: [PullRequestLabelItem]
+    public let readOnlyReason: String?
+
+    public init(
+        number: Int,
+        repository: String,
+        candidates: [PullRequestLabelItem],
+        readOnlyReason: String? = nil
+    ) {
+        self.number = number
+        self.repository = repository
+        self.candidates = candidates
+        self.readOnlyReason = readOnlyReason
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Labels").font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text("#\(number) \u{00B7} \(repository)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+            }
+            if let readOnlyReason, !readOnlyReason.isEmpty {
+                Text(readOnlyReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(candidates.enumerated()), id: \.element.id) { index, item in
+                    if index > 0 { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(PullRequestColorHelper.color(hex: item.color, fallback: palette.iconMuted.color))
+                            .frame(width: 10, height: 10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.name).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color).lineLimit(1)
+                            if let description = item.description, !description.isEmpty {
+                                Text(description).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(2)
+                            }
+                        }
+                        Spacer(minLength: 8)
+                        Image(systemName: item.isApplied ? "checkmark.square.fill" : "square")
+                            .font(.system(size: 18, weight: .medium))
+                            .foregroundStyle(item.isApplied ? palette.primary.color : palette.iconMuted.color)
+                    }
+                    .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 12).frame(minHeight: 54)
+                }
+            }
+            .goatCardStyle(palette)
+        }
+        .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
     }
 }

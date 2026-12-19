@@ -44,10 +44,11 @@ public struct PullRequestReviewersView: View {
 
     private var isAllowed: Bool {
         guard let detail else { return false }
+        let isOpen = detail.entry.state == .open || detail.entry.state == .draft
         return detail.isConnected
             && detail.capabilities.canWrite
             && detail.entry.canWrite
-            && detail.entry.state == .open
+            && isOpen
             && detail.capabilities.requestReviewers
     }
 
@@ -57,8 +58,8 @@ public struct PullRequestReviewersView: View {
         if !detail.capabilities.canWrite || !detail.entry.canWrite {
             return "This device isn't allowed to change source control on this environment."
         }
-        if detail.entry.state != .open {
-            return "Reviewers can only be requested on open pull requests."
+        if detail.entry.state != .open && detail.entry.state != .draft {
+            return "Reviewers can only be requested on open \(detail.entry.changeRequestSingular)s."
         }
         return "This provider doesn't support requesting reviewers."
     }
@@ -79,16 +80,36 @@ public struct PullRequestReviewersView: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            headerBar
-            if listCandidatesEnabled {
-                GoatSearchField("Search reviewers", text: $query)
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                    .padding(.bottom, 10)
-            }
-            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
             contentBody
         }
         .background(palette.sheet.color.ignoresSafeArea())
+        .navigationTitle("Request review")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .modifier(ConditionalSearchableModifier(enabled: listCandidatesEnabled, text: $query, prompt: "Search reviewers"))
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 1) {
+                    Text("Request review")
+                        .font(GoatTokens.Typography.rowTitle)
+                        .foregroundStyle(palette.foreground.color)
+                    Text("#\(target.number) \u{00B7} \(target.repository)")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .lineLimit(1)
+                        .goatTabularDigits()
+                }
+            }
+            ToolbarItem(placement: .cancellationAction) {
+                Button { closeSheet() } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                }
+                .accessibilityLabel("Close reviewers")
+            }
+        }
         .presentationDetents([.fraction(0.75), .large])
         .task(id: target.storageKey) {
             if detail == nil || (listCandidatesEnabled && candidates.isEmpty) {
@@ -98,26 +119,6 @@ public struct PullRequestReviewersView: View {
         .task(id: query) {
             await performDebouncedSearch()
         }
-    }
-
-    private var headerBar: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Request review")
-                    .font(GoatTokens.Typography.headerTitle)
-                    .foregroundStyle(palette.foreground.color)
-                Text("#\(target.number) · \(target.repository)")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 8)
-            GoatIconButton(systemImage: "xmark", accessibilityLabel: "Close reviewers") {
-                closeSheet()
-            }
-        }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, 12)
     }
 
     @ViewBuilder
@@ -410,5 +411,81 @@ public struct PullRequestReviewersView: View {
         let raw = ((error as? any LocalizedError)?.errorDescription ?? error.localizedDescription)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? fallback : raw
+    }
+}
+
+private struct ConditionalSearchableModifier: ViewModifier {
+    let enabled: Bool
+    @Binding var text: String
+    let prompt: String
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $text, prompt: prompt)
+        } else {
+            content
+        }
+    }
+}
+
+/// Non-ScrollView reviewers sheet content for `ImageRenderer` headless snapshots.
+public struct PullRequestReviewersContentView: View {
+    @Environment(\.goatPalette) private var palette
+    public let number: Int
+    public let repository: String
+    public let candidates: [PullRequestReviewerEntry]
+    public let readOnlyReason: String?
+
+    public init(
+        number: Int,
+        repository: String,
+        candidates: [PullRequestReviewerEntry],
+        readOnlyReason: String? = nil
+    ) {
+        self.number = number
+        self.repository = repository
+        self.candidates = candidates
+        self.readOnlyReason = readOnlyReason
+    }
+
+    public var body: some View {
+        let sorted = candidates.sorted { lhs, rhs in
+            if lhs.isRequested != rhs.isRequested { return lhs.isRequested }
+            return lhs.login.localizedCaseInsensitiveCompare(rhs.login) == .orderedAscending
+        }
+        return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Request review").font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                Text("#\(number) \u{00B7} \(repository)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+            }
+            if let readOnlyReason, !readOnlyReason.isEmpty {
+                Text(readOnlyReason).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(sorted.enumerated()), id: \.element.id) { index, candidate in
+                    if index > 0 { Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth) }
+                    HStack(spacing: 12) {
+                        PullRequestAvatarView(login: candidate.login, avatarUrl: candidate.avatarUrl, size: 32)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(candidate.name ?? candidate.login).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color).lineLimit(1)
+                            Text(candidate.isTeam ? "\(candidate.login) \u{00B7} Team" : candidate.login).font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                        }
+                        Spacer(minLength: 8)
+                        if candidate.isRequested {
+                            HStack(spacing: 5) {
+                                Text("Requested").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color)
+                                Image(systemName: "checkmark").font(.system(size: 13, weight: .semibold)).foregroundStyle(palette.icon.color)
+                            }
+                        } else {
+                            Image(systemName: "plus").font(.system(size: 15, weight: .medium)).foregroundStyle(palette.iconMuted.color)
+                        }
+                    }
+                    .padding(.horizontal, GoatTokens.Layout.cardPadding).padding(.vertical, 10).frame(minHeight: 58)
+                }
+            }
+            .goatCardStyle(palette)
+        }
+        .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
     }
 }

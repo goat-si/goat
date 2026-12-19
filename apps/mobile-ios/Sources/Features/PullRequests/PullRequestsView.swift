@@ -26,14 +26,10 @@ public struct PullRequestsListContentView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 8) {
-                GoatSearchField("Search pull requests", text: $viewModel.searchQuery)
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                PullRequestsListFiltersView(
-                    viewModel: viewModel,
-                    onOpenFilterSearch: onOpenFilterSearch
-                )
-            }
+            PullRequestsListFiltersView(
+                viewModel: viewModel,
+                onOpenFilterSearch: onOpenFilterSearch
+            )
             .padding(.top, 8)
             .padding(.bottom, 6)
 
@@ -191,6 +187,7 @@ public struct PullRequestsView: View {
         .refreshable {
             await viewModel.pullToRefresh()
         }
+        .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
         .navigationTitle("Pull requests")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

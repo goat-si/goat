@@ -359,7 +359,7 @@ public struct PullRequestFileScreenView: View {
     @ViewBuilder
     private var primaryToolbarAction: some View {
         let threads = drawableLinkedThreads
-        let workPrompt = "Work on PR #\(params.target.number) in \(params.target.repository)"
+        let workPrompt = "Work on \(detail?.entry.changeRequestSingular ?? "pull request") #\(params.target.number) in \(params.target.repository)"
         if pendingDraftCount > 0 && !permissions.verdicts.isEmpty {
             GoatPrimaryButton("Submit review \u{00B7} \(pendingDraftCount)", isFullWidth: true) {
                 navigator?.navigate(.pullRequestReview(GoatPullRequestReviewParams(target: params.target, mode: .review)))

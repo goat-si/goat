@@ -322,3 +322,57 @@ public struct PullRequestEditView: View {
         return raw.isEmpty ? fallback : raw
     }
 }
+
+/// Non-ScrollView edit sheet content for `ImageRenderer` headless snapshots.
+public struct PullRequestEditContentView: View {
+    @Environment(\.goatPalette) private var palette
+    public let field: GoatPullRequestEditParams.Field
+    public let number: Int
+    public let repository: String
+    public let draftText: String
+    public let canSave: Bool
+
+    public init(
+        field: GoatPullRequestEditParams.Field,
+        number: Int,
+        repository: String,
+        draftText: String,
+        canSave: Bool = true
+    ) {
+        self.field = field
+        self.number = number
+        self.repository = repository
+        self.draftText = draftText
+        self.canSave = canSave
+    }
+
+    private var headerTitle: String {
+        switch field {
+        case .title: return "Edit title"
+        case .body: return "Edit description"
+        case .comment: return "Edit comment"
+        }
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(headerTitle).font(GoatTokens.Typography.headerTitle).foregroundStyle(palette.foreground.color)
+                    Text("#\(number) \u{00B7} \(repository)").font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                Text("Cancel").font(GoatTokens.Typography.pill).foregroundStyle(palette.foreground.color)
+            }
+            Rectangle().fill(palette.hairlineColor).frame(height: GoatTokens.Layout.hairlineWidth)
+            Text(draftText.isEmpty ? (field == .title ? "Title" : "Write in Markdown\u{2026}") : draftText)
+                .font(GoatTokens.Typography.body)
+                .foregroundStyle(draftText.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
+                .frame(maxWidth: .infinity, minHeight: field == .title ? 44 : 180, alignment: .topLeading)
+                .padding(12)
+                .goatCardStyle(palette)
+            GoatPrimaryButton("Save", isFullWidth: true, isDisabled: !canSave) {}
+        }
+        .padding(GoatTokens.Layout.screenHorizontalPadding).frame(maxWidth: .infinity, alignment: .leading).background(palette.sheet.color)
+    }
+}

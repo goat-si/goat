@@ -13,6 +13,7 @@ final class PreviewReviewAndGitBacking: @unchecked Sendable {
         statusByThread["thr-ios-scaffold"] = defaultStatus
         branchesByThread["thr-ios-scaffold"] = Self.sampleBranches()
         reviewSectionsByThread["thr-ios-scaffold"] = Self.sampleReviewSections()
+        seedPullRequestDemoThreads()
     }
 
     func status(for threadId: String) -> ThreadGitStatusSnapshot {
