@@ -207,6 +207,7 @@ export function bindProjectPages(
   run: typeof Effect.runPromise,
   drainLive: Effect.Effect<void>,
   accept: Connection["accept"],
+  fleetThreadPages = false,
 ) {
   const scope = pagesFor(environmentId);
   scope.current?.close();
@@ -222,7 +223,11 @@ export function bindProjectPages(
   };
   const connection: Connection = {
     load(request) {
-      if (!pager.supported || (!includeRemote && "nodeId" in request && request.nodeId !== undefined)) {
+      if (
+        !pager.supported ||
+        (request.kind === "list" && !pager.fleetListSupported) ||
+        (!includeRemote && "nodeId" in request && request.nodeId !== undefined)
+      ) {
         return Promise.reject(new Error("Project paging unavailable"));
       }
       return run(readPage(wire, request, includeRemote).pipe(Effect.tap(() => drainLive)), { signal: controller.signal });
@@ -293,11 +298,14 @@ export function bindProjectPages(
       if (pending.length) {
         cancel();
         for (const frame of pending.splice(0)) pager.replace(frame.pages, frame.nodeId, "settled");
+        pager.setFleetListSupport(fleetThreadPages);
         for (const id of selected.get(wire)?.keys() ?? []) connection.selected(id);
       } else if (!pager.supported) {
         // A legacy peer ignored the opt-in. Never probe it with a one-shot:
         // that would start another unbounded live subscription.
         pager.reset();
+      } else {
+        pager.setFleetListSupport(fleetThreadPages);
       }
       Deferred.doneUnsafe(ready, Effect.void);
     },

@@ -148,6 +148,24 @@ fn mcp_event_rejects_missing_fields_bad_names_and_foreign_options() {
             .unwrap_err()
             .contains("webhook options")
     );
+
+    // #6383's webhook capture switch is a webhook option too, on both event triggers.
+    let with_capture = create(mcp(json!({ "captureMode": true })));
+    assert!(
+        validate_create(&with_capture)
+            .unwrap_err()
+            .contains("webhook options")
+    );
+    let thread_capture = create(json!({
+        "type": "thread_event",
+        "eventKind": "thread.completed",
+        "captureMode": true,
+    }));
+    assert!(
+        validate_create(&thread_capture)
+            .unwrap_err()
+            .contains("thread_event schedules take only eventKind and filter")
+    );
 }
 
 #[test]

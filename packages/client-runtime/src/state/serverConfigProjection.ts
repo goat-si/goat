@@ -25,6 +25,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
 /**
  * Provider pushes, reconnects, and settings writes resend unchanged data.
  * Reuse deep-equal objects so memoized UI can skip unchanged providers, models, and skills.
+ * Allocates only when something differs: an unchanged value returns `previous` itself.
  */
 export function reuseUnchanged<T>(previous: unknown, next: T): T {
   if (Object.is(previous, next)) return next;
@@ -39,28 +40,123 @@ export function reuseUnchanged<T>(previous: unknown, next: T): T {
   }
   if (Array.isArray(next)) {
     const before = previous as ReadonlyArray<unknown>;
-    let same = before.length === next.length;
-    const merged = next.map((item, index) => {
-      const reused = reuseUnchanged(before[index], item);
-      if (reused !== before[index]) same = false;
-      return reused;
-    });
-    return (same ? previous : merged) as T;
+    let merged: Array<unknown> | undefined = before.length === next.length ? undefined : [];
+    for (let index = 0; index < next.length; index += 1) {
+      const reused = reuseUnchanged(before[index], next[index]);
+      if (merged !== undefined) merged.push(reused);
+      else if (reused !== before[index]) {
+        merged = before.slice(0, index);
+        merged.push(reused);
+      }
+    }
+    return (merged === undefined ? previous : merged) as T;
   }
   // Decoded settings carry Durations, which are fresh instances on every push.
   if (Equal.isEqual(next)) return (Equal.equals(previous, next) ? previous : next) as T;
   if (Object.getPrototypeOf(next) !== Object.prototype) return next;
   const before = previous as Record<string, unknown>;
   const after = next as Record<string, unknown>;
-  const keys = Object.keys(after);
-  let same = keys.length === Object.keys(before).length;
-  const merged: Record<string, unknown> = {};
-  for (const key of keys) {
+  let afterKeys = 0;
+  let merged: Record<string, unknown> | undefined;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key)) continue;
+    afterKeys += 1;
     const reused = reuseUnchanged(before[key], after[key]);
-    if (reused !== before[key] || !(key in before)) same = false;
-    merged[key] = reused;
+    if (merged !== undefined) {
+      merged[key] = reused;
+    } else if (reused !== before[key] || !Object.hasOwn(before, key)) {
+      merged = {};
+      // Keys before this one were unchanged: copy them in the order `next` has them.
+      for (const earlier in after) {
+        if (earlier === key) break;
+        if (Object.hasOwn(after, earlier)) merged[earlier] = before[earlier];
+      }
+      merged[key] = reused;
+    }
   }
-  return (same ? previous : merged) as T;
+  if (merged !== undefined) return merged as T;
+  let beforeKeys = 0;
+  for (const key in before) if (Object.hasOwn(before, key)) beforeKeys += 1;
+  if (beforeKeys === afterKeys) return previous as T;
+  // `next` dropped keys: every kept value is unchanged, so they are `previous`'s own.
+  const shrunk: Record<string, unknown> = {};
+  for (const key in after) if (Object.hasOwn(after, key)) shrunk[key] = before[key];
+  return shrunk as T;
+}
+
+/**
+ * When a provider was last checked. Every probe rewrites them although nothing the client shows changed; client
+ * UI reads none of them, so a provider that differs only here keeps its previous object (and its stamps).
+ */
+export const PROVIDER_CHECK_STAMP_KEYS: ReadonlySet<string> = new Set(["checkedAt", "cliCheckedAt"]);
+
+function differsOnlyInCheckStamps(previous: unknown, next: unknown): boolean {
+  if (
+    typeof previous !== "object" ||
+    typeof next !== "object" ||
+    previous === null ||
+    next === null ||
+    Array.isArray(previous) ||
+    Array.isArray(next)
+  ) {
+    return false;
+  }
+  const before = previous as Record<string, unknown>;
+  const after = next as Record<string, unknown>;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key) || PROVIDER_CHECK_STAMP_KEYS.has(key)) continue;
+    if (!Object.hasOwn(before, key) || before[key] !== after[key]) return false;
+  }
+  for (const key in before) {
+    if (!Object.hasOwn(before, key) || PROVIDER_CHECK_STAMP_KEYS.has(key)) continue;
+    if (!Object.hasOwn(after, key)) return false;
+  }
+  return true;
+}
+
+/**
+ * `reuseUnchanged` for a provider list, where a provider whose only change is a check stamp
+ * (`PROVIDER_CHECK_STAMP_KEYS`) also keeps its previous object. A list where nothing else changed returns
+ * `previous` itself, so nothing downstream (UI, the SQLite cache) runs for a re-check.
+ */
+export function reuseUnchangedProviders<T>(previous: unknown, next: T): T {
+  const reused = reuseUnchanged(previous, next);
+  if (reused === previous || !Array.isArray(previous) || !Array.isArray(reused)) return reused;
+  const before = previous as ReadonlyArray<unknown>;
+  const after = reused as ReadonlyArray<unknown>;
+  let merged: Array<unknown> | undefined = before.length === after.length ? undefined : [];
+  for (let index = 0; index < after.length; index += 1) {
+    const item =
+      after[index] !== before[index] && differsOnlyInCheckStamps(before[index], after[index])
+        ? before[index]
+        : after[index];
+    if (merged !== undefined) merged.push(item);
+    else if (item !== before[index]) {
+      merged = before.slice(0, index);
+      merged.push(item);
+    }
+  }
+  return (merged === undefined ? previous : merged) as T;
+}
+
+/**
+ * A provider event whose list is unchanged (a re-check that only moved check stamps) returns the live projection
+ * itself: the config state, its subscribers and the SQLite cache see no change at all.
+ */
+function withProviders(
+  current: Option.Option<ServerConfigProjection>,
+  event: ServerConfigStreamEvent,
+  next: (projection: ServerConfigProjection) => ServerConfig["providers"],
+): Option.Option<ServerConfigProjection> {
+  if (Option.isNone(current)) return current;
+  const projection = current.value;
+  const providers = reuseUnchangedProviders(projection.config.providers, next(projection));
+  if (providers === projection.config.providers && projection.source === "live") return current;
+  return Option.some({
+    config: providers === projection.config.providers ? projection.config : { ...projection.config, providers },
+    latestEvent: event,
+    source: "live",
+  });
 }
 
 export function applyServerConfigProjection(
@@ -92,12 +188,15 @@ export function applyServerConfigProjection(
         current.value.config.providers.length > 0
           ? current.value.config.providers
           : event.config.providers;
+      const heldProviders = withHeldProviderCatalogs(
+        Option.getOrUndefined(current)?.config.providers,
+        incomingProviders,
+      );
       const config: ServerConfig = {
         ...event.config,
-        providers: withHeldProviderCatalogs(
-          Option.getOrUndefined(current)?.config.providers,
-          incomingProviders,
-        ),
+        providers: Option.isSome(current)
+          ? reuseUnchangedProviders(current.value.config.providers, heldProviders)
+          : heldProviders,
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
       };
@@ -119,35 +218,16 @@ export function applyServerConfigProjection(
         source: "live",
       }));
     case "providerStatuses":
-      return Option.map(current, (projection) => ({
-        config: {
-          ...projection.config,
-          providers: reuseUnchanged(
-            projection.config.providers,
-            withHeldProviderCatalogs(projection.config.providers, event.payload.providers),
-          ),
-        },
-        latestEvent: event,
-        source: "live",
-      }));
+      return withProviders(current, event, (projection) =>
+        withHeldProviderCatalogs(projection.config.providers, event.payload.providers),
+      );
     case "providerStatusChanges":
-      return Option.map(current, (projection) => ({
-        config: {
-          ...projection.config,
-          providers: reuseUnchanged(
-            projection.config.providers,
-            withHeldProviderCatalogs(
-              projection.config.providers,
-              applyProviderStatusChanges(
-                wireProviderCatalogs(projection.config.providers),
-                event.payload,
-              ),
-            ),
-          ),
-        },
-        latestEvent: event,
-        source: "live",
-      }));
+      return withProviders(current, event, (projection) =>
+        withHeldProviderCatalogs(
+          projection.config.providers,
+          applyProviderStatusChanges(wireProviderCatalogs(projection.config.providers), event.payload),
+        ),
+      );
     case "settingsUpdated":
       return Option.map(current, (projection) => {
         const settings = reuseUnchanged(projection.config.settings, event.payload.settings);

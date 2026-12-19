@@ -17,8 +17,17 @@ fn workspace_strategy_is_closed_and_normalized() {
     let schema = schemars::schema_for!(ClientFrame);
     let schema = jsonschema::validator_for(&serde_json::to_value(schema).unwrap()).unwrap();
     assert!(schema.is_valid(&output));
+    let omitted_base = start(json!({"type":"worktree"}));
+    let omitted_frame: ClientFrame = serde_json::from_value(omitted_base.clone()).unwrap();
+    let omitted_output = serde_json::to_value(omitted_frame).unwrap();
+    assert_eq!(
+        omitted_output["workspaceStrategy"],
+        json!({"type":"worktree"})
+    );
+    assert!(schema.is_valid(&omitted_output));
     for invalid in [
-        json!({"type":"worktree"}),
+        json!({"type":"worktree", "baseRef":null}),
+        json!({"type":"worktree", "baseRef":""}),
         json!({"type":"future"}),
         json!({"type":"root", "sentinel":"SECRET_SENTINEL"}),
         json!({"type":"existing_worktree", "worktreePath":"relative"}),

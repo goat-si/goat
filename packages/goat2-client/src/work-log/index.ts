@@ -8,5 +8,6 @@ export * from "./goatToolSummary.ts";
 export * from "./presentation.ts";
 export * from "./providerError.ts";
 export * from "./scrollAnchor.ts";
+export * from "./threadLaunchFailure.ts";
 export * from "./toolPresentation.ts";
 export * from "../shared/lineCounts.ts";

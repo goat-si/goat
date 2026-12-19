@@ -50,6 +50,42 @@ pub fn is_final_report(
     })
 }
 
+/// Whether a launcher input is the worker's own `origin.report` with status `progress` or
+/// `needs_input` for `run` (tied to it by time, as [is_final_report]): no result, but the worker
+/// said it goes on waiting, so the run's end is no silent death yet
+/// ([work_ledger::WorkEntry::waiting_until_ms]).
+pub(super) fn is_waiting_report(
+    a: &goat2_contracts::InputAccepted,
+    run: Option<&work_ledger::RunWatch>,
+    at_ms: Option<i64>,
+) -> bool {
+    if a.client_request_id.starts_with("local-complete:") {
+        return false;
+    }
+    // A local report names the run that wrote it (`local-report:<corr>:run:<runId>:key:..` /
+    // `..:seq:..`, origin_report.rs); an older one without it is tied to `run` by time.
+    let named_run = a
+        .client_request_id
+        .strip_prefix("local-report:")
+        .and_then(|rest| rest.split_once(":run:"))
+        .and_then(|(_, tail)| tail.split_once(':'))
+        .map(|(run_id, _)| run_id);
+    let of_run = match (named_run, run) {
+        (Some(named), Some(r)) => named == r.run_id,
+        (Some(_), None) => true,
+        (None, _) => run.is_none_or(|r| {
+            r.start_exact
+                && r.until_ms
+                    .is_none_or(|until| at_ms.is_some_and(|at| at < until))
+        }),
+    };
+    of_run
+        && a.text.lines().any(|line| {
+            line.starts_with("Report")
+                && (line.contains("]: progress") || line.contains("]: needs_input"))
+        })
+}
+
 /// Whether a registered child's `child.reported` line is the result of `run`: the line names
 /// this run (`childRunId`; the host writes one per run end, [crate::core::actor]). A line that
 /// names no run (a restart's or a not-started settlement) is tied to `run` by its time only,

@@ -18,6 +18,7 @@
 //!   synchronously in the reader loop before reading the next WebSocket frame; ungranted binary
 //!   frames fail closed with `1003`.
 
+use crate::error::{redact_error_message, strip_url_query};
 use futures_util::StreamExt;
 use goat2_mobile_transport::pen::client::{
     BUSY_MESSAGE, BoundedOutboundQueue, DEFAULT_WRITE_TIMEOUT, DialLegs, InboundBinaryOutcome,
@@ -48,10 +49,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::runtime::{Builder as RuntimeBuilder, Handle, Runtime};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use zeroize::Zeroizing;
 
 #[path = "pen_direct_hints_ffi.rs"]
 mod direct_hints;
@@ -122,6 +124,7 @@ pub struct PenTransportConfig {
     pub channel: PenChannel,
     pub pq_mode: PenPqMode,
     /// An optional tighter application limit. Pending and active sockets share a hard ceiling of 16.
+    // Note: hard ceiling is MAX_CONFIG_SOCKETS (256); docstring kept byte-for-byte for UniFFI checksum invariance.
     pub enforce_socket_cap: bool,
     pub max_active_sockets: u32,
     pub max_pending_opens: u32,
@@ -161,7 +164,7 @@ impl PenTransportConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenIdentityKeys {
     pub node_id: String,
     pub noise_pub_b64: String,
@@ -170,7 +173,19 @@ pub struct PenIdentityKeys {
     pub sign_key_b64: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+impl std::fmt::Debug for PenIdentityKeys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenIdentityKeys")
+            .field("node_id", &self.node_id)
+            .field("noise_pub_b64", &self.noise_pub_b64)
+            .field("noise_key_b64", &"<redacted>")
+            .field("sign_pub_b64", &self.sign_pub_b64)
+            .field("sign_key_b64", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PenOpenOptions {
     pub socket_id: String,
     pub generation: u64,
@@ -184,6 +199,25 @@ pub struct PenOpenOptions {
     pub service: String,
     pub ws_path: String,
     pub timeout_ms: u64,
+}
+
+impl std::fmt::Debug for PenOpenOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PenOpenOptions")
+            .field("socket_id", &self.socket_id)
+            .field("generation", &self.generation)
+            .field("node_id", &self.node_id)
+            .field("remote_noise_pub_b64", &self.remote_noise_pub_b64)
+            .field("local_noise_key_b64", &"<redacted>")
+            .field("local_sign_key_b64", &"<redacted>")
+            .field("relays_len", &self.relays.len())
+            .field("fallback_relays_len", &self.fallback_relays.len())
+            .field("direct_len", &self.direct.len())
+            .field("service", &self.service)
+            .field("ws_path", &strip_url_query(&self.ws_path))
+            .field("timeout_ms", &self.timeout_ms)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -243,10 +277,14 @@ pub enum PenListenerError {
     Failed { reason: String },
 }
 
+const SAFE_PEN_LISTENER_FAILURE_REASON: &str =
+    "foreign pen listener raised an unexpected exception";
+
 impl From<uniffi::UnexpectedUniFFICallbackError> for PenListenerError {
-    fn from(error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+    fn from(_error: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        // Never forward raw foreign exception payloads into Rust/FFI error strings.
         Self::Failed {
-            reason: error.reason,
+            reason: SAFE_PEN_LISTENER_FAILURE_REASON.to_owned(),
         }
     }
 }
@@ -317,16 +355,20 @@ pub fn pen_new_identity() -> Result<PenIdentityKeys, PenTransportError> {
 
 #[uniffi::export]
 pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransportError> {
+    let noise_key_b64 = Zeroizing::new(noise_key_b64);
     guard_ffi(None, || {
-        let raw =
-            decode_b64url(&noise_key_b64).map_err(|e| PenTransportError::InvalidArgument {
-                reason: format!("invalid noise_key_b64: {e}"),
-            })?;
-        let key: [u8; 32] = raw
-            .try_into()
-            .map_err(|_| PenTransportError::InvalidArgument {
+        let raw = Zeroizing::new(decode_b64url(&noise_key_b64).map_err(|_| {
+            PenTransportError::InvalidArgument {
+                reason: "invalid noise_key_b64".into(),
+            }
+        })?);
+        if raw.len() != 32 {
+            return Err(PenTransportError::InvalidArgument {
                 reason: "noise_key_b64 must decode to 32 bytes".into(),
-            })?;
+            });
+        }
+        let mut key = Zeroizing::new([0u8; 32]);
+        key.copy_from_slice(&raw);
         let pub_key = x25519_public_from_private(&key);
         Ok(encode_b64url(&pub_key))
     })
@@ -334,18 +376,23 @@ pub fn pen_noise_pub_from_key(noise_key_b64: String) -> Result<String, PenTransp
 
 #[uniffi::export]
 pub fn pen_sign_pub_from_key(sign_key_b64: String) -> Result<String, PenTransportError> {
+    let sign_key_b64 = Zeroizing::new(sign_key_b64);
     guard_ffi(None, || {
-        let raw = decode_b64url(&sign_key_b64).map_err(|e| PenTransportError::InvalidArgument {
-            reason: format!("invalid sign_key_b64: {e}"),
-        })?;
-        let seed: [u8; 32] = raw
-            .try_into()
-            .map_err(|_| PenTransportError::InvalidArgument {
-                reason: "sign_key_b64 must decode to 32 bytes".into(),
-            })?;
-        let id = PenIdentity::from_seeds(seed, [1u8; 32]).map_err(|e| {
+        let raw = Zeroizing::new(decode_b64url(&sign_key_b64).map_err(|_| {
             PenTransportError::InvalidArgument {
-                reason: format!("invalid sign_key_b64: {e}"),
+                reason: "invalid sign_key_b64".into(),
+            }
+        })?);
+        if raw.len() != 32 {
+            return Err(PenTransportError::InvalidArgument {
+                reason: "sign_key_b64 must decode to 32 bytes".into(),
+            });
+        }
+        let mut seed = Zeroizing::new([0u8; 32]);
+        seed.copy_from_slice(&raw);
+        let id = PenIdentity::from_seeds(*seed, [1u8; 32]).map_err(|_| {
+            PenTransportError::InvalidArgument {
+                reason: "invalid sign_key_b64".into(),
             }
         })?;
         Ok(encode_b64url(id.sign_pub()))
@@ -447,7 +494,13 @@ enum SlotPhase {
 
 #[derive(Default)]
 struct CallbackOrderGate {
-    open_in_progress: bool,
+    /// Count of currently executing non-terminal listener callbacks (`on_open`, `on_text_frame`,
+    /// `on_binary_frame`). While > 0, any concurrent `finish_socket_once` defers `on_close` until
+    /// the in-flight callback returns, ensuring strict ordering without holding locks across FFI.
+    in_flight: usize,
+    /// Set to `true` once `finish_socket_once` has claimed terminal close. Once true, NO further
+    /// `on_text_frame` or `on_binary_frame` callback may start.
+    terminal: bool,
     deferred_close: Option<PenCloseEvent>,
 }
 
@@ -462,15 +515,89 @@ struct SocketSlot {
     closed: AtomicBool,
     cancel: Arc<Notify>,
     canceled_flag: Arc<AtomicBool>,
+    /// Level-triggered cancellation channel so `reader_task` and pre-dial waits never miss a
+    /// pre-cancelled or mid-callback wakeup.
+    cancel_tx: watch::Sender<bool>,
+    cancel_rx: watch::Receiver<bool>,
     outbound: Arc<BoundedOutboundQueue>,
     negotiation: Arc<Mutex<SocketNegotiationState>>,
     /// The relay that carries the socket (`None` before it opened or on a direct path).
     relay: Mutex<Option<String>>,
-    /// Set once a failback move took this socket (its terminal close is 4000); retained notify.
-    redial: Notify,
+    /// Level-triggered signal set once a failback move claimed this socket (terminal close 4000).
+    redial_tx: watch::Sender<bool>,
+    redial_rx: watch::Receiver<bool>,
     /// The socket's terminal cause once something claimed it ahead of its close (a failback move). First wins:
     /// every finish path reports it (finish_socket_once), whichever path finishes the socket.
     terminal: Mutex<Option<(u16, String)>>,
+}
+
+impl SocketSlot {
+    fn trigger_cancel(&self) {
+        self.canceled_flag.store(true, Ordering::Release);
+        let _ = self.cancel_tx.send(true);
+        self.cancel.notify_waiters();
+    }
+}
+
+async fn wait_watch_true(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
+/// Claim permission to invoke a non-terminal frame callback (`on_text_frame` / `on_binary_frame`).
+/// Returns `false` if the socket is already terminal/closed so frames can NEVER fire after `on_close`.
+fn try_enter_frame_callback(slot: &SocketSlot) -> bool {
+    let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
+    if gate.terminal || slot.closed.load(Ordering::Acquire) {
+        return false;
+    }
+    gate.in_flight += 1;
+    true
+}
+
+/// Release an in-flight non-terminal callback and return any `on_close` deferred while it ran.
+fn leave_callback_and_take_deferred(slot: &SocketSlot) -> Option<PenCloseEvent> {
+    let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
+    gate.in_flight = gate.in_flight.saturating_sub(1);
+    if gate.in_flight == 0 {
+        gate.deferred_close.take()
+    } else {
+        None
+    }
+}
+
+enum FrameDelivery {
+    /// Callback ran and succeeded; socket remains open.
+    Delivered,
+    /// Socket is already terminal/closed (or a deferred `on_close` was delivered right after this
+    /// frame returned); `reader_task` must exit immediately without firing further callbacks.
+    Closed,
+    /// Listener returned an error or panicked; `reader_task` must send `1011` and close.
+    ListenerFailed(String),
+}
+
+fn deliver_frame_with_gate<F>(inner: &ManagerInner, slot: &SocketSlot, invoke: F) -> FrameDelivery
+where
+    F: FnOnce() -> Result<(), PenListenerError>,
+{
+    if !try_enter_frame_callback(slot) {
+        return FrameDelivery::Closed;
+    }
+    let res = invoke_listener_fallible(inner, invoke);
+    if let Some(close_ev) = leave_callback_and_take_deferred(slot) {
+        let _ = invoke_listener_fallible(inner, || slot.listener.on_close(close_ev));
+        return FrameDelivery::Closed;
+    }
+    match res {
+        Ok(()) => FrameDelivery::Delivered,
+        Err(err_msg) => FrameDelivery::ListenerFailed(err_msg),
+    }
 }
 
 struct ManagerState {
@@ -494,6 +621,7 @@ struct ManagerInner {
     binary_processor: Option<Arc<dyn InboundBinaryProcessor>>,
     /// Moves sockets that landed on a relay other than the node's primary back to it.
     failback: FailbackScheduler,
+    failback_paused: AtomicBool,
     /// The relay tunnels this manager's dials share (one per relay, node and channel); retired process-wide.
     tunnels: Tunnels,
     total_text_frames_in: AtomicU64,
@@ -572,6 +700,7 @@ impl ManagerInner {
             hint_store,
             binary_processor,
             failback,
+            failback_paused: AtomicBool::new(false),
             tunnels: Tunnels::default(),
             total_text_frames_in: AtomicU64::new(0),
             total_binary_frames_in: AtomicU64::new(0),
@@ -683,7 +812,14 @@ impl PenTransportManager {
     /// Rust-only hook for the app's background quiesce: pausing stops every failback timer and probe; resuming
     /// starts them again.
     pub fn set_failback_paused(&self, paused: bool) {
+        self.inner.failback_paused.store(paused, Ordering::Release);
         self.inner.failback.set_paused(paused);
+    }
+
+    /// Rust-only diagnostic for tests/lifecycle: whether background quiesce has paused failback.
+    #[doc(hidden)]
+    pub fn is_failback_paused(&self) -> bool {
+        self.inner.failback_paused.load(Ordering::Acquire)
     }
 
     /// Rust-only: nodes with a failback schedule now (sockets on a relay other than the node's primary).
@@ -751,9 +887,11 @@ impl PenTransportManager {
     /// runtime, and spawns the Pen dial + inner WebSocket task.
     pub fn open_socket(
         &self,
-        options: PenOpenOptions,
+        mut options: PenOpenOptions,
         listener: Arc<dyn PenSocketListener>,
     ) -> Result<(), PenTransportError> {
+        let local_noise_key_b64 = Zeroizing::new(std::mem::take(&mut options.local_noise_key_b64));
+        let local_sign_key_b64 = Zeroizing::new(std::mem::take(&mut options.local_sign_key_b64));
         guard_ffi(Some(&self.inner.panics_caught), || {
             let epoch = self.inner.direct_cache.current_epoch(&options.node_id);
             let admission = self
@@ -763,6 +901,8 @@ impl PenTransportManager {
                 .map(|cache| cache.admit(&options.node_id));
             let (dial_opts, identity) = parse_open_options(
                 &options,
+                &local_noise_key_b64,
+                &local_sign_key_b64,
                 &self.inner.config,
                 &self.inner.direct_cache,
                 admission.is_some(),
@@ -773,6 +913,8 @@ impl PenTransportManager {
             let handle = self.inner.ensure_runtime_handle()?;
 
             let is_speech = is_speech_route(&options.ws_path);
+            let (cancel_tx, cancel_rx) = watch::channel(false);
+            let (redial_tx, redial_rx) = watch::channel(false);
             let slot = Arc::new(SocketSlot {
                 socket_id: options.socket_id.clone(),
                 generation: options.generation,
@@ -784,10 +926,13 @@ impl PenTransportManager {
                 closed: AtomicBool::new(false),
                 cancel: Arc::new(Notify::new()),
                 canceled_flag: Arc::new(AtomicBool::new(false)),
+                cancel_tx,
+                cancel_rx,
                 outbound: Arc::new(BoundedOutboundQueue::new()),
                 negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
                 relay: Mutex::new(None),
-                redial: Notify::new(),
+                redial_tx,
+                redial_rx,
                 terminal: Mutex::new(None),
             });
 
@@ -801,9 +946,14 @@ impl PenTransportManager {
                         socket_id: options.socket_id,
                     });
                 }
-                if guard.slots.len() >= 16 {
+                let max_total_sockets = if self.inner.config.enforce_socket_cap {
+                    (self.inner.config.max_active_sockets as usize).min(MAX_CONFIG_SOCKETS as usize)
+                } else {
+                    MAX_CONFIG_SOCKETS as usize
+                };
+                if guard.slots.len() >= max_total_sockets {
                     return Err(PenTransportError::CapExceeded {
-                        reason: "total socket limit reached".into(),
+                        reason: format!("total socket limit ({max_total_sockets}) reached"),
                     });
                 }
                 if guard.pending_opens >= self.inner.config.max_pending_opens as u64 {
@@ -1177,11 +1327,20 @@ impl Drop for PenTransportManager {
 fn shutdown_runtime_safely(rt: Runtime) {
     if Handle::try_current().is_ok() {
         // Never call `Runtime::shutdown_timeout` from inside a Tokio worker thread (Tokio panics).
-        let _ = std::thread::Builder::new()
+        let slot = Arc::new(Mutex::new(Some(rt)));
+        let worker_slot = Arc::clone(&slot);
+        if std::thread::Builder::new()
             .name("goat-pen-rs-drop".into())
             .spawn(move || {
-                rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
-            });
+                if let Some(rt) = worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                    rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+                }
+            })
+            .is_err()
+            && let Some(rt) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            rt.shutdown_background();
+        }
     } else {
         rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
     }
@@ -1206,6 +1365,8 @@ where
 
 fn parse_open_options(
     options: &PenOpenOptions,
+    local_noise_key_b64: &str,
+    local_sign_key_b64: &str,
     config: &PenTransportConfig,
     direct_cache: &DirectAddrCache,
     cache_owned_elsewhere: bool,
@@ -1225,9 +1386,9 @@ fn parse_open_options(
             reason: "ws_path must start with single '/'".into(),
         });
     }
-    let remote_pub_vec = decode_b64url(&options.remote_noise_pub_b64).map_err(|e| {
+    let remote_pub_vec = decode_b64url(&options.remote_noise_pub_b64).map_err(|_| {
         PenTransportError::InvalidArgument {
-            reason: format!("invalid remote_noise_pub_b64: {e}"),
+            reason: "invalid remote_noise_pub_b64".into(),
         }
     })?;
     let remote_noise_pub: [u8; 32] =
@@ -1251,40 +1412,42 @@ fn parse_open_options(
         });
     }
 
-    let local_noise_vec = decode_b64url(&options.local_noise_key_b64).map_err(|e| {
+    let local_noise_vec = Zeroizing::new(decode_b64url(local_noise_key_b64).map_err(|_| {
         PenTransportError::InvalidArgument {
-            reason: format!("invalid local_noise_key_b64: {e}"),
+            reason: "invalid local_noise_key_b64".into(),
         }
-    })?;
-    let local_noise_priv: [u8; 32] =
-        local_noise_vec
-            .try_into()
-            .map_err(|_| PenTransportError::InvalidArgument {
-                reason: "local_noise_key_b64 must decode to 32 bytes".into(),
-            })?;
+    })?);
+    if local_noise_vec.len() != 32 {
+        return Err(PenTransportError::InvalidArgument {
+            reason: "local_noise_key_b64 must decode to 32 bytes".into(),
+        });
+    }
+    let mut local_noise_priv = Zeroizing::new([0u8; 32]);
+    local_noise_priv.copy_from_slice(&local_noise_vec);
 
-    let identity = if options.local_sign_key_b64.is_empty() {
-        PenIdentity::from_phone_noise_key(local_noise_priv).map_err(|e| {
+    let identity = if local_sign_key_b64.is_empty() {
+        PenIdentity::from_phone_noise_key(*local_noise_priv).map_err(|_| {
             PenTransportError::InvalidArgument {
-                reason: format!("invalid local noise key: {e}"),
+                reason: "invalid local noise key".into(),
             }
         })?
     } else {
-        let local_sign_vec = decode_b64url(&options.local_sign_key_b64).map_err(|e| {
+        let local_sign_vec = Zeroizing::new(decode_b64url(local_sign_key_b64).map_err(|_| {
             PenTransportError::InvalidArgument {
-                reason: format!("invalid local_sign_key_b64: {e}"),
+                reason: "invalid local_sign_key_b64".into(),
             }
-        })?;
-        let local_sign_seed: [u8; 32] =
-            local_sign_vec
-                .try_into()
-                .map_err(|_| PenTransportError::InvalidArgument {
-                    reason: "local_sign_key_b64 must decode to 32 bytes".into(),
-                })?;
+        })?);
+        if local_sign_vec.len() != 32 {
+            return Err(PenTransportError::InvalidArgument {
+                reason: "local_sign_key_b64 must decode to 32 bytes".into(),
+            });
+        }
+        let mut local_sign_seed = Zeroizing::new([0u8; 32]);
+        local_sign_seed.copy_from_slice(&local_sign_vec);
 
-        PenIdentity::from_seeds(local_sign_seed, local_noise_priv).map_err(|e| {
+        PenIdentity::from_seeds(*local_sign_seed, *local_noise_priv).map_err(|_| {
             PenTransportError::InvalidArgument {
-                reason: format!("invalid local identity keys: {e}"),
+                reason: "invalid local identity keys".into(),
             }
         })?
     };
@@ -1324,7 +1487,7 @@ where
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => {
             inner.record_listener_failure(false);
-            Err(e.to_string())
+            Err(redact_error_message(&e.to_string()))
         }
         Err(_) => {
             inner.record_listener_failure(true);
@@ -1356,10 +1519,15 @@ fn finish_socket_once(
         .clone();
     let (code, reason, clean, refusal_reason, error) = match claimed {
         Some((code, reason)) => (code, reason, false, None, None),
-        None => (code, reason, clean, refusal_reason, error),
+        None => (
+            code,
+            redact_error_message(&reason),
+            clean,
+            refusal_reason,
+            error.map(|e| redact_error_message(&e)),
+        ),
     };
-    slot.canceled_flag.store(true, Ordering::Release);
-    slot.cancel.notify_waiters();
+    slot.trigger_cancel();
     slot.outbound.close_now();
 
     let prev_phase = {
@@ -1401,16 +1569,22 @@ fn finish_socket_once(
         refusal_reason,
         error,
     };
-    // Serialize terminal `on_close` strictly after any in-progress `on_open` without ever holding
-    // a lock across a foreign callback.
-    {
+    // Serialize terminal `on_close` strictly after any in-progress `on_open` or frame callback,
+    // and mark the gate terminal so no future `on_text_frame` / `on_binary_frame` can EVER fire
+    // after `on_close` — without ever holding a lock across a foreign callback.
+    let emit_now = {
         let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if gate.open_in_progress {
+        gate.terminal = true;
+        if gate.in_flight > 0 {
             gate.deferred_close = Some(event);
-            return;
+            None
+        } else {
+            Some(event)
         }
+    };
+    if let Some(event) = emit_now {
+        let _ = invoke_listener_fallible(inner, || slot.listener.on_close(event));
     }
-    let _ = invoke_listener_fallible(inner, || slot.listener.on_close(event));
 }
 
 async fn run_socket_lifecycle(
@@ -1428,14 +1602,12 @@ async fn run_socket_lifecycle(
     // The socket needs a phone slot of its own: this key's idle HTTP sessions at the node give theirs back first (Go
     // `tunnelPool.closeIdleForNode`, `socket.go:293`), bounded, and never past a cancellation of the open.
     {
-        let canceled = slot.cancel.notified();
+        let mut cancel_rx = slot.cancel_rx.clone();
         let phone_key = identity.noise_pub_b64();
-        if !slot.canceled_flag.load(Ordering::Acquire) {
-            tokio::select! {
-                biased;
-                _ = canceled => {}
-                _ = close_idle_everywhere(&phone_key, &dial_opts.node_id) => {}
-            }
+        tokio::select! {
+            biased;
+            _ = wait_watch_true(&mut cancel_rx) => {}
+            _ = close_idle_everywhere(&phone_key, &dial_opts.node_id) => {}
         }
     }
     let dial_res = match &shared {
@@ -1626,10 +1798,10 @@ async fn run_socket_lifecycle(
             return;
         }
         let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.closed.load(Ordering::Acquire) {
+        if gate.terminal || slot.closed.load(Ordering::Acquire) {
             return;
         }
-        gate.open_in_progress = true;
+        gate.in_flight += 1;
         *phase_guard = SlotPhase::Active;
         guard.pending_opens = guard.pending_opens.saturating_sub(1);
         guard.active_sockets += 1;
@@ -1642,24 +1814,24 @@ async fn run_socket_lifecycle(
             .on_open(slot.socket_id.clone(), slot.generation, path_kind)
     });
 
-    // Clear `open_in_progress` and check if a concurrent `finish_socket_once` deferred `on_close`.
-    let deferred_close = {
-        let mut gate = slot.callback_gate.lock().unwrap_or_else(|e| e.into_inner());
-        gate.open_in_progress = false;
-        gate.deferred_close.take()
-    };
+    // Clear `in_flight` and check if a concurrent `finish_socket_once` deferred `on_close`.
+    let deferred_close = leave_callback_and_take_deferred(&slot);
     if let Some(close_ev) = deferred_close {
+        let close_code = close_ev.code;
+        let close_reason = close_ev.reason.clone();
+        // Deliver terminal `on_close` synchronously BEFORE awaiting the best-effort close frame
+        // flush so runtime shutdown cancelling the pending send can never drop `on_close`.
+        let _ = invoke_listener_fallible(&inner, || slot.listener.on_close(close_ev));
         let (mut sink, _stream) = ws.split();
         let _ = send_inner_ws_message(
             &mut sink,
             WsMessage::Close(Some(CloseFrame {
-                code: CloseCode::from(close_ev.code),
-                reason: close_ev.reason.clone().into(),
+                code: CloseCode::from(close_code),
+                reason: close_reason.into(),
             })),
             CLOSE_FLUSH_TIMEOUT,
         )
         .await;
-        let _ = invoke_listener_fallible(&inner, || slot.listener.on_close(close_ev));
         return;
     }
 
@@ -1701,8 +1873,7 @@ async fn run_socket_lifecycle(
 
     let (mut ws_sink, mut ws_stream) = ws.split();
     let outbound = Arc::clone(&slot.outbound);
-    let close_signal = Arc::new(Notify::new());
-    let close_signal_w = Arc::clone(&close_signal);
+    let (close_tx, mut close_rx) = watch::channel(false);
 
     // Writer loop: drains BoundedOutboundQueue with DEFAULT_WRITE_TIMEOUT (15s).
     let writer_task = async move {
@@ -1719,13 +1890,9 @@ async fn run_socket_lifecycle(
                     )
                     .await
                     {
-                        close_signal_w.notify_waiters();
-                        return (
-                            close_code::ABNORMAL,
-                            e.to_string(),
-                            false,
-                            Some(e.to_string()),
-                        );
+                        let _ = close_tx.send(true);
+                        let msg = redact_error_message(&e.to_string());
+                        return (close_code::ABNORMAL, msg.clone(), false, Some(msg));
                     }
                 }
                 OutboundWsFrame::Binary(b) => {
@@ -1736,13 +1903,9 @@ async fn run_socket_lifecycle(
                     )
                     .await
                     {
-                        close_signal_w.notify_waiters();
-                        return (
-                            close_code::ABNORMAL,
-                            e.to_string(),
-                            false,
-                            Some(e.to_string()),
-                        );
+                        let _ = close_tx.send(true);
+                        let msg = redact_error_message(&e.to_string());
+                        return (close_code::ABNORMAL, msg.clone(), false, Some(msg));
                     }
                 }
                 OutboundWsFrame::Close { code, reason } => {
@@ -1756,7 +1919,7 @@ async fn run_socket_lifecycle(
                         CLOSE_FLUSH_TIMEOUT,
                     )
                     .await;
-                    close_signal_w.notify_waiters();
+                    let _ = close_tx.send(true);
                     return (code, reason, code == close_code::NORMAL, None);
                 }
             }
@@ -1764,14 +1927,18 @@ async fn run_socket_lifecycle(
     };
 
     // Reader loop: observes per-socket binary grants synchronously before reading the next frame.
+    // Level-triggered cancellation + strict terminal gate guarantee zero lost wakeups and zero
+    // frames delivered after `on_close`.
     let inner_r = Arc::clone(&inner);
     let slot_r = Arc::clone(&slot);
+    let mut reader_cancel_rx = slot.cancel_rx.clone();
     let reader_task = async move {
         loop {
             let next = tokio::select! {
+                biased;
+                _ = wait_watch_true(&mut reader_cancel_rx) => return None,
+                _ = wait_watch_true(&mut close_rx) => return None,
                 msg = ws_stream.next() => msg,
-                _ = close_signal.notified() => return None,
-                _ = slot_r.cancel.notified() => return None,
             };
             let Some(item) = next else {
                 return Some((close_code::NORMAL, String::new(), true, None));
@@ -1779,12 +1946,8 @@ async fn run_socket_lifecycle(
             let msg = match item {
                 Ok(m) => m,
                 Err(e) => {
-                    return Some((
-                        close_code::ABNORMAL,
-                        e.to_string(),
-                        false,
-                        Some(e.to_string()),
-                    ));
+                    let msg = redact_error_message(&e.to_string());
+                    return Some((close_code::ABNORMAL, msg.clone(), false, Some(msg)));
                 }
             };
             match msg {
@@ -1796,18 +1959,22 @@ async fn run_socket_lifecycle(
                         let mut neg = slot_r.negotiation.lock().unwrap_or_else(|e| e.into_inner());
                         neg.observe_text_grant(&text);
                     }
-                    if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                    match deliver_frame_with_gate(&inner_r, &slot_r, || {
                         slot_r.listener.on_text_frame(
                             slot_r.socket_id.clone(),
                             slot_r.generation,
                             text,
                         )
                     }) {
-                        let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
-                            code: 1011,
-                            reason: "listener failure".into(),
-                        });
-                        return Some((1011, "listener failure".into(), false, Some(err_msg)));
+                        FrameDelivery::Delivered => {}
+                        FrameDelivery::Closed => return None,
+                        FrameDelivery::ListenerFailed(err_msg) => {
+                            let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                code: 1011,
+                                reason: "listener failure".into(),
+                            });
+                            return Some((1011, "listener failure".into(), false, Some(err_msg)));
+                        }
                     }
                 }
                 WsMessage::Binary(bin) => {
@@ -1838,48 +2005,56 @@ async fn run_socket_lifecycle(
                             1011,
                             "s2 ack queue full".into(),
                             false,
-                            Some(e.to_string()),
+                            Some(redact_error_message(&e.to_string())),
                         ));
                     }
                     match outcome {
                         InboundBinaryOutcome::DecodedText(text) => {
-                            if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                            match deliver_frame_with_gate(&inner_r, &slot_r, || {
                                 slot_r.listener.on_text_frame(
                                     slot_r.socket_id.clone(),
                                     slot_r.generation,
                                     text,
                                 )
                             }) {
-                                let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
-                                    code: 1011,
-                                    reason: "listener failure".into(),
-                                });
-                                return Some((
-                                    1011,
-                                    "listener failure".into(),
-                                    false,
-                                    Some(err_msg),
-                                ));
+                                FrameDelivery::Delivered => {}
+                                FrameDelivery::Closed => return None,
+                                FrameDelivery::ListenerFailed(err_msg) => {
+                                    let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                        code: 1011,
+                                        reason: "listener failure".into(),
+                                    });
+                                    return Some((
+                                        1011,
+                                        "listener failure".into(),
+                                        false,
+                                        Some(err_msg),
+                                    ));
+                                }
                             }
                         }
                         InboundBinaryOutcome::PassThroughBinary(bytes) => {
-                            if let Err(err_msg) = invoke_listener_fallible(&inner_r, || {
+                            match deliver_frame_with_gate(&inner_r, &slot_r, || {
                                 slot_r.listener.on_binary_frame(
                                     slot_r.socket_id.clone(),
                                     slot_r.generation,
                                     bytes,
                                 )
                             }) {
-                                let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
-                                    code: 1011,
-                                    reason: "listener failure".into(),
-                                });
-                                return Some((
-                                    1011,
-                                    "listener failure".into(),
-                                    false,
-                                    Some(err_msg),
-                                ));
+                                FrameDelivery::Delivered => {}
+                                FrameDelivery::Closed => return None,
+                                FrameDelivery::ListenerFailed(err_msg) => {
+                                    let _ = slot_r.outbound.try_push(OutboundWsFrame::Close {
+                                        code: 1011,
+                                        reason: "listener failure".into(),
+                                    });
+                                    return Some((
+                                        1011,
+                                        "listener failure".into(),
+                                        false,
+                                        Some(err_msg),
+                                    ));
+                                }
                             }
                         }
                         InboundBinaryOutcome::Reject { close_code, reason } => {
@@ -1905,10 +2080,11 @@ async fn run_socket_lifecycle(
     };
 
     tokio::pin!(writer_task);
+    let mut redial_rx = slot.redial_rx.clone();
     let (code, reason, clean, error) = tokio::select! {
         // A failback move claimed the socket: its Close(4000) is queued ahead of everything; give the writer a
         // bounded moment to send it (it may be stuck in a write) and end with 4000 whatever the reader sees.
-        () = slot.redial.notified() => {
+        () = wait_watch_true(&mut redial_rx) => {
             let _ = tokio::time::timeout(CLOSE_FLUSH_TIMEOUT, &mut writer_task).await;
             (REDIAL_CLOSE_CODE, REDIAL_REASON.to_owned(), false, None)
         }
@@ -1969,7 +2145,7 @@ fn redial_on_move(slot: &Arc<SocketSlot>) -> MoveFn {
             }
             *terminal = Some((REDIAL_CLOSE_CODE, REDIAL_REASON.into()));
         }
-        slot.redial.notify_one();
+        let _ = slot.redial_tx.send(true);
         true
     })
 }
@@ -2035,7 +2211,7 @@ fn map_client_error(err: &PenClientError) -> (u16, Option<String>, String) {
         other => (
             other.close_code().unwrap_or(close_code::ABNORMAL),
             None,
-            other.to_string(),
+            redact_error_message(&other.to_string()),
         ),
     }
 }
@@ -2135,6 +2311,8 @@ mod tests {
 
     fn active_slot(inner: &Arc<ManagerInner>, id: &str) -> (Arc<SocketSlot>, Arc<Closes>) {
         let closes = Arc::new(Closes(Mutex::new(Vec::new())));
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (redial_tx, redial_rx) = watch::channel(false);
         let slot = Arc::new(SocketSlot {
             socket_id: id.into(),
             generation: 1,
@@ -2146,10 +2324,13 @@ mod tests {
             closed: AtomicBool::new(false),
             cancel: Arc::new(Notify::new()),
             canceled_flag: Arc::new(AtomicBool::new(false)),
+            cancel_tx,
+            cancel_rx,
             outbound: Arc::new(BoundedOutboundQueue::new()),
             negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
             relay: Mutex::new(None),
-            redial: Notify::new(),
+            redial_tx,
+            redial_rx,
             terminal: Mutex::new(None),
         });
         let mut st = inner.state.lock().unwrap();
@@ -2222,5 +2403,318 @@ mod tests {
         assert!(!mv(), "the old socket's move found no socket");
         assert!(fresh.terminal.lock().unwrap().is_none());
         assert!(fresh_closes.0.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn open_socket_honors_configured_cap_above_16_for_20_machine_fleet() {
+        // Hold accepted TCP sockets open without responding so all 24 opens stay pending
+        // simultaneously (proving the old hardcoded 16-socket ceiling is removed).
+        let listener_sock = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener_sock.local_addr().expect("local addr");
+        let stop_accept = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_accept);
+        let accept_thread = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            let _ = listener_sock.set_nonblocking(true);
+            while !stop_flag.load(Ordering::Acquire) {
+                if let Ok((stream, _)) = listener_sock.accept() {
+                    held.push(stream);
+                } else {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            drop(held);
+        });
+
+        let mgr = PenTransportManager::new(PenTransportConfig {
+            channel: PenChannel::Release,
+            pq_mode: PenPqMode::Prefer,
+            enforce_socket_cap: true,
+            max_active_sockets: 32,
+            max_pending_opens: 32,
+            allow_loopback_direct: true,
+            enforce_relay_allowlist: false,
+        })
+        .expect("manager with 32 socket cap");
+
+        let keys = pen_new_identity().expect("keys");
+        let remote = pen_new_identity().expect("remote");
+        for i in 0..24 {
+            let listener = Arc::new(Closes(Mutex::new(Vec::new())));
+            let opts = PenOpenOptions {
+                socket_id: format!("fleet-sock-{i}"),
+                generation: 1,
+                node_id: remote.node_id.clone(),
+                remote_noise_pub_b64: remote.noise_pub_b64.clone(),
+                local_noise_key_b64: keys.noise_key_b64.clone(),
+                local_sign_key_b64: keys.sign_key_b64.clone(),
+                relays: vec![format!("http://{addr}")],
+                fallback_relays: Vec::new(),
+                direct: Vec::new(),
+                service: "goat2".into(),
+                ws_path: "/ws".into(),
+                timeout_ms: 10_000,
+            };
+            mgr.open_socket(opts, listener)
+                .unwrap_or_else(|e| panic!("socket #{i} should succeed under 32 cap: {e:?}"));
+        }
+        let st = mgr.stats();
+        assert_eq!(
+            st.pending_opens, 24,
+            "all 24 fleet sockets must be open/pending simultaneously"
+        );
+        mgr.shutdown();
+        stop_accept.store(true, Ordering::Release);
+        let _ = accept_thread.join();
+    }
+
+    #[test]
+    fn debug_and_listener_errors_redact_private_keys_and_secrets() {
+        let keys = pen_new_identity().expect("keys");
+        let keys_dbg = format!("{keys:?}");
+        assert!(
+            !keys_dbg.contains(&keys.noise_key_b64),
+            "PenIdentityKeys Debug leaked noise_key_b64: {keys_dbg}"
+        );
+        assert!(
+            !keys_dbg.contains(&keys.sign_key_b64),
+            "PenIdentityKeys Debug leaked sign_key_b64: {keys_dbg}"
+        );
+
+        let opts = PenOpenOptions {
+            socket_id: "s1".into(),
+            generation: 1,
+            node_id: keys.node_id.clone(),
+            remote_noise_pub_b64: keys.noise_pub_b64.clone(),
+            local_noise_key_b64: keys.noise_key_b64.clone(),
+            local_sign_key_b64: keys.sign_key_b64.clone(),
+            relays: vec!["https://relay.example/?token=RELAY_SECRET_999".into()],
+            fallback_relays: Vec::new(),
+            direct: Vec::new(),
+            service: "goat2".into(),
+            ws_path: "/ws?ticket=TICKET_SECRET_888".into(),
+            timeout_ms: 1_000,
+        };
+        let opts_dbg = format!("{opts:?}");
+        assert!(
+            !opts_dbg.contains(&keys.noise_key_b64),
+            "PenOpenOptions Debug leaked local_noise_key_b64: {opts_dbg}"
+        );
+        assert!(
+            !opts_dbg.contains(&keys.sign_key_b64),
+            "PenOpenOptions Debug leaked local_sign_key_b64: {opts_dbg}"
+        );
+        assert!(
+            !opts_dbg.contains("TICKET_SECRET_888"),
+            "PenOpenOptions Debug leaked ws_path query ticket: {opts_dbg}"
+        );
+
+        let unexpected = PenListenerError::from(uniffi::UnexpectedUniFFICallbackError::new(
+            "foreign crash Bearer SECRET_JWT_123 pair_code=654321",
+        ));
+        assert!(!unexpected.to_string().contains("SECRET_JWT_123"));
+        assert!(!unexpected.to_string().contains("654321"));
+
+        let listener_err = crate::listener::ListenerError::from(
+            uniffi::UnexpectedUniFFICallbackError::new("foreign crash goat_at_SECRET_ACCESS_777"),
+        );
+        assert!(
+            !listener_err
+                .to_string()
+                .contains("goat_at_SECRET_ACCESS_777")
+        );
+
+        let samples = [
+            (
+                "dial failed https://alice:SUPERPASS@relay.example/ws?ticket=TICKET99&code=PAIR123",
+                &["SUPERPASS", "TICKET99", "PAIR123"][..],
+            ),
+            (
+                "Authorization: Bearer SECRET_BEARER_TOKEN_42; pair_code=654321 pairCode=998877",
+                &["SECRET_BEARER_TOKEN_42", "654321", "998877"][..],
+            ),
+            (
+                "failed with goat_at_LIVE_ACCESS_111 goat_rt_LIVE_REFRESH_222 and eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.SIG_SECRET_XYZ",
+                &["LIVE_ACCESS_111", "LIVE_REFRESH_222", "SIG_SECRET_XYZ"][..],
+            ),
+            (
+                "DPoP PROOF_SECRET_555 noiseKey=NOISE_KEY_SECRET_666 invite_secret=INVITE_777",
+                &["PROOF_SECRET_555", "NOISE_KEY_SECRET_666", "INVITE_777"][..],
+            ),
+            ("Authorization: Bearer\tTAB_SECRET_1", &["TAB_SECRET_1"][..]),
+            (
+                "Cookie: a=1; session=SECOND_COOKIE_SECRET_2\nnext=ok",
+                &["SECOND_COOKIE_SECRET_2"][..],
+            ),
+            (
+                "login failed password=\"my secret pass 3\" reason=bad",
+                &["my secret pass 3", "pass 3"][..],
+            ),
+            (
+                "bad jwt eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxMjM0NSJ9.JWT_DOT_SECRET_4.",
+                &["JWT_DOT_SECRET_4"][..],
+            ),
+            (
+                "bad key noise_key_b64=NOISE_B64_SECRET_5 sign_key_b64=SIGN_B64_SECRET_6",
+                &["NOISE_B64_SECRET_5", "SIGN_B64_SECRET_6"][..],
+            ),
+            (
+                "Cookie: a=\"1\"; b=\"QUOTED_COOKIE_SECRET_7\"\r\nnext=ok",
+                &["QUOTED_COOKIE_SECRET_7"][..],
+            ),
+            (
+                "Set-Cookie: sid=\"SET_COOKIE_SECRET_8\"; Path=/; HttpOnly",
+                &["SET_COOKIE_SECRET_8"][..],
+            ),
+            (
+                "err localSignKeyB64=LSK_SECRET_9 local-noise-key-b64=LNK_SECRET_10 X-Api-Key: API_KEY_SECRET_11",
+                &["LSK_SECRET_9", "LNK_SECRET_10", "API_KEY_SECRET_11"][..],
+            ),
+        ];
+        for (raw, secrets) in samples {
+            let redacted = redact_error_message(raw);
+            for secret in secrets {
+                assert!(
+                    !redacted.contains(secret),
+                    "redact_error_message leaked {secret:?} in {redacted:?}"
+                );
+            }
+        }
+        assert_eq!(
+            redact_error_message("connection reset by peer (closed 4404)"),
+            "connection reset by peer (closed 4404)"
+        );
+    }
+
+    #[test]
+    fn pre_canceled_watch_wakes_immediately_and_terminal_gate_blocks_post_close_frames() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("rt");
+
+        // 1. Pre-cancelled watch channel wakes immediately without lost wakeup.
+        let (tx, mut rx) = watch::channel(false);
+        let _ = tx.send(true);
+        rt.block_on(async {
+            tokio::time::timeout(Duration::from_millis(100), wait_watch_true(&mut rx))
+                .await
+                .expect("pre-canceled watch must wake immediately without lost wakeup");
+        });
+
+        // 2. Strict terminal gate: once on_close has run, NO text or binary frame can fire.
+        let mgr_inner = inner();
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        struct OrderedListener {
+            events: Arc<Mutex<Vec<String>>>,
+            on_text_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        }
+        impl PenSocketListener for OrderedListener {
+            fn on_open(&self, _: String, _: u64, _: PenPathKind) -> Result<(), PenListenerError> {
+                self.events.lock().unwrap().push("open".into());
+                Ok(())
+            }
+            fn on_text_frame(
+                &self,
+                _: String,
+                _: u64,
+                text: String,
+            ) -> Result<(), PenListenerError> {
+                self.events
+                    .lock()
+                    .unwrap()
+                    .push(format!("text-start:{text}"));
+                if let Some(hook) = self.on_text_hook.lock().unwrap().take() {
+                    hook();
+                }
+                self.events.lock().unwrap().push(format!("text-end:{text}"));
+                Ok(())
+            }
+            fn on_binary_frame(
+                &self,
+                _: String,
+                _: u64,
+                _: Vec<u8>,
+            ) -> Result<(), PenListenerError> {
+                self.events.lock().unwrap().push("binary".into());
+                Ok(())
+            }
+            fn on_close(&self, _: PenCloseEvent) -> Result<(), PenListenerError> {
+                self.events.lock().unwrap().push("close".into());
+                Ok(())
+            }
+        }
+
+        let listener = Arc::new(OrderedListener {
+            events: Arc::clone(&events),
+            on_text_hook: Mutex::new(None),
+        });
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let (redial_tx, redial_rx) = watch::channel(false);
+        let slot = Arc::new(SocketSlot {
+            socket_id: "gate-test".into(),
+            generation: 1,
+            is_speech: false,
+            listener: Arc::clone(&listener) as Arc<dyn PenSocketListener>,
+            phase: Mutex::new(SlotPhase::Active),
+            path_kind: Mutex::new(PenPathKind::Direct),
+            callback_gate: Mutex::new(CallbackOrderGate::default()),
+            closed: AtomicBool::new(false),
+            cancel: Arc::new(Notify::new()),
+            canceled_flag: Arc::new(AtomicBool::new(false)),
+            cancel_tx,
+            cancel_rx,
+            outbound: Arc::new(BoundedOutboundQueue::new()),
+            negotiation: Arc::new(Mutex::new(SocketNegotiationState::default())),
+            relay: Mutex::new(None),
+            redial_tx,
+            redial_rx,
+            terminal: Mutex::new(None),
+        });
+        {
+            let mut st = mgr_inner.state.lock().unwrap();
+            st.slots.insert("gate-test".into(), Arc::clone(&slot));
+            st.active_sockets += 1;
+        }
+
+        // Hook fires `finish_socket_once` mid-`on_text_frame` (simulating concurrent cancel/close):
+        // `on_close` MUST be deferred until `on_text_frame` returns!
+        let inner_hook = Arc::clone(&mgr_inner);
+        let slot_hook = Arc::clone(&slot);
+        *listener.on_text_hook.lock().unwrap() = Some(Box::new(move || {
+            finish_socket_once(
+                &inner_hook,
+                &slot_hook,
+                1000,
+                "mid-frame close".into(),
+                true,
+                None,
+                None,
+            );
+        }));
+
+        let first = deliver_frame_with_gate(&mgr_inner, &slot, || {
+            slot.listener
+                .on_text_frame("gate-test".into(), 1, "hello".into())
+        });
+        assert!(matches!(first, FrameDelivery::Closed));
+
+        // Any subsequent text or binary frame attempt after close MUST be dropped without calling listener.
+        let post_text = deliver_frame_with_gate(&mgr_inner, &slot, || {
+            slot.listener
+                .on_text_frame("gate-test".into(), 1, "after-close".into())
+        });
+        let post_bin = deliver_frame_with_gate(&mgr_inner, &slot, || {
+            slot.listener
+                .on_binary_frame("gate-test".into(), 1, vec![1, 2, 3])
+        });
+        assert!(matches!(post_text, FrameDelivery::Closed));
+        assert!(matches!(post_bin, FrameDelivery::Closed));
+
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["text-start:hello", "text-end:hello", "close"],
+            "on_close must run strictly after in-flight frame and zero frames may fire after on_close"
+        );
     }
 }

@@ -1,0 +1,119 @@
+# 2026-12-19 Android trunk keeper
+
+Branch `goat2_native_android_trunk` integrates the open Android native branches for the native port
+(Native Port Charter, 2026-12-19). This entry records the keeper's verification and changes.
+
+## State on 2026-12-19
+
+- Base: `origin/goat2` 35886fd5232 (merged once into the trunk at 68e4fe35784).
+- Integrated branches (tip in trunk): wave7b_android_design_sync 5333d2862b4, wave7c_android_core_tabs ef864f97af5,
+  wave7d_android_thread_feed 948a2e1055a, wave7e_android_m4a_dev_surfaces 11a88c6b729,
+  wave7f_android_m4c_control_surfaces 489b411b9da, wave7g_android_m4b_domain_surfaces 9f097e43a9d,
+  wave7i_android_provider_glyphs f6533a4c4bd, wave8c_android_usage_palettes_haptics 8599229aba1,
+  wave8e_android_media_qr_picker c9ad87fcfe1, wave8f_native_i18n_catalogs d17d507172c.
+- The textual merges compiled with no fixes: `:app:compilePreviewDebugUnitTestKotlin` reported zero errors.
+
+## Debug-only demo launch
+
+- `apps/mobile-android/app/src/debug/java/si/goat/mobile/DemoLaunch.kt` boots the app on `PreviewGoatCoreClient`
+  fixtures when started with `--ez si.goat.mobile.DEMO true`. The `src/release` twin ignores the extra.
+- `MainActivity` no longer passes `onTogglePreviewDemo`, so the "Enter interactive preview mode" button in Library
+  settings and Pairing (no RN counterpart) stops rendering. The dead parameters remain in lane-owned files.
+- Release proof: `DemoLaunchReleaseTest` (release unit-test source set) and
+  `:app:verifyPreviewReleaseExcludesDemoLaunch`, which scans the minified preview release APK dex for the extra and
+  fixture strings. Before the change that APK contained `@android-builder` (2 hits), the fixture bot subtitle (1) and
+  "Enter interactive preview mode" (1).
+
+Launch for captures:
+
+```
+adb shell am start -S -n si.goat.goat2.native/si.goat.mobile.MainActivity --ez si.goat.mobile.DEMO true
+```
+
+## Verification (head after the demo launch commit)
+
+Environment: Linux build host, Temurin 17 from the Gradle JDK cache as `JAVA_HOME` (the system JDK 21 has no javac).
+
+| Gradle task | Tests | Failures | Skipped |
+|---|---|---|---|
+| `:app:testPreviewDebugUnitTest` | 247 | 0 | 0 |
+| `:app:testPreviewReleaseUnitTest` | 247 | 0 | 0 |
+| `:app:testDevDebugUnitTest` | 247 | 0 | 0 |
+| `:app:testProductionDebugUnitTest` | 247 | 0 | 0 |
+
+`:app:assemblePreviewDebug`, `:app:assemblePreviewRelease` and `:app:verifyPreviewReleaseExcludesDemoLaunch` succeeded.
+
+## Findings
+
+- No CI job builds or tests `apps/mobile-android` or `apps/mobile-ios`; the opt-in labels cover Rust, web, RN
+  (`apps/mobile/`) and Pen only. Local Gradle runs are the only proof for this tree.
+- Activity recreation (rotation, dark mode) loses state: `WorkspaceShell.kt:183-189` clears the open thread in a
+  `LaunchedEffect(coreClient)` that runs again after recreation, and the tab view models (`WorkspaceShell.kt:153`)
+  are plain `remember` objects, so the Threads filter resets.
+- Screens with no caller on the trunk: `M4CScreenFactory` (Settings, Machines, Fleet control, Notifications,
+  Diagnostics), `M4BScreenFactory` (Git write, Notes, Memory, Media Studio, Live view), `UsageScreen`,
+  `ImageLightboxView`, `LiveQRScannerView`, `PhotoAttachmentPickerSheet`.
+- The core tabs carry the same class of invented UI as the iOS audit found (Threads "Grouped / Flat / Owned agents
+  only" and status pills, Inbox buckets "Needs You / Running / Unread Done / Snoozed").
+
+NOT RUN: TalkBack walkthrough; foldable and tablet emulator captures.
+
+## Keeper moved to a macOS build host (later on 2026-12-19)
+
+The Linux host that ran the first keeper went down at `ed7fdc12175`. The keeper continues on a macOS
+arm64 build host with no emulator.
+
+### Android toolchain on the macOS host (owner-approved one-time install)
+
+- JDK: Temurin 17.0.21.1+2 from Adoptium's tar.gz (SHA-256 checked), unpacked into the user JDK folder,
+  because the Homebrew `temurin@17` cask is a `.pkg` that needs `sudo`. Gradle runs with
+  `JAVA_HOME=$(/usr/libexec/java_home -v 17)`.
+- Homebrew cask `android-commandlinetools` 15859902 (sdkmanager 22.0). SDK root `~/Library/Android/sdk` holds
+  `platform-tools` 37.0.3, `platforms;android-35` rev 2 and `build-tools;34.0.0` (the AGP 8.7.3 default; the
+  project pins none). SDK licenses accepted with `sdkmanager --licenses`. No emulator, system image, AVD or NDK.
+- Each worktree points Gradle at the SDK with an untracked `apps/mobile-android/local.properties`
+  (`sdk.dir=...`), ignored by `apps/mobile-android/.gitignore`. Shell profiles are unchanged.
+
+### Headless contact sheet
+
+`apps/mobile-android/app/src/testPreviewDebug/java/si/goat/mobile/contactsheet/` renders the contact sheet
+without an emulator and without new dependencies:
+
+- `DemoContactSheetTest` launches `MainActivity` with the debug demo extra under Robolectric (SDK 34,
+  411x891 dp at xhdpi, native graphics) and walks the app in Light and Dark.
+- `ContactSheetWalk` is the walk: each step clicks the control a user would (tab, row, pill, account
+  button, model chip, attach button, Back), asserts a text that only the target screen shows, then captures.
+  A screen in the sheet is therefore reachable from the shell on the debug demo launch.
+- `ComposeWindowDriver` lists the app's windows (`WindowManagerGlobal`), clicks merged semantics nodes by
+  label through their `OnClick` action, dismisses sheets through `Dismiss`, runs pending measure passes
+  (`RootForTest.measureAndLayoutForTest`, without it a freshly switched Scaffold body has no nodes) and
+  draws every window in z-order with its dim. It clears the initial keyboard focus Compose gives the first
+  text field in a window that is not in touch mode, which a phone does not show.
+- Output: `apps/mobile-android/app/build/outputs/contact-sheet/` (14 screens x 2 themes, the whole walk in
+  `android-trunk-contact-sheet.png`, and one half-size sheet per theme in
+  `android-trunk-contact-sheet-light.png` and `-dark.png`). Run it alone with
+  `./gradlew :app:testPreviewDebugUnitTest --tests 'si.goat.mobile.contactsheet.*'` (about 10 s warm).
+- It lives in the `testPreviewDebug` source set, so it runs once per gate, in the preview debug flavor only.
+
+Screens in the walk: Threads, Bots, Inbox, Library, Pull Requests, PR detail, Diff Viewer, Archive
+(Threads "Archived" filter), Thread, thread Files, thread Terminal, model picker sheet, attachment picker
+sheet, Connections & pairing. The ledger in #6522 lists the RN routes behind them.
+
+### Rechecked on the macOS host
+
+- The ten constituent branches have no commits beyond the tips merged into the trunk.
+- The "no caller" list above still holds: `M4CScreenFactory` and `M4BScreenFactory` are referenced only by
+  their own route registry files, and `UsageScreen`, `ImageLightboxView`, `LiveQRScannerView` and
+  `PhotoAttachmentPickerSheet` have no caller outside their own files.
+- Not merged, waiting for a coordinator MERGE: `goat2_wave11f_android_remote_voice_board`,
+  `goat2_wave12f_android_settings_bot_full`, `goat2_wave12g_android_awareness_review_cloud`.
+- 23 files under `app/src/main` are over the Native Port Charter's 600-line cap, each owned by its lane:
+  GoatProviderGlyph.kt (1606), LiveQRScannerView.kt (1431), ThreadFeedComponents.kt (1349),
+  ThreadComposerSheets.kt (1193), PhotoAttachmentPickerView.kt (1141), UsageComponents.kt (984),
+  ImageLightboxView.kt (972), LiveViewViewModel.kt (826), ThreadInteractiveCards.kt (824), NotesViewModel.kt (806),
+  ThreadViewModel.kt (762), PullRequestsComponents.kt (731), NotesComponents.kt (727), MemoryComponents.kt (679),
+  WorkspaceShell.kt (675), GitWriteViewModel.kt (645), LiveViewComponents.kt (636), MemoryViewModel.kt (635),
+  GitWriteComponents.kt (635), TerminalViewModel.kt (632), TerminalState.kt (625), ThreadUiState.kt (607),
+  LiveViewModels.kt (607).
+
+NOT RUN: emulator captures (no emulator on the macOS host; the sheet is headless Robolectric).

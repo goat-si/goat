@@ -1,0 +1,1 @@
+../../../../../native/ios/Packages/GoatMobileKit/Sources/GoatComposerEditorCore/GoatComposerEditorCoreView.swift

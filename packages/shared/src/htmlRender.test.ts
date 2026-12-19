@@ -217,6 +217,20 @@ describe("readHtmlRenderLinkRequest", () => {
     ).toEqual({ id: 1, url: "https://example.com/a", metaKey: true, ctrlKey: false });
     expect(readHtmlRenderLinkRequest(link("javascript:alert(1)"))).toBeUndefined();
     expect(readHtmlRenderLinkRequest(link("file:///etc/passwd"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("/settings"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link(" #hash"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("\tjavascript:alert(1)"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("https:/path"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("https://user:pass@example.com"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("https://example.com/a\u0000b"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("https://example.com/a\u007fb"))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link(`https://example.com/${"x".repeat(32 * 1024)}`))).toBeUndefined();
+    expect(readHtmlRenderLinkRequest(link("\u2003https://example.com"))).toBeUndefined();
+    expect(
+      readHtmlRenderLinkRequest(link("https://app.goat.test/settings"), {
+        currentOrigin: "https://app.goat.test",
+      }),
+    ).toBeUndefined();
   });
 });
 

@@ -35,6 +35,7 @@ mod stream;
 mod table;
 
 pub use block::MAX_NESTING;
+pub use entities::decode_html_entity;
 pub use links::{BlockedReason, LinkTarget, classify_link};
 pub use model::{
     Alignment, Block, BlockNode, InlineRun, Link, LinkKind, NodeKind, RichText, RunKind,

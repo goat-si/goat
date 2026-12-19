@@ -1,5 +1,6 @@
 import ExpoModulesCore
 import Foundation
+import UIKit
 #if canImport(GoatNativeControls)
 import GoatNativeControls
 #endif
@@ -31,6 +32,9 @@ public final class GoatPenRsModule: Module {
   private var transport: GoatPenTransportBridge?
   private var board: GoatBoardBridge?
   private var destroyed = false
+  /// The memory-warning observer (registered in OnCreate, removed in OnDestroy).
+  private var memoryWarning: NSObjectProtocol?
+  private let trimQueue = DispatchQueue(label: "goat.client-core.trim", qos: .utility)
 
   private func boardBridge() -> GoatBoardBridge? {
     lock.lock()
@@ -134,9 +138,22 @@ public final class GoatPenRsModule: Module {
       self.events.module = self
       self.sleepModuleCreated()
       FeedReducerRegistry.shared.register(GoatFeedReducerBridge.make)
+      // The memory warning goes straight to Rust, whatever JavaScript is doing (a busy or collecting Hermes runtime
+      // would deliver a JS-side event late): every attached engine gives back its spare memory on a background queue.
+      self.memoryWarning = NotificationCenter.default.addObserver(
+        forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+      ) { [weak self] _ in
+        guard let self else { return }
+        let sockets = self.existingSockets()
+        self.trimQueue.async { sockets?.trimMemory() }
+      }
     }
 
     OnDestroy {
+      if let memoryWarning = self.memoryWarning {
+        NotificationCenter.default.removeObserver(memoryWarning)
+        self.memoryWarning = nil
+      }
       self.sleepModuleDestroyed()
       self.lock.lock()
       self.destroyed = true
@@ -358,6 +375,20 @@ public final class GoatPenRsModule: Module {
 
     Function("penSocketPath") { (socketId: String) -> String in
       self.existingTransport()?.socketPath(socketId: socketId) ?? "unknown"
+    }
+
+    // What the person is looking at (penTransportBridge.ts): other threads and background sockets wait
+    // the offscreen window. No transport yet means no queued frames, so there is nothing to scope.
+    Function("penSetActiveScope") { (socketIds: [String], threadId: String?) -> Bool in
+      guard let transport = self.existingTransport() else { return false }
+      transport.setActiveScope(socketIds: socketIds, threadId: threadId)
+      return true
+    }
+
+    Function("penClearActiveScope") { () -> Bool in
+      guard let transport = self.existingTransport() else { return false }
+      transport.clearActiveScope()
+      return true
     }
 
     Function("penForgetRelayWinners") { () in

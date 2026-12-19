@@ -93,6 +93,9 @@ pub(super) async fn cards(
                     }
                     client.local_live(card.card_seq);
                     client.card_frame(&tx, &sub_id, host.serve_card((*card).clone()), &card);
+                    if project_pages::unfolds_launched(&card) {
+                        release_launched(&host, &tx, &sub_id, &mut client, card.id.as_str());
+                    }
                 }
                 // The same card with host-derived state changed (unread after mark_read, fenced
                 // after a failed log write): re-sent once the subscriber has this version, never
@@ -114,6 +117,7 @@ pub(super) async fn cards(
                     if let Some(pages) = &client.pages {
                         pages.hidden.reveal(&thread_id);
                     }
+                    release_launched(&host, &tx, &sub_id, &mut client, thread_id.as_str());
                     client.local_live(card_seq);
                     client.held.forget(&(None, thread_id.clone()));
                     client.flush_held(&tx, &sub_id);
@@ -251,3 +255,31 @@ pub(super) const FIRST_REMOTE_CAUGHT_UP_WAIT: Duration = Duration::from_secs(2);
 
 /// A later `cards_caught_up` (a machine synced after the first one went out) is sent at most this often.
 pub(super) const LATER_CAUGHT_UP_EVERY: Duration = Duration::from_millis(50);
+
+/// Sends the hidden launched threads of a launcher that was archived, settled or removed: clients may no longer fold
+/// them under its row, so a launch page could not reach them (project_pages::unfolds_launched). Rare, so the index
+/// scan is fine.
+fn release_launched(
+    host: &Arc<dyn WsHost>,
+    tx: &Tx,
+    sub_id: &str,
+    client: &mut CardsClient,
+    launcher: &str,
+) {
+    let Some(pages) = &client.pages else {
+        return;
+    };
+    let ids: HashSet<ThreadId> = pages.hidden.release(launcher).into_iter().collect();
+    if ids.is_empty() {
+        return;
+    }
+    for card in host
+        .store()
+        .cards()
+        .into_iter()
+        .filter(|c| ids.contains(&c.id))
+    {
+        let source = Arc::new(card);
+        client.card_frame(tx, sub_id, host.serve_card((*source).clone()), &source);
+    }
+}

@@ -93,6 +93,7 @@ impl Default for FakeState {
                     transport: TransportKind::Usb,
                     paired_wifi: true,
                     locked: Some(false),
+                    developer_mode: None,
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::Portrait,
@@ -110,6 +111,7 @@ impl Default for FakeState {
                     transport: TransportKind::Wifi,
                     paired_wifi: true,
                     locked: Some(false),
+                    developer_mode: None,
                     paused: false,
                     allow_control: false,
                     orientation: Orientation::LandscapeLeft,
@@ -194,6 +196,17 @@ impl PhysicalIosBackend for FakePhysicalIosBackend {
             return Err(err);
         }
         Ok(s.devices.clone())
+    }
+
+    async fn check_open_readiness(&self, udid: &str) -> Result<(), PhysicalIosError> {
+        let s = self.state.lock().unwrap();
+        if s.devices
+            .iter()
+            .any(|d| d.udid.eq_ignore_ascii_case(udid) && d.developer_mode == Some(false))
+        {
+            return Err(PhysicalIosError::DeveloperModeDisabled);
+        }
+        Ok(())
     }
 
     async fn foreground_state(&self, udid: &str) -> Result<ForegroundState, PhysicalIosError> {
@@ -3135,6 +3148,65 @@ async fn person_input_socket_yields_the_agent_and_releases_hid_after_the_first_t
             (UDID.to_owned(), false),
             (UDID.to_owned(), true)
         ]
+    );
+    f.finish().await;
+}
+
+/// #6351: a USB iPad with Developer Mode off is refused by `DeviceService::open` with
+/// `developer_mode_disabled` + Settings remediation, never registers a session, and never
+/// advertises `allowControl: true`.
+#[tokio::test]
+async fn device_open_refuses_physical_ipad_with_developer_mode_off() {
+    use super::{DeviceOpenInput, DevicePlatform, LOCAL_DEVICE_HOST_ID};
+
+    let f = Fixture::new(UI).await;
+    enable_device_support(&f.service, true).await;
+    const IPAD_UDID: &str = "00008140-001A2B3C4D5E6F7B";
+    {
+        let mut st = f.backend.state.lock().unwrap();
+        let ipad = st
+            .devices
+            .iter_mut()
+            .find(|d| d.device_class == DeviceClass::Ipad)
+            .expect("iPad fixture");
+        ipad.udid = IPAD_UDID.into();
+        ipad.transport = TransportKind::Usb;
+        ipad.developer_mode = Some(false);
+    }
+
+    let state = f.service.list(false, None).await.unwrap();
+    let listed = state
+        .devices
+        .iter()
+        .find(|d| d.id == IPAD_UDID)
+        .expect("listed iPad");
+    assert_eq!(listed.allow_control, Some(false));
+
+    let err = f
+        .service
+        .open(DeviceOpenInput {
+            thread_id: "t-ipad-devmode".into(),
+            host_id: Some(LOCAL_DEVICE_HOST_ID.into()),
+            device_id: IPAD_UDID.into(),
+            platform: DevicePlatform::Ios,
+            boot: Some(false),
+        })
+        .await
+        .expect_err("open must refuse when Developer Mode is off");
+    assert_eq!(err.reason, "developer_mode_disabled");
+    assert!(!err.retryable);
+    assert!(
+        err.message
+            .contains("Settings -> Privacy & Security -> Developer Mode"),
+        "{}",
+        err.message
+    );
+    assert!(
+        f.service
+            .sessions_for_thread("t-ipad-devmode")
+            .await
+            .is_empty(),
+        "no session may be registered when Developer Mode is off"
     );
     f.finish().await;
 }

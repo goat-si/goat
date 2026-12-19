@@ -477,6 +477,12 @@ impl NativeDaemon {
             }
             return Ok(());
         }
+        if let Some(parent) = self.run_dir.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| unavailable(format!("create agent-iphone runtime parent dir: {e}")))?;
+        }
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -546,17 +552,13 @@ impl NativeDaemon {
             std_cmd.no_console_window();
         }
         goat2_engine_api::process::scrub_host_runtime_env(&mut std_cmd);
-        std_cmd
-            .arg("serve")
-            .arg("--socket")
-            .arg(&self.socket_path)
-            .arg("--token-file")
-            .arg(&self.token_path)
-            .arg("--ws-port")
-            .arg("0");
-        if let Some(dex) = dex {
-            std_cmd.arg("--dex-path").arg(dex);
-        }
+        let adb_addr = goat2_phone::resolve_adb_server_addr();
+        std_cmd.args(build_serve_args(
+            &self.socket_path,
+            &self.token_path,
+            dex.as_deref(),
+            adb_addr.as_deref(),
+        ));
         let mut cmd = tokio::process::Command::from(std_cmd);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -564,6 +566,7 @@ impl NativeDaemon {
             .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
+        self.stderr_ring.clear();
         let (mut child, tree) =
             goat2_engine_api::spawn_guard::ProcessTree::spawn(&mut cmd, |cmd| {
                 goat2_engine_api::spawn_guard::spawn_locked(|| cmd.spawn())
@@ -574,14 +577,14 @@ impl NativeDaemon {
                     "failed to start agent-iphone",
                 )
             })?;
-        let stderr_drain = child
+        let mut stderr_drain = child
             .stderr
             .take()
             .map(|stderr| spawn_daemon_stderr_drain(stderr, self.stderr_ring.clone()));
         // On record before it is used; if it cannot be, it does not run (A9).
         let ready = match goat2_engine_api::owned_groups::register_child(&child) {
             Ok(group) => self
-                .await_ready(&mut child)
+                .await_ready(&mut child, &mut stderr_drain)
                 .await
                 .map(|ready| (ready, group)),
             Err(e) => Err(unavailable(format!(
@@ -601,8 +604,12 @@ impl NativeDaemon {
                 end_tree(&child, &tree);
                 let _ = child.start_kill();
                 let _ = tokio::time::timeout(SHUTDOWN_GRACE, child.wait()).await;
-                if let Some(sd) = stderr_drain {
-                    let _ = tokio::time::timeout(Duration::from_millis(100), sd).await;
+                if let Some(mut sd) = stderr_drain
+                    && tokio::time::timeout(Duration::from_millis(100), &mut sd)
+                        .await
+                        .is_err()
+                {
+                    sd.abort();
                 }
                 let tail = self.stderr_ring.snapshot();
                 if !tail.trim().is_empty() {
@@ -621,6 +628,7 @@ impl NativeDaemon {
     async fn await_ready(
         &self,
         child: &mut Child,
+        stderr_drain: &mut Option<tokio::task::JoinHandle<()>>,
     ) -> Result<(DaemonWsEndpoint, tokio::task::JoinHandle<()>), PhysicalIosError> {
         let stdout = child
             .stdout
@@ -649,17 +657,33 @@ impl NativeDaemon {
                 ));
             }
             Ok(Ok(0)) => {
-                // stdout closed: give the exiting child a moment to be reaped for its exit code.
-                let detail =
-                    match tokio::time::timeout(Duration::from_millis(500), child.wait()).await {
-                        Ok(Ok(status)) => match status.code() {
-                            Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
-                            None => "killed_before_ready".to_owned(),
-                        },
-                        _ => "exited_before_ready".to_owned(),
-                    };
+                // stdout closed: reap the exiting child and drain stderr briefly so loader ABI
+                // errors (e.g. missing GLIBC_2.39) are reported as `HostAbi` (#5820).
+                let exit_status = tokio::time::timeout(Duration::from_millis(500), child.wait())
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                if let Some(drain) = stderr_drain.as_mut()
+                    && tokio::time::timeout(Duration::from_millis(100), drain)
+                        .await
+                        .is_ok()
+                {
+                    *stderr_drain = None;
+                }
+                let tail = self.stderr_ring.snapshot();
+                let failure = match exit_status {
+                    Some(status) => goat2_phone::classify_exit_before_ready(&tail, status.code()),
+                    None => {
+                        let classified = goat2_phone::sidecar_failure::classify_exit(&tail, None);
+                        if classified.kind == SidecarFailureKind::HostAbi {
+                            classified
+                        } else {
+                            SidecarFailure::new(SidecarFailureKind::Launch, "exited_before_ready")
+                        }
+                    }
+                };
                 return Err(sidecar_failed(
-                    SidecarFailure::new(SidecarFailureKind::Launch, &detail),
+                    failure,
                     "agent-iphone exited before it was ready",
                 ));
             }
@@ -774,6 +798,34 @@ impl super::native_backend::NativeRustIosBackend {
             Some(super::native_backend::DaemonLink::Supervised(daemon)),
         )
     }
+}
+
+/// Builds `agent-iphone serve` CLI arguments, forwarding `--adb-addr` whenever a loopback ADB
+/// server endpoint is configured via `ADB_SERVER_SOCKET` / `ANDROID_ADB_SERVER_PORT` (#5820).
+pub(crate) fn build_serve_args(
+    socket_path: &Path,
+    token_path: &Path,
+    dex: Option<&Path>,
+    adb_addr: Option<&str>,
+) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = vec![
+        "serve".into(),
+        "--socket".into(),
+        socket_path.as_os_str().to_os_string(),
+        "--token-file".into(),
+        token_path.as_os_str().to_os_string(),
+        "--ws-port".into(),
+        "0".into(),
+    ];
+    if let Some(dex) = dex {
+        args.push("--dex-path".into());
+        args.push(dex.as_os_str().to_os_string());
+    }
+    if let Some(addr) = adb_addr {
+        args.push("--adb-addr".into());
+        args.push(addr.into());
+    }
+    args
 }
 
 /// Parses `{"status":"ready","wsAddr":"127.0.0.1:<port>",...}`. The address must be numeric

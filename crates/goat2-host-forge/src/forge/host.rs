@@ -125,6 +125,9 @@ pub struct ForgeHost {
     thread_prs: Mutex<HashMap<ThreadId, Vec<LinkedPullRequest>>>,
     thread_prs_save_lock: Mutex<()>,
     discovery_cache: Arc<Mutex<DiscoveryCacheState>>,
+    /// The PR sync sweep's last HEAD/upstream answer per folder and the fingerprint it was read under
+    /// (revision_probe.rs).
+    revision_cache: Mutex<revision_probe::RevisionCache>,
     discovery_invalidated: broadcast::Sender<PathBuf>,
     pr_invalidated: broadcast::Sender<PullRequestRef>,
     pr_refresh_tx: watch::Sender<u64>,
@@ -266,6 +269,7 @@ impl ForgeHost {
             thread_prs: Mutex::new(thread_prs),
             thread_prs_save_lock: Mutex::new(()),
             discovery_cache: Arc::new(Mutex::new(DiscoveryCacheState::default())),
+            revision_cache: Mutex::new(revision_probe::RevisionCache::default()),
             discovery_invalidated,
             pr_invalidated,
             pr_refresh_tx,
@@ -285,6 +289,7 @@ mod origin;
 mod pr_create;
 mod pr_queries;
 mod publish;
+mod revision_probe;
 mod state;
 mod thread_links;
 mod thread_pr;
@@ -312,3 +317,6 @@ mod azure_wiring_tests;
 
 #[cfg(test)]
 mod pr_create_tests;
+
+#[cfg(test)]
+mod revision_probe_tests;

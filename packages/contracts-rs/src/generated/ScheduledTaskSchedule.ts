@@ -10,4 +10,9 @@ import type { ScheduledTaskWebhookSignature } from "./ScheduledTaskWebhookSignat
 /**
  * Trigger configuration for a scheduled task.
  */
-export type ScheduledTaskSchedule = { "type": "interval", everyMs: number, } | { "type": "fixed_time", timeOfDay: string, weekdays?: Array<number>, } | { "type": "webhook", signature?: ScheduledTaskWebhookSignature, maxDeliveryAgeMinutes?: number, dedupe?: ScheduledTaskWebhookDedupe, filters?: Array<ScheduledTaskWebhookFilter>, allowChecksWithoutPullRequest?: boolean, } | { "type": "mcp_event", server: string, eventKind: ScheduledTaskMcpEventKind, filter?: ScheduledTaskMcpEventFilter, } | { "type": "thread_event", eventKind: ScheduledTaskThreadEventKind, filter?: ScheduledTaskThreadEventFilter, };
+export type ScheduledTaskSchedule = { "type": "interval", everyMs: number, } | { "type": "fixed_time", timeOfDay: string, weekdays?: Array<number>, } | { "type": "webhook", signature?: ScheduledTaskWebhookSignature, maxDeliveryAgeMinutes?: number, dedupe?: ScheduledTaskWebhookDedupe, filters?: Array<ScheduledTaskWebhookFilter>, allowChecksWithoutPullRequest?: boolean,
+/**
+ * Write-only: `true` stores the next request as a sample without running (0 LLM),
+ * then turns itself off. The view reports it as `captureMode`.
+ */
+captureMode?: boolean, } | { "type": "mcp_event", server: string, eventKind: ScheduledTaskMcpEventKind, filter?: ScheduledTaskMcpEventFilter, } | { "type": "thread_event", eventKind: ScheduledTaskThreadEventKind, filter?: ScheduledTaskThreadEventFilter, };

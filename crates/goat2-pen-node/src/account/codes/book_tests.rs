@@ -21,6 +21,7 @@ fn txn(offers: &Offers, now: i64) -> Txn<'_> {
         offers,
         retired: false,
         now,
+        epoch: 0,
     }
 }
 
@@ -45,14 +46,13 @@ fn subject(name: &str) -> Subject {
 }
 
 fn invite(id: &str, mint: &str, expires_at: i64) -> Invite {
-    Invite {
-        id: id.into(),
-        secret: Some(vec![7; 32]),
-        expires_at,
-        subject: Some(subject("j")),
-        mint_id: mint.into(),
-        ..Invite::default()
-    }
+    let mut inv = Invite::default();
+    inv.id = id.into();
+    inv.secret = Some(vec![7; 32]);
+    inv.expires_at = expires_at;
+    inv.subject = Some(subject("j"));
+    inv.mint_id = mint.into();
+    inv
 }
 
 struct Book {
@@ -136,11 +136,10 @@ fn cancel_live_bound_and_ack_expired() {
     assert_eq!(s, "acked");
     apply(&mut offers, c, 100);
     assert!(offers.by_id.is_empty());
-    offers.by_id.push(Invite {
-        id: "b".into(),
-        expires_at: 100,
-        ..Invite::default()
-    });
+    let mut b_inv = Invite::default();
+    b_inv.id = "b".into();
+    b_inv.expires_at = 100;
+    offers.by_id.push(b_inv);
     let (s, c) = cancel(&txn(&offers, 100), "b", "").unwrap();
     assert_eq!(s, "expired");
     assert!(matches!(c, Change::Save));

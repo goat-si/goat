@@ -447,7 +447,8 @@ export function ThreadFeedNativeAdapter({
 
   const view = useRef<GoatThreadFeedHandle>(null);
   const senderRef = useRef<NativeFeedSender | null>(null);
-  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(new Set());
+  const [heldIds, setHeldIds] = useState<ReadonlySet<string>>(() => new Set());
+  const heldIdsRef = useRef(heldIds);
   // Keep the old inset until the last prepend reaches native. Removing it in
   // the React commit would clamp UIKit to the old first row before the batch.
   const awaitingPage = controlHeight > 0 && rows[0] !== undefined && !heldIds.has(rows[0].id);
@@ -466,7 +467,11 @@ export function ThreadFeedNativeAdapter({
       onFallback,
       onAccepted: (held, idsChanged) => {
         if (idsChanged === false) return;
-        setHeldIds(new Set(held.map((row) => row.id)));
+        const current = heldIdsRef.current;
+        if (current.size === held.length && held.every((row) => current.has(row.id))) return;
+        const next = new Set(held.map((row) => row.id));
+        heldIdsRef.current = next;
+        setHeldIds(next);
       },
     });
     senderRef.current = sender;

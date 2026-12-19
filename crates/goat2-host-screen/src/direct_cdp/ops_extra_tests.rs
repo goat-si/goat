@@ -1,4 +1,5 @@
 use super::{parse_storage_kinds, protected_storage_origin};
+use crate::direct_cdp::tab::{redact_dialog_location_field, sanitize_dialog_location};
 use serde_json::json;
 
 #[test]
@@ -121,4 +122,400 @@ async fn clear_storage_in_real_browser() {
     assert!(after.to_string().contains("empty"), "{after}");
     port.shutdown().await;
     server.abort();
+}
+
+#[test]
+fn dialog_location_sanitizes_query_fragment_credentials_and_omits_unparseable() {
+    let (origin, url) = sanitize_dialog_location(Some(
+        "https://user:pass@Sub.Example.COM:443/checkout/step?token=secret-123&code=9#frag-secret",
+    ));
+    assert_eq!(origin.as_deref(), Some("https://sub.example.com"));
+    assert_eq!(
+        url.as_deref(),
+        Some("https://sub.example.com/checkout/step")
+    );
+
+    let (origin2, url2) =
+        sanitize_dialog_location(Some("http://127.0.0.1:8080/dialog?pw=hunter2#hash"));
+    assert_eq!(origin2.as_deref(), Some("http://127.0.0.1:8080"));
+    assert_eq!(url2.as_deref(), Some("http://127.0.0.1:8080/dialog"));
+
+    for bad in [
+        None,
+        Some(""),
+        Some("   "),
+        Some("not a url ?secret=1"),
+        Some("about:blank"),
+        Some("data:text/html,<script>alert('secret')</script>"),
+        Some("javascript:alert('secret')"),
+        Some("file:///etc/passwd"),
+        Some("blob:https://example.com/1234"),
+    ] {
+        assert_eq!(sanitize_dialog_location(bad), (None, None), "for {bad:?}");
+    }
+
+    // P1-1: lowercase percent-encoding, prefix collisions, whitespace secrets, Luhn cards, max_chars=0.
+    let redacted_pct = redact_dialog_location_field(
+        "https://app.example/a%2fb%3ac/4111111111111111/abcdef",
+        &[
+            "   ".to_owned(),
+            "abc".to_owned(),
+            "abcdef".to_owned(),
+            "a/b:c".to_owned(),
+        ],
+        8192,
+        false,
+    );
+    assert!(!redacted_pct.contains("a%2fb%3ac"), "{redacted_pct}");
+    assert!(!redacted_pct.contains("4111111111111111"), "{redacted_pct}");
+    assert!(!redacted_pct.contains("abcdef"), "{redacted_pct}");
+    assert!(
+        !redacted_pct.ends_with("def"),
+        "prefix collision leaked tail: {redacted_pct}"
+    );
+    assert_eq!(
+        redact_dialog_location_field("https://app.example", &[], 8192, true),
+        "https://app.example"
+    );
+    assert_eq!(
+        redact_dialog_location_field("https://app.example/x", &[], 0, false),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn dialog_event_observe_and_dialog_op_preserve_sanitized_origin_and_url() {
+    use crate::direct_cdp::{
+        browser::{Browser, SessionRole},
+        egress::AgentPolicy,
+        events::handle_transport_event,
+        guard::LoopbackGrants,
+        lifecycle::{HeadlessChromiumLifecycle, TabLifecycleAdapter},
+        ops,
+        socks::{EgressProxy, ProxyConfig},
+        tab::{Controller, TabEntry, TabHandle, TabLifecycleState},
+        transport::{CdpError, CdpTarget, CdpTransport, TransportEvent},
+    };
+    use async_trait::async_trait;
+    use serde_json::{Map, Value};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::time::Duration;
+    use tokio::sync::{Notify, mpsc};
+    use tokio::time::Instant;
+
+    struct DialogMockTransport {
+        fail_cookies: AtomicBool,
+        fail_handle_dialog: AtomicBool,
+    }
+    #[async_trait]
+    impl CdpTransport for DialogMockTransport {
+        async fn call(
+            &self,
+            _target: &CdpTarget,
+            method: &str,
+            _params: Value,
+            _deadline: Instant,
+        ) -> Result<Value, CdpError> {
+            match method {
+                "Network.getCookies" | "Storage.getCookies" => {
+                    if self.fail_cookies.load(Ordering::SeqCst) {
+                        Err(CdpError::Closed)
+                    } else {
+                        Ok(json!({"cookies": [{"value": "CookiePathSecret77"}]}))
+                    }
+                }
+                "Page.createIsolatedWorld" => Ok(json!({"executionContextId": 9})),
+                "Runtime.callFunctionOn" => Ok(json!({
+                    "result": {"value": {"values": ["FreshPwSecret42"], "complete": true}}
+                })),
+                "Page.handleJavaScriptDialog" => {
+                    if self.fail_handle_dialog.load(Ordering::SeqCst) {
+                        Err(CdpError::Closed)
+                    } else {
+                        Ok(json!({}))
+                    }
+                }
+                _ => Ok(json!({})),
+            }
+        }
+
+        fn is_closed(&self) -> bool {
+            false
+        }
+
+        async fn close(&self) {}
+    }
+
+    let transport = Arc::new(DialogMockTransport {
+        fail_cookies: AtomicBool::new(false),
+        fail_handle_dialog: AtomicBool::new(false),
+    });
+    let lifecycle: Arc<dyn TabLifecycleAdapter> =
+        Arc::new(HeadlessChromiumLifecycle::new(transport.clone()));
+    let (_tx, rx) = mpsc::unbounded_channel();
+    let policy = Arc::new(AgentPolicy::default);
+    let browser = Browser::from_external_transport(
+        transport.clone(),
+        lifecycle,
+        rx,
+        policy.clone(),
+        false,
+        "chrome".to_owned(),
+        (8, 32),
+    );
+    let proxy = EgressProxy::start(ProxyConfig {
+        allow_loopback: false,
+        authorize_loopback: None,
+        policy,
+        lookup: None,
+    })
+    .await
+    .expect("proxy");
+    let ctx = Arc::new(crate::direct_cdp::tab::Context {
+        id: "ctx-dlg".to_owned(),
+        thread_key: "thr-dlg".to_owned(),
+        ephemeral: false,
+        grants: LoopbackGrants::default(),
+        _proxy: proxy,
+    });
+    {
+        let mut st = browser.state.lock().expect("lock");
+        st.sessions.insert(
+            "sess-main".to_owned(),
+            SessionRole::Tab("tab-dlg-1".to_owned()),
+        );
+        st.sessions.insert(
+            "sess-oopif".to_owned(),
+            SessionRole::Child {
+                tab: Some("tab-dlg-1".to_owned()),
+                context: Some("ctx-dlg".to_owned()),
+                worker_url: None,
+            },
+        );
+        st.tabs.insert(
+            "tab-dlg-1".to_owned(),
+            TabEntry {
+                tab_id: "tab-dlg-1".to_owned(),
+                thread_key: "thr-dlg".to_owned(),
+                generation: 1,
+                target_id: "target-1".to_owned(),
+                session_id: "sess-main".to_owned(),
+                external_tab_id: Some(77),
+                agent_owned: true,
+                lifecycle_state: TabLifecycleState::Attached,
+                must_look_again: false,
+                frame_sessions: HashMap::new(),
+                main_frame_id: "main".to_owned(),
+                context: ctx,
+                url: "https://top.example/start".to_owned(),
+                title: "Start".to_owned(),
+                loader_id: None,
+                nav_phase: "loaded",
+                surface_generation: 1,
+                doc_generation: 1,
+                controller: Controller::Agent,
+                live: Default::default(),
+                logs: Default::default(),
+                uploads: Default::default(),
+                popup: None,
+                seen_secrets: vec!["SeenFieldSecret88".to_owned()],
+                seen_overflow: false,
+                sweep: (false, false),
+                needs_fresh_observe: false,
+                unknown_effect: false,
+                kept: None,
+                dialog: None,
+                dialog_seq: 0,
+                emulation: None,
+                world: None,
+                op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                changed: Arc::new(Notify::new()),
+                load_fired: true,
+                pierced_closed_nodes: HashSet::new(),
+                pending_file_chooser: None,
+                screenshot_scale: None,
+            },
+        );
+    }
+
+    let handle = TabHandle {
+        browser: browser.clone(),
+        tab_id: "tab-dlg-1".to_owned(),
+        session_id: "sess-main".to_owned(),
+        external_tab_id: Some(77),
+        request_id: "req-dlg-1".to_owned(),
+        deadline: Instant::now() + Duration::from_secs(10),
+    };
+
+    // 1. P0-1 & P1-2: Same-origin dialog with unswept password in path + query/fragment/cookie/seen secrets.
+    // While paused, observe() MUST withhold dialog.url (emits SOP-enforced origin only).
+    // After dialog settlement resumes scripts, dialog() sweeps field_secrets and emits sent:true + origin + redacted url.
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({
+                "type": "confirm",
+                "message": "raw secret message",
+                "url": "https://user:pass@Top.EXAMPLE:443/pay/FreshPwSecret42/CookiePathSecret77/SeenFieldSecret88?token=QuerySecret999#FragSecret888"
+            }),
+        },
+    );
+
+    let obs = ops::dispatch(&handle, "observe", &Map::new(), &[]).await;
+    assert_eq!(obs["kind"], "ok", "{obs}");
+    let dlg = &obs["value"]["dialog"];
+    assert_eq!(dlg["seq"], 1, "{obs}");
+    assert_eq!(dlg["type"], "confirm", "{obs}");
+    assert_eq!(dlg["origin"], "https://top.example", "{obs}");
+    assert!(
+        dlg.get("url").is_none(),
+        "paused observe must withhold dialog.url path: {obs}"
+    );
+    let obs_str = obs.to_string();
+    for secret in [
+        "user:pass",
+        "FreshPwSecret42",
+        "QuerySecret999",
+        "FragSecret888",
+        "CookiePathSecret77",
+        "SeenFieldSecret88",
+        "raw secret message",
+    ] {
+        assert!(!obs_str.contains(secret), "leaked {secret}: {obs}");
+    }
+
+    let mut req = Map::new();
+    req.insert("accept".into(), json!(true));
+    let answered = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(answered["kind"], "ok", "{answered}");
+    assert_eq!(answered["receipt"]["kind"], "dispatched", "{answered}");
+    assert_eq!(answered["value"]["sent"], true, "{answered}");
+    assert_eq!(
+        answered["value"]["origin"], "https://top.example",
+        "{answered}"
+    );
+    assert!(
+        answered["value"]["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://top.example/pay/")),
+        "{answered}"
+    );
+    let ans_str = answered.to_string();
+    for secret in [
+        "user:pass",
+        "FreshPwSecret42",
+        "QuerySecret999",
+        "FragSecret888",
+        "CookiePathSecret77",
+        "SeenFieldSecret88",
+    ] {
+        assert!(!ans_str.contains(secret), "leaked {secret}: {answered}");
+    }
+
+    // 2. Cross-origin OOPIF dialog: observe & dialog emit origin (with sent:true on dialog) and omit url fail-closed.
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, Some("sess-oopif".to_owned())),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({
+                "type": "confirm",
+                "message": "Confirm iframe?",
+                "url": "https://Sub.Frame.EXAMPLE:443/embed/IframeOnlySecret55?k=v#h"
+            }),
+        },
+    );
+    let obs_oopif = ops::dispatch(&handle, "observe", &Map::new(), &[]).await;
+    assert_eq!(
+        obs_oopif["value"]["dialog"]["origin"],
+        "https://sub.frame.example"
+    );
+    assert!(obs_oopif["value"]["dialog"].get("url").is_none());
+    assert!(!obs_oopif.to_string().contains("IframeOnlySecret55"));
+
+    let ans_oopif = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(ans_oopif["value"]["sent"], true, "{ans_oopif}");
+    assert_eq!(
+        ans_oopif["value"]["origin"], "https://sub.frame.example",
+        "{ans_oopif}"
+    );
+    assert!(ans_oopif["value"].get("url").is_none(), "{ans_oopif}");
+    assert!(!ans_oopif.to_string().contains("IframeOnlySecret55"));
+
+    // 3. Unparseable / non-HTTP(S) dialog URL omits origin & url cleanly (100% backward compatible).
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({
+                "type": "prompt",
+                "message": "Enter",
+                "url": "data:text/html,secret-payload"
+            }),
+        },
+    );
+    let obs_unparseable = ops::dispatch(&handle, "observe", &Map::new(), &[]).await;
+    assert_eq!(obs_unparseable["kind"], "ok", "{obs_unparseable}");
+    assert_eq!(obs_unparseable["value"]["dialog"]["type"], "prompt");
+    assert!(obs_unparseable["value"]["dialog"].get("origin").is_none());
+    assert!(obs_unparseable["value"]["dialog"].get("url").is_none());
+    assert!(!obs_unparseable.to_string().contains("secret-payload"));
+
+    let answered_unparseable = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(answered_unparseable["kind"], "ok", "{answered_unparseable}");
+    assert!(answered_unparseable.get("value").is_none());
+
+    // 4. Fail-closed: if cookie_values cannot be read during `dialog`, omit `url` while keeping `sent:true` + `origin`.
+    transport.fail_cookies.store(true, Ordering::SeqCst);
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({
+                "type": "alert",
+                "message": "Hi",
+                "url": "https://top.example/maybe-cookie-in-path?q=1"
+            }),
+        },
+    );
+    let answered_fail_closed = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(answered_fail_closed["kind"], "ok", "{answered_fail_closed}");
+    assert_eq!(
+        answered_fail_closed["value"]["sent"], true,
+        "{answered_fail_closed}"
+    );
+    assert_eq!(
+        answered_fail_closed["value"]["origin"], "https://top.example",
+        "{answered_fail_closed}"
+    );
+    assert!(
+        answered_fail_closed["value"].get("url").is_none(),
+        "must omit url when cookies cannot be read: {answered_fail_closed}"
+    );
+
+    // 5. Failed Page.handleJavaScriptDialog returns lost_channel and preserves tab.dialog.
+    transport.fail_handle_dialog.store(true, Ordering::SeqCst);
+    handle_transport_event(
+        &browser,
+        TransportEvent::Cdp {
+            target: CdpTarget::chrome_tab(77, None),
+            method: "Page.javascriptDialogOpening".to_owned(),
+            params: json!({"type": "alert", "message": "Hi", "url": "https://top.example/x"}),
+        },
+    );
+    let failed_cdp = ops::dispatch(&handle, "dialog", &req, &[]).await;
+    assert_eq!(failed_cdp["kind"], "unknown", "{failed_cdp}");
+    assert!(
+        browser
+            .with_tab("tab-dlg-1", |t| t.dialog.is_some())
+            .unwrap_or(false)
+    );
 }

@@ -12,7 +12,8 @@ public final class GoatWatchBridgeModule: Module {
   /// Bounded deadline for JS to settle a live `sendMessage` approval reply before replying retryable timeout.
   public static let approvalReplyTimeoutSeconds: TimeInterval = 12.0
 
-  private let watchQueue = DispatchQueue(label: "si.goat.watch-bridge", qos: .utility)
+  /// Shared serial queue across module instances to serialize WCSession.default delegate installation and teardown.
+  private static let watchQueue = DispatchQueue(label: "si.goat.watch-bridge", qos: .utility)
   private var isObservingEvents = false
   private var bufferedUserInfoReplies: [[String: Any]] = []
   #if canImport(WatchConnectivity)
@@ -27,7 +28,7 @@ public final class GoatWatchBridgeModule: Module {
     Events("onWatchApprovalReply", "onWatchReachabilityChanged")
 
     OnStartObserving {
-      self.watchQueue.async { [weak self] in
+      Self.watchQueue.async { [weak self] in
         guard let self else { return }
         self.isObservingEvents = true
         let queued = self.bufferedUserInfoReplies
@@ -39,23 +40,25 @@ public final class GoatWatchBridgeModule: Module {
     }
 
     OnStopObserving {
-      self.watchQueue.async { [weak self] in
+      Self.watchQueue.async { [weak self] in
         self?.isObservingEvents = false
       }
     }
 
     OnCreate {
-      self.watchQueue.async { [weak self] in
+      Self.watchQueue.async { [weak self] in
         self?.activateSessionIfSupported()
       }
     }
 
     OnDestroy {
-      self.watchQueue.async { [weak self] in
-        guard let self else { return }
+      Self.watchQueue.async {
         self.isObservingEvents = false
         self.bufferedUserInfoReplies.removeAll()
         #if canImport(WatchConnectivity)
+        if WCSession.isSupported(), let proxy = self.delegateProxy, WCSession.default.delegate === proxy {
+          WCSession.default.delegate = nil
+        }
         self.delegateProxy?.clearHandlers()
         self.delegateProxy = nil
         for (_, timeout) in self.pendingReplyTimeouts {
@@ -96,7 +99,7 @@ public final class GoatWatchBridgeModule: Module {
         "reachable": false,
       ]
       #endif
-    }.runOnQueue(self.watchQueue)
+    }.runOnQueue(Self.watchQueue)
 
     AsyncFunction("updateApplicationContext") { (contextJson: String) -> Bool in
       guard contextJson.utf8.count <= Self.maxApplicationContextBytes else {
@@ -117,7 +120,7 @@ public final class GoatWatchBridgeModule: Module {
       #else
       return false
       #endif
-    }.runOnQueue(self.watchQueue)
+    }.runOnQueue(Self.watchQueue)
 
     AsyncFunction("acknowledgeApprovalReply") { (replyId: String, accepted: Bool, status: String) -> Bool in
       #if canImport(WatchConnectivity)
@@ -134,7 +137,7 @@ public final class GoatWatchBridgeModule: Module {
       #else
       return false
       #endif
-    }.runOnQueue(self.watchQueue)
+    }.runOnQueue(Self.watchQueue)
   }
 
   private func activateSessionIfSupported() {
@@ -143,7 +146,7 @@ public final class GoatWatchBridgeModule: Module {
     let session = WCSession.default
     if delegateProxy == nil {
       let proxy = WatchSessionDelegateProxy(
-        queue: watchQueue,
+        queue: Self.watchQueue,
         onUserInfoApproval: { [weak self] payload in
           self?.handleIncomingUserInfoApprovalLocked(payload)
         },
@@ -195,7 +198,7 @@ public final class GoatWatchBridgeModule: Module {
       }
     }
     pendingReplyTimeouts[replyId] = timeout
-    watchQueue.asyncAfter(deadline: .now() + Self.approvalReplyTimeoutSeconds, execute: timeout)
+    Self.watchQueue.asyncAfter(deadline: .now() + Self.approvalReplyTimeoutSeconds, execute: timeout)
 
     var enriched = payload
     enriched["replyId"] = replyId

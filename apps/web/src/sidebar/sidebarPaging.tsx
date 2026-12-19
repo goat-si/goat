@@ -14,6 +14,11 @@ export function useSidebarPages(pager?: ProjectCardPager) {
   return useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getSnapshot ?? noPages, noPages);
 }
 
+/** The launch pages (launch_pages/1): the quiet launched threads each launcher holds back. */
+export function useSidebarLaunchPages(pager?: ProjectCardPager) {
+  return useSyncExternalStore(pager?.subscribe ?? noSubscribe, pager?.getLaunchSnapshot ?? noPages, noPages);
+}
+
 // The list owns these increments so replacing the project view with search results doesn't lose a page.
 type Bucket = { readonly key: string; readonly aliasKeys?: readonly string[] | undefined };
 const keys = (bucket: Bucket) => [bucket.key, ...(bucket.aliasKeys ?? [])];

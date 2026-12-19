@@ -85,6 +85,12 @@ pub trait ObserveDriver: Send + Sync {
     ) -> Result<EnvelopeReply, Box<ScreenRunError>>;
     fn now_ms(&self) -> i64;
     async fn sleep_ms(&self, ms: i64);
+    /// #5973. Whether the OS itself proves the window closed (on Windows its handle no longer
+    /// names a window). None where the host cannot tell: a failed read then keeps the driver's
+    /// own answer.
+    fn window_gone(&self, _window_id: u64) -> Option<bool> {
+        None
+    }
 }
 
 /// What the call brings to a read.
@@ -485,10 +491,28 @@ fn verify(
     {
         reader.retired = true;
         retire(bound, observations);
+        if let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error) {
+            return Err(gone);
+        }
         return Err(Box::new(error).into());
     }
     match checked {
-        Ok(()) => Ok(raw.cloned().unwrap_or_default()),
+        Ok(()) => {
+            // A failed capture can echo the bound IDs and still describe a closed window.
+            if reader.call.capture
+                && let Some(error) = driver_error(
+                    &reply.envelope,
+                    Some("get_window_state"),
+                    Some(&json!({"window_id":expected_window_id})),
+                )
+                && let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error)
+            {
+                reader.retired = true;
+                retire(bound, observations);
+                return Err(gone);
+            }
+            Ok(raw.cloned().unwrap_or_default())
+        }
         Err(checked) => {
             reader.retired = true;
             retire(bound, observations);
@@ -501,12 +525,50 @@ fn verify(
                 Some(driver) if checked.error.code == "downstream_failure" => driver,
                 _ => checked.error,
             };
+            if let Some(gone) = closed_window(reader, reply, bound, expected_window_id, &error) {
+                return Err(gone);
+            }
             Err(ObserveError {
                 error: Box::new(error),
                 evict_target: checked.evict_target,
             })
         }
     }
+}
+
+/// #5973. A failed read of a window the OS proves closed. The pinned Windows driver answers it
+/// with a manifest denial (the window's process exited) or an untyped tool failure (the window
+/// closed while its process stayed), which would send the agent to admission or to another
+/// control. The closed window is the cause: say so and drop the binding. A lock, a person's stop
+/// or an input that may have started keeps its own answer.
+fn closed_window(
+    reader: &Reader<'_>,
+    reply: &EnvelopeReply,
+    bound: &BoundWindow,
+    window_id: u64,
+    error: &ScreenRunError,
+) -> Option<ObserveError> {
+    let args = json!({"window_id": window_id});
+    let tool = Some("get_window_state");
+    if window_id != bound.window_id
+        || error.effect_started
+        || error.safety.as_ref().is_some_and(|s| s.possible_commit)
+        || crate::cua::driver_outcome::driver_reply_evidence(tool, &reply.envelope, Some(&args))
+            .effect_started
+        || crate::cua::driver_outcome::driver_outcome_safety(tool, &reply.envelope, Some(&args))
+            .possible_commit
+        || !matches!(
+            error.code,
+            "unsupported" | "driver_refused" | "downstream_failure" | "target_missing"
+        )
+        || reader.driver.window_gone(window_id) != Some(true)
+    {
+        return None;
+    }
+    Some(ObserveError {
+        error: Box::new(ghost_window_gone_error(bound, &[])),
+        evict_target: true,
+    })
 }
 
 /// Hint surfaced when a Chromium/Electron `AXWebArea` window appears occluded or produces an
@@ -557,15 +619,6 @@ fn state_has_ax_web_area(state: &Map<String, Value>) -> bool {
 fn state_is_occluded(state: &Map<String, Value>) -> bool {
     state.get("is_occluded") == Some(&Value::Bool(true))
         || state.get("occluded") == Some(&Value::Bool(true))
-}
-
-fn bytes_fingerprint(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 fn push_warning_unique(warnings: &mut Vec<String>, warning: &str) {

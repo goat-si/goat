@@ -8,15 +8,44 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 
 import { cn } from "~/lib/utils";
 import { Button } from "~/components/ui/button";
-import { devicePhysicalStopAllStreams, renewDeviceHubAccess, useDeviceHubAccess } from "~/state/device";
+import { devicePhysicalStopAllStreams, useDeviceHubAccess } from "~/state/device";
 import { useWebT } from "~/device/webI18n";
 import { resolveDeviceShape } from "~/features/phone";
 import { deviceKeyboard, deviceModel } from "./deviceModels";
 import { fitDeviceFrame } from "./deviceFrameLayout";
-import { DevicePhoneViewport, preloadPhoneViewer } from "./DevicePhoneViewport";
-import { DeviceDuoViewport } from "./DeviceDuoViewport";
-import { DeviceDuoControls } from "./DeviceDuoControls";
-import { DeviceAndroidFoldControls } from "./DeviceAndroidFoldControls";
+import {
+  resolveDeviceMediaStyle,
+  resolvePhoneUnavailableReason,
+  screenAspect,
+  screenRotation,
+} from "~/device/deviceStreamLayout";
+import {
+  cancelWheelGesture,
+  dispatchScreenPointerDown,
+  dispatchScreenPointerFinish,
+  dispatchScreenPointerMove,
+  dispatchScreenWheel,
+  handleHostSurfaceKeyDown,
+  handleHostSurfaceKeyUp,
+  handleImeCompositionEnd,
+  handleImeInput,
+  handleImeKeyDown,
+  handleImePaste,
+  isBareEscape,
+  isImeKeyEvent,
+  nextMjpegNaturalSize,
+  nextPhoneScreenRectState,
+  type ActivePointerState,
+  type KeyedScreenRect,
+  type MjpegNaturalSize,
+  type WheelGestureState,
+} from "~/device/deviceStreamInput";
+import {
+  DeviceStreamControlsAdapter,
+  DeviceStreamFlatSurface,
+  DeviceStreamPhoneStage,
+} from "~/device/DeviceStreamStage";
+import { preloadPhoneViewer } from "./DevicePhoneViewport";
 import { useDocumentVisible } from "./useDocumentVisible";
 import { useElementVisible } from "~/components/device/useElementVisible";
 import { useEscapeLayer } from "~/cua/useEscapeLayer";
@@ -41,36 +70,6 @@ const NO_AX_ATOM = Atom.make(AsyncResult.initial<ReadonlyArray<DeviceAxElement>,
 );
 const CONTROLS_RAIL_WIDTH = 56;
 
-function screenAspect(platform: DevicePlatform, screen: DeviceScreenSize | null, isTablet: boolean): number {
-  if (!screen) return isTablet ? 3 / 4 : platform === "ios" ? 9 / 19.5 : 9 / 20;
-  // Android and landscape-native iOS frames arrive already oriented.
-  if (platform === "android" || screen.width > screen.height) return screen.width / screen.height;
-  const landscape =
-    screen.orientation === "landscape_left" || screen.orientation === "landscape_right";
-  const w = landscape
-    ? Math.max(screen.width, screen.height)
-    : Math.min(screen.width, screen.height);
-  const h = landscape
-    ? Math.min(screen.width, screen.height)
-    : Math.max(screen.width, screen.height);
-  return w / h;
-}
-
-// Portrait-native iOS frames need rotation; landscape-native and Android frames are already oriented.
-function screenRotation(platform: DevicePlatform, screen: DeviceScreenSize | null): number {
-  if (platform !== "ios" || !screen || screen.width > screen.height) return 0;
-  switch (screen.orientation) {
-    case "landscape_left":
-      return 90;
-    case "landscape_right":
-      return -90;
-    case "portrait_upside_down":
-      return 180;
-    default:
-      return 0;
-  }
-}
-
 export interface DeviceViewControls {
   readonly phone: boolean;
   readonly streaming: boolean;
@@ -91,6 +90,10 @@ export interface DeviceStreamHandle {
 
 export type DeviceStreamViewProps = {
   readonly environmentId: EnvironmentId;
+  /** Thread store key for live agent cursor mirroring (`phone:<deviceId>`). */
+  readonly threadId?: string | undefined;
+  /** True while human control/pause dims the agent cursor overlay. */
+  readonly humanInput?: boolean | undefined;
   readonly platform: DevicePlatform;
   readonly deviceId: string;
   readonly deviceName?: string;
@@ -113,8 +116,11 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const t = useWebT();
   const [resettingStream, setResettingStream] = useState(false);
   const [resetFailed, setResetFailed] = useState(false);
+  const [mjpegNatural, setMjpegNatural] = useState<MjpegNaturalSize | null>(null);
+  const [phoneScreenRectState, setPhoneScreenRectState] = useState<KeyedScreenRect | null>(null);
   const mountedRef = useRef(true);
-  const activeDeviceKeyRef = useRef(`${props.hostId}:${props.deviceId}`);
+  const currentDeviceKey = `${props.hostId}:${props.deviceId}`;
+  const activeDeviceKeyRef = useRef(currentDeviceKey);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -238,21 +244,23 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   const frame = fitDeviceFrame(aspect, host.width, host.height, controlsInset, props.allowPhoneView ? 16 : 0);
 
   const rotation = screenRotation(props.platform, screen);
-
   const sideways = rotation === 90 || rotation === -90;
-  const mediaStyle: React.CSSProperties = sideways
-    ? {
-        width: frame.height,
-        height: frame.width,
-        left: (frame.width - frame.height) / 2,
-        top: (frame.height - frame.width) / 2,
-        transform: `rotate(${rotation}deg)`,
-      }
-    : {
-        width: frame.width,
-        height: frame.height,
-        ...(rotation ? { transform: `rotate(${rotation}deg)` } : {}),
-      };
+  const mediaStyle = resolveDeviceMediaStyle(frame, rotation);
+  const mjpegFrame =
+    mjpegUrl && mjpegNatural && mjpegNatural.url === mjpegUrl
+      ? sideways
+        ? { width: mjpegNatural.height, height: mjpegNatural.width }
+        : { width: mjpegNatural.width, height: mjpegNatural.height }
+      : null;
+  const phoneScreenRect =
+    phoneScreenRectState && phoneScreenRectState.key === currentDeviceKey
+      ? phoneScreenRectState.rect
+      : null;
+  const showAgentCursorOverlay =
+    Boolean(props.threadId) &&
+    activeVisible &&
+    !secureScreen &&
+    (status === "streaming" || retainingCanvasFrame);
 
   const axResult = useAtomValue(
     props.axOverlay && access && activeVisible
@@ -261,110 +269,27 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
   );
   const axElements = Option.getOrElse(AsyncResult.value(axResult), () => NO_AX_ELEMENTS);
 
-  const activePointer = useRef<{ id: number; x: number; y: number } | null>(null);
+  const activePointer = useRef<ActivePointerState | null>(null);
   const imeInputRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   // An Escape during a composition drops it: the commit the blur causes must not type into the device.
   const discardCompositionRef = useRef(false);
-  const wheelGestureRef = useRef<{
-    curX: number;
-    curY: number;
-    timer: ReturnType<typeof setTimeout> | null;
-  } | null>(null);
-  const endWheelGesture = () => {
-    const gesture = wheelGestureRef.current;
-    if (!gesture) return;
-    wheelGestureRef.current = null;
-    if (gesture.timer !== null) clearTimeout(gesture.timer);
-    client?.sendTouch("end", gesture.curX, gesture.curY);
-  };
+  const wheelGestureRef = useRef<WheelGestureState | null>(null);
   useEffect(() => {
     if (!client || !inputState.connected) return;
     return () => {
       const pointer = activePointer.current;
       activePointer.current = null;
       if (pointer) client.sendTouch("cancel", pointer.x, pointer.y);
-      const gesture = wheelGestureRef.current;
-      if (gesture) {
-        wheelGestureRef.current = null;
-        if (gesture.timer !== null) clearTimeout(gesture.timer);
-        client.sendTouch("cancel", gesture.curX, gesture.curY);
-      }
+      cancelWheelGesture(wheelGestureRef, client, "cancel");
     };
   }, [client, inputState.connected]);
-  const normalizedPoint = (event: React.PointerEvent<HTMLElement>) => {
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return { x: 0.5, y: 0.5 };
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-    return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) };
-  };
-
-  const handleScreenWheel = (event: React.WheelEvent<HTMLElement>) => {
-    if (!client || !inputState.connected || activePointer.current !== null) return;
-    if (event.ctrlKey || event.metaKey) return;
-    const rect = event.currentTarget.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const scaleX = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.width : 1;
-    const scaleY = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
-    const dx = -(event.deltaX * scaleX) / rect.width;
-    const dy = -(event.deltaY * scaleY) / rect.height;
-    if (Math.abs(dx) < 0.0005 && Math.abs(dy) < 0.0005) return;
-    event.preventDefault();
-    const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
-    const anchorX = clamp((event.clientX - rect.left) / rect.width, 0.1, 0.9);
-    const anchorY = clamp((event.clientY - rect.top) / rect.height, 0.1, 0.9);
-    const stepX = clamp(dx, -0.35, 0.35);
-    const stepY = clamp(dy, -0.35, 0.35);
-    let gesture = wheelGestureRef.current;
-    if (
-      gesture &&
-      (gesture.curX + stepX <= 0.02 ||
-        gesture.curX + stepX >= 0.98 ||
-        gesture.curY + stepY <= 0.02 ||
-        gesture.curY + stepY >= 0.98)
-    ) {
-      endWheelGesture();
-      gesture = null;
-    }
-    if (!gesture) {
-      gesture = { curX: anchorX, curY: anchorY, timer: null };
-      wheelGestureRef.current = gesture;
-      client.sendTouch("begin", anchorX, anchorY);
-    }
-    const nextX = clamp(gesture.curX + stepX, 0.02, 0.98);
-    const nextY = clamp(gesture.curY + stepY, 0.02, 0.98);
-    client.sendTouch("move", nextX, nextY);
-    if (gesture.timer !== null) clearTimeout(gesture.timer);
-    // A fresh gesture object in the ref, not a mutation: React Compiler cannot compile a write to the ref's value.
-    wheelGestureRef.current = { curX: nextX, curY: nextY, timer: setTimeout(endWheelGesture, 120) };
-  };
-
-  const isImeKeyEvent = (event: React.KeyboardEvent) =>
-    composingRef.current ||
-    event.nativeEvent.isComposing ||
-    event.nativeEvent.keyCode === 229 ||
-    event.key === "Process";
-
-  // Checked before the IME guard (PD-204): while composing, some browsers report Escape as key "Process" with
-  // keyCode 229, so the physical key code counts too.
-  const isBareEscape = (event: React.KeyboardEvent) =>
-    (event.key === "Escape" || event.code === "Escape") &&
-    !event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.shiftKey;
 
   const yieldControlCapture = () => {
     const pointer = activePointer.current;
     activePointer.current = null;
     if (pointer) client?.sendTouch("cancel", pointer.x, pointer.y);
-    const gesture = wheelGestureRef.current;
-    if (gesture) {
-      wheelGestureRef.current = null;
-      if (gesture.timer !== null) clearTimeout(gesture.timer);
-      client?.sendTouch("cancel", gesture.curX, gesture.curY);
-    }
+    cancelWheelGesture(wheelGestureRef, client, "cancel");
     cancelPhoneInput();
     if (composingRef.current) discardCompositionRef.current = true;
     composingRef.current = false;
@@ -390,31 +315,13 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     onEscape: () => yieldControlCapture(),
   });
 
-  const endPointer = (event: React.PointerEvent<HTMLElement>) => {
-    const pointer = activePointer.current;
-    if (pointer?.id !== event.pointerId) return;
-    activePointer.current = null;
-    const { x, y } = normalizedPoint(event);
-    client?.sendTouch("end", x, y);
-  };
-
-  const cancelPointer = (event: React.PointerEvent<HTMLElement>) => {
-    const pointer = activePointer.current;
-    if (pointer?.id !== event.pointerId) return;
-    activePointer.current = null;
-    const { x, y } = event.type === "lostpointercapture" ? pointer : normalizedPoint(event);
-    client?.sendTouch("cancel", x, y);
-  };
-
-  const phoneUnavailableReason = isDuo && !screen?.supportsHingeAngle
-    ? "iPhone Duo 3D requires newer device support. Update GOAT on this machine."
-    : phoneUnavailable
-    ? "3D is unavailable on this browser"
-    : mjpegUrl
-      ? "3D requires the H.264 stream"
-      : props.axOverlay
-        ? "Turn off accessibility frames to use 3D"
-        : null;
+  const phoneUnavailableReason = resolvePhoneUnavailableReason({
+    isDuo,
+    supportsHingeAngle: screen?.supportsHingeAngle,
+    phoneUnavailable,
+    mjpegUrl,
+    axOverlay: Boolean(props.axOverlay),
+  });
 
   const keyboardSource = deviceKeyboard(props.platform, props.deviceName ?? "");
   const resetView = () => {
@@ -428,8 +335,12 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
     portraitAspect: Math.min(aspect, 1 / aspect),
   });
   const showFlatBezel = props.allowPhoneView && !showPhone && frame.width > 0 && frame.height > 0;
+  const screenRadiusRatio = profile.id.includes("tablet") ? 0.04 : 0.115;
   const flatScreenRadius = showFlatBezel
-    ? Math.round(Math.min(frame.width, frame.height) * (profile.id.includes("tablet") ? 0.04 : 0.115))
+    ? Math.round(Math.min(frame.width, frame.height) * screenRadiusRatio)
+    : 0;
+  const phoneCursorRadius = phoneScreenRect
+    ? Math.round(Math.min(phoneScreenRect.width, phoneScreenRect.height) * screenRadiusRatio)
     : 0;
   const flatBezelPadding = showFlatBezel ? 6 : 0;
 
@@ -442,44 +353,33 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
       )}
     >
       {props.renderControls ? (
-        <DeviceControlsSlot
+        <DeviceStreamControlsAdapter
           renderControls={props.renderControls}
-          view={{
-            phone: !!showPhone,
-            streaming: status === "streaming",
-            phoneUnavailableReason,
-            foldingControls: props.platform === "android" && access ? (
-              <DeviceAndroidFoldControls key={`${props.hostId}:${props.deviceId}`} access={access}
-                deviceId={props.deviceId} visible={activeVisible} enabled={status === "streaming"}
-                screenWidth={screen?.width} screenHeight={screen?.height}
-                deviceKey={deviceScreenKey(props.environmentId, props.hostId, props.deviceId)}
-                renewAccess={() => renewDeviceHubAccess(props.environmentId, props.hostId)} />
-            ) : showPhone && isDuo && screen?.supportsHingeAngle ? (
-              <DeviceDuoControls screen={screen} state={duoControl} enabled={inputState.connected}
-                onCommand={(command) => { cancelPhoneInput(); client?.controlDuo(command); }} />
-            ) : null,
-            keyboard:
-              showPhone && keyboardSource
-                ? {
-                    attached: keyboardAttached,
-                    toggle: () => {
-                      cancelPhoneInput();
-                      if (!keyboardAttached && screen?.orientation !== "landscape_right")
-                        client?.setOrientation("landscape_right");
-                      setKeyboardAttached(!keyboardAttached);
-                    },
-                  }
-                : null,
-            showPhone: () => setPresentation("phone"),
-            showFlat: () => setPresentation("flat"),
-            handle: client
-              ? {
-                  pressButton: client.pressButton,
-                  rotate: client.rotate,
-                  inputConnected: inputState.connected,
-                }
-              : null,
+          environmentId={props.environmentId}
+          hostId={props.hostId}
+          deviceId={props.deviceId}
+          platform={props.platform}
+          access={access}
+          activeVisible={activeVisible}
+          status={status}
+          screen={screen}
+          showPhone={Boolean(showPhone)}
+          isDuo={isDuo}
+          duoControl={duoControl}
+          inputConnected={inputState.connected}
+          phoneUnavailableReason={phoneUnavailableReason}
+          keyboardSource={keyboardSource}
+          keyboardAttached={keyboardAttached}
+          client={client}
+          onCancelPhoneInput={cancelPhoneInput}
+          onToggleKeyboard={() => {
+            cancelPhoneInput();
+            if (!keyboardAttached && screen?.orientation !== "landscape_right")
+              client?.setOrientation("landscape_right");
+            setKeyboardAttached(!keyboardAttached);
           }}
+          onShowPhone={() => setPresentation("phone")}
+          onShowFlat={() => setPresentation("flat")}
           onResetView={resetView}
         />
       ) : null}
@@ -495,44 +395,17 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         role="application"
         aria-label={
           props.platform === "ios"
-            ? props.physical
-              ? "iOS Device screen"
-              : "iOS Simulator screen"
-            : props.physical
-              ? "Android Device screen"
-              : "Android Emulator screen"
+            ? props.physical ? "iOS Device screen" : "iOS Simulator screen"
+            : props.physical ? "Android Device screen" : "Android Emulator screen"
         }
-        onKeyDown={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (isBareEscape(event)) {
-            event.preventDefault();
-            yieldControlCapture();
-            return;
-          }
-          if (isImeKeyEvent(event)) return;
-          if (event.metaKey && !["r", "R"].includes(event.key)) return;
-          // Let browser paste chords fire the paste event.
-          if (
-            (event.ctrlKey && (event.key === "v" || event.key === "V")) ||
-            (event.shiftKey && event.key === "Insert")
-          ) {
-            return;
-          }
-          event.preventDefault();
-          client?.sendKey(event.nativeEvent, "down");
-        }}
+        onKeyDown={(event) => handleHostSurfaceKeyDown(event, composingRef.current, client, yieldControlCapture)}
         onPaste={(event) => {
           if (event.target !== event.currentTarget) return;
           event.preventDefault();
           const text = event.clipboardData.getData("text/plain");
           if (text) client?.sendText(text);
         }}
-        onKeyUp={(event) => {
-          if (event.target !== event.currentTarget) return;
-          if (isBareEscape(event)) return;
-          if (isImeKeyEvent(event)) return;
-          client?.sendKey(event.nativeEvent, "up");
-        }}
+        onKeyUp={(event) => handleHostSurfaceKeyUp(event, composingRef.current, client)}
       >
         <textarea
           ref={imeInputRef}
@@ -548,180 +421,75 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
             composingRef.current = true;
             discardCompositionRef.current = false;
           }}
-          onCompositionEnd={(event) => {
-            composingRef.current = false;
-            const committed = event.data || event.currentTarget.value;
-            event.currentTarget.value = "";
-            if (discardCompositionRef.current) {
-              discardCompositionRef.current = false;
-              return;
-            }
-            if (committed) client?.sendText(committed);
-          }}
-          onInput={(event) => {
-            const nativeEvent = event.nativeEvent as InputEvent;
-            if (composingRef.current || nativeEvent.isComposing) return;
-            const value = event.currentTarget.value;
-            event.currentTarget.value = "";
-            if (discardCompositionRef.current) return;
-            if (value) client?.sendText(value);
-          }}
-          onPaste={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            const text = event.clipboardData.getData("text/plain");
-            event.currentTarget.value = "";
-            if (text) client?.sendText(text);
-          }}
-          onKeyDown={(event) => {
-            if (isBareEscape(event)) {
-              event.preventDefault();
-              yieldControlCapture();
-              return;
-            }
-            if (isImeKeyEvent(event)) return;
-            if (event.metaKey && !["r", "R"].includes(event.key)) return;
-            if (
-              (event.ctrlKey && (event.key === "v" || event.key === "V")) ||
-              (event.shiftKey && event.key === "Insert")
-            ) {
-              return;
-            }
-            if (
-              event.key.length === 1 &&
-              !event.ctrlKey &&
-              !event.metaKey &&
-              !event.altKey &&
-              event.key.charCodeAt(0) > 0x7f
-            ) {
-              return;
-            }
-            event.preventDefault();
-            client?.sendKey(event.nativeEvent, "down");
-          }}
+          onCompositionEnd={(event) => handleImeCompositionEnd(event, composingRef, discardCompositionRef, client)}
+          onInput={(event) => handleImeInput(event, composingRef, discardCompositionRef, client)}
+          onPaste={(event) => handleImePaste(event, client)}
+          onKeyDown={(event) => handleImeKeyDown(event, composingRef.current, client, yieldControlCapture)}
           onKeyUp={(event) => {
-            if (isBareEscape(event)) return;
-            if (isImeKeyEvent(event)) return;
+            if (isBareEscape(event) || isImeKeyEvent(event, composingRef.current)) return;
             client?.sendKey(event.nativeEvent, "up");
           }}
         />
-        <div
-          data-device-bezel={showFlatBezel ? profile.id : undefined}
-          className={cn(
-            showFlatBezel &&
-              "bg-zinc-900 shadow-2xl ring-1 ring-white/15 dark:bg-zinc-800 dark:ring-white/20",
-          )}
-          style={
-            showFlatBezel
-              ? {
-                  padding: flatBezelPadding,
-                  borderRadius: flatScreenRadius + flatBezelPadding,
-                }
-              : undefined
+        <DeviceStreamFlatSurface
+          showFlatBezel={Boolean(showFlatBezel)}
+          profileId={profile.id}
+          flatBezelPadding={flatBezelPadding}
+          flatScreenRadius={flatScreenRadius}
+          showPhone={Boolean(showPhone)}
+          secureScreen={secureScreen}
+          frame={frame}
+          mediaStyle={mediaStyle}
+          mountCanvas={mountCanvas}
+          activeVisible={activeVisible}
+          hasAccess={Boolean(access)}
+          mjpegUrl={mjpegUrl}
+          mjpegGeneration={mjpegGeneration}
+          attachMjpegImage={attachMjpegImage}
+          onMjpegNaturalSize={(url, width, height) =>
+            setMjpegNatural((current) => nextMjpegNaturalSize(current, url, width, height))
           }
-        >
-        <div
-          data-device-screen=""
-          data-device-secure={secureScreen ? "" : undefined}
-          className={cn(
-            "relative select-none",
-            showFlatBezel && "overflow-hidden bg-black",
-            showPhone && "invisible pointer-events-none",
-          )}
-          style={{
-            width: frame.width,
-            height: frame.height,
-            ...(showFlatBezel ? { borderRadius: flatScreenRadius } : {}),
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || !inputState.connected || activePointer.current !== null)
-              return;
-            endWheelGesture();
-            event.currentTarget.setPointerCapture(event.pointerId);
-            const ime = imeInputRef.current;
-            if (ime) ime.focus({ preventScroll: true });
-            else (event.currentTarget.closest('[role="application"]') as HTMLElement | null)?.focus();
-            const { x, y } = normalizedPoint(event);
-            activePointer.current = { id: event.pointerId, x, y };
-            client?.sendTouch("begin", x, y);
-          }}
-          onWheel={handleScreenWheel}
-          onPointerMove={(event) => {
-            if (activePointer.current?.id !== event.pointerId) return;
-            const { x, y } = normalizedPoint(event);
-            activePointer.current = { id: event.pointerId, x, y };
-            client?.sendTouch("move", x, y);
-          }}
-          onPointerUp={endPointer}
-          onPointerCancel={cancelPointer}
-          onLostPointerCapture={cancelPointer}
-        >
-          <div
-            ref={mountCanvas}
-            data-device-media=""
-            className={cn("absolute top-0 left-0", mjpegUrl && "hidden")}
-            style={mediaStyle}
-          />
-          {activeVisible && access && mjpegUrl ? (
-            <img
-              key={mjpegGeneration}
-              ref={attachMjpegImage}
-              alt=""
-              draggable={false}
-              className="absolute top-0 left-0 object-contain"
-              style={mediaStyle}
-            />
-          ) : null}
-          {axElements.length > 0 ? (
-            <div className="pointer-events-none absolute inset-0" aria-hidden>
-              {axElements.map((element) => (
-                <div
-                  key={element.id}
-                  className="absolute border border-info/80 bg-info/10"
-                  style={{
-                    left: `${element.x * 100}%`,
-                    top: `${element.y * 100}%`,
-                    width: `${element.width * 100}%`,
-                    height: `${element.height * 100}%`,
-                  }}
-                >
-                  {element.label ? (
-                    <span className="absolute -top-3.5 left-0 max-w-full truncate rounded-sm bg-info px-1 text-3xs leading-3.5 text-white">
-                      {element.label}
-                    </span>
-                  ) : null}
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-        </div>
-        <div className={cn("absolute inset-y-0 left-0 right-0", (!showPhone || !session) && "pointer-events-none", props.renderControls && "right-14")}>
-        {session && showPhone && isDuo && model ? (
-          <DeviceDuoViewport onFrameListener={session.setFrameListener}
-            onControlRejectedListener={session.setControlRejectedListener} model={model}
-            hingePreview={duoControl.requested?.control === "angle" ? duoControl.requested.value : null}
-            source={session.canvas} client={session.stream} onInputCancel={onInputCancel}
-            onResetReady={onResetReady} screen={screen} onUnavailable={session.markPhoneUnavailable} />
-        ) : session && showPhone ? (
-          <DevicePhoneViewport
-            profile={profile}
-            model={deviceModel(props.platform, props.deviceName ?? "")}
-            accessory={keyboardAttached ? keyboardSource : null}
-            source={session.canvas}
-            onFrameListener={session.setFrameListener}
-            onDirectFrameSink={session.setDirectFrameSink}
-            client={session.stream}
-            onInputCancel={onInputCancel}
-            onResetReady={onResetReady}
-            screen={screen}
-            foldAngle={foldAngle}
-            onUnavailable={session.markPhoneUnavailable}
-          />
-        ) : null}
-        </div>
+          axElements={axElements}
+          showAgentCursorOverlay={showAgentCursorOverlay}
+          threadId={props.threadId}
+          deviceId={props.deviceId}
+          humanInput={props.humanInput}
+          mjpegFrame={mjpegFrame}
+          onPointerDown={(event) =>
+            dispatchScreenPointerDown(event, client, inputState.connected, activePointer, wheelGestureRef, imeInputRef)
+          }
+          onWheel={(event) =>
+            dispatchScreenWheel(event, client, inputState.connected, activePointer, wheelGestureRef)
+          }
+          onPointerMove={(event) => dispatchScreenPointerMove(event, client, activePointer)}
+          onPointerUp={(event) => dispatchScreenPointerFinish(event, client, activePointer, "end")}
+          onPointerCancel={(event) => dispatchScreenPointerFinish(event, client, activePointer, "cancel")}
+          onLostPointerCapture={(event) => dispatchScreenPointerFinish(event, client, activePointer, "cancel")}
+        />
+        <DeviceStreamPhoneStage
+          session={session}
+          showPhone={Boolean(showPhone)}
+          hasCustomControls={Boolean(props.renderControls)}
+          isDuo={isDuo}
+          model={model}
+          deviceId={props.deviceId}
+          profile={profile}
+          accessory={keyboardAttached ? keyboardSource : null}
+          screen={screen}
+          foldAngle={foldAngle}
+          hingePreview={duoControl.requested?.control === "angle" ? duoControl.requested.value : null}
+          onInputCancel={onInputCancel}
+          onResetReady={onResetReady}
+          onScreenRect={(rect) =>
+            setPhoneScreenRectState((current) => nextPhoneScreenRectState(current, currentDeviceKey, rect))
+          }
+          showAgentCursorOverlay={showAgentCursorOverlay}
+          threadId={props.threadId}
+          humanInput={props.humanInput}
+          phoneScreenRect={phoneScreenRect}
+          phoneCursorRadius={phoneCursorRadius}
+        />
         {props.allowPhoneView && !props.renderControls && status === "streaming" ? (
-          <div className="absolute top-3 left-3 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
+          <div className="absolute top-3 left-3 z-40 flex gap-1 rounded-lg border border-border/50 bg-background/90 p-1 shadow-sm">
             <Button
               variant={showPhone ? "secondary" : "ghost"}
               size="xs"
@@ -743,14 +511,14 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           </div>
         ) : null}
         {status === "streaming" && !inputState.connected ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               Input disconnected{inputState.detail ? ` (${inputState.detail})` : ""}, reconnecting…
             </span>
           </div>
         ) : null}
         {inputState.detail === "control_disabled" ? (
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground [html:lang(ko)_&]:break-keep">{t("deviceUi.controlDisabled")}</span>
           </div>
         ) : null}
@@ -758,7 +526,7 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
           <div
             data-device-secure-banner=""
             role="status"
-            className="pointer-events-none absolute right-0 top-0 p-2"
+            className="pointer-events-none absolute right-0 top-0 z-40 p-2"
           >
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               {t("deviceUi.secureScreenStatus")}
@@ -767,14 +535,14 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
         ) : null}
         {retainingCanvasFrame ? (
           // Shown only once the device has been silent for two seconds.
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 z-40 flex justify-center p-2 transition-opacity delay-2000 duration-0 starting:opacity-0">
             <span className="rounded-md bg-background/85 px-2 py-1 text-xs text-muted-foreground">
               Waiting for device video…
             </span>
           </div>
         ) : null}
         {status !== "streaming" && !retainingCanvasFrame ? (
-          <div className="absolute inset-0">
+          <div className="absolute inset-0 z-40">
             <DeviceLoadingView
               name={props.deviceName ?? "Device"}
               description={props.deviceDescription ?? ""}
@@ -820,12 +588,4 @@ export function DeviceStreamView(props: DeviceStreamViewProps) {
       </div>
     </div>
   );
-}
-
-function DeviceControlsSlot(props: {
-  renderControls: (view: DeviceViewControls) => ReactNode;
-  view: Omit<DeviceViewControls, "resetView">;
-  onResetView: () => void;
-}) {
-  return props.renderControls({ ...props.view, resetView: props.onResetView });
 }

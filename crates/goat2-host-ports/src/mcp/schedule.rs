@@ -109,6 +109,9 @@ pub struct WebhookSignatureInput {
     pub secret: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret_ref: Option<String>,
+    /// `hmac` (default), `github`, `slack` or `standard_webhooks`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
 }
 
 impl std::fmt::Debug for WebhookSignatureInput {
@@ -121,6 +124,7 @@ impl std::fmt::Debug for WebhookSignatureInput {
             .field("secret_set", &self.secret_set)
             .field("secret", &self.secret.as_ref().map(|_| "<redacted>"))
             .field("secret_ref", &self.secret_ref)
+            .field("scheme", &self.scheme)
             .finish()
     }
 }
@@ -223,17 +227,24 @@ pub struct ScheduleTriggerInput {
     /// MCP server name. Required when `type` is `mcp_event`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
-    /// Category of MCP event. Required when `type` is `mcp_event`.
+    /// Category of event. Required when `type` is `mcp_event` or `thread_event`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_kind: Option<EventKindInput>,
-    /// Narrowing for an `mcp_event` trigger. `None` leaves it unchanged on update;
-    /// `Some(None)` clears it.
+    /// Narrowing for an `mcp_event` or `thread_event` trigger. `None` leaves it unchanged on
+    /// update; `Some(None)` clears it.
     #[serde(
         default,
         deserialize_with = "deserialize_double_option",
         skip_serializing_if = "Option::is_none"
     )]
     pub filter: Option<Option<McpEventFilterInput>>,
+    /// `true`: store the next request as a sample without a run, then switch off.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub capture_mode: Option<Option<bool>>,
 }
 
 /// `schedule.create` (`goat_schedule_create`) MCP arguments.
@@ -693,6 +704,22 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                 {
                     return Err("schedule.signature.encoding must be \"hex\" or \"base64\"".into());
                 }
+                if let Some(scheme) = sig.scheme.as_deref()
+                    && !crate::scheduled_tasks::WEBHOOK_SIGNATURE_SCHEMES.contains(&scheme)
+                {
+                    return Err(
+                        "schedule.signature.scheme must be \"hmac\", \"github\", \"slack\" or \"standard_webhooks\"".into(),
+                    );
+                }
+                if sig
+                    .secret
+                    .as_deref()
+                    .is_some_and(|v| v.encode_utf16().count() > 1024)
+                {
+                    return Err(
+                        "schedule.signature.secret must be at most 1024 UTF-16 code units".into(),
+                    );
+                }
                 if sig.secret.is_some() && sig.secret_ref.is_some() {
                     return Err(
                         "schedule.signature cannot specify both secret and secretRef".into(),
@@ -770,6 +797,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                     .allow_checks_without_pull_request
                     .as_ref()
                     .is_some_and(Option::is_some)
+                || trigger.capture_mode.as_ref().is_some_and(Option::is_some)
             {
                 return Err("webhook options are only valid for webhook schedules".into());
             }
@@ -814,6 +842,7 @@ fn validate_thread_event_trigger(trigger: &ScheduleTriggerInput) -> Result<(), S
             .allow_checks_without_pull_request
             .as_ref()
             .is_some_and(Option::is_some)
+        || trigger.capture_mode.as_ref().is_some_and(Option::is_some)
         || trigger.server.is_some()
     {
         return Err(

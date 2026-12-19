@@ -1,5 +1,7 @@
 //! Writing as `json.Marshal` and `json.MarshalIndent` do.
 
+use zeroize::Zeroizing;
+
 use super::*;
 
 // ---- writing --------------------------------------------------------------------------------------------------
@@ -16,6 +18,95 @@ pub fn encode_indent(v: &Value) -> Vec<u8> {
     let mut out = Vec::new();
     write_value(&mut out, v, true);
     out
+}
+
+/// `json.MarshalIndent(v, "", "  ")` plus a final LF, pre-sized into a single [`Zeroizing`] allocation so
+/// intermediate reallocations never leave unzeroized copies of secret-bearing JSON on the heap.
+pub fn encode_indent_zeroizing_line(v: &Value) -> Zeroizing<Vec<u8>> {
+    let exact = measure_value(v, true) + 1;
+    let mut out = Zeroizing::new(Vec::with_capacity(exact));
+    write_value(&mut out, v, true);
+    out.push(b'\n');
+    debug_assert_eq!(out.len(), exact);
+    out
+}
+
+fn measure_newline(indent: bool, depth: usize) -> usize {
+    if indent { 1 + depth * 2 } else { 0 }
+}
+
+fn measure_string(s: &str) -> usize {
+    let mut len = 2; // quotes
+    for c in s.chars() {
+        len += match c {
+            '"' | '\\' | '\u{8}' | '\u{c}' | '\n' | '\r' | '\t' => 2,
+            c if (c as u32) < 0x20 || c == '<' || c == '>' || c == '&' => 6,
+            '\u{2028}' | '\u{2029}' => 6,
+            c => c.len_utf8(),
+        };
+    }
+    len
+}
+
+fn measure_value(v: &Value, indent: bool) -> usize {
+    let mut len = 0usize;
+    let mut stack: Vec<WriteFrame<'_>> = Vec::new();
+    let mut next = Some(v);
+    loop {
+        if let Some(v) = next.take() {
+            match v {
+                Value::Null => len += 4,
+                Value::Bool(true) => len += 4,
+                Value::Bool(false) => len += 5,
+                Value::Number(n) => len += n.len(),
+                Value::String(s) => len += measure_string(s),
+                Value::Array(items) if items.is_empty() => len += 2,
+                Value::Object(m) if m.is_empty() => len += 2,
+                Value::Array(items) => {
+                    len += 1;
+                    stack.push(WriteFrame::Arr(items.iter(), true));
+                }
+                Value::Object(m) => {
+                    len += 1;
+                    stack.push(WriteFrame::Obj(m.iter(), true));
+                }
+            }
+        }
+        let depth = stack.len();
+        let closed = match stack.last_mut() {
+            None => return len,
+            Some(WriteFrame::Arr(it, first)) => match it.next() {
+                Some(child) => {
+                    if !*first {
+                        len += 1;
+                    }
+                    *first = false;
+                    len += measure_newline(indent, depth);
+                    next = Some(child);
+                    false
+                }
+                None => true,
+            },
+            Some(WriteFrame::Obj(it, first)) => match it.next() {
+                Some((k, child)) => {
+                    if !*first {
+                        len += 1;
+                    }
+                    *first = false;
+                    len += measure_newline(indent, depth);
+                    len += measure_string(k);
+                    len += if indent { 2 } else { 1 };
+                    next = Some(child);
+                    false
+                }
+                None => true,
+            },
+        };
+        if closed {
+            stack.pop();
+            len += measure_newline(indent, depth - 1) + 1;
+        }
+    }
 }
 
 fn newline(out: &mut Vec<u8>, indent: bool, depth: usize) {

@@ -146,6 +146,70 @@ macro_rules! client_frame_remote_access {
                 #[schemars(length(min = 1, max = 256))]
                 scheduled_task_id: String,
             },
+            /// List a webhook routine's recorded requests (newest first). With `deliveryId`: that one
+            /// request with its redacted headers, query, body and rendered prompt.
+            #[serde(deserialize_with = "closed_list_webhook_deliveries")]
+            #[schemars(extend("additionalProperties" = false))]
+            ListWebhookDeliveries {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(min = 1, max = 256))]
+                delivery_id: Option<String>,
+            },
+            /// Send a test request to a webhook routine through the same intake as a real one (the
+            /// sender's credential check is skipped). `body` defaults to `{}`.
+            #[serde(deserialize_with = "closed_test_webhook_task")]
+            #[schemars(extend("additionalProperties" = false))]
+            TestWebhookTask {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                #[schemars(length(max = 65536))]
+                body: Option<String>,
+            },
+            /// Send a recorded request of a webhook routine again as a new request.
+            #[serde(deserialize_with = "closed_replay_webhook_delivery")]
+            #[schemars(extend("additionalProperties" = false))]
+            ReplayWebhookDelivery {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                delivery_id: String,
+            },
+            /// Give a webhook routine a new URL token; the old URL stops working at once.
+            #[serde(deserialize_with = "closed_rotate_webhook_token")]
+            #[schemars(extend("additionalProperties" = false))]
+            RotateWebhookToken {
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                req_id: String,
+                #[serde(deserialize_with = "client_frame_id")]
+                #[schemars(length(min = 1, max = 256))]
+                client_request_id: String,
+                #[schemars(length(min = 1, max = 256))]
+                scheduled_task_id: String,
+            },
             /// List active durable `bot.wait_until` waits and pending wakes on this host.
             #[serde(deserialize_with = "closed_list_bot_waits")]
             #[schemars(extend("additionalProperties" = false))]

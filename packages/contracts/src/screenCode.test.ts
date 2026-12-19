@@ -12,6 +12,7 @@ import {
   ScreenRunCell,
   ScreenRunResult,
   ScreenTargetRef,
+  SCREEN_CELL_WALL_MAX_MS,
 } from "./screenCode.ts";
 
 const encodeScreenRunResult = Schema.encodeSync(ScreenRunResult);
@@ -186,6 +187,9 @@ describe("screen code wire contracts", () => {
     expect(encodeScreenRunLimits(decode(limits))).toEqual(limits);
     expect(() => decode({ ...limits, pendingCalls: 5 })).toThrow();
     expect(() => decode({ ...limits, callsPerCell: 0 })).toThrow();
+    // #6352: a screen cell may ask for more wall clock than the 30 s default, up to 120 s.
+    expect(decode({ ...limits, cellWallMs: SCREEN_CELL_WALL_MAX_MS }).cellWallMs).toBe(120_000);
+    expect(() => decode({ ...limits, cellWallMs: SCREEN_CELL_WALL_MAX_MS + 1 })).toThrow();
   });
 
   it("keeps image bytes in the host result and validates the decoded cap", () => {

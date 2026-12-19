@@ -460,4 +460,43 @@ describe("GOAT 2 inbox feed", () => {
     expect(hostInboxItemForPending(source, "t-arch", "req-dec-1")?.id).toBe("pending:t-arch:req-dec-1");
     expect(hostInboxItemForDecision(source, "decision:t-dur:req-dur-1")?.dock?.requestId).toBe("req-dur-1");
   });
+
+  it("marks truncated Hub-forwarded remote approvals without authoritative requestId as not_resumable (open-thread-only)", () => {
+    const machine = { nodeId: "node-095", name: "Machine 95" };
+    const remoteKey = threadKey("t-remote-95", machine);
+    const truncatedRemoteApproval = {
+      id: "pending:t-remote-95:remote-node-095-approval",
+      machine,
+      source: "pending_request",
+      kind: "approval",
+      counted: true,
+      dock: null,
+      from: { threadId: "t-remote-95", threadTitle: "Remote Deploy 95" },
+      title: "Approve remote deploy",
+      context: "",
+      options: [],
+      recommended: null,
+      expiresAt: null,
+      status: "open",
+      answer: null,
+      answeredBy: null,
+      createdAt: "2026-12-18T00:01:00Z",
+      updatedAt: "2026-12-18T00:01:00Z",
+      humanRequired: true,
+      routedTo: "person",
+      pending: undefined,
+      truncated: true,
+    };
+    const source = {
+      connected: true,
+      waiting: [],
+      cards: {},
+      threads: {},
+      inbox: { loaded: true, items: [truncatedRemoteApproval], unavailable: null },
+    } as unknown as Goat2InboxSource;
+
+    const pending = inboxPendingRequestsForThread(source, remoteKey);
+    expect(pending?.approvals).toHaveLength(1);
+    expect(pending?.approvals[0]?.responseCapability).toBe("not_resumable");
+  });
 });

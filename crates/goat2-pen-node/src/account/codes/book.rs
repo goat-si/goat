@@ -107,15 +107,14 @@ pub(crate) fn expired(x: &Invite, now: i64) -> bool {
 
 /// `terminal` (`invites.go:362-364`): the entry a bound invite keeps once it ended; no secret, no expiry.
 pub(crate) fn terminal(x: &Invite, state: &str, at: i64, nonce: &str) -> Invite {
-    Invite {
-        id: x.id.clone(),
-        subject: x.subject.clone(),
-        mint_id: x.mint_id.clone(),
-        state: state.into(),
-        nonce: nonce.into(),
-        at,
-        ..Invite::default()
-    }
+    let mut inv = Invite::default();
+    inv.id = x.id.clone();
+    inv.subject = x.subject.clone();
+    inv.mint_id = x.mint_id.clone();
+    inv.state = state.into();
+    inv.nonce = nonce.into();
+    inv.at = at;
+    inv
 }
 
 /// `findLocked` (`invites.go:403-419`): the entry named by `id`, or by `mint` among the entries and then the fences.
@@ -202,12 +201,10 @@ pub(crate) fn cancel(t: &Txn<'_>, id: &str, mint: &str) -> Result<(String, Chang
             return Err(ERR_TOO_MANY_FENCES.into());
         }
         let mut next = t.offers.clone();
-        let fence = Invite {
-            mint_id: mint.into(),
-            state: INVITE_CANCELLED.into(),
-            at: t.now,
-            ..Invite::default()
-        };
+        let mut fence = Invite::default();
+        fence.mint_id = mint.into();
+        fence.state = INVITE_CANCELLED.into();
+        fence.at = t.now;
         upsert(&mut next.fences, fence, |e| e.mint_id == mint);
         // Go looks up the zero invite's signals here: none.
         return Ok((INVITE_CANCELLED.into(), commit(next, Vec::new())));

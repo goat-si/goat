@@ -37,10 +37,11 @@ import type { HostClient } from "../host/client.ts";
 import { useOptionalHostClient } from "../host/HostProvider.tsx";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import {
+  getForgePort,
   pullRequestKey,
   resolveThreadPullRequests,
   summaryToRef,
-  useForgePort,
+  useEnabledForgePort,
   type ForgePort,
 } from "../forge/forgePort";
 import { watchPullRequestRefreshRevision } from "../forge/pullRequestRefreshRevision";
@@ -529,8 +530,10 @@ export function useSharedPullRequestSummary(
 ): PullRequestSummary | null {
   const normalized = environmentId === null ? null : normalizePullRequestInput(reference);
   const client = useOptionalHostClient() ?? appAtomRegistry.get(timelineHostAtom);
-  const { port, enabled } = useForgePort(client);
-  const cwd = normalized === null ? null : resolveForgeCwd(normalized, client);
+  const liveForge = live && normalized !== null;
+  const enabledPort = useEnabledForgePort(client, liveForge);
+  const port = enabledPort ?? getForgePort(client);
+  const cwd = liveForge && enabledPort !== null ? resolveForgeCwd(normalized, client) : null;
   const key =
     normalized === null
       ? null
@@ -540,7 +543,7 @@ export function useSharedPullRequestSummary(
           number: normalized.number,
         });
   return useSyncExternalStore(
-    stablePullRequestSubscriber(port, enabled && live, cwd, normalized, client),
+    stablePullRequestSubscriber(port, enabledPort !== null && liveForge, cwd, normalized, client),
     () => (key === null ? null : readObservedSummary(key)),
     () => null,
   );

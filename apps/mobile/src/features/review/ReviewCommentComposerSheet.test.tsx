@@ -45,7 +45,7 @@ vi.mock("../../components/ui/ControlPill", () => ({
   ),
 }));
 vi.mock("../../lib/composerImages", () => ({
-  pickComposerImages: mocks.pick,
+  pickComposerDraftImages: mocks.pick,
   convertPastedImagesToAttachments: mocks.paste,
 }));
 vi.mock("../../state/use-composer-drafts", () => ({

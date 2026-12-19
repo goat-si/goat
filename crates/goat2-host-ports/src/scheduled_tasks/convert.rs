@@ -56,14 +56,26 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                 dedupe,
                 filters,
                 allow_checks_without_pull_request,
+                capture_mode,
             } => Self::Webhook {
                 signature: signature.map(|s| StoredWebhookSignature {
                     header: s.header,
                     prefix: s.prefix,
                     encoding: s.encoding,
                     required: s.required,
-                    secret_set: s.secret_set,
+                    secret_set: s.secret_set || s.secret.as_deref().is_some_and(|v| !v.is_empty()),
                     secret_ref: s.secret_ref,
+                    scheme: s.scheme.map(|scheme| {
+                        match scheme {
+                            goat2_contracts::ScheduledTaskWebhookScheme::Hmac => "hmac",
+                            goat2_contracts::ScheduledTaskWebhookScheme::Github => "github",
+                            goat2_contracts::ScheduledTaskWebhookScheme::Slack => "slack",
+                            goat2_contracts::ScheduledTaskWebhookScheme::StandardWebhooks => {
+                                "standard_webhooks"
+                            }
+                        }
+                        .to_owned()
+                    }),
                 }),
                 max_delivery_age_minutes,
                 dedupe: dedupe.map(|d| StoredWebhookDedupe {
@@ -97,6 +109,7 @@ impl From<goat2_contracts::ScheduledTaskSchedule> for StoredSchedule {
                         .collect()
                 }),
                 allow_checks_without_pull_request,
+                capture_mode,
             },
             goat2_contracts::ScheduledTaskSchedule::McpEvent {
                 server,
@@ -144,7 +157,10 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                 dedupe,
                 filters,
                 allow_checks_without_pull_request,
+                capture_mode: _,
             } => Self::Webhook {
+                // `scheme`, `secret` and `captureMode` are write-only on the wire (older decoders
+                // deny unknown fields); the view carries `webhookAuth` and `captureMode`.
                 signature: signature.map(|s| goat2_contracts::ScheduledTaskWebhookSignature {
                     header: s.header,
                     prefix: s.prefix,
@@ -152,6 +168,8 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                     required: s.required,
                     secret_set: s.secret_set,
                     secret_ref: s.secret_ref,
+                    scheme: None,
+                    secret: None,
                 }),
                 max_delivery_age_minutes,
                 dedupe: dedupe.map(|d| goat2_contracts::ScheduledTaskWebhookDedupe {
@@ -185,6 +203,7 @@ impl From<StoredSchedule> for goat2_contracts::ScheduledTaskSchedule {
                         .collect()
                 }),
                 allow_checks_without_pull_request,
+                capture_mode: None,
             },
             StoredSchedule::McpEvent {
                 server,
@@ -323,6 +342,9 @@ impl From<TaskView> for goat2_contracts::ScheduledTaskView {
             webhook_url_unavailable_reason: value.webhook_url_unavailable_reason,
             webhook_signature: value.webhook_signature,
             webhook_signature_secret_ref: value.webhook_signature_secret_ref,
+            webhook_auth: value.webhook_auth,
+            webhook_path: value.webhook_path.map(|p| p.0),
+            capture_mode: value.capture_mode,
             gate_script: value.gate_script,
             gate_timeout_ms: value.gate_timeout_ms.and_then(|ms| u32::try_from(ms).ok()),
         }

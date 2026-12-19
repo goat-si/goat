@@ -497,3 +497,306 @@ async fn short_title_queries_continue_after_twenty_matches() {
     let all: HashSet<_> = ids(&first).into_iter().chain(ids(&second)).collect();
     assert_eq!(all.len(), 31);
 }
+
+/// \`n\` launched threads of one launcher, and the launcher itself (the last card), as another machine sends them.
+fn peer_launch(n: usize, launch: serde_json::Value) -> Vec<ThreadCard> {
+    let mut cards: Vec<ThreadCard> = peer_roots(n)
+        .into_iter()
+        .map(|card| {
+            let mut value = serde_json::to_value(&card).unwrap();
+            value["launchedBy"] = launch.clone();
+            serde_json::from_value(value).unwrap()
+        })
+        .collect();
+    let mut launcher = remote_card("launcher", (n + 1) as u64);
+    launcher.kind = ThreadKind::User;
+    launcher.project_id = Some("p".into());
+    launcher.children = Default::default();
+    cards.push(launcher);
+    cards
+}
+
+fn plain_launch() -> serde_json::Value {
+    json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null})
+}
+
+#[tokio::test]
+async fn launch_window_pages_remote_children() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let cards = peer_launch(40, plain_launch());
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let first = subscribe(&mut ws, None, request).await;
+    // The local fixture, the launcher and its ten newest launched threads.
+    assert_eq!(ids(&first).len(), 12);
+    let page = &metadata(&first)["pages"][0];
+    assert_eq!(page["parentThreadId"], "launcher");
+    assert_eq!(page["nodeId"], "remote");
+    assert_eq!(page["totalCount"], 40);
+    assert_eq!(page["remaining"], 30);
+    let cursor = page["before"].clone();
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"bad","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"other","nodeId":"remote","before":cursor}})).await;
+    assert_eq!(read(&mut ws).await["code"], "bad_frame");
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"next","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"launcher","nodeId":"remote","before":cursor}})).await;
+    let next = until_type(&mut ws, "card_page").await;
+    assert_eq!(ids(&next).len(), 25);
+    let page = &next.last().unwrap().0["pages"][0];
+    assert_eq!(page["remaining"], 5);
+    write(&mut ws, json!({"type":"subscribe_cards","subId":"last","includeRemote":true,"projectPage":{"kind":"children","parentThreadId":"launcher","nodeId":"remote","before":page["before"]}})).await;
+    let last = until_type(&mut ws, "card_page").await;
+    assert_eq!(ids(&last).len(), 5);
+    assert_eq!(last.last().unwrap().0["pages"][0]["remaining"], 0);
+    assert!(last.last().unwrap().0["pages"][0]["before"].is_null());
+}
+
+#[tokio::test]
+async fn launch_hidden_refresh_is_revealed_when_it_needs_attention() {
+    let (_dir, host, url) = push_host().await;
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..13 {
+        let id = format!("launch-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let initial = subscribe(&mut ws, None, request).await;
+    let shown = ids(&initial);
+    assert!(shown.contains(&"t".to_owned()));
+    let hidden: Vec<_> = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .collect();
+    assert_eq!(hidden.len(), 3);
+    host.cards
+        .send(CardUpdate::Refreshed(Arc::new(hidden[0].clone())))
+        .unwrap();
+    let mut ask = hidden[0].clone();
+    ask.open_asks = 1;
+    host.cards
+        .send(CardUpdate::Refreshed(Arc::new(ask.clone())))
+        .unwrap();
+    assert_eq!(read(&mut ws).await["card"]["id"], ask.id.0);
+}
+
+#[test]
+fn launch_opt_in_request_round_trips_without_changing_legacy_wire() {
+    for (wire, expected) in [
+        (json!({"kind":"initial"}), false),
+        (json!({"kind":"initial","launchChildren":true}), true),
+    ] {
+        let request: goat2_contracts::ProjectCardRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert!(
+            matches!(&request, goat2_contracts::ProjectCardRequest::Initial { launch_children, .. } if *launch_children == expected)
+        );
+        assert_eq!(serde_json::to_value(request).unwrap(), wire);
+    }
+}
+
+#[tokio::test]
+async fn launch_opt_out_keeps_the_same_project_frames() {
+    let (_dir, host, url) = push_host().await;
+    seed_project(&host, "p", 15);
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..12 {
+        let id = format!("launched-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut a = connect(&url).await;
+    let mut b = connect(&url).await;
+    let first = subscribe(&mut a, None, initial_request()).await;
+    let mut explicit = initial_request();
+    explicit["projectPage"]["launchChildren"] = json!(false);
+    let second = subscribe(&mut b, None, explicit).await;
+    assert_eq!(first, second);
+}
+
+#[tokio::test]
+async fn remote_hidden_child_goes_out_on_any_change() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let cards = peer_launch(12, plain_launch());
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let mut hidden: Vec<_> = cards
+        .into_iter()
+        .filter(|c| !shown.contains(&c.id.0))
+        .collect();
+    assert_eq!(hidden.len(), 2);
+    // A quiet change moves the row above the launch cursor, so it goes out too.
+    hidden[0].card_seq = 20;
+    hidden[0].updated_at = "2030-01-01T00:00:00Z".into();
+    feed.apply(|p| (p.changed(hidden[0].clone()), ()));
+    assert_eq!(read(&mut ws).await["card"]["id"], hidden[0].id.0);
+}
+
+#[tokio::test]
+async fn launched_threads_clients_do_not_fold_are_never_hidden() {
+    let delegated = json!({"kind":"launch","threadId":"launcher","environmentId":null,"environmentLabel":null,"threadTitle":null,"via":"delegate_task"});
+    let elsewhere = json!({"kind":"launch","threadId":"launcher","environmentId":"another","environmentLabel":null,"threadTitle":null});
+    let cases: Vec<(&str, Vec<ThreadCard>)> = vec![
+        ("delegated task", peer_launch(15, delegated)),
+        ("launcher on another machine", peer_launch(15, elsewhere)),
+        ("launcher not held", {
+            let mut cards = peer_launch(15, plain_launch());
+            cards.pop();
+            cards
+        }),
+        ("archived launcher", {
+            let mut cards = peer_launch(15, plain_launch());
+            cards.last_mut().unwrap().archived_at = Some("2026-01-01T00:00:00Z".into());
+            cards
+        }),
+        ("unread", peer_launch(15, plain_launch()).into_iter().map(|mut card| { card.unread = card.launched_by.is_some(); card }).collect()),
+    ];
+    for (name, cards) in cases {
+        let (_dir, host, url) = push_host().await;
+        let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+        *host.remote.lock().unwrap() = Some(hub.clone());
+        let mut feed = hub.attach(machine("remote")).unwrap();
+        sync(&mut feed, &cards);
+        let mut ws = connect(&url).await;
+        let mut request = initial_request();
+        request["projectPage"]["launchChildren"] = json!(true);
+        let first = subscribe(&mut ws, None, request).await;
+        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        assert_eq!(launched, 15, "{name}");
+        assert!(
+            metadata(&first)["pages"].as_array().unwrap().iter().all(|page| page.get("parentThreadId").is_none()),
+            "{name}"
+        );
+    }
+}
+
+
+#[tokio::test]
+async fn a_settled_launcher_keeps_its_unsettled_launched_threads() {
+    for (child_settled, hidden) in [(false, 0), (true, 5)] {
+        let (_dir, host, url) = push_host().await;
+        let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+        *host.remote.lock().unwrap() = Some(hub.clone());
+        let mut feed = hub.attach(machine("remote")).unwrap();
+        let mut cards = peer_launch(15, plain_launch());
+        for card in &mut cards {
+            if card.launched_by.is_none() || child_settled {
+                card.settled_override = Some(goat2_contracts::SettledOverride::Settled);
+            }
+        }
+        sync(&mut feed, &cards);
+        let mut ws = connect(&url).await;
+        let mut request = initial_request();
+        request["projectPage"]["launchChildren"] = json!(true);
+        let first = subscribe(&mut ws, None, request).await;
+        let launched = ids(&first).into_iter().filter(|id| id.starts_with("p-")).count();
+        assert_eq!(launched, 15 - hidden, "children settled: {child_settled}");
+    }
+}
+
+#[tokio::test]
+async fn an_archived_local_launcher_sends_its_hidden_launched_threads() {
+    let (_dir, host, url) = push_host().await;
+    let lineage: goat2_contracts::LaunchLineage = serde_json::from_value(json!({"kind":"launch","threadId":"t","environmentId":null,"environmentLabel":null,"threadTitle":null})).unwrap();
+    for i in 0..13 {
+        let id = format!("launch-{i:04}");
+        host.store
+            .create(
+                &id.clone().into(),
+                ThreadCreated {
+                    title: id,
+                    launched_by: Some(lineage.clone()),
+                    ..created()
+                },
+            )
+            .unwrap();
+    }
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let hidden: HashSet<String> = host
+        .store
+        .cards()
+        .into_iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .map(|c| c.id.0)
+        .collect();
+    assert_eq!(hidden.len(), 3);
+    let mut launcher = host
+        .store
+        .cards()
+        .into_iter()
+        .find(|c| c.id.0 == "t")
+        .unwrap();
+    launcher.archived_at = Some("2026-12-18T00:00:00Z".into());
+    launcher.card_seq += 100;
+    host.cards
+        .send(CardUpdate::Changed(Arc::new(launcher)))
+        .unwrap();
+    let mut sent = HashSet::new();
+    while sent.len() < hidden.len() + 1 {
+        let frame = read(&mut ws).await;
+        if let Some(id) = frame["card"]["id"].as_str() {
+            sent.insert(id.to_owned());
+        }
+    }
+    assert!(hidden.iter().all(|id| sent.contains(id)), "{sent:?}");
+}
+
+#[tokio::test]
+async fn a_removed_remote_launcher_sends_its_hidden_launched_threads() {
+    let (_dir, host, url) = push_host().await;
+    let hub = RemoteCards::new(NonZeroUsize::new(1000).unwrap());
+    *host.remote.lock().unwrap() = Some(hub.clone());
+    let mut feed = hub.attach(machine("remote")).unwrap();
+    let cards = peer_launch(14, plain_launch());
+    sync(&mut feed, &cards);
+    let mut ws = connect(&url).await;
+    let mut request = initial_request();
+    request["projectPage"]["launchChildren"] = json!(true);
+    let shown = ids(&subscribe(&mut ws, None, request).await);
+    let hidden: HashSet<String> = cards
+        .iter()
+        .filter(|c| c.launched_by.is_some() && !shown.contains(&c.id.0))
+        .map(|c| c.id.0.clone())
+        .collect();
+    assert_eq!(hidden.len(), 4);
+    feed.apply(|p| (p.removed("launcher".into(), 30), ()));
+    let mut sent = HashSet::new();
+    while !hidden.iter().all(|id| sent.contains(id)) {
+        let frame = read(&mut ws).await;
+        if let Some(id) = frame["card"]["id"].as_str() {
+            sent.insert(id.to_owned());
+        }
+    }
+}

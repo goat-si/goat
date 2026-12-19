@@ -34,32 +34,7 @@ pub fn build_peer_host_status_with_telemetry(
             .into_iter()
             .find(|m| m.status.machine.node_id == machine.node_id)
     });
-    let mut threads = PeerThreadCounts::default();
-    for card in host.store().cards() {
-        if card.archived_at.is_some() {
-            continue;
-        }
-        let is_subagent = card.kind == goat2_contracts::ThreadKind::Worker || card.parent.is_some();
-        if is_subagent {
-            if card.status == goat2_contracts::ThreadStatus::Running || card.active_run_id.is_some()
-            {
-                threads.subagents_running = threads.subagents_running.saturating_add(1);
-            }
-            continue;
-        }
-        match card.status {
-            goat2_contracts::ThreadStatus::NeedsYou => {
-                threads.waiting = threads.waiting.saturating_add(1);
-            }
-            goat2_contracts::ThreadStatus::Running => {
-                threads.running = threads.running.saturating_add(1);
-            }
-            goat2_contracts::ThreadStatus::Queued => {
-                threads.queued = threads.queued.saturating_add(1);
-            }
-            _ => {}
-        }
-    }
+    let threads = peer_thread_counts(host.store().as_ref());
     // A host nobody subscribed to (headless) has not checked its providers yet: asking its status starts the checks,
     // once, so the next status names them (#5517: host.status { host } left `providers` out of a headless Mac).
     let current = host.current_providers().or_else(|| {
@@ -109,3 +84,19 @@ pub fn build_peer_host_status_with_telemetry(
         tailscale_dns_name,
     }
 }
+
+/// This host's thread counts for its peer status. Reads the store's kept status counts: no card
+/// is copied or walked (a 20-peer mesh asks every 15 s).
+pub fn peer_thread_counts(store: &dyn crate::store::ThreadStore) -> PeerThreadCounts {
+    let counts = store.card_status_counts();
+    PeerThreadCounts {
+        running: counts.running,
+        waiting: counts.waiting,
+        queued: counts.queued,
+        subagents_running: counts.subagents_running,
+    }
+}
+
+#[cfg(test)]
+#[path = "peer_counts_tests.rs"]
+mod peer_counts_tests;

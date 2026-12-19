@@ -318,6 +318,8 @@ const config: ExpoConfig = {
         "Allow GOAT 2 to use Face ID to confirm device approvals and temporary web logins.",
       // Background audio supports system picture in picture; remote-notification enables background push delivery.
       UIBackgroundModes: ["audio", "remote-notification"],
+      // Unlock 120Hz ProMotion frame pacing for Core Animation / CADisplayLink on iPhone Pro models.
+      CADisableMinimumFrameDurationOnPhone: true,
       ITSAppUsesNonExemptEncryption: false,
       ...(APP_VARIANT === "development" ? { GOATLegacyPreIos26PreviewAllowed: true } : {}),
       // iPad supports every orientation so it can join Split View, Slide Over and Stage Manager;

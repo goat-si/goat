@@ -1,3 +1,5 @@
+import { utf8ByteLength } from "@goat2/client";
+
 import type { HotShellKvStore } from "../../persistence/hot-shell-store";
 import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 
@@ -8,9 +10,16 @@ import type { ArtifactDetail, ArtifactRecord } from "./artifactsModel";
 
 export const ARTIFACT_PREFIX = "artifacts:v1";
 /** Texts kept per machine; the least recently read go first. */
-export const ARTIFACT_CACHE_MAX_TEXTS = 40;
-/** Largest text kept (the host caps a version at 1 MiB). */
-export const ARTIFACT_CACHE_MAX_TEXT_BYTES = 1024 * 1024;
+export const ARTIFACT_CACHE_MAX_TEXTS = 16;
+/** Largest text kept (the host caps a version at 1 MiB; a larger one is read live). */
+export const ARTIFACT_CACHE_MAX_TEXT_BYTES = 512 * 1024;
+/**
+ * Stored size of every cached text of one machine together. They live in goat-hot-shell.db,
+ * which a startup reads synchronously; 40 texts of up to 1 MiB per machine had no total bound.
+ */
+export const ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES = 1024 * 1024;
+/** Artifact details kept per machine; the least recently written go first. */
+export const ARTIFACT_CACHE_MAX_DETAILS = 32;
 
 export interface Cached<T> {
   readonly value: T;
@@ -19,6 +28,8 @@ export interface Cached<T> {
 
 interface TextIndex {
   readonly keys: ReadonlyArray<string>;
+  /** UTF-8 size of each key's value, in the same order (missing in indexes of older versions). */
+  readonly sizes?: ReadonlyArray<number>;
 }
 
 function parse<T>(raw: string | null): T | null {
@@ -73,6 +84,19 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
       // A full or unavailable store only loses the offline copy; the live view is unaffected.
     }
   };
+  // An index from an older version has no sizes: count each such text at the largest size.
+  const readTextIndex = (): Array<{ key: string; size: number }> => {
+    const index = parse<TextIndex>(kv.getStringSync(indexKey));
+    return (index?.keys ?? []).map((key, position) => ({
+      key,
+      size: index?.sizes?.[position] ?? ARTIFACT_CACHE_MAX_TEXT_BYTES,
+    }));
+  };
+  const writeTextIndex = (entries: ReadonlyArray<{ key: string; size: number }>) =>
+    kv.setStringSync(
+      indexKey,
+      JSON.stringify({ keys: entries.map((entry) => entry.key), sizes: entries.map((entry) => entry.size) }),
+    );
   const read = <T>(key: string): Cached<T> | null => {
     if (closed) return null;
     try {
@@ -84,13 +108,13 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
   const cache: ArtifactCache = {
     remove: (id) => safe(() => {
       kv.deleteKeySync(detailKey(id));
-      const keys = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
-      const kept = keys.filter((key) => {
+      const entries = readTextIndex();
+      const kept = entries.filter(({ key }) => {
         if (textKeyArtifactId(key) !== id) return true;
         kv.deleteKeySync(key);
         return false;
       });
-      if (kept.length !== keys.length) kv.setStringSync(indexKey, JSON.stringify({ keys: kept }));
+      if (kept.length !== entries.length) writeTextIndex(kept);
       const listed = cache.readList();
       if (listed !== null) kv.setStringSync(listKey, JSON.stringify({
         ...listed, value: listed.value.filter((item) => item.artifactId !== id),
@@ -121,34 +145,55 @@ export function createArtifactCache(kv: HotShellKvStore, environmentId: string):
         const gone = new Set(unlisted.map((record) => record.artifactId));
         if (gone.size === 0) return;
         for (const id of gone) kv.deleteKeySync(detailKey(id));
-        const index = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
-        const kept = index.filter((key) => {
+        const index = readTextIndex();
+        const kept = index.filter(({ key }) => {
           const id = textKeyArtifactId(key);
           if (id === null || !gone.has(id)) return true;
           kv.deleteKeySync(key);
           return false;
         });
-        if (kept.length !== index.length) kv.setStringSync(indexKey, JSON.stringify({ keys: kept }));
+        if (kept.length !== index.length) writeTextIndex(kept);
       }),
     readDetail: (id) => read<ArtifactDetail>(detailKey(id)),
     writeDetail: (detail, now) =>
       safe(() => {
         const id = detail.artifact.artifactId;
-        const keys = parse<string[]>(kv.getStringSync(base + ":details")) ?? [];
-        if (!keys.includes(id)) kv.setStringSync(base + ":details", JSON.stringify([...keys, id]));
+        const known = parse<string[]>(kv.getStringSync(base + ":details")) ?? [];
+        // Most recently written last; the oldest go past ARTIFACT_CACHE_MAX_DETAILS.
+        const keys = [...known.filter((key) => key !== id), id];
+        const evicted = keys.slice(0, Math.max(0, keys.length - ARTIFACT_CACHE_MAX_DETAILS));
+        for (const old of evicted) kv.deleteKeySync(detailKey(old));
+        const kept = keys.slice(evicted.length);
+        if (kept.length !== known.length || known[known.length - 1] !== id) {
+          kv.setStringSync(base + ":details", JSON.stringify(kept));
+        }
         kv.setStringSync(detailKey(id), JSON.stringify({ value: detail, savedAtMs: now }));
       }),
     readText: (id, versionId, sha) => read<string>(textKey(id, versionId, sha)),
     writeText: (id, versionId, sha, text, now) =>
       safe(() => {
+        // UTF-8 takes at least one byte per UTF-16 unit: a longer text is rejected unread.
         if (text.length > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
         const key = textKey(id, versionId, sha);
-        const index = parse<TextIndex>(kv.getStringSync(indexKey))?.keys ?? [];
-        const keys = [...index.filter((k) => k !== key), key];
-        const evicted = keys.slice(0, Math.max(0, keys.length - ARTIFACT_CACHE_MAX_TEXTS));
-        for (const old of evicted) kv.deleteKeySync(old);
-        kv.setStringSync(key, JSON.stringify({ value: text, savedAtMs: now }));
-        kv.setStringSync(indexKey, JSON.stringify({ keys: keys.slice(evicted.length) }));
+        // The limit holds for what is stored: escaping (newlines, quotes) can double a text.
+        const stored = JSON.stringify({ value: text, savedAtMs: now });
+        const storedBytes = utf8ByteLength(stored, ARTIFACT_CACHE_MAX_TEXT_BYTES);
+        if (storedBytes > ARTIFACT_CACHE_MAX_TEXT_BYTES) return;
+        const entries = readTextIndex().filter((entry) => entry.key !== key);
+        entries.push({ key, size: storedBytes });
+        let total = entries.reduce((sum, entry) => sum + entry.size, 0);
+        let drop = 0;
+        // Oldest first; the text being written always stays.
+        while (
+          drop < entries.length - 1 &&
+          (entries.length - drop > ARTIFACT_CACHE_MAX_TEXTS || total > ARTIFACT_CACHE_MAX_TOTAL_TEXT_BYTES)
+        ) {
+          kv.deleteKeySync(entries[drop]!.key);
+          total -= entries[drop]!.size;
+          drop += 1;
+        }
+        kv.setStringSync(key, stored);
+        writeTextIndex(entries.slice(drop));
       }),
     pinnedIds: (list) => {
       const ids = new Set<string>();

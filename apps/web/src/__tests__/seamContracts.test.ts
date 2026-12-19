@@ -99,10 +99,13 @@ describe("cross-language seam contracts", () => {
     // while the paired-phone policy intentionally denies them; any new mismatch is a seam bug.
     // git_create_branch / git_checkout_branch are phone frames under source-control:write since
     // goat2_rp_phone_branch_ops (train 31b); branch delete stays desktop-only.
+    // Webhook routine history (request payloads) and URL token rotation stay with the local owner UI.
     const desktopOnly = new Set([
       "git_delete_branch",
+      "list_webhook_deliveries",
       "native_app_icon_url",
       "resume_computer_use",
+      "rotate_webhook_token",
     ]);
     const denied = new Set(frames.filter(frame => variants.has(frame.split(":")[1]!)).map(frame => frame.split(":")[1]!));
     expect(denied).toEqual(desktopOnly);
@@ -118,6 +121,11 @@ describe("cross-language seam contracts", () => {
     expect(variants.has("git_init")).toBe(false);
     expect(variants.has("subscribe_memory")).toBe(false);
     expect(variants.has("update_scheduled_task")).toBe(false); // conditionally allowed
+    // Every webhook routine frame is LocalUiOnly on a phone, including test and replay, which the
+    // runtime builds outside the `.command({ type })` shape the scan above reads.
+    for (const frame of ["list_webhook_deliveries", "test_webhook_task", "replay_webhook_delivery", "rotate_webhook_token"]) {
+      expect(variants.has(frame), frame).toBe(true);
+    }
     expect(variants.has("subscribe_storage_cleanup")).toBe(true);
     expect(variants.has("not_a_frame")).toBe(false);
   });

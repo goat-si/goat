@@ -77,6 +77,78 @@ function setup(options: { readonly hidden?: boolean; readonly raf?: boolean } = 
 
 const card = (id: string): ThreadCard => ({ id, kind: "thread", title: id, status: "idle", cardSeq: 1, updatedAt: "2026-12-09T00:00:00Z" }) as unknown as ThreadCard;
 
+describe("desktop push and launch paging", () => {
+  it("negotiates capabilities once per connection and waits for each connection's own host_status", () => {
+    const { sent, deliver, transition } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    expect(sent.filter((f) => f.type === "set_push")).toHaveLength(0);
+    expect(sent.filter((f) => f.type === "subscribe_cards")[0]).toMatchObject({ projectPage: { kind: "initial" } });
+    deliver({ type: "host_status", subId: statusId(), push: true, launchPages: true });
+    deliver({ type: "host_status", subId: statusId(), push: true, launchPages: true });
+    expect(sent.filter((f) => f.type === "set_push")).toHaveLength(1);
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
+    transition("closed");
+    transition("open");
+    // A reconnect may reach an older host behind the same address: no launchChildren before its host_status.
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)!.projectPage).toEqual({ kind: "initial" });
+    deliver({ type: "host_status", subId: statusId(), push: true, launchPages: true });
+    expect(sent.filter((f) => f.type === "set_push")).toHaveLength(2);
+    expect(sent.filter((f) => f.type === "subscribe_cards").at(-1)).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
+  });
+
+  it("ends the earlier cards subscription when it opts into launch paging", () => {
+    const { sent, deliver } = setup();
+    const statusId = sent.find((f) => f.type === "subscribe_host_status")!.subId;
+    const first = sent.filter((f) => f.type === "subscribe_cards")[0]!.subId;
+    deliver({ type: "host_status", subId: statusId, launchPages: true });
+    expect(sent).toContainEqual({ type: "unsubscribe", subId: first });
+    const paged = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(paged.subId).not.toBe(first);
+    expect(paged).toMatchObject({ after: null, projectPage: { kind: "initial", launchChildren: true } });
+  });
+
+  it("subscribes without launch paging when a host refuses it, and does not ask that connection again", () => {
+    const { sent, deliver } = setup();
+    const statusId = () => sent.filter((f) => f.type === "subscribe_host_status").at(-1)!.subId;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    const remembered = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(remembered).toMatchObject({ projectPage: { kind: "initial", launchChildren: true } });
+    deliver({ type: "error", subId: remembered.subId, code: "bad_frame", message: "unknown field launchChildren" });
+    expect(sent).toContainEqual({ type: "unsubscribe", subId: remembered.subId });
+    const retry = sent.filter((f) => f.type === "subscribe_cards").at(-1)!;
+    expect(retry.subId).not.toBe(remembered.subId);
+    expect(retry.projectPage).toEqual({ kind: "initial" });
+    const count = sent.filter((f) => f.type === "subscribe_cards").length;
+    deliver({ type: "host_status", subId: statusId(), launchPages: true });
+    expect(sent.filter((f) => f.type === "subscribe_cards")).toHaveLength(count);
+  });
+
+  it("applies batched cards and merges delta cursors", () => {
+    const { client, deliver } = setup();
+    const individual = setup();
+    for (const item of [card("a"), card("b")]) individual.deliver({ type: "card_changed", subId: "cards-1", card: item });
+    individual.deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e", cardSeq: 1, remotes: [{ nodeId: "n1", epoch: "r", cardSeq: 1 }] } });
+    deliver({ type: "cards_changed", subId: "cards-1", cards: [card("a"), card("b")] });
+    deliver({ type: "cards_caught_up", subId: "cards-1", cursor: { epoch: "e", cardSeq: 1, remotes: [{ nodeId: "n1", epoch: "r", cardSeq: 1 }] } });
+    deliver({ type: "cards_caught_up", subId: "cards-1", delta: true, cursor: { epoch: "e", cardSeq: 2, remotes: [{ nodeId: "n2", epoch: "r", cardSeq: 2 }] } });
+    expect(Object.keys(client.getSnapshot().state.cards).sort()).toEqual(["a", "b"]);
+    expect(client.getSnapshot().state.cards).toEqual(individual.client.getSnapshot().state.cards);
+    expect(client.getSnapshot().state.cardCursor?.remotes?.map((r) => r.nodeId)).toEqual(["n1", "n2"]);
+  });
+
+  it("never opts in when the host does not advertise the capabilities", () => {
+    const { sent, deliver, transition } = setup();
+    const status = sent.find((f) => f.type === "subscribe_host_status")!;
+    deliver({ type: "host_status", subId: status.subId });
+    transition("closed");
+    transition("open");
+    expect(sent.filter((f) => f.type === "set_push")).toHaveLength(0);
+    for (const frame of sent.filter((f) => f.type === "subscribe_cards")) {
+      expect(frame.projectPage).not.toHaveProperty("launchChildren");
+    }
+  });
+});
+
 describe("sign_in_changed", () => {
   it("reaches every watcher with its kind, keeps going past a failing watcher, and stops after unsubscribe", () => {
     const { client, platform, deliver } = setup();

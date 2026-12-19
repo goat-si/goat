@@ -1080,3 +1080,6 @@ async fn a_pooled_main_bots_remote_resend_carries_its_fence() {
     );
     q.shutdown().await;
 }
+
+#[path = "brain_6312_tests.rs"]
+mod issue_6312;

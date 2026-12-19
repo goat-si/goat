@@ -107,12 +107,13 @@ impl Actor {
                     self.goal_knowledge.send_replace(GoalKnowledge::Unknown);
                 }
             }
-            Internal::GoalActivated { generation, result } => {
-                // As with TurnsListed and ConfigRead, apply queued notifications first so the
-                // RPC answer wins over frames read before it. A notification read after the
-                // answer (such as GoalUpdated("complete")) can also be drained here; track
-                // `goal_revision` so a newer terminal goal notification is never clobbered back
-                // to `goal_active = true`.
+            Internal::GoalActivated {
+                generation,
+                goal_rev,
+                result,
+            } => {
+                // Drain queued notifications first; ignore a pre-activation transient Paused
+                // notification while refusing to clobber any post-answer or terminal goal state.
                 let revision_before = self.goal_revision;
                 while let Ok(inbound) = self.inbound.try_recv() {
                     Box::pin(self.on_inbound_event(Some(inbound))).await;
@@ -142,7 +143,16 @@ impl Actor {
                         if value.pointer("/goal/status").and_then(Value::as_str)
                             == Some("active") =>
                     {
-                        if self.goal_revision == revision_before {
+                        let drained_newer = self.goal_revision != revision_before;
+                        let terminal_while_activating = self.goal_revision != goal_rev
+                            && match self.held_goal.as_ref() {
+                                Some(None) => true,
+                                Some(Some(goal)) => {
+                                    goal.status != goat2_contracts::ProviderGoalStatus::Paused
+                                }
+                                None => false,
+                            };
+                        if !drained_newer && !terminal_while_activating {
                             self.goal_active = true;
                             if let Some(goal) = value.get("goal").and_then(provider_goal) {
                                 self.held_goal = Some(goal);

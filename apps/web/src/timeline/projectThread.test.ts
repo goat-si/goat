@@ -40,6 +40,44 @@ describe("fork history projection cache", () => {
     expect(cache.inheritedProjection([...segments], true)).not.toBe(inherited);
     expect(cache.inheritedProjection(segments, false)).toBeNull();
   });
+
+  // #6296: a fork keeps the parent's answered questions, so the draft such a question was about stays out of the fold.
+  const reply = (seq: number, runId: string, id: string, text: string, phase: "commentary" | "final_answer"): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase }) });
+  const question = (seq: number, runId: string, id: string, requestId: string): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "user_input_request", requestId, questions: [{ id: "review", header: "Draft", question: "Does this draft work?", options: [{ label: "Looks good", description: "Send it" }, { label: "I have edits", description: "Change it" }] }] }) });
+  // The parent's turn: a draft, a tool, then a question. hostRunId names the request's run (null for request.ask).
+  const askedParent = (itemRequestId: string, hostRequestId: string, hostRunId: string | null): LogLine[] => [
+    accepted(1, "i", "draft a reply"),
+    started(2, "r", ["i"]),
+    reply(3, "r", "draft", "Draft reply: the export fix ships Monday.", "commentary"),
+    command(4, "r", "c", "ls"),
+    question(5, "r", "q-item", itemRequestId),
+    line(6, at(6), { type: "request.opened", requestId: hostRequestId, runId: hostRunId, itemId: "q-item", kind: "question", summary: "Does this draft work?" }),
+    line(7, at(7), { type: "request.resolved", requestId: hostRequestId, outcome: "answered", answers: { review: "I have edits" } }),
+    reply(8, "r", "final", "Tell me what to change.", "final_answer"),
+    finished(9, "r"),
+  ];
+  const forkTexts = (lines: LogLine[], withAnswers: boolean) => {
+    const cache = createForkHistoryProjection();
+    const childLines = [accepted(1, "ci", "in the fork"), started(2, "child-run", ["ci"]), answer(3, "child-run", "ca", "Forked."), finished(4, "child-run")];
+    const childProjected = project(childLines);
+    const composed = cache.combine(cache.inheritedProjection([{ threadId: "parent", epoch: "e", through: 9, lines, contextLines: [] }], true), cache.childProjection(true, "child", childLines, childProjected, {}, undefined));
+    const projected = cache.project(childProjected, composed, "child");
+    const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
+    const rows = deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, ...(withAnswers ? { answeredRequestIds: projected.answeredRequestIds } : {}) });
+    return rows.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
+  };
+
+  it("keeps an inherited answered request.ask's draft out of the fork's fold", () => {
+    const lines = askedParent("req-ask", "req-ask", null);
+    expect(forkTexts(lines, true)).toEqual(["Draft reply: the export fix ships Monday.", "Tell me what to change.", "Forked."]);
+    expect(forkTexts(lines, false)).toEqual(["Tell me what to change.", "Forked."]);
+  });
+
+  it("matches an inherited answered question by its qualified run and item when the host request id differs", () => {
+    expect(forkTexts(askedParent("native-1", "host-1", "r"), true)).toEqual(["Draft reply: the export fix ships Monday.", "Tell me what to change.", "Forked."]);
+  });
 });
 
 describe("projectGoat2Thread", () => {

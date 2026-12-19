@@ -32,6 +32,23 @@ func atBottom(_ feed: GoatThreadFeedView) -> Bool {
   return abs(view.contentOffset.y - bottom) <= 1
 }
 
+/// IMG_3454: a tap near the transparent thread header lands on the status bar, and UIKit's status-bar
+/// scroll-to-top threw a long pinned chat to its oldest row. UIKit only does that for a scroll view whose
+/// scrollsToTop is on and whose delegate does not refuse it; the feed must be neither.
+private func checkStatusBarTapKeepsReadingPosition() {
+  let feed = makeFeed(height: 480)
+  feed.setContentInsets(top: 118, bottom: 90)
+  let rows = (0..<40).map { index in
+    #"{"id":"s\#(index)","kind":"assistant","text":{"base":0,"value":"\#(String(repeating: "Long thread words ", count: 6))"}}"#
+  }.joined(separator: ",")
+  feed.apply(batch(0, 1, #"{"op":"resetWindow","rows":[\#(rows)]}"#))
+  let view = feed.collectionView
+  view.layoutIfNeeded()
+  check(atBottom(feed), "long feed rests on its newest row")
+  let statusBarScrollsFeed = view.scrollsToTop && (view.delegate?.scrollViewShouldScrollToTop?(view) ?? true)
+  check(!statusBarScrollsFeed, "a status-bar tap must not scroll the chat feed to its oldest row")
+}
+
 private func checkShortFeedInsets() {
   let feed = makeFeed()
   let view = feed.collectionView
@@ -127,10 +144,78 @@ private func checkVisibleRangeDeltaCoalescing() {
         "structural insert visible-range event tags revision 7")
 }
 
+private func checkMemoryBoundsAndTeardown() {
+  // 1. markdownCaches bounded to <= 128 and purged on memory warning.
+  let feed = makeFeed()
+  for i in 0..<(GoatThreadFeedCoreView.maxMarkdownCaches + 40) {
+    _ = feed.core.markdown(rowId: "md-\(i)", text: "Paragraph **\(i)** with www.example.com")
+  }
+  check(feed.core.markdownCacheCountForTesting <= GoatThreadFeedCoreView.maxMarkdownCaches,
+        "markdownCaches exceeded bound: \(feed.core.markdownCacheCountForTesting)")
+
+  // 2. FeedCollectionViewLayout cachedHeights bounded to <= 512, safe across duplicate/invalidated keys, and purged on memory warning.
+  let layout = FeedCollectionViewLayout(sideInsets: FeedSideInsets())
+  for i in 0..<(FeedCollectionViewLayout.maxCachedHeights * 3) {
+    let repeatedId = ExactRowID("repeat-hot")
+    layout.invalidateHeight(for: repeatedId)
+    layout.updateMeasuredHeight(at: -1, exactId: repeatedId, to: CGFloat(70 + (i % 20)))
+  }
+  check(layout.cachedHeightCount == 1, "repeated invalidate/remeasure keeps 1 live entry")
+  check(layout.cachedHeightOrderCountForTesting <= FeedCollectionViewLayout.maxCachedHeights * 2,
+        "order queue compacted under repeated invalidations: \(layout.cachedHeightOrderCountForTesting)")
+
+  // Fresh measurement of a hot key must not be evicted prematurely by its stale earlier order entries.
+  let hotKey = ExactRowID("repeat-hot")
+  layout.updateMeasuredHeight(at: -1, exactId: hotKey, to: 123)
+  for i in 0..<(FeedCollectionViewLayout.maxCachedHeights - 1) {
+    layout.updateMeasuredHeight(at: -1, exactId: ExactRowID("fill-\(i)"), to: CGFloat(60 + (i % 40)))
+  }
+  check(layout.cachedHeight(for: hotKey) == 123, "fresh hot measurement survived fill up to capacity")
+  for i in 0..<80 {
+    layout.updateMeasuredHeight(at: -1, exactId: ExactRowID("overflow-\(i)"), to: CGFloat(60 + (i % 40)))
+  }
+  check(layout.cachedHeightCount <= FeedCollectionViewLayout.maxCachedHeights,
+        "cachedHeights exceeded bound: \(layout.cachedHeightCount)")
+  layout.purgeCachedHeights()
+  check(layout.cachedHeightCount == 0, "purgeCachedHeights cleared cachedHeights")
+
+  // Populate feed's own layout cache and trigger didReceiveMemoryWarningNotification.
+  feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[{"id":"m1","kind":"assistant","text":{"base":0,"value":"Hello **world**"}}]}"#))
+  feed.collectionView.layoutIfNeeded()
+  check(feed.core.markdownCacheCountForTesting > 0, "markdown cache populated before warning")
+  NotificationCenter.default.post(name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+  check(feed.core.markdownCacheCountForTesting == 0, "memory warning purged markdownCaches")
+  check(feed.core.layoutCachedHeightCountForTesting == 0, "memory warning purged layout cachedHeights")
+
+  // 3. deinit tears down live WKWebViews in the pool (hold strong reference so assertions test real torn-down view).
+  var retainedWebView: WKWebView?
+  do {
+    let ephemeral = makeFeed()
+    let row = FeedRow(
+      id: "web-1",
+      kind: .mcpApp,
+      text: nil,
+      output: nil,
+      fields: ["id": .string("web-1"), "kind": .string("mcpApp"), "document": .string("<html><body>ok</body></html>")]
+    )
+    let webView = ephemeral.webViews.acquire(row)
+    check(webView != nil, "webView acquired before deinit")
+    check(webView?.navigationDelegate != nil, "webView has navigationDelegate while live")
+    retainedWebView = webView
+  }
+  check(retainedWebView != nil, "webView reference held strongly for teardown check")
+  check(retainedWebView?.navigationDelegate == nil, "deinit cleared WKWebView navigationDelegate")
+  check(retainedWebView?.uiDelegate == nil, "deinit cleared WKWebView uiDelegate")
+  check(retainedWebView?.superview == nil, "deinit detached WKWebView")
+  retainedWebView = nil
+}
+
 func runViewTests() {
+  checkStatusBarTapKeepsReadingPosition()
   checkFormulaReentry()
   checkShortFeedInsets()
   checkVisibleRangeDeltaCoalescing()
+  checkMemoryBoundsAndTeardown()
   check(FeedTheme.decode(themeJSON()) != nil, "theme decodes")
   check(FeedTheme.decode(themeJSON().replacingOccurrences(of: "\"#808080\"", with: "\"oklch(0.2 0 0)\"")) == nil,
         "theme refuses colors it cannot draw")

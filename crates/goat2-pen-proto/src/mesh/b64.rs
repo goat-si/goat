@@ -4,7 +4,19 @@
 //! is refused, and non-zero bits after the last whole byte are accepted (so one key has more than one spelling; Go keys
 //! records and members by the spelling, and so does this port).
 
+use base64::Engine as _;
+use base64::alphabet::URL_SAFE;
+use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+use zeroize::Zeroizing;
+
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+const GO_RAW_URL: GeneralPurpose = GeneralPurpose::new(
+    &URL_SAFE,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::RequireNone)
+        .with_decode_allow_trailing_bits(true),
+);
 
 /// `ident.B64.EncodeToString`.
 pub fn encode(b: &[u8]) -> String {
@@ -22,34 +34,30 @@ pub fn encode(b: &[u8]) -> String {
     out
 }
 
-/// `ident.B64.DecodeString`.
-pub fn decode(s: &str) -> Option<Vec<u8>> {
-    let mut vals = Vec::with_capacity(s.len());
-    for c in s.bytes() {
-        if c == b'\r' || c == b'\n' {
-            continue;
-        }
-        let d = ALPHABET.iter().position(|&a| a == c)?;
-        vals.push(d as u32);
-    }
-    if vals.len() % 4 == 1 {
+/// `ident.B64.DecodeString` into zeroizing, preallocated storage (no unzeroized intermediate digit vector).
+pub fn decode_zeroizing(s: &str) -> Option<Zeroizing<Vec<u8>>> {
+    let mut cleaned = Zeroizing::new(Vec::with_capacity(s.len()));
+    cleaned.extend(s.bytes().filter(|&c| c != b'\r' && c != b'\n'));
+    if cleaned.len() % 4 == 1 {
         return None;
     }
-    let mut out = Vec::with_capacity(vals.len() * 3 / 4);
-    for chunk in vals.chunks(4) {
-        let n = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |n, (i, &d)| n | (d << (18 - 6 * i)));
-        let bytes = n.to_be_bytes();
-        out.extend_from_slice(&bytes[1..chunk.len()]);
-    }
+    let mut out = Zeroizing::new(vec![0u8; cleaned.len() / 4 * 3 + 3]);
+    let n = GO_RAW_URL
+        .decode_slice(cleaned.as_slice(), out.as_mut_slice())
+        .ok()?;
+    out.truncate(n);
     Some(out)
+}
+
+/// `ident.B64.DecodeString`.
+pub fn decode(s: &str) -> Option<Vec<u8>> {
+    decode_zeroizing(s).map(|mut z| std::mem::take(&mut *z))
 }
 
 /// `ident.DecodeKey`: a lenient base64url string that decodes to 32 bytes.
 pub fn decode_key(s: &str) -> Option<[u8; 32]> {
-    decode(s)?.try_into().ok()
+    let raw = decode_zeroizing(s)?;
+    raw.as_slice().try_into().ok()
 }
 
 #[cfg(test)]

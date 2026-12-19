@@ -27,6 +27,8 @@ pub mod halt {
     pub const LEFT: &str = "left";
     /// Rust only: the D7a fail-closed state (only a terminal halt replaces it).
     pub const FAIL_CLOSED: &str = "fail-closed";
+    /// A running or interrupted account deletion holds the relay uplinks (`deletionHolds`, `daemon.go:841-848`).
+    pub const ACCOUNT_DELETED: &str = "account-deleted";
 }
 
 /// One uplink.
@@ -104,6 +106,27 @@ impl RelayBoard {
         if !terminal(&b.halted) && b.halted != halt::FAIL_CLOSED {
             b.halted = why.to_owned();
         }
+    }
+
+    /// Drops every slot and halts with `why` only while no halt reason is set (Go's `startUplinks` with the gate
+    /// closed, `if d.halted == "" { d.halted = "anonymous" }`, `daemon.go:835-840`): a halt already set (a sign-out,
+    /// a deletion, a terminal one) keeps its reason.
+    pub fn hold_if_open(&self, why: &str) {
+        let mut b = self.lock();
+        b.slots.clear();
+        b.generation += 1;
+        if b.halted.is_empty() {
+            b.halted = why.to_owned();
+        }
+    }
+
+    /// Clears the relay-reached latch (`d.relayReachedUp.Store(false); d.relayLastUp.Store(0)`, `account.go:1001-1002,
+    /// 1021-1022`): after an account deletion starts or its hold is set, an uplink that was up before no longer counts
+    /// for the LAN advice.
+    pub fn clear_reached(&self) {
+        let mut b = self.lock();
+        b.reached_up = false;
+        b.last_up = None;
     }
 
     /// `stopUplinks`: halts with `why` and keeps the slots for the listing; a terminal halt is never overwritten,

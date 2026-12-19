@@ -274,3 +274,24 @@ Remaining gaps on thread events:
    requests of the same kind opened one after the other (the first answered in between) produce
    the same kind, oldest time and counts, so the consumer's 10-minute dedup suppresses the second.
    Next step: dedup on a request id once the card exposes one.
+
+## Update 2026-12-19: merge with #6383 (W1-A webhook routines)
+
+#6383 landed first (webhook routines end to end: auth modes, capture mode, test and replay). The
+branch merged `origin/goat2` at `96ba69dc85` once, on top of `08611944b2ad` (no rebase):
+
+- `scheduled_tasks/mod.rs`: the wire conversions stay in `convert.rs`, now with #6383's
+  `capture_mode`, signature `scheme` / write-only `secret`, and the view's `webhookAuth`,
+  `webhookPath` and `captureMode`.
+- `service.rs`: #6383's routine-write guard and gateway sync run as landed. The thread event
+  opt-in hook runs after them, under the same guard (the hook takes only the watcher's lock and the
+  store lock, and nothing takes those before the guard).
+- `store.rs`: both new tables (`webhook_capture_arms`, `scheduled_task_threads`).
+- `edit.rs`: webhook signatures go through #6383's `validate_signature`, and the event kinds are
+  checked by `validate_and_normalize`.
+- MCP `schedule.*`: the trigger input carries both `captureMode` and the event fields. `mcp_event`
+  and `thread_event` refuse `captureMode` like the other webhook options. The catalog keeps #6383's
+  webhook text and adds the two event trigger lines.
+- TypeScript: client-runtime keeps #6383's capture and delivery mappers next to
+  `isAppScheduleView`, the contracts tests keep both suites, and `packages/contracts-rs` is
+  regenerated.

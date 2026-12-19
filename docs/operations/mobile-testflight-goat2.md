@@ -183,7 +183,9 @@ The same rule applies to every mobile PR: the PR Evidence check
 (`.github/workflows/pr-evidence.yml`) fails a PR that changes production code under `apps/mobile/`
 until its description embeds an iOS Simulator screenshot of the current head, taken past the splash
 screen and uploaded with `scripts/pr-evidence-upload.sh` from that head (for a fork without push
-access, a maintainer boots the head and uploads). Evidence from an older head does not count.
+access, a maintainer boots the head and uploads). Evidence from an older head does not count. Native app PRs
+(`apps/mobile-ios`, `apps/mobile-android`) get the same head-tied check on every base branch, with the changed screen
+in Light and Dark (AGENTS.md section 8).
 
 ### Build numbers and archive verification
 

@@ -3,6 +3,17 @@
 // Frame-height fitting (its ceiling is a v1 contract constant) and the frame document with its default palettes
 // stay in @goat2/shared.
 import type { ThemeAppearance, ThemeColors } from "./themePalettes.ts";
+export {
+  GOAT_VIZ_OPEN_LINK_TYPE,
+  HTML_RENDER_LINK_GUARD_SNIPPET,
+  HTML_RENDER_MAX_LINK_BYTES,
+  OPEN_LINK_METHOD,
+  normalizeSafeExternalHttpUrl,
+  readGoatVizOpenLink,
+  readHtmlRenderLinkRequest,
+  type GoatVizOpenLinkMessage,
+  type HtmlRenderLinkValidationOptions,
+} from "./htmlRenderLinkGuard.ts";
 
 // This package builds without DOM or Node types. Every client that runs it (browser, Electron, Hermes on the phone)
 // has the WHATWG TextEncoder; this is the part of it the byte budgets use.
@@ -270,12 +281,10 @@ export const GOAT_VIZ_READY_TYPE = "goat/ready";
 export const GOAT_VIZ_SIZE_TYPE = "goat/size";
 export const GOAT_VIZ_RESIZE_TYPE = "goat/resize";
 export const GOAT_VIZ_ERROR_TYPE = "goat/error";
-export const GOAT_VIZ_OPEN_LINK_TYPE = "goat/open-link";
 export const GOAT_VIZ_FOLLOW_UP_TYPE = "goat/follow-up";
 export const GOAT_VIZ_STATE_WRITE_TYPE = "goat/state-write";
 
 export const HOST_CONTEXT_CHANGED_METHOD = "ui/notifications/host-context-changed";
-export const OPEN_LINK_METHOD = "ui/open-link";
 export const SIZE_CHANGED_METHOD = "ui/notifications/size-changed";
 export const GOAT_SHORTCUTS_METHOD = "goat/notifications/shortcuts";
 export const GOAT_KEY_DOWN_METHOD = "goat/notifications/keydown";
@@ -318,13 +327,6 @@ export interface GoatVizErrorMessage {
   readonly kind: GoatVizErrorKind;
   readonly message: string;
   readonly line?: number | undefined;
-}
-
-export interface GoatVizOpenLinkMessage {
-  readonly type: typeof GOAT_VIZ_OPEN_LINK_TYPE;
-  readonly href: string;
-  readonly metaKey: boolean;
-  readonly ctrlKey: boolean;
 }
 
 export interface GoatVizFollowUpMessage {
@@ -406,19 +408,6 @@ export function readGoatVizError(data: unknown): GoatVizErrorMessage | undefined
   };
 }
 
-export function readGoatVizOpenLink(data: unknown): GoatVizOpenLinkMessage | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { type, href, metaKey, ctrlKey } = data as Record<string, unknown>;
-  if (type !== GOAT_VIZ_OPEN_LINK_TYPE) return undefined;
-  if (typeof href !== "string" || !/^https?:\/\//i.test(href)) return undefined;
-  return {
-    type: GOAT_VIZ_OPEN_LINK_TYPE,
-    href,
-    metaKey: metaKey === true,
-    ctrlKey: ctrlKey === true,
-  };
-}
-
 export function readGoatVizFollowUp(data: unknown): GoatVizFollowUpMessage | undefined {
   if (typeof data !== "object" || data === null) return undefined;
   const { type, prompt, title } = data as Record<string, unknown>;
@@ -448,25 +437,6 @@ export function readHtmlRenderContentHeight(data: unknown): number | undefined {
       ? (params as { height?: unknown }).height
       : undefined;
   return typeof height === "number" && Number.isFinite(height) && height > 0 ? height : undefined;
-}
-
-export function readHtmlRenderLinkRequest(data: unknown):
-  | {
-      readonly id: string | number;
-      readonly url: string;
-      readonly metaKey: boolean;
-      readonly ctrlKey: boolean;
-    }
-  | undefined {
-  if (typeof data !== "object" || data === null) return undefined;
-  const { jsonrpc, id, method, params } = data as Record<string, unknown>;
-  if (jsonrpc !== "2.0" || method !== OPEN_LINK_METHOD) return undefined;
-  if (typeof id !== "string" && typeof id !== "number") return undefined;
-  if (typeof params !== "object" || params === null) return undefined;
-  const { url, metaKey, ctrlKey } = params as Record<string, unknown>;
-  return typeof url === "string" && /^https?:\/\//i.test(url)
-    ? { id, url, metaKey: metaKey === true, ctrlKey: ctrlKey === true }
-    : undefined;
 }
 
 interface HtmlRenderImage {

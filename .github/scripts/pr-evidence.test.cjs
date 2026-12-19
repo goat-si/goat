@@ -23,7 +23,7 @@ test("native Go bridge changes do not require screenshots, but UI changes do", (
     "pen/internal/phoneoracle/direct.go", "pen/internal/phoneoracle/direct_test.go", "pen/internal/phoneoracle/dial.go",
     "pen/protocol/CONTRACT.md",
   ];
-  const input = {paths, count: paths.length, headMatches: true, body: "", labels: [], comments: [], author: "author"};
+  const input = {paths, count: paths.length, headMatches: true, body: "", labels: [], comments: [], author: "author", baseRef: "goat2", number: e.NATIVE_EVIDENCE_FROM_PR};
   assert.equal(e.assess(input), null);
   assert.equal(e.uiPathsChanged(["apps/web/server/main.go"]), false);
   assert.equal(e.uiPathsChanged(["apps/mobile/modules/goat-example/go/go.mod"]), false);
@@ -55,7 +55,7 @@ test("waivers require a different authorized commenter and local negation", () =
   for (const c of [{author_association:"OWNER",user:{login:"AUTHOR"},body:"no gui"}, {author_association:"CONTRIBUTOR",user:{login:"other"},body:"no gui"}, {author_association:"MEMBER",user:{login:"other"},body:"No API changes. Add a UI screenshot"}]) assert.equal(e.hasOverride([c], "author"), false);
 });
 test("decision enforces completeness before evidence or waiver", () => {
-  const input = {paths:["apps/web/src/App.tsx"],count:1,headMatches:true,body:"",labels:[],comments:[],author:"author"};
+  const input = {paths:["apps/web/src/App.tsx"],count:1,headMatches:true,body:"",labels:[],comments:[],author:"author",baseRef:"goat2",number:e.NATIVE_EVIDENCE_FROM_PR};
   assert.equal(e.assess(input), "missing_screenshot");
   assert.equal(e.assess({...input, body:"![x](url)"}), null);
   assert.equal(e.assess({...input, labels:["ui-screenshot-waived"]}), null);
@@ -63,7 +63,7 @@ test("decision enforces completeness before evidence or waiver", () => {
   assert.equal(e.assess({...input, headMatches:false, labels:["ui-screenshot-waived"]}), "incomplete_files");
 });
 
-const mobileInput = {count: 1, headMatches: true, body: "", labels: [], comments: [], author: "author", mobileEvidence: false};
+const mobileInput = {count: 1, headMatches: true, body: "", labels: [], comments: [], author: "author", mobileEvidence: false, baseRef: "goat2", number: e.NATIVE_EVIDENCE_FROM_PR};
 const reviewerNoUi = [{author_association: "MEMBER", user: {login: "reviewer"}, body: "No UI change"}];
 const HEAD = "0123456789abcdef0123456789abcdef01234567";
 const OLD_HEAD = "fedcba9876543210fedcba9876543210fedcba98";
@@ -162,4 +162,178 @@ test("a typed head attestation is never mobile evidence: only a verified head up
     `iOS Simulator evidence: ${HEAD}\n\n    ![x](missing.png)`,
     `iOS Simulator evidence: ${HEAD}\nhttps://github.com/user-attachments/assets/123-abc`,
   ]) assert.deepEqual(e.headEvidenceAssets(body, ctx), [], body);
+});
+
+// Native iOS/Android rule (owner 2026-12-19): head-tied evidence on every base, for PRs numbered from the cutoff.
+const CUT = e.NATIVE_EVIDENCE_FROM_PR;
+const nativeInput = {...mobileInput, baseRef: "goat2_native_ios_trunk", number: CUT};
+const NATIVE_PRODUCTION = [
+  "apps/mobile-ios/Sources/Features/Bots/BotsTabView.swift", "apps/mobile-ios/Sources/App/GoatAppBootstrap.swift",
+  "apps/mobile-ios/project.yml", "apps/mobile-ios/Package.swift", "apps/mobile-ios/SupportingFiles/Info.plist",
+  "apps/mobile-ios/Configs/Base.xcconfig", "apps/mobile-ios/Sources/Tests/Helper.swift", "apps/mobile-ios/Sources/My.gitignore.swift",
+  "apps/mobile-android/app/src/main/java/si/goat/mobile/features/gitwrite/GitWriteState.kt",
+  "apps/mobile-android/app/src/main/java/si/goat/mobile/test/Probe.kt", "apps/mobile-android/app/src/main/res/values/themes.xml",
+  "apps/mobile-android/app/src/main/AndroidManifest.xml", "apps/mobile-android/app/build.gradle.kts",
+  "apps/mobile-android/gradle/libs.versions.toml", "apps/mobile-android/app/proguard-rules.pro",
+  // The Gradle wrapper picks the Gradle that builds the APK, so it counts like RN package and build config.
+  "apps/mobile-android/gradlew", "apps/mobile-android/gradlew.bat",
+  "apps/mobile-android/gradle/wrapper/gradle-wrapper.properties", "apps/mobile-android/gradle/wrapper/gradle-wrapper.jar",
+];
+
+test("the native cutoff is a pull request number above the grandfathered native backlog", () => {
+  assert.ok(Number.isInteger(CUT) && CUT > 6513, String(CUT));
+});
+
+test("native production paths need head-tied evidence on any base", () => {
+  for (const path of NATIVE_PRODUCTION) {
+    assert.equal(e.nativeProductionPathsChanged([path]), true, path);
+    for (const baseRef of ["goat2", "goat2_native_ios_trunk", "goat2_native_android_trunk", "goat2_wave7a_native_ios_design"]) {
+      const input = {...nativeInput, baseRef, paths: [path]};
+      assert.equal(e.assess(input), "missing_native_screenshot", `${baseRef} ${path}`);
+      // A plain image, a drag-dropped attachment or a reviewer's "no UI change" never counts.
+      for (const body of ["![after](https://example.com/a.png)", "https://github.com/user-attachments/assets/123-abc"]) {
+        assert.equal(e.assess({...input, body}), "missing_native_screenshot", body);
+      }
+      assert.equal(e.assess({...input, comments: reviewerNoUi}), "missing_native_screenshot");
+      assert.equal(e.assess({...input, mobileEvidence: true}), null);
+      assert.equal(e.assess({...input, labels: ["ui-screenshot-waived"]}), null);
+      assert.equal(e.assess({...input, headMatches: false, mobileEvidence: true}), "incomplete_files");
+    }
+  }
+});
+
+test("native tests, Markdown and .gitignore files need no evidence", () => {
+  for (const path of [
+    "apps/mobile-ios/Tests/GoatMobileiOSTests/BotsAndThreadsTests.swift", "apps/mobile-ios/README.md",
+    "apps/mobile-ios/.gitignore", "apps/mobile-android/.gitignore", "apps/mobile-android/README.md", "apps/mobile-android/docs/notes.mdx",
+    "apps/mobile-android/app/src/test/java/si/goat/mobile/features/M4BGitWriteTests.kt",
+    "apps/mobile-android/app/src/androidTest/java/si/goat/mobile/BootTest.kt",
+  ]) {
+    assert.equal(e.nativeProductionPathsChanged([path]), false, path);
+    assert.equal(e.assess({...nativeInput, paths: [path]}), null, path);
+    assert.equal(e.assess({...nativeInput, baseRef: "goat2", paths: [path]}), null, path);
+  }
+});
+
+test("native pull requests below the cutoff are never failed by the native rule, also after a retarget to goat2", () => {
+  for (const number of [CUT - 1, 6513, 6472]) {
+    for (const baseRef of ["goat2_native_ios_trunk", "goat2"]) {
+      assert.equal(e.assess({...nativeInput, number, baseRef, paths: NATIVE_PRODUCTION, count: NATIVE_PRODUCTION.length}), null, `${number} ${baseRef}`);
+    }
+  }
+  // The older rules still apply to their own paths in a grandfathered pull request into goat2.
+  const old = {...nativeInput, number: CUT - 1, baseRef: "goat2", count: 2};
+  assert.equal(e.assess({...old, paths: ["apps/mobile-ios/project.yml", "apps/mobile/src/App.tsx"]}), "missing_mobile_simulator_screenshot");
+  assert.equal(e.assess({...old, paths: ["apps/mobile-ios/project.yml", "apps/web/src/App.tsx"]}), "missing_screenshot");
+});
+
+test("web, desktop and RN mobile rules keep their goat2-only scope; the native rule runs on any base", () => {
+  for (const path of ["apps/web/src/App.tsx", "apps/desktop/src/main.ts", "apps/mobile/src/i18n/safeGT.ts", "packages/bot-face/src/Face.tsx"]) {
+    assert.equal(e.assess({...nativeInput, paths: [path]}), null, path);
+    assert.notEqual(e.assess({...nativeInput, baseRef: "goat2", paths: [path]}), null, path);
+  }
+  assert.equal(e.assess({...nativeInput, paths: ["apps/web/src/App.tsx", "apps/mobile-ios/project.yml"], count: 2}), "missing_native_screenshot");
+});
+
+test("mixed native and web or RN mobile pull requests", () => {
+  const mixed = {...nativeInput, baseRef: "goat2", paths: ["apps/web/src/App.tsx", "apps/mobile-android/app/build.gradle.kts"], count: 2};
+  assert.equal(e.assess(mixed), "missing_native_screenshot");
+  // A web screenshot does not satisfy the native rule; a head-tied upload satisfies both (it is a rendered image).
+  assert.equal(e.assess({...mixed, body: "![web](https://example.com/a.png)"}), "missing_native_screenshot");
+  assert.equal(e.assess({...mixed, mobileEvidence: true}), null);
+  assert.equal(e.assess({...mixed, labels: ["ui-screenshot-waived"]}), null);
+  const both = {...mixed, paths: ["apps/mobile/src/App.tsx", "apps/mobile-ios/project.yml"]};
+  assert.equal(e.assess(both), "missing_mobile_and_native_screenshot");
+  assert.equal(e.assess({...both, mobileEvidence: true}), null);
+  const message = e.evidenceMessage("missing_mobile_and_native_screenshot");
+  assert.match(message.reason, /apps\/mobile\//);
+  assert.match(message.reason, /apps\/mobile-ios\//);
+  // On another base only the native part of a mixed RN + native pull request is assessed.
+  assert.equal(e.assess({...both, baseRef: "goat2_native_ios_trunk"}), "missing_native_screenshot");
+});
+
+test("an upload for an older head is not native evidence", () => {
+  const body = `![sim.png](${assetUrl(OLD_HEAD)})\n![dark.png](${assetUrl(OLD_HEAD, {name: "dark.png"})})`;
+  const mobileEvidence = e.headEvidenceAssets(body, ctx).length > 0;
+  assert.equal(mobileEvidence, false);
+  assert.equal(e.assess({...nativeInput, number: Math.max(CUT, ctx.number), paths: ["apps/mobile-ios/project.yml"], body, mobileEvidence}), "missing_native_screenshot");
+  assert.equal(e.headEvidenceAssets(`![sim.png](${assetUrl(HEAD)})`, ctx).length, 1);
+});
+
+test("assess fails loudly without the base ref or the pull request number", () => {
+  const input = {...nativeInput, paths: ["apps/mobile-ios/project.yml"]};
+  for (const bad of [{baseRef: undefined}, {baseRef: ""}, {number: undefined}, {number: 0}, {number: "6600"}, {number: 1.5}]) {
+    assert.throws(() => e.assess({...input, ...bad}), TypeError, JSON.stringify(bad));
+  }
+});
+
+test("the native message asks for Light and Dark head captures uploaded with the script", () => {
+  const message = e.evidenceMessage("missing_native_screenshot");
+  assert.match(message.heading, /Native/);
+  for (const needle of [/apps\/mobile-ios\//, /apps\/mobile-android\//, /iOS Simulator \(GOAT Dev iPhone\)/, /Android emulator \(goat-dev\)/,
+    /Light and Dark/, /current head/, /headless/, /scripts\/pr-evidence-upload\.sh/, /after every push/, /Never commit screenshots/,
+    /no UI change/, /ui-screenshot-waived/, /zero runtime change/]) {
+    assert.match(message.reason, needle);
+  }
+});
+
+// pull_request_target runs with the base repository's token: the job must never run pull request code or put pull
+// request text into a shell or an expression.
+test("the PR Evidence workflow keeps its pull_request_target trust boundary", () => {
+  const yml = fs.readFileSync(".github/workflows/pr-evidence.yml", "utf8");
+  const code = yml.replace(/^\s*#.*$/gm, "");
+  assert.match(code, /\non:\n  pull_request_target:\n/);
+  assert.doesNotMatch(code, /\n  pull_request:\n/);
+  assert.match(code, /\npermissions: \{\}\n/);
+  assert.doesNotMatch(code, /:\s*write\b/);
+  assert.doesNotMatch(code, /\n\s+(?:- )?run:/, "no shell steps");
+  assert.match(code, /\n\s+ref: \$\{\{ github\.event\.repository\.default_branch \}\}\n/);
+  assert.match(code, /\n\s+persist-credentials: false\n/);
+  assert.match(code, /\n\s+sparse-checkout: \.github\/scripts\n/);
+  assert.match(code, /\n    timeout-minutes: \d+\n/);
+  // A distinct group: a stacked base that still has the old pull_request copy uses pr-evidence-<number>, and a
+  // shared group would let that run cancel this one.
+  assert.match(code, /\n  group: pr-evidence-target-\$\{\{ github\.event\.pull_request\.number \}\}\n/);
+  const expressions = [...code.matchAll(/\$\{\{([\s\S]*?)\}\}/g)].map(m => m[1]);
+  for (const expression of expressions) {
+    assert.doesNotMatch(expression, /\b(?:title|body|head_ref|head\.ref|head\.sha|head\.label|base\.ref|comment|review)\b/, expression);
+  }
+  const ifLine = code.split("\n").find(line => /^    if: /.test(line)) ?? "";
+  for (const expression of expressions.filter(x => !ifLine.includes(x))) {
+    assert.match(expression.trim(), /^github\.event\.(?:pull_request\.number|repository\.default_branch)$/, expression);
+  }
+  const rules = fs.readFileSync(".github/workflows/triage-rules.yml", "utf8");
+  assert.match(rules, /'\.github\/scripts\/pr-evidence\*'/);
+  assert.match(rules, /'\.github\/workflows\/pr-evidence\.yml'/);
+  assert.match(rules, /node --test [^\n]*\.github\/scripts\/pr-evidence\.test\.cjs/);
+});
+
+test("Android variant test source sets are tests; variant main source sets still ship", () => {
+  // The Android trunk's headless contact-sheet test lives in app/src/testPreviewDebug.
+  for (const path of [
+    "apps/mobile-android/app/src/testPreviewDebug/java/si/goat/mobile/contactsheet/DemoContactSheetTest.kt",
+    "apps/mobile-android/app/src/testDebug/java/si/goat/mobile/DemoLaunchDebugTest.kt",
+    "apps/mobile-android/app/src/testRelease/java/si/goat/mobile/DemoLaunchReleaseTest.kt",
+    "apps/mobile-android/app/src/testDevDebug/java/si/goat/mobile/DevTest.kt",
+    "apps/mobile-android/app/src/testFixtures/kotlin/si/goat/mobile/Fakes.kt",
+    "apps/mobile-android/app/src/androidTestDebug/java/si/goat/mobile/BootTest.kt",
+    "apps/mobile-android/app/src/androidTestPreview/res/values/strings.xml",
+  ]) {
+    assert.equal(e.nativeProductionPathsChanged([path]), false, path);
+    assert.equal(e.assess({...nativeInput, paths: [path]}), null, path);
+  }
+  for (const path of [
+    "apps/mobile-android/app/src/main/java/si/goat/mobile/MainActivity.kt",
+    "apps/mobile-android/app/src/previewDebug/java/si/goat/mobile/Flags.kt",
+    "apps/mobile-android/app/src/debug/java/si/goat/mobile/DemoLaunch.kt",
+    "apps/mobile-android/app/src/release/java/si/goat/mobile/DemoLaunch.kt",
+    "apps/mobile-android/app/src/testing/java/si/goat/mobile/Harness.kt",
+    "apps/mobile-android/app/src/main/java/si/goat/mobile/test/Probe.kt",
+    // A package directory named like a test source set inside a shipping source set is still production.
+    "apps/mobile-android/app/src/main/java/si/goat/src/testDebug/Probe.kt",
+    "apps/mobile-android/app/src/debug/kotlin/src/androidTest/Probe.kt",
+  ]) {
+    assert.equal(e.nativeProductionPathsChanged([path]), true, path);
+    assert.equal(e.assess({...nativeInput, paths: [path]}), "missing_native_screenshot", path);
+  }
 });

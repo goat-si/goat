@@ -18,6 +18,8 @@ import {
 import {
   applyCardCursorCaughtUp,
   foldInboxSnapshot,
+  GOAT2_FLEET_THREAD_PAGES_CAPABILITY,
+  GOAT2_LAUNCH_PAGES_CAPABILITY,
   isStaleCardUpdate,
   removeRemoteFromCardCursor,
   type InboxPartial,
@@ -366,6 +368,9 @@ export function subscribeGoat2Shell(
       Effect.gen(function* () {
         const hello = yield* wire.hello;
         const envId = hello.environmentId;
+        // A host that pages launched threads sends each launcher's newest few and counts the rest (card_page).
+        const launchPages = hello.hello.capabilities.includes(GOAT2_LAUNCH_PAGES_CAPABILITY);
+        const fleetThreadPages = hello.hello.capabilities.includes(GOAT2_FLEET_THREAD_PAGES_CAPABILITY);
         const owner = retiredOwners.get(envId);
         const retired = () => owner !== retiredOwners.get(envId);
         roster.answer.retired = retired;
@@ -389,7 +394,7 @@ export function subscribeGoat2Shell(
               if (closed) return;
               takeCards(batch, true);
               if (live) flushPendingCards();
-            });
+            }, fleetThreadPages);
           }),
           binding =>
             Effect.sync(() => {
@@ -846,7 +851,9 @@ export function subscribeGoat2Shell(
             wire
               .subscribe({
                 type: "subscribe_cards", after: subscribeAfter, includeRemote,
-                ...(subscribeAfter === null ? { projectPage: { kind: "initial" as const, sort: "settled" } } : {}),
+                ...(subscribeAfter === null ? {
+                  projectPage: { kind: "initial" as const, sort: "settled", ...(launchPages ? { launchChildren: true } : {}) },
+                } : {}),
               }, roster.cards, roster.answer)
               .pipe(Stream.map((frame): Signal => ({ source: "cards", frame }))),
             Stream.fromQueue(completions).pipe(Stream.map((done): Signal => ({ source: "page-end", done }))),

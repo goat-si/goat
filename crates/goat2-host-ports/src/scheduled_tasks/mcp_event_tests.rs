@@ -218,6 +218,7 @@ fn mcp_event_schedules_have_no_timer() {
             dedupe: None,
             filters: None,
             allow_checks_without_pull_request: None,
+            capture_mode: None,
         }
         .is_event_triggered()
     );

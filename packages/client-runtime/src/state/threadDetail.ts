@@ -405,6 +405,69 @@ export function createEnvironmentThreadDetailAtoms<E>(
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-usage-limit-notice:${key}`));
   });
 
+  // Weak per-array last-index map so non-tail text atoms resolve in O(1) without retaining
+  // any array references across unmounts (critical on Hermes) or sharing state across registries.
+  const visibleTurnItemIndexCache = new WeakMap<
+    OrchestrationV2ThreadProjection["visibleTurnItems"],
+    Map<string, number>
+  >();
+
+  const carryVisibleTurnItemIndex = (
+    previous: OrchestrationV2ThreadProjection["visibleTurnItems"],
+    next: OrchestrationV2ThreadProjection["visibleTurnItems"],
+  ): void => {
+    if (previous === next) return;
+    const cached = visibleTurnItemIndexCache.get(previous);
+    if (cached === undefined) return;
+    const replacedIndex = getProjectionArrayReplacementIndex(previous, next);
+    if (replacedIndex === undefined) return;
+    const prevRow = previous[replacedIndex];
+    const nextRow = next[replacedIndex];
+    if (
+      prevRow !== undefined &&
+      nextRow !== undefined &&
+      prevRow.sourceThreadId === nextRow.sourceThreadId &&
+      prevRow.item.id === nextRow.item.id
+    ) {
+      visibleTurnItemIndexCache.set(next, cached);
+    }
+  };
+
+  const lookupVisibleTurnItem = (
+    rows: OrchestrationV2ThreadProjection["visibleTurnItems"],
+    compositeKey: string,
+    sourceThreadId: string,
+    itemId: string,
+  ): VisibleTurnItem | undefined => {
+    const length = rows.length;
+    if (length === 0) return undefined;
+    const cached = visibleTurnItemIndexCache.get(rows);
+    if (cached !== undefined) {
+      const idx = cached.get(compositeKey);
+      return idx === undefined ? undefined : rows[idx];
+    }
+    // Tail probe: guaranteed to be the last occurrence (exact findLast semantics) without
+    // scanning earlier rows when only the newest streaming row is observed.
+    const tailRow = rows[length - 1];
+    if (
+      tailRow !== undefined &&
+      tailRow.item.id === itemId &&
+      tailRow.sourceThreadId === sourceThreadId
+    ) {
+      return tailRow;
+    }
+    const built = new Map<string, number>();
+    for (let i = 0; i < length; i += 1) {
+      const row = rows[i];
+      if (row !== undefined) {
+        built.set(`${row.sourceThreadId}\u0000${row.item.id}`, i);
+      }
+    }
+    visibleTurnItemIndexCache.set(rows, built);
+    const idx = built.get(compositeKey);
+    return idx === undefined ? undefined : rows[idx];
+  };
+
   // Presentation only: the projection keeps every row for other readers.
   const visibleTurnItemsAtomFamily = Atom.family((key: string) => {
     const projectQuestionHistory = createQuestionHistoryProjector();
@@ -417,9 +480,11 @@ export function createEnvironmentThreadDetailAtoms<E>(
       const rows = projectQuestionHistory(projection);
       const notice = get(usageLimitNoticeRowsAtomFamily(key));
       if (rows !== previousRows || notice !== previousNotice) {
+        const next = withoutUsageLimitNoticeRows(rows, notice);
+        carryVisibleTurnItemIndex(previous, next);
         previousRows = rows;
         previousNotice = notice;
-        previous = withoutUsageLimitNoticeRows(rows, notice);
+        previous = next;
       }
       return previous;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-visible-turn-items:${key}`));
@@ -471,12 +536,13 @@ export function createEnvironmentThreadDetailAtoms<E>(
     const thread = key.slice(0, sourceSeparator);
     const sourceThreadId = key.slice(sourceSeparator + 1, itemSeparator);
     const itemId = key.slice(itemSeparator + 1);
+    const compositeKey = `${sourceThreadId}\u0000${itemId}`;
     return Atom.make((get) => {
-      // Streamed replies land on the newest rows. A merged history page can hold another
-      // source thread's row with the same item id, so the source thread is part of the match.
-      const item = get(visibleTurnItemsAtomFamily(thread)).findLast(
-        (visibleItem) =>
-          visibleItem.item.id === itemId && visibleItem.sourceThreadId === sourceThreadId,
+      const item = lookupVisibleTurnItem(
+        get(visibleTurnItemsAtomFamily(thread)),
+        compositeKey,
+        sourceThreadId,
+        itemId,
       )?.item;
       return item?.type === "assistant_message" ? item.text : null;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-assistant-message-text:${key}`));
@@ -488,10 +554,13 @@ export function createEnvironmentThreadDetailAtoms<E>(
     const thread = key.slice(0, sourceSeparator);
     const sourceThreadId = key.slice(sourceSeparator + 1, itemSeparator);
     const itemId = key.slice(itemSeparator + 1);
+    const compositeKey = `${sourceThreadId}\u0000${itemId}`;
     return Atom.make((get) => {
-      const item = get(visibleTurnItemsAtomFamily(thread)).findLast(
-        (visibleItem) =>
-          visibleItem.item.id === itemId && visibleItem.sourceThreadId === sourceThreadId,
+      const item = lookupVisibleTurnItem(
+        get(visibleTurnItemsAtomFamily(thread)),
+        compositeKey,
+        sourceThreadId,
+        itemId,
       )?.item;
       return item?.type === "reasoning" ? item.text : null;
     }).pipe(Atom.setIdleTTL(0), Atom.withLabel(`environment-thread-reasoning-text:${key}`));

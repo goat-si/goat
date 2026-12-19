@@ -214,4 +214,21 @@ describe("goat-pen-rs linking", () => {
       }
     }
   });
+
+  it("holds Expo module references weakly in upload progress callbacks and keeps GoatPenHttpMediaHost Expo-free", () => {
+    const httpMediaKt = kotlinSource("GoatPenRsHttpMedia");
+    expect(httpMediaKt).not.toContain("module.sendEvent(");
+    expect(httpMediaKt.match(/GoatPenHttpUploadProgress\.weak\(/g)).toHaveLength(2);
+
+    const hostKt = read(
+      MOBILE_ROOT,
+      "../../native/android/libs/goat-pen-core/src/main/ffi-java/expo/modules/goatpenrs/core/GoatPenHttpMediaHost.kt",
+    );
+    expect(hostKt).toContain("import java.lang.ref.WeakReference");
+    expect(hostKt).toContain("WeakReference(target)");
+    expect(hostKt).not.toContain("expo.modules.kotlin");
+
+    const httpMediaSwift = read(MODULE_DIR, "ios/GoatPenRs+HttpMedia.swift");
+    expect(httpMediaSwift.match(/\[weak self\]/g)).toHaveLength(2);
+  });
 });

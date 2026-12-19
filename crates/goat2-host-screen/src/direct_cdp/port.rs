@@ -5,89 +5,30 @@
 //! per tab; a lost browser answers `unknown lost_channel` for an effecting request (it may have
 //! landed) and `refused disconnected` otherwise.
 
-use super::browser::{Browser, BrowserOptions, OpenError, PolicyFn};
-use super::egress::AgentPolicy;
+use super::browser::{Browser, BrowserOptions, PolicyFn};
 use super::outcome::{self, refused};
 use super::process::{self, LaunchError};
+use super::stability::{BrowserOwnership, WsInstanceGuard};
 use super::tab::{Controller, TabHandle};
 use crate::screen::headless_browser::HeadlessReadiness;
 use crate::screen::relay::TabSend;
 use goat2_contracts::screen_relay::{ScreenBrowserPolicy, ScreenRelayThreadKey, ScreenTabRequest};
 use serde_json::{Value, json};
-use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// Tab limits (the retired Node helper's tabManager.ts defaults).
-const DEFAULT_MAX_TABS_PER_THREAD: usize = 8;
-const DEFAULT_MAX_TABS_TOTAL: usize = 32;
-/// Receipts kept per thread for receipt lookups after a lost reply.
-const RECEIPTS_PER_THREAD: usize = 256;
-
-/// Trusted configuration of the direct backend.
-#[derive(Clone, Debug)]
-pub struct DirectCdpConfig {
-    pub executable: Option<PathBuf>,
-    pub cache_dir: Option<PathBuf>,
-    pub sandbox: bool,
-    pub allow_loopback: bool,
-    pub max_tabs_per_thread: usize,
-    pub max_tabs_total: usize,
-    pub launch_timeout: Duration,
-}
-
-impl DirectCdpConfig {
-    /// The configuration a host uses: its executable and cache settings and the sandbox
-    /// switches.
-    pub fn for_host(executable: Option<PathBuf>, cache_dir: Option<PathBuf>) -> Self {
-        Self {
-            executable,
-            cache_dir,
-            sandbox: !process::sandbox_disabled(&|key| std::env::var_os(key)),
-            allow_loopback: true,
-            max_tabs_per_thread: DEFAULT_MAX_TABS_PER_THREAD,
-            max_tabs_total: DEFAULT_MAX_TABS_TOTAL,
-            launch_timeout: Duration::from_secs(30),
-        }
-    }
-}
-
-#[derive(Default)]
-struct Receipts {
-    by_thread: HashMap<String, (HashMap<String, Value>, VecDeque<String>)>,
-}
-
-impl Receipts {
-    fn record(&mut self, thread: &str, request_id: &str, outcome: &Value) {
-        if self.by_thread.len() > 1024 && !self.by_thread.contains_key(thread) {
-            self.by_thread.clear();
-        }
-        let (map, order) = self.by_thread.entry(thread.to_owned()).or_default();
-        if map.insert(request_id.to_owned(), outcome.clone()).is_none() {
-            order.push_back(request_id.to_owned());
-        }
-        while order.len() > RECEIPTS_PER_THREAD {
-            if let Some(oldest) = order.pop_front() {
-                map.remove(&oldest);
-            }
-        }
-    }
-
-    fn lookup(&self, thread: &str, request_id: &str) -> Value {
-        self.by_thread
-            .get(thread)
-            .and_then(|(map, _)| map.get(request_id))
-            .cloned()
-            .unwrap_or_else(|| json!({"kind": "unknown", "reason": "not_in_ledger"}))
-    }
-}
+#[path = "port_receipts.rs"]
+mod receipts;
+pub use receipts::DirectCdpConfig;
+use receipts::{Receipts, agent_policy, open_tab_request};
 
 struct PortInner {
     config: DirectCdpConfig,
-    external_only: bool,
+    ownership: BrowserOwnership,
+    ws_guard: WsInstanceGuard,
     policy: Arc<Mutex<ScreenBrowserPolicy>>,
     browser: tokio::sync::Mutex<Option<Arc<Browser>>>,
     closed: AtomicBool,
@@ -111,25 +52,19 @@ impl std::fmt::Debug for DirectCdpTabPort {
     }
 }
 
-fn agent_policy(policy: &ScreenBrowserPolicy) -> AgentPolicy {
-    AgentPolicy {
-        agent_access: policy.agent_access,
-        blocked_hosts: policy.blocked_browser_hosts.clone(),
-    }
-}
-
 impl DirectCdpTabPort {
     pub fn new(config: DirectCdpConfig) -> Self {
-        Self::new_with_mode(config, false)
+        Self::new_with_ownership(config, BrowserOwnership::Managed)
     }
 
-    fn new_with_mode(config: DirectCdpConfig, external_only: bool) -> Self {
+    fn new_with_ownership(config: DirectCdpConfig, ownership: BrowserOwnership) -> Self {
         use rand::RngCore;
         let mut rng = rand::rng();
         Self {
             inner: Arc::new(PortInner {
                 config,
-                external_only,
+                ownership,
+                ws_guard: WsInstanceGuard::new(),
                 policy: Arc::new(Mutex::new(ScreenBrowserPolicy {
                     generation: 0,
                     agent_access: true,
@@ -146,13 +81,14 @@ impl DirectCdpTabPort {
     }
 
     /// Wraps an already-constructed `Browser` (for external transports such as Chrome MV3 or tests).
-    /// Marks the port `external_only` so a mid-session disconnect never spawns a local headless browser.
+    /// Marks the port `BrowserOwnership::External` so a mid-session disconnect never spawns a local
+    /// headless browser or kills the external browser process.
     pub(crate) async fn from_browser(
         browser: Arc<Browser>,
         config: DirectCdpConfig,
         policy: ScreenBrowserPolicy,
     ) -> Self {
-        let port = Self::new_with_mode(config, true);
+        let port = Self::new_with_ownership(config, BrowserOwnership::External);
         *port.inner.policy.lock().unwrap_or_else(|e| e.into_inner()) = policy;
         *port.inner.browser.lock().await = Some(browser);
         port
@@ -242,9 +178,9 @@ impl DirectCdpTabPort {
         {
             return Ok(browser.clone());
         }
-        // External-only ports (Chrome MV3) must NEVER spawn a local headless Chromium process on
-        // mid-session disconnect: fail closed with lost_channel (effecting) or disconnected (read).
-        if self.inner.external_only {
+        // External-owned ports (Chrome MV3 / attached external Chromium) must NEVER spawn a local
+        // headless Chromium process on mid-session disconnect: fail closed.
+        if self.inner.ownership == BrowserOwnership::External {
             return Err(if effecting {
                 outcome::lost_channel()
             } else {
@@ -266,6 +202,7 @@ impl DirectCdpTabPort {
             policy,
             max_tabs_per_thread: self.inner.config.max_tabs_per_thread,
             max_tabs_total: self.inner.config.max_tabs_total,
+            ws_guard: self.inner.ws_guard.clone(),
         };
         let launch_by = deadline.min(Instant::now() + self.inner.config.launch_timeout);
         match Browser::launch(&options, self.inner.epoch[..8].to_owned(), launch_by).await {
@@ -307,7 +244,8 @@ impl DirectCdpTabPort {
             .to_owned();
         let effecting = outcome::is_effecting(&op);
         let opens = matches!(op.as_str(), "open" | "open_with_profile");
-        if opens && self.executable().is_none() {
+        if opens && self.inner.ownership == BrowserOwnership::Managed && self.executable().is_none()
+        {
             // The fallback port reports browser_not_installed from readiness().
             return TabSend::Unavailable;
         }
@@ -386,8 +324,17 @@ impl DirectCdpTabPort {
                 let Some(url) = request.get("url").and_then(Value::as_str) else {
                     return refused("params_not_allowed");
                 };
-                self.open(&browser, thread, url, incognito, request_id, deadline)
-                    .await
+                open_tab_request(
+                    &browser,
+                    &self.browser_policy(),
+                    &self.inner.config,
+                    thread,
+                    url,
+                    incognito,
+                    request_id,
+                    deadline,
+                )
+                .await
             }
             "list_tabs" => super::ops_nav::list_tabs(&browser, thread, deadline).await,
             "select_tab" => super::ops_nav::select_tab(&browser, thread, request, deadline).await,
@@ -404,58 +351,6 @@ impl DirectCdpTabPort {
                 .await
             }
         }
-    }
-
-    async fn open(
-        &self,
-        browser: &Arc<Browser>,
-        thread: &str,
-        url: &str,
-        incognito: bool,
-        request_id: &str,
-        deadline: Instant,
-    ) -> Value {
-        if !super::egress::is_allowed_navigation_url(url, browser.egress) {
-            return refused("params_not_allowed");
-        }
-        if agent_policy(&self.browser_policy()).refusal(url).is_some() {
-            return refused("blocked_host");
-        }
-        {
-            let state = browser.state.lock().unwrap_or_else(|e| e.into_inner());
-            let (per_thread, total) = state.tab_counts(thread);
-            if total >= self.inner.config.max_tabs_total
-                || per_thread >= self.inner.config.max_tabs_per_thread
-            {
-                return refused("tab_limit");
-            }
-        }
-        let tab_id = match browser.open_tab(thread, incognito, deadline).await {
-            Ok(tab_id) => tab_id,
-            Err(OpenError::Expired) => return refused("expired"),
-            Err(OpenError::Unavailable) => return refused("unavailable"),
-        };
-        let Some((session_id, external_tab_id, op_lock)) = browser.with_tab(&tab_id, |t| {
-            (t.session_id.clone(), t.external_tab_id, t.op_lock.clone())
-        }) else {
-            return refused("disconnected");
-        };
-        let _guard = op_lock.lock().await;
-        let handle = TabHandle {
-            browser: browser.clone(),
-            tab_id: tab_id.clone(),
-            session_id,
-            external_tab_id,
-            request_id: request_id.to_owned(),
-            deadline,
-        };
-        let opened = super::ops_nav::open_navigate(&handle, url).await;
-        if opened.get("kind").and_then(Value::as_str) != Some("ok") {
-            browser
-                .close_tab(&tab_id, Instant::now() + Duration::from_secs(2))
-                .await;
-        }
-        opened
     }
 
     #[allow(clippy::too_many_arguments)] // reason: one request's routing context, passed through once
@@ -631,6 +526,7 @@ impl DirectCdpTabPort {
                 return refused("stale_generation");
             }
         }
+        let (_fence, _fence_guard) = browser.call_fences.start(request_id);
         let handle = TabHandle {
             browser: browser.clone(),
             tab_id: tab_id.to_owned(),

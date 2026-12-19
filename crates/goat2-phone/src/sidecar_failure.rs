@@ -168,6 +168,23 @@ pub fn classify_exit(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
     }
 }
 
+/// Classifies a sidecar process that closed stdout and exited before emitting its readiness line.
+///
+/// Dynamic-loader ABI failures (`GLIBC_* not found`, missing shared libraries, `Exec format error`)
+/// preserve their [`SidecarFailureKind::HostAbi`] diagnosis; any other early exit keeps the
+/// `exited_before_ready_<N>` / `killed_before_ready` launch detail.
+pub fn classify_exit_before_ready(stderr: &str, exit_code: Option<i32>) -> SidecarFailure {
+    let classified = classify_exit(stderr, exit_code);
+    if classified.kind == SidecarFailureKind::HostAbi {
+        return classified;
+    }
+    let detail = match exit_code {
+        Some(code) => format!("exited_before_ready_{}", code.unsigned_abs()),
+        None => "killed_before_ready".to_owned(),
+    };
+    SidecarFailure::new(SidecarFailureKind::Launch, &detail)
+}
+
 /// Classifies an error from spawning the sidecar executable at `exe`.
 pub fn classify_spawn_error(err: &std::io::Error, exe: &std::path::Path) -> SidecarFailure {
     // ENOEXEC: the kernel cannot run this executable format (wrong architecture or OS).
@@ -330,5 +347,20 @@ version `GLIBC_2.38' not found (required by /data/tools/agent-iphone)
         let loader = classify_spawn_error(&not_found, &present);
         assert_eq!(loader.kind, SidecarFailureKind::HostAbi);
         assert_eq!(loader.detail(), "loader_not_found");
+    }
+
+    #[test]
+    fn exit_before_ready_preserves_host_abi_and_falls_back_to_launch_code() {
+        let abi = classify_exit_before_ready(JAMMY_STDERR, Some(127));
+        assert_eq!(abi.kind, SidecarFailureKind::HostAbi);
+        assert_eq!(abi.detail(), "glibc_2_39_required");
+
+        let plain = classify_exit_before_ready("bind error", Some(3));
+        assert_eq!(plain.kind, SidecarFailureKind::Launch);
+        assert_eq!(plain.detail(), "exited_before_ready_3");
+
+        let killed = classify_exit_before_ready("", None);
+        assert_eq!(killed.kind, SidecarFailureKind::Launch);
+        assert_eq!(killed.detail(), "killed_before_ready");
     }
 }

@@ -39,12 +39,17 @@ use tokio::sync::oneshot;
 
 mod conn;
 mod http_tunnel;
+mod upload_progress;
 
 use conn::{Guard, Lease, PoolSweeper, Session, build_request, hand_locked, keep_after};
 pub use conn::{PooledBody, PooledResponse};
 pub use http_tunnel::{
     FetchResult, FetchToSink, Upload, UploadBody, UploadResult, encode_response_headers,
     etag_sidecar_path, normalize_timeout_ms, parse_headers_json, validate_http_path,
+};
+pub use upload_progress::{
+    UPLOAD_PROGRESS_MAX_DELTA_BYTES, UPLOAD_PROGRESS_MIN_DELTA_BYTES, UPLOAD_PROGRESS_MIN_INTERVAL,
+    UploadProgressCallback, UploadProgressTracker,
 };
 
 pub const POOL_MAX_LIVE: usize = 2;
@@ -244,9 +249,9 @@ type ReqBody = BoxBody<Bytes, std::io::Error>;
 pub enum RequestBody {
     Empty,
     Bytes(Bytes),
-    /// A regular file of `len` bytes, read in chunks.
+    /// An already-opened regular file of `len` bytes, read in chunks from its FD.
     File {
-        path: PathBuf,
+        file: Arc<std::fs::File>,
         len: u64,
     },
 }
@@ -404,6 +409,18 @@ impl HttpPool {
         req: &PoolRequest,
         cancel: &Cancel,
     ) -> Result<PooledResponse, PoolError> {
+        self.request_with_progress(target, owner, req, None, cancel)
+            .await
+    }
+
+    pub(crate) async fn request_with_progress(
+        &self,
+        target: &PoolTarget,
+        owner: Option<OwnerTag>,
+        req: &PoolRequest,
+        on_progress: Option<UploadProgressCallback>,
+        cancel: &Cancel,
+    ) -> Result<PooledResponse, PoolError> {
         let inner = &self.inner;
         let stop = cancel.child();
         if let Some(tag) = &owner {
@@ -425,7 +442,7 @@ impl HttpPool {
             if retired() {
                 return Err(PoolError::Retired);
             }
-            let http_req = build_request(target, req).await?;
+            let http_req = build_request(target, req, on_progress.clone())?;
             // From here the session is a lease: whatever ends this request (an error, a cancel, this future dropped)
             // gives its slot back.
             let (mut lease, reused) = inner
@@ -473,6 +490,7 @@ impl HttpPool {
             };
             match res {
                 Ok(resp) => {
+                    upload_progress::report_empty_upload_done(&req.body, on_progress.as_ref());
                     let keep = keep_after(&req.method, &resp);
                     let guard = Guard {
                         pool: Some(Arc::clone(inner)),
@@ -528,7 +546,7 @@ impl HttpPool {
         if retired() {
             return Err(PoolError::Retired);
         }
-        let mut http_req = build_request(target, req).await?;
+        let mut http_req = build_request(target, req, None)?;
         http_req
             .headers_mut()
             .insert(header::CONNECTION, HeaderValue::from_static("close"));

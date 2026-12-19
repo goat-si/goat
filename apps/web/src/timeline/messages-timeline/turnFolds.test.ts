@@ -34,7 +34,7 @@ function rows(
 ) {
   const projected = projectGoat2Thread({ threadId: "t", lines, streaming: {} });
   const timelineEntries = deriveTimelineEntriesFromVisibleTurnItems({ visibleTurnItems: projected.visibleTurnItems, optimisticMessages: [] });
-  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, openRequestIds: projected.openRequestIds, ...extra });
+  return deriveMessagesTimelineRows({ timelineEntries, isWorking: false, turnDiffSummaries: [], supportsConversationRollback: false, openRequestIds: projected.openRequestIds, answeredRequestIds: projected.answeredRequestIds, ...extra });
 }
 const turnFolds = (list: ReturnType<typeof rows>) => list.flatMap((row) => (row.kind === "turn-fold" ? [row] : []));
 
@@ -251,18 +251,31 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
     expect(shownTexts(list)).toEqual([explanation, ""]);
   });
 
-  it("folds that explanation again once the question has an answer, even if the request is still open", () => {
+  // #6296: the answer card stays in the timeline, and the person acts on the message it answered next.
+  it("keeps that explanation once the question has a stored answer, even if the request is still open", () => {
     const list = rows([...asked(true, ""), openQuestion(6, "req-q1", "q1")]);
-    expect(shownTexts(list)).toEqual([""]);
+    expect(shownTexts(list)).toEqual([explanation, ""]);
     expect(commands(list)).not.toContain("date");
     expect(questionLabels(list)).toEqual(["Answered questions"]);
     expect(turnFolds(list).map((row) => row.runId)).toEqual(["r1"]);
   });
 
-  it.each(["cancel", "expired", "answered"] as const)("folds the explanation once the request is %s", (outcome) => {
+  it.each(["cancel", "expired"] as const)("folds the explanation once the request is %s", (outcome) => {
     const list = rows([...asked(false, ""), openQuestion(6, "req-q1", "q1"), closeQuestion(6, "req-q1", outcome)]);
     expect(shownTexts(list)).toEqual([""]);
     expect(questionLabels(list)).toEqual([]);
+  });
+
+  it("keeps the explanation once the request is answered (#6296)", () => {
+    const list = rows([...asked(false, ""), openQuestion(6, "req-q1", "q1"), closeQuestion(6, "req-q1", "answered")]);
+    expect(shownTexts(list)).toEqual([explanation, ""]);
+    expect(commands(list)).not.toContain("date");
+    expect(turnFolds(list).map((row) => row.runId)).toEqual(["r1"]);
+  });
+
+  it("keeps the explanation when only the answered request names the item", () => {
+    const list = rows([...asked(false, ""), openQuestion(6, "host-req", "q1"), closeQuestion(6, "host-req", "answered")]);
+    expect(shownTexts(list)).toEqual([explanation, ""]);
   });
 
   it("folds the explanation when the question's request is not in the loaded log", () => {
@@ -316,5 +329,89 @@ describe("a pending question keeps its explanation visible (#6048)", () => {
       finished(9, "r1"),
     ];
     expect(shownTexts(rows(lines))).toEqual(["After the steer.", ""]);
+  });
+});
+
+// #6296: an agent writes a draft, then asks about it with GOAT request.ask (a question with choices). The host writes
+// the question item into the run, opens a thread-level request (runId null) naming that item, and the person's answer
+// resolves it. The draft must stay readable after the answer, and after the next turn, beside the answered question.
+describe("an answered request.ask keeps its draft visible (#6296)", () => {
+  const draft = ["Draft reply to the customer:", "", "Thanks for the report. We fixed the export and will ship it Monday."].join("\n");
+  const commentary = (seq: number, runId: string, id: string, text: string): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase: "commentary" }) });
+  const finalReply = (seq: number, runId: string, id: string, text: string): LogLine =>
+    line(seq, at(seq), { type: "item.completed", runId, engineLocator: null, item: item("t", runId, id, at(seq), { type: "assistant_message", messageId: "m-" + id, text, streaming: false, phase: "final_answer" }) });
+  const askItem = (seq: number): LogLine =>
+    line(seq, at(seq), {
+      type: "item.completed",
+      runId: "r1",
+      engineLocator: null,
+      item: item("t", "r1", "item_req-ask", at(seq), {
+        type: "user_input_request",
+        requestId: "req-ask",
+        questions: [{
+          id: "review",
+          header: "Draft",
+          question: "Does this draft work?",
+          options: [
+            { label: "Looks good", description: "Send it as written" },
+            { label: "I have edits", description: "Change it first" },
+          ],
+        }],
+      }),
+    });
+  const askOpened = (seq: number): LogLine =>
+    line(seq, at(seq), { type: "request.opened", requestId: "req-ask", runId: null, itemId: "item_req-ask", kind: "question", origin: "agent", summary: "Does this draft work?" });
+  const askResolved = (seq: number, outcome: "answered" | "cancel"): LogLine =>
+    line(seq, at(seq), { type: "request.resolved", requestId: "req-ask", outcome, ...(outcome === "answered" ? { answers: { review: "I have edits" } } : {}) });
+  const draftTurn = (outcome: "answered" | "cancel"): LogLine[] => [
+    accepted(1, "i1", "draft a reply to the customer"),
+    started(2, "r1", ["i1"]),
+    commentary(3, "r1", "a-look", "Reading the ticket."),
+    command(4, "r1", "c-ticket", "goat ticket show 42"),
+    commentary(5, "r1", "a-draft", draft),
+    askItem(6),
+    askOpened(6),
+    askResolved(7, outcome),
+    finalReply(8, "r1", "a-final", "Tell me what to change."),
+    finished(9, "r1"),
+  ];
+  const shownTexts = (list: ReturnType<typeof rows>) =>
+    list.flatMap((row) => (row.kind === "message" && row.message.role === "assistant" ? [row.message.text] : []));
+
+  it("keeps the draft outside the work fold after the person answers", () => {
+    const list = rows(draftTurn("answered"));
+    expect(shownTexts(list)).toEqual([draft, "Tell me what to change."]);
+    expect(turnFolds(list).map((row) => row.runId)).toEqual(["r1"]);
+  });
+
+  it("still keeps the draft after the next turn", () => {
+    const list = rows([
+      ...draftTurn("answered"),
+      accepted(10, "i2", "make it shorter"),
+      started(11, "r2", ["i2"]),
+      command(12, "r2", "c-edit", "goat ticket draft 42"),
+      finalReply(13, "r2", "a-shorter", "Shortened."),
+      finished(14, "r2"),
+    ]);
+    expect(shownTexts(list)).toEqual([draft, "Tell me what to change.", "Shortened."]);
+  });
+
+  it("folds the draft when the question was dismissed", () => {
+    expect(shownTexts(rows(draftTurn("cancel")))).toEqual(["Tell me what to change."]);
+  });
+
+  it("keeps the draft in a replay the host folded after the next turn", () => {
+    const nextTurn = [
+      accepted(10, "i2", "make it shorter"),
+      started(11, "r2", ["i2"]),
+      finalReply(12, "r2", "a-shorter", "Shortened."),
+      finished(13, "r2"),
+    ];
+    const answered = fakeFoldSettledTurns([...draftTurn("answered"), ...nextTurn]);
+    expect(answered.foldedTurns.map((turn) => turn.runId)).toEqual(["r1"]);
+    expect(shownTexts(rows(answered.lines))).toEqual([draft, "Tell me what to change.", "Shortened."]);
+    const dismissed = fakeFoldSettledTurns([...draftTurn("cancel"), ...nextTurn]);
+    expect(shownTexts(rows(dismissed.lines))).toEqual(["Tell me what to change.", "Shortened."]);
   });
 });

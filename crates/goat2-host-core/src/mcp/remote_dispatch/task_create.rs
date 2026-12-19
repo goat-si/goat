@@ -209,7 +209,7 @@ pub async fn task_create(
         };
         let workspace_strategy = match args.isolation {
             Some(ThreadStartMcpIsolation::Worktree) => Some(WorkspaceStrategy::Worktree {
-                base_ref: GitRefName::parse("HEAD").expect("HEAD is a valid git ref"),
+                base_ref: Some(GitRefName::parse("HEAD").expect("HEAD is a valid git ref")),
                 branch: None,
                 start_from_origin: Some(false),
                 submodules: None,

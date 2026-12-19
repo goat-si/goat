@@ -88,6 +88,35 @@ const INV10_CSS_TRANSITION_ALL_RE = /\btransition\s*:\s*all\b/gu;
 const INV10_UI_SHADOW_TRANSITION_RE = /\btransition-shadow\b|\btransition-\[[^\]\n]*\bbox-shadow\b[^\]\n]*\]/gu;
 const INV10_ROW_VISIBILITY_AUTO_RE = /\bcontent-visibility\s*:\s*auto\b/u;
 
+/**
+ * Raw-text prefilter for the TS/TSX path of analyzeRecessedPrecisionFile: when it returns false, no TS pattern above can
+ * match the comment-stripped text, so the TypeScript parse in stripTsComments is skipped with identical findings.
+ *
+ * stripTsComments only overwrites characters with spaces at the same offsets (newlines kept). A blanked run is either a
+ * comment, which starts with `/`, or an empty JsxExpression interior, which starts right after a `{` (and no `\s*` in
+ * the TS patterns follows a `{`). Hence:
+ *   - a non-whitespace character inside a stripped-text match is the same character in the raw text, so the
+ *     whitespace-free patterns (INV-02 Tailwind stripe and inset shadow, INV-07 Tailwind text-[<12px]) and the literal
+ *     anchors (borderLeft, backdrop-blur, backdrop-filter, [Bb]ackdropFilter, font-size, solar.generated, will-change,
+ *     transition-shadow, transition-[) appear verbatim in the raw text;
+ *   - where a pattern allows `\s*`, the raw text holds the same whitespace up to the first blanked character, which is
+ *     a `/`, so the fontSize clause below accepts a `/` at every `\s*` position the INV-07 fontSize patterns allow.
+ * Update this prefilter (and the isolated-sample unit test) whenever a TS pattern above changes.
+ */
+const TS_CANDIDATE_ANCHOR_RE =
+  /border-[sl]-(?:[234]|\[[234]px\])|borderLeft|shadow-\[inset_[234]px_0|backdrop-blur|backdrop-filter|[Bb]ackdropFilter|text-\[(?:[0-9]|1[01])(?:\.[0-9]+)?px\]|fontSize\s*(?:\/|:\s*(?:\/|(?:[1-9]|1[01])(?:\.[0-9]+)?(?=\s*[,}\n/])|["'`](?:[1-9]|1[01])(?:\.[0-9]+)?px["'`]))|font-size|solar\.generated/u;
+/** INV-10 anchors, checked only for the files where analyzeRecessedPrecisionFile applies the matching patterns. */
+const WILL_CHANGE_ANCHOR = "will-change";
+const UI_SHADOW_TRANSITION_ANCHOR_RE = /transition-shadow|transition-\[/u;
+
+/**
+ * Text that stripTsComments may rewrite even without `//` or `/*`, because an empty JsxExpression interior (`{ }`)
+ * is blanked wholesale: TypeScript trivia other than " " and "\n" (TypeScript isWhiteSpaceSingleLine / isLineBreak)
+ * and merge-conflict marker lines (TypeScript isConflictMarkerTrivia).
+ */
+const TS_REWRITABLE_TRIVIA_RE =
+  /[\t\v\f\r\u0085\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff]|^(?:<{7}|={7}|>{7}|\|{7})/mu;
+
 export function isRecessedPrecisionWebSource(filePath: string): boolean {
   const file = normalizeRepoPath(filePath);
   if (!file.startsWith(WEB_SRC_PREFIX)) return false;
@@ -98,6 +127,7 @@ export function isRecessedPrecisionWebSource(filePath: string): boolean {
 
 /** Blank CSS block comments while preserving every newline so reported line numbers stay exact. */
 export function stripCssComments(text: string): string {
+  if (!text.includes("/*")) return text;
   const out = text.split("");
   for (let i = 0; i < text.length; ) {
     if (text[i] === "/" && text[i + 1] === "*") {
@@ -119,6 +149,9 @@ export function stripCssComments(text: string): string {
  * (e.g. `Don't`) and template literal expressions never desynchronize comment stripping. Preserves all newlines.
  */
 export function stripTsComments(text: string, filePath = "file.tsx"): string {
+  // Without `//`, `/*`, or rewritable trivia, TypeScript reports no comment ranges and every empty JsxExpression holds
+  // only spaces and newlines, so the AST walk below would return `text` unchanged.
+  if (!text.includes("//") && !text.includes("/*") && !TS_REWRITABLE_TRIVIA_RE.test(text)) return text;
   const kind = filePath.endsWith(".tsx")
     ? ts.ScriptKind.TSX
     : filePath.endsWith(".jsx")
@@ -380,6 +413,14 @@ export function analyzeRecessedPrecisionFile(filePath: string, text: string): Ra
     return findings;
   }
 
+  const isUiPrimitiveTsx = file.startsWith("apps/web/src/components/ui/") && file.endsWith(".tsx");
+  if (
+    !TS_CANDIDATE_ANCHOR_RE.test(text) &&
+    !(WILL_CHANGE_GUARDED_FILES.has(file) && text.includes(WILL_CHANGE_ANCHOR)) &&
+    !(isUiPrimitiveTsx && UI_SHADOW_TRANSITION_ANCHOR_RE.test(text))
+  ) {
+    return findings;
+  }
   const stripped = stripTsComments(text, file);
   for (const { re, label } of INV02_TS_PATTERNS) {
     pushMatches(findings, file, stripped, re, label);
@@ -396,7 +437,7 @@ export function analyzeRecessedPrecisionFile(filePath: string, text: string): Ra
   if (WILL_CHANGE_GUARDED_FILES.has(file)) {
     pushMatches(findings, file, stripped, INV10_WILL_CHANGE_RE, "INV-10 standing will-change on UI primitive");
   }
-  if (file.startsWith("apps/web/src/components/ui/") && file.endsWith(".tsx")) {
+  if (isUiPrimitiveTsx) {
     pushMatches(findings, file, stripped, INV10_UI_SHADOW_TRANSITION_RE, "INV-10 box-shadow transition on UI primitive");
   }
   return findings;

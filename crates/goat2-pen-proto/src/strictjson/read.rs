@@ -1,5 +1,7 @@
 //! Reading: Go's syntax and string rules, and Go's `strictjson` member checks.
 
+use zeroize::{Zeroize as _, Zeroizing};
+
 use super::*;
 
 /// Parses one JSON value that must fill `input` (surrounding whitespace allowed), as `json.Unmarshal` validates it.
@@ -38,6 +40,20 @@ enum ParseFrame {
     Obj(Vec<(String, Value)>, String),
 }
 
+impl Drop for ParseFrame {
+    fn drop(&mut self) {
+        match self {
+            ParseFrame::Arr(_) => {}
+            ParseFrame::Obj(members, key) => {
+                key.zeroize();
+                for (k, _) in members.iter_mut() {
+                    k.zeroize();
+                }
+            }
+        }
+    }
+}
+
 impl Parser<'_> {
     fn ws(&mut self) {
         while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\t' | b'\n' | b'\r') {
@@ -64,14 +80,14 @@ impl Parser<'_> {
         if self.peek() != Some(b'"') {
             return err("invalid character looking for beginning of object key string");
         }
-        let k = self.string()?;
+        let mut k = Zeroizing::new(self.string()?);
         self.ws();
         if self.peek() != Some(b':') {
             return err("invalid character after object key");
         }
         self.i += 1;
         self.ws();
-        Ok(k)
+        Ok(std::mem::take(&mut *k))
     }
 
     /// One value, with an explicit stack of open arrays and objects.
@@ -143,8 +159,10 @@ impl Parser<'_> {
                 debug_assert!(close);
                 self.i += 1;
                 v = match stack.pop() {
-                    Some(ParseFrame::Arr(items)) => Value::Array(items),
-                    Some(ParseFrame::Obj(members, _)) => Value::Object(members),
+                    Some(mut frame) => match &mut frame {
+                        ParseFrame::Arr(items) => Value::Array(std::mem::take(items)),
+                        ParseFrame::Obj(members, _) => Value::Object(std::mem::take(members)),
+                    },
                     None => return err("unbalanced container"),
                 };
             }
@@ -204,10 +222,45 @@ impl Parser<'_> {
         Ok(n)
     }
 
+    /// Computes an exact upper bound on the decoded UTF-8 byte length of the string literal starting at `self.i`
+    /// (just after the opening `"`) so the output buffer is allocated once without intermediate reallocations.
+    fn string_capacity_bound(&self) -> usize {
+        let mut j = self.i;
+        let mut cap = 0usize;
+        while j < self.b.len() {
+            match self.b[j] {
+                b'"' => break,
+                b'\\' => {
+                    j += 1;
+                    if j >= self.b.len() {
+                        break;
+                    }
+                    if self.b[j] == b'u' {
+                        cap += 4;
+                        j = (j + 5).min(self.b.len());
+                    } else {
+                        cap += 1;
+                        j += 1;
+                    }
+                }
+                c if c < 0x80 => {
+                    cap += 1;
+                    j += 1;
+                }
+                _ => {
+                    // Valid multi-byte UTF-8 or replacement U+FFFD (3 bytes) per bad byte.
+                    cap += 3;
+                    j += 1;
+                }
+            }
+        }
+        cap
+    }
+
     /// A string literal, unquoted as Go's `unquote` does.
     fn string(&mut self) -> Result<String, Error> {
         self.i += 1;
-        let mut out = String::new();
+        let mut out = Zeroizing::new(String::with_capacity(self.string_capacity_bound()));
         loop {
             let Some(c) = self.peek() else {
                 return err("unexpected end of JSON input in string");
@@ -215,7 +268,7 @@ impl Parser<'_> {
             match c {
                 b'"' => {
                     self.i += 1;
-                    return Ok(out);
+                    return Ok(std::mem::take(&mut *out));
                 }
                 b'\\' => {
                     self.i += 1;
