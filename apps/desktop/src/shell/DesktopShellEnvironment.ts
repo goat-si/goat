@@ -10,6 +10,7 @@
 import { spawn } from "node:child_process";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { resolvePreservedLinuxExtraCaCerts } from "../app/linuxSandboxProbe.ts";
 import { appendWellKnownCliDirs, LOGIN_SHELL_RETRY_DELAYS_MS, POSIX_LOGIN_SHELL_PROBE_TIMEOUT_MS } from "./cliPath.ts";
 import { buildEnvironmentCaptureCommand, extractEnvironmentValues } from "./shellEnvironmentCapture.ts";
 import { listLoginShellCandidates, mergePathValues } from "./shellPath.ts";
@@ -108,8 +109,12 @@ const LAUNCHCTL_TIMEOUT_MS = 2_000;
 
 // The packaged node-options fuse unsets NODE_EXTRA_CA_CERTS before startup. Recover
 // just this launchd setting for child processes, without restoring NODE_OPTIONS.
-async function launchSessionCA(options: ShellEnvironmentOptions): Promise<string | undefined> {
-  if (options.platform !== "darwin" || options.probes?.stopped) return undefined;
+async function launchSessionCA(options: ShellEnvironmentOptions, inheritedEnv?: Env): Promise<string | undefined> {
+  if (options.probes?.stopped) return undefined;
+  if (options.platform === "linux") {
+    return resolvePreservedLinuxExtraCaCerts(inheritedEnv ?? process.env);
+  }
+  if (options.platform !== "darwin") return undefined;
   const run = options.run ?? runCommandOutput;
   const output = await run("/bin/launchctl", ["getenv", "NODE_EXTRA_CA_CERTS"], {
     env: {},
@@ -592,7 +597,7 @@ export class DesktopShellEnvironment {
   async refresh(target: Env): Promise<boolean> {
     // From the inherited baseline, so values the shell no longer sets do not survive.
     const fresh: Env = { ...this.#inherited };
-    const sessionCA = fresh.NODE_EXTRA_CA_CERTS === undefined ? await launchSessionCA(this.#options) : undefined;
+    const sessionCA = fresh.NODE_EXTRA_CA_CERTS === undefined ? await launchSessionCA(this.#options, fresh) : undefined;
     if (sessionCA !== undefined) {
       // A cached host start can proceed while the login shell is still running.
       target.NODE_EXTRA_CA_CERTS = sessionCA;

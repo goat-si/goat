@@ -9,6 +9,46 @@ export const RUST_SHELL_MAX_CARDS_PER_TX = 512;
 export const RUST_SHELL_MAX_KV_OPS_PER_TX = 500;
 export const RUST_SHELL_MAX_KV_BATCH_BYTES = 4 * 1024 * 1024;
 export const RUST_SHELL_ENV_KEYS_PREFIX = "goat2:shell-env-keys:";
+export const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY = "goat2:legacy-hot-shell-migrated:v1";
+export const RUST_SHELL_LEGACY_STAGING_KEY = "goat2:legacy-hot-shell-staging:v1";
+export const LEGACY_DB_MIGRATED_MARKER_KEY = "goat2:legacy-migrated-to-rust:v1";
+
+/** Disposable cache KV prefixes cleared by global cache clears. */
+export const DISPOSABLE_CACHE_KV_PREFIXES: ReadonlyArray<string> = [
+  "goat2:shell-",
+  "goat2:thread-",
+  "goat2:conversation-cache-",
+];
+
+/** Disposable exact KV keys cleared by global cache clears. */
+export const DISPOSABLE_CACHE_KV_KEYS: ReadonlyArray<string> = ["hot-shell:v1"];
+
+/** Authoritative durable KV prefixes that must never be deleted by cache clears or evicted from L0. */
+export const DURABLE_USER_KV_PREFIXES: ReadonlyArray<string> = ["resume-retired:"];
+
+/** Authoritative durable exact KV keys that must never be deleted by cache clears or evicted from L0. */
+export const DURABLE_USER_KV_KEYS: ReadonlyArray<string> = [
+  "goat.catalog.metadata.v2",
+  "goat.mobile.pen_transport.v1",
+  "goat.mobile.pen_services.v1",
+  RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY,
+];
+
+const DURABLE_USER_KV_KEY_SET = new Set<string>(DURABLE_USER_KV_KEYS);
+const DISPOSABLE_CACHE_KV_KEY_SET = new Set<string>(DISPOSABLE_CACHE_KV_KEYS);
+
+/** Returns true for durable user metadata, crash-latches, retirement markers, and migration sentinel. */
+export function isDurableUserKvKey(key: string): boolean {
+  if (DURABLE_USER_KV_KEY_SET.has(key)) return true;
+  return DURABLE_USER_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
+
+/** Returns true for disposable cache keys (shell/thread cursors, baselines, hot-shell snapshot). */
+export function isDisposableCacheKvKey(key: string): boolean {
+  if (isDurableUserKvKey(key)) return false;
+  if (DISPOSABLE_CACHE_KV_KEY_SET.has(key)) return true;
+  return DISPOSABLE_CACHE_KV_PREFIXES.some((prefix) => key.startsWith(prefix));
+}
 
 export interface RustShellKvEntry {
   readonly key: string;
@@ -99,9 +139,17 @@ export class RustShellDeferredError extends Error {
   }
 }
 
+export interface RustShellNativeStatus {
+  readonly phase?: string;
+  readonly generation?: number;
+  readonly openConnections?: number;
+  readonly activeTransactions?: number;
+}
+
 /** Native Expo module contract exposed by `GoatConversationCacheModule.{swift,kt}`. */
 export interface RustShellStoreNative {
   readonly start: () => Promise<unknown>;
+  readonly status?: () => Promise<RustShellNativeStatus | null>;
   readonly getKv: (key: string, nowMs?: number | null) => Promise<RustShellKvEntry | null>;
   readonly getKvBatch: (
     keys: ReadonlyArray<string>,
@@ -216,14 +264,13 @@ export function queryCardsInMemoryFallback(
 ): RustShellCardsPage {
   const capped = Math.max(1, Math.min(RUST_SHELL_MAX_PAGE_LIMIT, Math.floor(limit)));
   const sanitized = (filter.searchQuery ?? "").replace(/\0/g, "").slice(0, 512);
-  const terms = sanitized
-    .trim()
-    .toLowerCase()
+  const foldedQuery = sanitized.trim().toLowerCase();
+  const terms = foldedQuery
     .split(/\s+/)
     .filter((term) => term.length > 0)
     .slice(0, 16);
 
-  const matched: Array<RustShellCardRecord> = [];
+  const allMatched: Array<RustShellCardRecord> = [];
   for (const card of cards) {
     if (filter.machineId != null && card.machineId !== filter.machineId) continue;
     if (filter.projectId != null && card.projectId !== filter.projectId) continue;
@@ -237,10 +284,89 @@ export function queryCardsInMemoryFallback(
       const folded = card.title.toLowerCase();
       if (!terms.every((term) => folded.includes(term))) continue;
     }
-    if (cursor !== null && !isAfterCursor(card, cursor)) continue;
-    matched.push(card);
+    allMatched.push(card);
   }
-  matched.sort(compareRustShellCards);
+  allMatched.sort(compareRustShellCards);
+
+  if (foldedQuery.length > 0) {
+    const exactMatches = allMatched.filter((card) => card.title.toLowerCase() === foldedQuery);
+    const nonExact = allMatched.filter((card) => card.title.toLowerCase() !== foldedQuery);
+    const cursorCard =
+      cursor === null
+        ? null
+        : (cards.find(
+            (card) => card.machineId === cursor.machineId && card.threadId === cursor.threadId,
+          ) ?? null);
+    const inExactTier = cursor === null || cursorCard?.title.toLowerCase() === foldedQuery;
+    if (inExactTier) {
+      const exactAfter =
+        cursor === null ? exactMatches : exactMatches.filter((card) => isAfterCursor(card, cursor));
+      if (exactAfter.length > capped) {
+        const pageCards = exactAfter.slice(0, capped);
+        const last = pageCards[pageCards.length - 1]!;
+        return {
+          cards: pageCards,
+          nextCursor: {
+            updatedAtMs: last.updatedAtMs,
+            threadId: last.threadId,
+            machineId: last.machineId,
+          },
+          hasMore: true,
+        };
+      }
+      const remaining = capped - exactAfter.length;
+      if (remaining === 0) {
+        const hasMore = nonExact.length > 0;
+        const last = exactAfter[exactAfter.length - 1];
+        return {
+          cards: exactAfter,
+          nextCursor:
+            hasMore && last !== undefined
+              ? {
+                  updatedAtMs: last.updatedAtMs,
+                  threadId: last.threadId,
+                  machineId: last.machineId,
+                }
+              : null,
+          hasMore,
+        };
+      }
+      const pageNonExact = nonExact.slice(0, remaining);
+      const hasMore = nonExact.length > remaining;
+      const combined = [...exactAfter, ...pageNonExact];
+      const last = combined[combined.length - 1];
+      return {
+        cards: combined,
+        nextCursor:
+          hasMore && last !== undefined
+            ? {
+                updatedAtMs: last.updatedAtMs,
+                threadId: last.threadId,
+                machineId: last.machineId,
+              }
+            : null,
+        hasMore,
+      };
+    }
+    const after = nonExact.filter((card) => isAfterCursor(card, cursor));
+    const hasMore = after.length > capped;
+    const pageCards = hasMore ? after.slice(0, capped) : after;
+    const last = pageCards[pageCards.length - 1];
+    return {
+      cards: pageCards,
+      nextCursor:
+        hasMore && last !== undefined
+          ? {
+              updatedAtMs: last.updatedAtMs,
+              threadId: last.threadId,
+              machineId: last.machineId,
+            }
+          : null,
+      hasMore,
+    };
+  }
+
+  const matched = cursor === null ? allMatched : allMatched.filter((card) => isAfterCursor(card, cursor));
   const hasMore = matched.length > capped;
   const pageCards = hasMore ? matched.slice(0, capped) : matched;
   const last = pageCards[pageCards.length - 1];

@@ -80,6 +80,7 @@ export function registerDesktopSettingsIpc(input: {
     }),
   );
   // Legacy settings callers see the retired HUD as disabled, including on upgrades.
+  // Both answers are constant and touch no state, so any sender gets the same false (no trust check needed).
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_GET_ENABLED, () => false);
   ipcMain.handle(IPC_CHANNELS.CUA_MINI_HUD_SET_ENABLED, () => false);
 }

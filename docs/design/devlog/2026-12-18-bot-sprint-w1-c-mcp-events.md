@@ -300,3 +300,28 @@ branch merged `origin/goat2` at `96ba69dc85` once, on top of `08611944b2ad` (no 
   shortened: tighter event trigger lines and description on create, no length limits on the create
   `server` field, and plain objects for update's payload predicates (the server still validates
   them in full). #6383's text is unchanged. Both now pass the describe size tests.
+
+## Update 2026-12-19: merge with #6401 (B-06 webhook classifier and delivery mode)
+
+#6401 landed first (webhook `semanticFilter`, `deliveryMode` run/post, `schedule.test_filter`,
+stored webhook routing). The branch merged `origin/goat2` at `445fc655a5` once, on top of
+`568fe85e6617` (no rebase):
+
+- `schedule_writes.rs` takes #6401's version. #6401 moved the update trigger conversion to
+  `goat2_host_ports::core::mcp_ops::schedule_update_trigger`, which now also takes the stored
+  schedule and goes through B-15's `update_trigger` (an omitted `mcp_event` / `thread_event` filter
+  keeps the stored one). Host-core gains one argument and no lines.
+- `scheduled_tasks/`: #6401's `contract_views.rs` owns the task view and run result conversions,
+  so they left `convert.rs` (identical bodies). The service keeps #6401's locked view and calls the
+  thread event opt-in hook from it. The store keeps both sides' tests.
+- MCP `schedule.*`: `mcp_event` and `thread_event` refuse every webhook option through #6401's
+  `sets_webhook_options` (now including `semanticFilter` and `deliveryMode`) plus `captureMode`,
+  with tests. B-15's duplicate webhook filter converter is gone in favor of #6401's
+  `convert_webhook_filter`.
+- File size: the merged `mcp/schedule.rs` would have been 1,159 lines (both sides were under
+  1,000). B-15's event trigger inputs and validation moved to `mcp/schedule_events.rs`, and #6401's
+  `schedule.test_filter` arguments and validation moved unchanged to `mcp/schedule_test_filter.rs`,
+  both re-exported at the same paths. `schedule.rs` is 915 lines.
+- Catalog: #6401's shorter field descriptions are kept. `schedule.update` with the output schema was
+  7,769 bytes, so B-15's `server` and `filter` there became plain types with a one-line shape
+  description (the server still validates them in full). The `eventKind` list stays.

@@ -69,7 +69,7 @@ public enum M4BRoute: String, CaseIterable, Identifiable, Sendable, Hashable {
         case .notes:
             return "doc.text"
         case .memory:
-            return "brain.head.profile"
+            return "archivebox"
         case .mediaStudio:
             return "photo.on.rectangle.angled"
         case .liveView:
@@ -85,7 +85,7 @@ public enum M4BRoute: String, CaseIterable, Identifiable, Sendable, Hashable {
         case .notes:
             return "Description"
         case .memory:
-            return "Psychology"
+            return "Inventory2"
         case .mediaStudio:
             return "PhotoLibrary"
         case .liveView:

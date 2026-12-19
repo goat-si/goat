@@ -38,7 +38,7 @@ public struct KeychainCutoverMigrationBanner: View {
             if !report.migratedKeys.isEmpty {
                 bannerCard(
                     symbol: "checkmark.shield",
-                    tint: palette.statusOnline.color,
+                    tint: palette.icon.color,
                     title: "Keychain cutover complete",
                     detail: report.summaryText,
                     showRetry: false
@@ -86,7 +86,7 @@ public struct KeychainCutoverMigrationBanner: View {
                 Spacer(minLength: 4)
             }
             if showRetry {
-                GoatSecondaryButton("Retry migration", systemImage: "arrow.clockwise", action: onRetry)
+                GoatCardActionButton("Retry migration", systemImage: "arrow.clockwise", action: onRetry)
             }
         }
         .padding(GoatTokens.Layout.cardPadding)
@@ -201,7 +201,7 @@ public struct MachineSwitcherSheetView: View {
                                 .lineLimit(1)
                         }
                         HStack(spacing: 8) {
-                            GoatRouteBadge(routeKind: machine.routeKind, latencyMillis: machine.latencyMillis)
+                            GoatCardRouteBadge(routeKind: machine.routeKind, latencyMillis: machine.latencyMillis)
                             Text("\(machine.activeThreadCount) active")
                                 .font(GoatTokens.Typography.caption)
                                 .foregroundStyle(palette.foregroundMuted.color)
@@ -214,6 +214,14 @@ public struct MachineSwitcherSheetView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(machineAccessibilityLabel(machine, isSelected: isSelected))
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityAction(named: "Reconnect") {
+                onReconnect(machine)
+            }
+            .accessibilityAction(named: "Remove host") {
+                onRemove(machine)
+            }
 
             if machine.status != .online {
                 HStack(spacing: 8) {
@@ -221,7 +229,7 @@ public struct MachineSwitcherSheetView: View {
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(statusColor(machine.status))
                     Spacer()
-                    GoatSecondaryButton(
+                    GoatCardActionButton(
                         machine.status == .authExpired ? "Re-pair" : "Reconnect",
                         systemImage: "arrow.clockwise"
                     ) {
@@ -245,6 +253,19 @@ public struct MachineSwitcherSheetView: View {
                 onRemove(machine)
             }
         }
+    }
+
+    private func machineAccessibilityLabel(_ machine: MachineSummary, isSelected: Bool) -> String {
+        var parts = [machine.name]
+        if isSelected {
+            parts.append("active host")
+        }
+        if machine.status != .online {
+            parts.append(statusNotice(machine.status))
+        }
+        parts.append(machine.routeKind.rawValue)
+        parts.append("\(machine.activeThreadCount) active")
+        return parts.joined(separator: ", ")
     }
 
     private func statusColor(_ status: MachineConnectionStatus) -> Color {

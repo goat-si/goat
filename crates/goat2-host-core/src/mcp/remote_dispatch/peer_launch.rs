@@ -362,22 +362,7 @@ pub(super) async fn handle_remote_launch(
     .await
 }
 
-/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
-/// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
-/// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
-/// Git repository" (#4106).
-pub(super) async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    goat2_host_ports::core::worktree_folder::worktree_folder_refusal(
-        default_cwd,
-        "A worktree launch without cwd or projectId uses this host's default folder.",
-        "target_required",
-        || format!(
-            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-            default_cwd.display()
-        ),
-    )
-    .await
-}
+pub(super) use goat2_host_ports::mcp::remote_dispatch::default_folder_refusal;
 
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
@@ -470,7 +455,17 @@ pub(super) async fn execute_remote_launch(
         Ok(granted) => granted,
         Err(refusal) => return refusal,
     };
-    let bound_project_id = match scratch == Some(true) {
+    let managed_repo_root = match validate_and_resolve_peer_launch_repo_root(
+        &host.inner.opts.data_dir,
+        project_id.as_ref(),
+        cwd.as_deref(),
+        scratch,
+        workspace_strategy.as_ref(),
+    ) {
+        Ok(root) => root,
+        Err(refusal) => return refusal,
+    };
+    let bound_project_id = match scratch == Some(true) || managed_repo_root.is_some() {
         true => None,
         false => match place_project(host, project_id.clone(), cwd.as_deref()) {
             Ok(placed) => placed,
@@ -480,13 +475,16 @@ pub(super) async fn execute_remote_launch(
     let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
     let default_cwd = std::path::Path::new(&host.inner.opts.default_cwd);
     if wants_worktree
+        && managed_repo_root.is_none()
         && bound_project_id.is_none()
         && cwd.is_none()
         && let Some(refusal) = default_folder_refusal(default_cwd).await
     {
         return refusal;
     }
-    let mut resolved_cwd = cwd;
+    let mut resolved_cwd = managed_repo_root
+        .map(|p| p.to_string_lossy().into_owned())
+        .or(cwd);
     if let Some(pid) = &bound_project_id
         && let Ok(projects) = host.inner.forge.projects()
     {

@@ -6,6 +6,16 @@ use std::time::Duration;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+#[path = "schedule_events.rs"]
+mod events;
+pub use events::{EventKindInput, McpEventFilterInput, thread_event_filter};
+use events::{reject_mcp_event_fields, validate_mcp_event_trigger, validate_thread_event_trigger};
+#[path = "schedule_test_filter.rs"]
+mod test_filter;
+pub use test_filter::{
+    MAX_SAMPLE_TEXT_UTF16, ScheduleTestFilterArgs, WebhookSampleInput, validate_test_filter,
+};
+
 /// Maximum allowed prompt length in UTF-16 code units (GOAT 1 parity).
 pub const MAX_PROMPT_UTF16: usize = 120_000;
 
@@ -84,14 +94,6 @@ pub enum ScheduleTriggerKind {
     ThreadEvent,
 }
 
-/// `schedule.eventKind`: an MCP event kind for `mcp_event`, a thread event kind for `thread_event`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum EventKindInput {
-    Mcp(crate::scheduled_tasks::StoredMcpEventKind),
-    Thread(crate::scheduled_tasks::StoredThreadEventKind),
-}
-
 /// HMAC signature verification configuration for webhook triggers (GOAT 1 parity).
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -166,16 +168,43 @@ pub struct WebhookFilterInput {
     pub value: Option<Value>,
 }
 
-/// Optional narrowing of an `mcp_event` trigger. Every set field must match.
+/// Natural-language semantic filter of a webhook trigger (B-06).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct McpEventFilterInput {
+pub struct SemanticFilterInput {
+    pub instruction: String,
+    /// 0..=1; default [crate::scheduled_tasks::webhook_routing::DEFAULT_MIN_CONFIDENCE].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub method: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uri_prefix: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub payload: Option<Vec<WebhookFilterInput>>,
+    pub min_confidence: Option<f64>,
+}
+
+impl SemanticFilterInput {
+    pub fn to_stored(&self) -> crate::scheduled_tasks::StoredSemanticFilter {
+        crate::scheduled_tasks::StoredSemanticFilter {
+            instruction: self.instruction.clone(),
+            min_confidence: self
+                .min_confidence
+                .unwrap_or(crate::scheduled_tasks::webhook_routing::DEFAULT_MIN_CONFIDENCE),
+        }
+    }
+}
+
+/// Delivery mode of a webhook trigger (B-06): `run` starts a turn, `post` posts the rendered
+/// template without one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WebhookDeliveryModeInput {
+    Run,
+    Post,
+}
+
+impl WebhookDeliveryModeInput {
+    pub fn to_stored(self) -> crate::scheduled_tasks::StoredWebhookDeliveryMode {
+        match self {
+            Self::Run => crate::scheduled_tasks::StoredWebhookDeliveryMode::Run,
+            Self::Post => crate::scheduled_tasks::StoredWebhookDeliveryMode::Post,
+        }
+    }
 }
 
 /// Trigger configuration accepted by `schedule.create` and `schedule.update`.
@@ -245,6 +274,60 @@ pub struct ScheduleTriggerInput {
         skip_serializing_if = "Option::is_none"
     )]
     pub capture_mode: Option<Option<bool>>,
+    /// Natural-language LLM event classifier run after `filters` (B-06).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub semantic_filter: Option<Option<SemanticFilterInput>>,
+    /// `run` (default) or `post` (0-LLM post of the rendered template) (B-06).
+    #[serde(
+        default,
+        deserialize_with = "deserialize_double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub delivery_mode: Option<Option<WebhookDeliveryModeInput>>,
+}
+
+impl ScheduleTriggerInput {
+    /// Whether any B-06 routing field is present (`null` counts: it clears).
+    pub fn has_routing_fields(&self) -> bool {
+        self.semantic_filter.is_some() || self.delivery_mode.is_some()
+    }
+
+    /// A webhook trigger that only changes the routing: on `schedule.update` it leaves the stored
+    /// trigger (signature, age, dedupe, filters) as it is instead of replacing it, so an omitted
+    /// `signature` is never read as "clear the signature".
+    pub fn is_routing_only(&self) -> bool {
+        self.kind == ScheduleTriggerKind::Webhook
+            && self.has_routing_fields()
+            && self.every_ms.is_none()
+            && self.time_of_day.is_none()
+            && self.weekdays.is_none()
+            && self.signature.is_none()
+            && self.max_delivery_age_minutes.is_none()
+            && self.dedupe.is_none()
+            && self.filters.is_none()
+            && self.allow_checks_without_pull_request.is_none()
+            && self.capture_mode.is_none()
+    }
+
+    fn sets_webhook_options(&self) -> bool {
+        self.signature.as_ref().is_some_and(Option::is_some)
+            || self
+                .max_delivery_age_minutes
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || self.dedupe.as_ref().is_some_and(Option::is_some)
+            || self.filters.as_ref().is_some_and(Option::is_some)
+            || self
+                .allow_checks_without_pull_request
+                .as_ref()
+                .is_some_and(Option::is_some)
+            || self.semantic_filter.as_ref().is_some_and(Option::is_some)
+            || self.delivery_mode.as_ref().is_some_and(Option::is_some)
+    }
 }
 
 /// `schedule.create` (`goat_schedule_create`) MCP arguments.
@@ -424,6 +507,30 @@ pub struct SchedulerStatusArgs {
     pub host: Option<String>,
 }
 
+pub(super) fn validate_semantic_filter(
+    field: &str,
+    filter: &SemanticFilterInput,
+) -> Result<(), String> {
+    let instruction = filter.instruction.trim();
+    if instruction.is_empty() {
+        return Err(format!("{field}.instruction must not be empty"));
+    }
+    let max = crate::scheduled_tasks::webhook_routing::MAX_SEMANTIC_INSTRUCTION_CHARS;
+    if instruction.chars().count() > max {
+        return Err(format!(
+            "{field}.instruction must be at most {max} characters"
+        ));
+    }
+    if let Some(min) = filter.min_confidence
+        && (!min.is_finite() || !(0.0..=1.0).contains(&min))
+    {
+        return Err(format!(
+            "{field}.minConfidence must be a number from 0 to 1"
+        ));
+    }
+    Ok(())
+}
+
 // ---------------------------------------------------------------- validation
 
 pub fn validate_nonblank_bounded(field: &str, raw: &str, max_utf16: usize) -> Result<(), String> {
@@ -543,55 +650,6 @@ pub fn validate_webhook_filter(index: usize, filter: &WebhookFilterInput) -> Res
     }
 }
 
-pub(crate) fn to_stored_webhook_filter(
-    filter: &WebhookFilterInput,
-) -> crate::scheduled_tasks::StoredWebhookFilter {
-    use crate::scheduled_tasks::StoredWebhookFilterOp;
-    crate::scheduled_tasks::StoredWebhookFilter {
-        path: filter.path.clone(),
-        op: match filter.op {
-            WebhookFilterOp::Equals => StoredWebhookFilterOp::Equals,
-            WebhookFilterOp::NotEquals => StoredWebhookFilterOp::NotEquals,
-            WebhookFilterOp::StartsWith => StoredWebhookFilterOp::StartsWith,
-            WebhookFilterOp::In => StoredWebhookFilterOp::In,
-            WebhookFilterOp::Exists => StoredWebhookFilterOp::Exists,
-        },
-        value: filter.value.clone(),
-    }
-}
-
-fn mcp_event_fields_set(trigger: &ScheduleTriggerInput) -> bool {
-    trigger.server.is_some()
-        || trigger.event_kind.is_some()
-        || trigger.filter.as_ref().is_some_and(Option::is_some)
-}
-
-fn reject_mcp_event_fields(trigger: &ScheduleTriggerInput) -> Result<(), String> {
-    if mcp_event_fields_set(trigger) {
-        Err(
-            "schedule.server, schedule.eventKind, and schedule.filter are only valid for mcp_event schedules"
-                .into(),
-        )
-    } else {
-        Ok(())
-    }
-}
-
-fn validate_mcp_event_filter(filter: &McpEventFilterInput) -> Result<(), String> {
-    let stored = crate::scheduled_tasks::StoredMcpEventFilter {
-        method: filter.method.clone(),
-        uri_prefix: filter.uri_prefix.clone(),
-        payload: filter
-            .payload
-            .as_ref()
-            .map(|list| list.iter().map(to_stored_webhook_filter).collect()),
-    };
-    stored
-        .validate_and_normalize()
-        .map(|_| ())
-        .map_err(|err| err.to_string())
-}
-
 /// Validate a `ScheduleTriggerInput` across `interval`, `fixed_time`, `webhook`, and `mcp_event`.
 pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
     match trigger.kind {
@@ -614,18 +672,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                         .into(),
                 );
             }
-            if trigger.signature.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .max_delivery_age_minutes
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-                || trigger.filters.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .allow_checks_without_pull_request
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-            {
+            if trigger.sets_webhook_options() {
                 return Err("webhook options are only valid for webhook schedules".into());
             }
             reject_mcp_event_fields(trigger)
@@ -634,18 +681,7 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
             if trigger.every_ms.is_some() {
                 return Err("schedule.everyMs is only valid for interval schedules".into());
             }
-            if trigger.signature.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .max_delivery_age_minutes
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-                || trigger.filters.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .allow_checks_without_pull_request
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-            {
+            if trigger.sets_webhook_options() {
                 return Err("webhook options are only valid for webhook schedules".into());
             }
             let Some(time_of_day) = trigger.time_of_day.as_deref() else {
@@ -774,108 +810,13 @@ pub fn validate_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
                     validate_webhook_filter(index, filter)?;
                 }
             }
+            if let Some(Some(filter)) = trigger.semantic_filter.as_ref() {
+                validate_semantic_filter("schedule.semanticFilter", filter)?;
+            }
             reject_mcp_event_fields(trigger)
         }
-        ScheduleTriggerKind::McpEvent => {
-            if trigger.every_ms.is_some()
-                || trigger.time_of_day.is_some()
-                || trigger.weekdays.as_ref().is_some_and(Option::is_some)
-            {
-                return Err(
-                    "schedule.everyMs, timeOfDay, and weekdays are not valid for mcp_event schedules"
-                        .into(),
-                );
-            }
-            if trigger.signature.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .max_delivery_age_minutes
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-                || trigger.filters.as_ref().is_some_and(Option::is_some)
-                || trigger
-                    .allow_checks_without_pull_request
-                    .as_ref()
-                    .is_some_and(Option::is_some)
-                || trigger.capture_mode.as_ref().is_some_and(Option::is_some)
-            {
-                return Err("webhook options are only valid for webhook schedules".into());
-            }
-            let Some(server) = trigger.server.as_deref() else {
-                return Err(
-                    "schedule.server is required when schedule.type is \"mcp_event\"".into(),
-                );
-            };
-            if !crate::scheduled_tasks::is_valid_mcp_event_server_name(server.trim()) {
-                return Err(format!(
-                    "schedule.server must be 1-{} bytes of ASCII letters, digits, '.', '_', '-' or ':' (no '..')",
-                    crate::scheduled_tasks::MAX_MCP_EVENT_SERVER_BYTES
-                ));
-            }
-            if !matches!(trigger.event_kind, Some(EventKindInput::Mcp(_))) {
-                return Err(
-                    "schedule.eventKind is required and must be an MCP event kind when schedule.type is \"mcp_event\""
-                        .into(),
-                );
-            }
-            if let Some(Some(filter)) = trigger.filter.as_ref() {
-                validate_mcp_event_filter(filter)?;
-            }
-            Ok(())
-        }
+        ScheduleTriggerKind::McpEvent => validate_mcp_event_trigger(trigger),
         ScheduleTriggerKind::ThreadEvent => validate_thread_event_trigger(trigger),
-    }
-}
-
-fn validate_thread_event_trigger(trigger: &ScheduleTriggerInput) -> Result<(), String> {
-    if trigger.every_ms.is_some()
-        || trigger.time_of_day.is_some()
-        || trigger.weekdays.as_ref().is_some_and(Option::is_some)
-        || trigger.signature.as_ref().is_some_and(Option::is_some)
-        || trigger
-            .max_delivery_age_minutes
-            .as_ref()
-            .is_some_and(Option::is_some)
-        || trigger.dedupe.as_ref().is_some_and(Option::is_some)
-        || trigger.filters.as_ref().is_some_and(Option::is_some)
-        || trigger
-            .allow_checks_without_pull_request
-            .as_ref()
-            .is_some_and(Option::is_some)
-        || trigger.capture_mode.as_ref().is_some_and(Option::is_some)
-        || trigger.server.is_some()
-    {
-        return Err(
-            "thread_event schedules take only eventKind and filter (no timer, webhook or server fields)"
-                .into(),
-        );
-    }
-    if !matches!(trigger.event_kind, Some(EventKindInput::Thread(_))) {
-        return Err(
-            "schedule.eventKind is required and must be a thread event kind (thread.completed, thread.needs_input, thread.failed, approval.requested or pr.updated) when schedule.type is \"thread_event\""
-                .into(),
-        );
-    }
-    if let Some(Some(filter)) = trigger.filter.as_ref() {
-        if filter.method.is_some() || filter.uri_prefix.is_some() {
-            return Err("thread_event schedule.filter takes only payload".into());
-        }
-        thread_event_filter(filter)
-            .validate_and_normalize()
-            .map_err(|err| err.to_string())?;
-    }
-    Ok(())
-}
-
-/// The stored thread event filter of a `thread_event` trigger input (payload predicates only).
-pub fn thread_event_filter(
-    filter: &McpEventFilterInput,
-) -> crate::scheduled_tasks::StoredThreadEventFilter {
-    crate::scheduled_tasks::StoredThreadEventFilter {
-        payload: filter
-            .payload
-            .as_ref()
-            .map(|list| list.iter().map(to_stored_webhook_filter).collect()),
     }
 }
 

@@ -14,6 +14,29 @@ public enum PullRequestDetailLoadState: Sendable, Equatable {
     case failed(String)
 }
 
+public enum PrActionMessageTone: Sendable, Equatable {
+    case neutral
+    case success
+    case warning
+    case error
+}
+
+public extension PrCheckConclusion {
+    /// Clean human-readable label for CI check conclusions (never raw camelCase strings like `Timedout`).
+    var displayLabel: String {
+        switch self {
+        case .success: return "Passed"
+        case .failure: return "Failed"
+        case .neutral: return "Neutral"
+        case .cancelled: return "Cancelled"
+        case .timedOut: return "Timed out"
+        case .skipped: return "Skipped"
+        case .actionRequired: return "Action required"
+        case .pending: return "Pending"
+        }
+    }
+}
+
 public enum PrStateFilterOption: String, CaseIterable, Identifiable, Sendable, Equatable {
     case all = "All"
     case open = "Open"

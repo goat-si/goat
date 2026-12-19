@@ -166,6 +166,30 @@ fn mcp_event_rejects_missing_fields_bad_names_and_foreign_options() {
             .unwrap_err()
             .contains("thread_event schedules take only eventKind and filter")
     );
+
+    // #6401's webhook routing (semantic classifier, delivery mode) is webhook-only as well.
+    for routing in [
+        json!({ "semanticFilter": { "instruction": "only deploys" } }),
+        json!({ "deliveryMode": "post" }),
+    ] {
+        let on_mcp = create(mcp(routing.clone()));
+        assert!(
+            validate_create(&on_mcp)
+                .unwrap_err()
+                .contains("webhook options"),
+            "{routing}"
+        );
+        let mut thread = json!({ "type": "thread_event", "eventKind": "pr.updated" });
+        if let (Some(base), Some(more)) = (thread.as_object_mut(), routing.as_object()) {
+            base.extend(more.clone());
+        }
+        assert!(
+            validate_create(&create(thread))
+                .unwrap_err()
+                .contains("thread_event schedules take only eventKind and filter"),
+            "{routing}"
+        );
+    }
 }
 
 #[test]

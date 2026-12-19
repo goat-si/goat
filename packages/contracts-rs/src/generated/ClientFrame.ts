@@ -11,10 +11,12 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
+import type { BotCachePolicyConfig } from "./BotCachePolicyConfig.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
 import type { BotConnectorBindings } from "./BotConnectorBindings.ts";
 import type { BotFace } from "./BotFace.ts";
+import type { BotFastRoutingConfig } from "./BotFastRoutingConfig.ts";
 import type { BotId } from "./BotId.ts";
 import type { BotSessionCapabilities } from "./BotSessionCapabilities.ts";
 import type { BotTools } from "./BotTools.ts";
@@ -711,7 +713,19 @@ machine?: MachineRef,
  * secondary (`machine` names the Hub). That secondary refuses the change unless its
  * applied owner still matches; it never forwards this field, and the Hub checks its own.
  */
-expectedPoolOwner?: ExpectedPoolOwner, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
+expectedPoolOwner?: ExpectedPoolOwner,
+/**
+ * Replaces `BotProfile.fastRouting` (B-13) when present; absent leaves it. Sent only to
+ * a host whose `host_status.botTurnEconomy` is true; checked with
+ * [crate::BotFastRoutingConfig::validate].
+ */
+fastRouting?: BotFastRoutingConfig,
+/**
+ * Replaces `BotProfile.cachePolicy` (B-13) when present; absent leaves it. Sent only to
+ * a host whose `host_status.botTurnEconomy` is true; checked with
+ * [crate::BotCachePolicyConfig::validate].
+ */
+cachePolicy?: BotCachePolicyConfig, } | { "type": "archive_bot", reqId: string, clientRequestId: string, botId: BotId,
 /**
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots`): that machine's bots and channels answer.

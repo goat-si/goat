@@ -346,10 +346,11 @@ impl ThreadLaunchRaw {
             .as_ref()
             .is_none_or(|m| checked_launch_model(m).is_some());
         let bounded_workspace = self.workspace_strategy.as_ref().is_none_or(|w| {
-            serde_json::to_value(w)
-                .ok()
-                .and_then(|v| serde_json::from_value::<crate::WorkspaceStrategy>(v).ok())
-                .is_some()
+            w.repo_source_url().is_ok()
+                && serde_json::to_value(w)
+                    .ok()
+                    .and_then(|v| serde_json::from_value::<crate::WorkspaceStrategy>(v).ok())
+                    .is_some()
         });
         let references_ok = self.references.as_ref().is_none_or(|refs| {
             refs.len() <= 4

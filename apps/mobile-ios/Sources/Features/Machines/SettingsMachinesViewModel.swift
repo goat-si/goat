@@ -1,0 +1,242 @@
+import Foundation
+import Observation
+
+/// Machines list (SettingsEnvironmentsRouteScreen.tsx:60-411). Navigation leaves through onOpen.
+/// The fleet pill calls onOpenFleet; that sheet belongs to the pairing lane.
+@Observable
+@MainActor
+public final class SettingsMachinesViewModel {
+    public private(set) var catalogReady = false
+    public private(set) var removePrompt: SettingsMachineRemovePrompt?
+    public private(set) var routingSaveAlert: SettingsNotice?
+    public private(set) var actionError: String?
+
+    @ObservationIgnored private let client: any SettingsMachinesClienting
+    @ObservationIgnored private let hostExecutionService: (any SettingsHostExecutionMachineServing)?
+    @ObservationIgnored private let routingService: (any SettingsPullRequestRoutingServing)?
+    @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
+    @ObservationIgnored private let onOpenFleet: @MainActor () -> Void
+
+    private var records: [SettingsMachineRecord] = []
+    private var routingMachines: [SettingsPullRequestRoutingMachine] = []
+    private var routingExpanded: Set<String> = []
+    private var routingSaving = false
+    private var executionSnapshot: SettingsHostExecutionSnapshot?
+    private var executionFailure: String?
+    private var executionSaving = false
+
+    public init(
+        client: any SettingsMachinesClienting,
+        hostExecution: (any SettingsHostExecutionMachineServing)? = nil,
+        pullRequestRouting: (any SettingsPullRequestRoutingServing)? = nil,
+        onOpen: @escaping @MainActor (SettingsRouteRequest) -> Void,
+        onOpenFleet: @escaping @MainActor () -> Void = {}
+    ) {
+        self.client = client
+        self.hostExecutionService = hostExecution
+        self.routingService = pullRequestRouting
+        self.onOpen = onOpen
+        self.onOpenFleet = onOpenFleet
+    }
+
+    public func load() async {
+        do {
+            records = try await client.loadMachines()
+            catalogReady = true
+        } catch {
+            records = []
+            catalogReady = false
+            actionError = SettingsHostErrorText.message(error)
+        }
+        if let hostExecutionService {
+            executionSnapshot = try? await hostExecutionService.load()
+        }
+        if let routingService {
+            routingMachines = (try? await routingService.load()) ?? []
+        }
+    }
+
+    public var pairingEnabled: Bool { catalogReady }
+    public var pairingLabel: String { records.isEmpty ? SettingsMachineCopy.pair : SettingsMachineCopy.change }
+    public var pairingHubLabel: String? { records.first?.label }
+    public var showsEmptyHeader: Bool { catalogReady && records.isEmpty }
+    public var emptyTitle: String { SettingsMachineCopy.emptyTitle }
+    public var emptyDetail: String { SettingsMachineCopy.emptyDetail }
+    public var showsHubCard: Bool { records.count > 1 }
+    public var hubLabel: String { records.first?.label ?? SettingsMachineCopy.noHub }
+    public var hubCopy: String { SettingsMachineCopy.hubCopy }
+    public var showsFleet: Bool { records.count > 1 }
+    public var onlineSummary: String { "\(onlineCount)/\(records.count) online" }
+    public var fleetAccessibilityLabel: String { "\(hubLabel), \(onlineCount) of \(records.count) online" }
+    public var showsAdvanced: Bool { !records.isEmpty }
+    public var advancedTitle: String { SettingsMachineCopy.advanced }
+    public var pairAnotherTitle: String { SettingsMachineCopy.pairAnother }
+    public var retryTitle: String { SettingsMachineCopy.tryAgain }
+    public var retryMachineID: String? { records.first { $0.status == .authExpired }?.id }
+
+    public var rows: [SettingsMachineRowModel] {
+        let hubID = records.first?.id
+        let several = records.count >= 2
+        return records.map { record in
+            SettingsMachineRowModel(
+                id: record.id,
+                label: record.label,
+                address: record.hostAddress,
+                statusText: record.statusText,
+                showsHubBadge: several && record.id == hubID,
+                accessibilityLabel: "Manage \(record.label)"
+            )
+        }
+    }
+
+    public var showsHostExecution: Bool { executionSnapshot != nil }
+    public var hostExecution: SettingsHostExecutionPresentation? {
+        guard let snapshot = executionSnapshot else { return nil }
+        let selected = snapshot.selectedID
+        return SettingsHostExecutionPresentation(
+            title: snapshot.localName,
+            updateMessage: snapshot.supportsChoice ? nil : "Update \(snapshot.localName) to choose a default machine.",
+            selectedID: selected,
+            choices: snapshot.choices,
+            showsReset: snapshot.supportsChoice && selected != SettingsMachineCopy.lastUsedID,
+            resetTitle: SettingsMachineCopy.resetLastUsed,
+            failureMessage: executionFailure,
+            disabled: executionSaving || !snapshot.canWrite
+        )
+    }
+
+    public var showsPullRequestRouting: Bool { !routingMachines.isEmpty }
+    public var pullRequestRouting: SettingsPullRequestRoutingPresentation? {
+        guard !routingMachines.isEmpty else { return nil }
+        let rows = routingMachines.map { machine in
+            SettingsPullRequestRoutingRow(
+                id: machine.id,
+                label: machine.label,
+                subtitle: machine.subtitle,
+                valueLabel: machine.permission.label,
+                expanded: routingExpanded.contains(machine.id),
+                accessibilityLabel: "\(machine.label) pull request routing",
+                options: SettingsPullRequestRoutingPermission.allCases.map { permission in
+                    SettingsPullRequestRoutingOption(
+                        id: permission,
+                        label: permission.label,
+                        detail: permission.detail,
+                        selected: permission == machine.permission,
+                        enabled: machine.canSave && !routingSaving
+                    )
+                }
+            )
+        }
+        return SettingsPullRequestRoutingPresentation(
+            title: SettingsMachineCopy.routingTitle, rows: rows, footer: SettingsMachineCopy.routingFooter
+        )
+    }
+
+    public func openPairing() {
+        guard pairingEnabled else { return }
+        if let hubID = records.first?.id {
+            onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "change-hub", "replaceEnvironmentId": hubID]))
+        } else {
+            onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "hub"]))
+        }
+    }
+
+    public func openAddAnother() {
+        onOpen(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "add-server"]))
+    }
+
+    public func openDetail(_ id: String) {
+        onOpen(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": id]))
+    }
+
+    public func openFleet() { onOpenFleet() }
+
+    public func requestRemove(_ id: String) {
+        guard let record = records.first(where: { $0.id == id }) else { return }
+        removePrompt = SettingsMachineRemoval.prompt(for: record)
+    }
+
+    public func cancelRemove() { removePrompt = nil }
+
+    public func confirmRemove() async {
+        guard let id = removePrompt?.machineID else { return }
+        removePrompt = nil
+        do {
+            try await client.removeMachine(id: id)
+            records.removeAll { $0.id == id }
+        } catch {
+            actionError = SettingsHostErrorText.message(error)
+        }
+    }
+
+    public func reconnect(_ id: String) async {
+        do {
+            let updated = try await client.reconnectMachine(id: id)
+            if let index = records.firstIndex(where: { $0.id == id }) {
+                records[index] = updated
+            }
+        } catch {
+            actionError = SettingsHostErrorText.message(error)
+        }
+    }
+
+    public func reconnectRetry() async {
+        guard let id = retryMachineID else { return }
+        await reconnect(id)
+    }
+
+    public func dismissRoutingAlert() { routingSaveAlert = nil }
+
+    public func toggleRoutingExpanded(_ id: String) {
+        if routingExpanded.contains(id) { routingExpanded.remove(id) } else { routingExpanded.insert(id) }
+    }
+
+    public func selectRouting(environmentID: String, permission: SettingsPullRequestRoutingPermission) async {
+        guard let routingService, !routingSaving,
+              let machine = routingMachines.first(where: { $0.id == environmentID }), machine.canSave else { return }
+        routingSaving = true
+        defer { routingSaving = false }
+        do {
+            try await routingService.save(environmentID: environmentID, permission: permission)
+            routingSaveAlert = nil
+            if let index = routingMachines.firstIndex(where: { $0.id == environmentID }) {
+                routingMachines[index].permission = permission
+            }
+        } catch {
+            routingSaveAlert = SettingsNotice(
+                title: SettingsMachineCopy.routingSaveTitle, message: SettingsMachineCopy.routingSaveMessage
+            )
+        }
+    }
+
+    public func selectExecution(_ id: String) async { await saveExecution(id) }
+    public func resetExecutionToLastUsed() async { await saveExecution(SettingsMachineCopy.lastUsedID) }
+
+    private var onlineCount: Int { records.filter(\.isOnline).count }
+
+    private func saveExecution(_ id: String) async {
+        guard let hostExecutionService, var snapshot = executionSnapshot, snapshot.supportsChoice, snapshot.canWrite, !executionSaving else { return }
+        executionSaving = true
+        defer { executionSaving = false }
+        do {
+            let saved = try await hostExecutionService.save(machineID: id)
+            if saved {
+                snapshot.selectedID = id
+                executionSnapshot = snapshot
+                executionFailure = nil
+            } else {
+                executionFailure = SettingsMachineCopy.executionFailed
+            }
+        } catch {
+            executionFailure = SettingsMachineCopy.executionFailed
+        }
+    }
+}
+
+enum SettingsHostErrorText {
+    static func message(_ error: any Error) -> String {
+        let described = (error as? any LocalizedError)?.errorDescription?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let described, !described.isEmpty { return described }
+        return "The action could not be completed. Try again."
+    }
+}

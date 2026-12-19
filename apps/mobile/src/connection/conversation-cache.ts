@@ -1,10 +1,20 @@
 import { resumeCacheBlocked, resumeEpoch } from "./resumeCacheRetirement";
 import {
+  DISPOSABLE_CACHE_KV_KEYS,
+  DISPOSABLE_CACHE_KV_PREFIXES,
   clearActiveRustShellEnvironment,
   invalidateActiveRustShellOnGlobalClear,
 } from "./rust-shell-persistence";
-import { getActiveRustShellStore } from "../persistence/rustShellStore";
-import { isRustShellStoreNative } from "../persistence/rustShellStoreTypes";
+import {
+  beginRustShellGlobalClearBarrier,
+  endRustShellGlobalClearBarrier,
+  getActiveRustShellStore,
+} from "../persistence/rustShellStore";
+import {
+  RustShellDeferredError,
+  isRustShellStoreNative,
+  type RustShellStoreNative,
+} from "../persistence/rustShellStoreTypes";
 import { loadExpo } from "../native/lazyNativeModules";
 import type { HotShellKvStore } from "../persistence/hot-shell-store";
 import {
@@ -139,6 +149,45 @@ type PendingChange =
     }
   | { readonly kind: "remove"; readonly environmentId: string | null };
 
+/**
+ * Clears all disposable caches inside the unified Rust store (conversation scopes, `shell_cards`,
+ * and disposable cache KV prefixes) while preserving durable user metadata (`goat.catalog.metadata.v2`),
+ * crash-latches (`goat.mobile.pen_transport.v1`, `goat.mobile.pen_services.v1`), `resume-retired:*`,
+ * and the legacy migration sentinel (`goat2:legacy-hot-shell-migrated:v1`).
+ */
+async function clearUnifiedRustCachesPreservingDurableKv(
+  native: ConversationCacheNative & RustShellStoreNative,
+): Promise<void> {
+  // Hold the module-level global-clear barrier across card deletion AND prefix/manifest deletion so
+  // even a Rust store lazily activated mid-clear cannot insert a remote card between the two steps.
+  await beginRustShellGlobalClearBarrier();
+  try {
+    await native.start();
+    const stored = await native.listScopes();
+    if (stored.length > 0) await native.removeScopes(stored);
+    const cardsOutcome = await native.clearAllShellCards(true);
+    if (cardsOutcome.status !== "saved") {
+      throw new RustShellDeferredError(cardsOutcome.reason);
+    }
+    for (const prefix of DISPOSABLE_CACHE_KV_PREFIXES) {
+      const outcome = await native.clearKvPrefix(prefix, true);
+      if (outcome.status !== "saved") {
+        throw new RustShellDeferredError(outcome.reason);
+      }
+    }
+    for (const key of DISPOSABLE_CACHE_KV_KEYS) {
+      const outcome = await native.deleteKv(key, true);
+      if (outcome.status !== "saved") {
+        throw new RustShellDeferredError(outcome.reason);
+      }
+    }
+    await native.trimMemory().catch(() => undefined);
+  } finally {
+    endRustShellGlobalClearBarrier();
+    getActiveRustShellStore()?.bumpRevision();
+  }
+}
+
 export function createConversationCacheThreadPersistence<B extends { readonly cursor: { readonly seq: number } }>(
   options: ConversationCacheThreadPersistenceOptions<B>,
 ): ConversationCacheThreadPersistence<B> {
@@ -252,7 +301,11 @@ export function createConversationCacheThreadPersistence<B extends { readonly cu
   const runClearAll = async () => {
     clearAllFailed = true;
     await Promise.allSettled([...writes.keys()]);
-    await native.clear();
+    if (isRustShellStoreNative(native)) {
+      await clearUnifiedRustCachesPreservingDurableKv(native);
+    } else {
+      await native.clear();
+    }
     clearAllFailed = false;
     failedEnvironmentClears.clear();
   };
@@ -410,7 +463,13 @@ export async function clearConversationCache(
     }
     return;
   }
-  if (scope.type === "all") return native.clear();
+  if (scope.type === "all") {
+    if (isRustShellStoreNative(native)) {
+      await clearUnifiedRustCachesPreservingDurableKv(native);
+      return;
+    }
+    return native.clear();
+  }
   await native.start();
   const owned = (await native.listScopes()).filter((key) => scopeEnvironment(key) === scope.environmentId);
   if (owned.length > 0) await native.removeScopes(owned);

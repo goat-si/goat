@@ -1593,6 +1593,8 @@ fn start_main_bot(
         "configure-main",
         &ClientFrame::UpdateBot {
             default_work_machine_id: None,
+            fast_routing: None,
+            cache_policy: None,
             runtime_mode: None,
             machine: None,
             req_id: "configure-main".into(),

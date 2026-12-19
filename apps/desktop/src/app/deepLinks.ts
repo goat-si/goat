@@ -4,12 +4,13 @@
 // - apps/desktop/src/app/DesktopClerk.ts:138-145,270-290 (open-url, second-instance, open-file)
 import { resolve } from "node:path";
 import { isSameOriginRendererNavigation } from "../window/rendererNavigation.ts";
+import { ownCustomSchemeOf } from "./oauthCallbackGate.ts";
 
 export const GOAT_THREAD_LINK_PROTOCOL = "goat-thread";
 export const GOAT_THREAD_LINK_PREFIX = `${GOAT_THREAD_LINK_PROTOCOL}://v1/`;
 const DESKTOP_PRODUCTION_SCHEME = "goat2";
 const DESKTOP_DEVELOPMENT_SCHEME = "goat2-dev";
-const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"] as const;
+export const DESKTOP_OAUTH_CALLBACK_SCHEMES = ["goat2", "goat2-dev", "goat2-nightly", "goat2-preview"] as const;
 export type OAuthCallbackScheme = (typeof DESKTOP_OAUTH_CALLBACK_SCHEMES)[number];
 
 const CONTROL_OR_WHITESPACE = /[\s\u0000-\u001f\u007f]/;
@@ -150,7 +151,10 @@ export function parseThreadLinkUrl(rawUrl: string): string | null {
   return threadId;
 }
 
-export function parseOAuthCallbackDeepLink(rawUrl: string): DesktopOAuthCallbackDeepLink | null {
+export function parseOAuthCallbackDeepLink(
+  rawUrl: string,
+  expectedScheme?: OAuthCallbackScheme | null,
+): DesktopOAuthCallbackDeepLink | null {
   if (typeof rawUrl !== "string" || rawUrl.length === 0 || CONTROL_OR_WHITESPACE.test(rawUrl)) {
     return null;
   }
@@ -162,6 +166,9 @@ export function parseOAuthCallbackDeepLink(rawUrl: string): DesktopOAuthCallback
   }
   const scheme = parsed.protocol.slice(0, -1).toLowerCase();
   if (!(DESKTOP_OAUTH_CALLBACK_SCHEMES as readonly string[]).includes(scheme)) {
+    return null;
+  }
+  if (expectedScheme !== undefined && expectedScheme !== null && scheme !== expectedScheme) {
     return null;
   }
   if (
@@ -214,6 +221,10 @@ export function buildOAuthCallbackAppUrl(
   applicationUrl: string,
 ): string | null {
   try {
+    const ownScheme = ownCustomSchemeOf(applicationUrl);
+    if (ownScheme !== null && link.scheme !== ownScheme) {
+      return null;
+    }
     const target = new URL("/settings/channels", applicationUrl);
     if (!isSameOriginRendererNavigation({ applicationUrl, navigationUrl: target.toString() })) {
       return null;
@@ -312,7 +323,8 @@ export function classifyIncomingDeepLink(
   if (appThread !== null) {
     return { kind: "thread", threadId: appThread.threadId, ...(appThread.machineId !== null ? { machineId: appThread.machineId } : {}), url: rawUrl };
   }
-  const oauthCallback = parseOAuthCallbackDeepLink(rawUrl);
+  const ownScheme = ownCustomSchemeOf(applicationUrl);
+  const oauthCallback = parseOAuthCallbackDeepLink(rawUrl, ownScheme);
   if (oauthCallback !== null) {
     return oauthCallback;
   }

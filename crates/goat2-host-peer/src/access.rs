@@ -524,8 +524,8 @@ pub fn required_peer_rpc_capability(body: &crate::rpc::PeerRpcBody) -> PeerCapab
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rpc::{PeerRpcBody, UiListRefsRequest, UiStartRequest};
-    use goat2_contracts::{ModelSelection, RuntimeMode};
+    use crate::rpc::{PeerRpcBody, UiListRefsRequest};
+    use goat2_contracts::RuntimeMode;
     use serde_json::json;
 
     #[test]
@@ -556,21 +556,12 @@ mod tests {
                 },
             },
             PeerRpcBody::UiStartThread {
-                request: UiStartRequest {
-                    client_request_id: "cid-1".into(),
-                    title: Some("Escalation".into()),
-                    model_selection: ModelSelection {
-                        instance_id: "codex".into(),
-                        model: "default".into(),
-                        options: None,
-                    },
-                    runtime_mode: Some(RuntimeMode::FullAccess),
-                    interaction_mode: None,
-                    cwd: Some("/tmp".into()),
-                    text: Some("hi".into()),
-                    project_id: None,
-                    workspace_strategy: None,
-                },
+                request: serde_json::from_value(json!({
+                    "clientRequestId": "cid-1", "title": "Escalation",
+                    "modelSelection": {"instanceId": "codex", "model": "default"},
+                    "runtimeMode": "full-access", "cwd": "/tmp", "text": "hi"
+                }))
+                .unwrap(),
             },
             // Lane RP: a person's Add project on this machine.
             PeerRpcBody::UiProjects {

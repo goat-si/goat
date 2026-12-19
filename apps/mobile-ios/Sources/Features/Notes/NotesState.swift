@@ -42,12 +42,27 @@ public enum NoteKindFilterOption: String, Sendable, Equatable, CaseIterable, Ide
     }
 }
 
+/// Immutable confirmation descriptor binding a destructive delete prompt to a specific note ID and title.
+public struct PendingNoteDeleteConfirmation: Sendable, Equatable, Identifiable {
+    public var id: String { noteId }
+    public let noteId: String
+    public let title: String
+    public let version: UInt64
+
+    public init(noteId: String, title: String, version: UInt64) {
+        self.noteId = noteId
+        self.title = title
+        self.version = version
+    }
+}
+
 /// Sheet/pane editing state for either creating a new note or editing an existing note draft.
 public struct NotesEditorSheetState: Sendable, Equatable, Identifiable {
     public var id: String {
         isNewNote ? "new-\(kind.rawValue)" : draft.noteId
     }
 
+    public let editorSessionId: UUID
     public let isNewNote: Bool
     public var kind: NoteItemKind
     public var draft: NoteDraft
@@ -57,6 +72,7 @@ public struct NotesEditorSheetState: Sendable, Equatable, Identifiable {
     public var validationError: String?
 
     public init(
+        editorSessionId: UUID = UUID(),
         isNewNote: Bool,
         kind: NoteItemKind,
         draft: NoteDraft,
@@ -65,6 +81,7 @@ public struct NotesEditorSheetState: Sendable, Equatable, Identifiable {
         isSaving: Bool = false,
         validationError: String? = nil
     ) {
+        self.editorSessionId = editorSessionId
         self.isNewNote = isNewNote
         self.kind = kind
         self.draft = draft

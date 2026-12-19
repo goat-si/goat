@@ -427,6 +427,18 @@ macro_rules! client_frame_providers_bots {
                 #[ts(optional, as = "Option<crate::ExpectedPoolOwner>")]
                 #[schemars(with = "crate::ExpectedPoolOwner")]
                 expected_pool_owner: Option<Box<crate::ExpectedPoolOwner>>,
+                /// Replaces `BotProfile.fastRouting` (B-13) when present; absent leaves it. Sent only to
+                /// a host whose `host_status.botTurnEconomy` is true; checked with
+                /// [crate::BotFastRoutingConfig::validate].
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                fast_routing: Option<crate::BotFastRoutingConfig>,
+                /// Replaces `BotProfile.cachePolicy` (B-13) when present; absent leaves it. Sent only to
+                /// a host whose `host_status.botTurnEconomy` is true; checked with
+                /// [crate::BotCachePolicyConfig::validate].
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                #[ts(optional)]
+                cache_policy: Option<crate::BotCachePolicyConfig>,
             },
             /// Archive a member bot: stops active runs, pauses bound scheduled tasks, and keeps its
             /// session thread read-only. The main bot cannot be archived. Reversible via `restore_bot`.

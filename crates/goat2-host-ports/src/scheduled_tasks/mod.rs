@@ -8,6 +8,7 @@
 //! This crate holds the model (records, store, time); the runner and its gate stay in goat2-host
 //! (PART_HOT Wave 2 W2-ports), which re-exports everything here at `crate::scheduled_tasks`.
 
+mod contract_views;
 mod convert;
 pub mod edit;
 pub mod gateway_sync;
@@ -17,12 +18,15 @@ pub mod guards;
 mod mcp_event;
 pub mod quiet_endings;
 pub mod run_log;
+pub mod semantic_filter;
 pub mod service;
 pub mod store;
 mod thread_event;
 pub mod time;
 pub mod timing;
+pub mod webhook_dry_run;
 mod webhook_model;
+pub mod webhook_routing;
 pub mod webhook_template;
 pub mod ws_webhooks;
 
@@ -42,6 +46,9 @@ pub use timing::{
     defer_into_active_hours, stagger_offset_ms,
 };
 pub use webhook_model::*;
+pub use webhook_routing::{
+    StoredSemanticFilter, StoredWebhookDeliveryMode, StoredWebhookRouting, WebhookRoutingPatch,
+};
 
 /// SQLite filename inside `<dataDir>`.
 pub const SCHEDULED_TASKS_DB_FILE: &str = "scheduled-tasks.sqlite";
@@ -536,6 +543,7 @@ impl TaskRecord {
             gate_script: self.gate_script.clone(),
             gate_timeout_ms: self.gate_timeout_ms,
             timing: (self.timing != StoredTiming::default()).then(|| self.timing.clone()),
+            webhook_routing: None,
         }
     }
 }
@@ -585,6 +593,9 @@ pub struct TaskView {
     /// Stagger opt-out and `activeHours`, present only when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timing: Option<StoredTiming>,
+    /// Webhook routing (semantic filter, delivery mode), present only when set (B-06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webhook_routing: Option<StoredWebhookRouting>,
 }
 
 /// Immediate outcome returned by `ScheduledTaskService::run_now`.
@@ -653,6 +664,8 @@ pub struct CreateTaskRequest {
     pub creator_cwd: Option<String>,
     pub gate_script: Option<String>,
     pub gate_timeout_ms: Option<u64>,
+    /// Webhook routing (semantic filter, delivery mode); only for webhook schedules (B-06).
+    pub webhook_routing: Option<StoredWebhookRouting>,
 }
 
 impl Default for CreateTaskRequest {
@@ -675,6 +688,7 @@ impl Default for CreateTaskRequest {
             creator_cwd: None,
             gate_script: None,
             gate_timeout_ms: None,
+            webhook_routing: None,
         }
     }
 }
@@ -734,6 +748,11 @@ pub struct UpdateTaskRequest {
     pub gate_script: Option<Option<String>>,
     /// Optional gate script timeout ms (`None` = keep, `Some(None)` = clear, `Some(Some(ms))` = set).
     pub gate_timeout_ms: Option<Option<u64>>,
+    /// Webhook routing (`None` = keep, `Some(None)` = clear, `Some(Some(r))` = replace). A change to
+    /// a non-webhook schedule always clears it (B-06).
+    pub webhook_routing: Option<Option<StoredWebhookRouting>>,
+    /// Field-level routing change applied to the stored routing under the store lock (MCP updates).
+    pub webhook_routing_patch: Option<WebhookRoutingPatch>,
 }
 
 impl std::fmt::Debug for UpdateTaskRequest {

@@ -769,6 +769,13 @@ pub(super) fn validate_args(path: &str, args: Value, e: &Value) -> Option<Surfac
                 return Some(invalid(e, message));
             }
         }
+        "schedule.test_filter" => {
+            let decoded: schedule::ScheduleTestFilterArgs =
+                decode_or_invalid!(args.clone(), e, Some);
+            if let Err(message) = schedule::validate_test_filter(&decoded) {
+                return Some(invalid(e, message));
+            }
+        }
         "appearance.theme_set" => {
             let decoded: goat2_contracts::AppearanceThemeSetInput =
                 decode_or_invalid!(args.clone(), e, Some);

@@ -27,7 +27,10 @@ import {
   type ConversationCacheNative,
 } from "../../connection/conversation-cache";
 import { ownedCacheWrite, resumeCacheBlocked, resumeEpoch } from "../../connection/resumeCacheRetirement";
-import { isDurableHotShellStorageAvailable } from "../../persistence/hot-shell-store";
+import {
+  isDurableHotShellStorageAvailable,
+  isRustHotShellBackendActive,
+} from "../../persistence/hot-shell-store";
 import { displayStore } from "../../persistence/pairedDisplayCache";
 import { poolOwnerSnapshot } from "./mobilePoolOwner";
 import { penMachineRecords, subscribePenMachineRecords } from "../../connection/penMachines";
@@ -122,7 +125,7 @@ function openStore(readAccount: () => Promise<string | null>) {
         const key = rosterCacheScope(id, scope);
         const [raw, snapshot, identity, permission] = await Promise.allSettled([
           loadSummary(id, kind, scope),
-          display && isDurableHotShellStorageAvailable()
+          display && (isDurableHotShellStorageAvailable() || isRustHotShellBackendActive())
             ? resolve().then(native => native?.loadBaseline(key)) : null,
           owner(id, scope),
           admitted ?? true,
@@ -152,7 +155,7 @@ function openStore(readAccount: () => Promise<string | null>) {
         if (!allowed() || (summaryRecord(previous)?.readAt ?? 0) > readAt) return;
         if (!native) return legacy();
         const display = displayStore;
-        if (!display || !isDurableHotShellStorageAvailable()) throw new Error("Roster lease unavailable");
+        if (!display || (!isDurableHotShellStorageAvailable() && !isRustHotShellBackendActive())) throw new Error("Roster lease unavailable");
         const identity = await owner(id, scope);
         if (!allowed()) return;
         const sealed = await display.rosterLease(id, identity).seal(payload, readAt);

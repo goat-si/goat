@@ -64,12 +64,17 @@ pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
     ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
-    DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
-    EmergencyStopDeviceError, EmergencyStopReport, InMemorySecretProvider, InMemoryVault,
-    NeutralPolicyGuard, PixelGuard, PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold,
-    ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak, TaintState, TaintTracker,
-    WaitAuthChallenge, WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
-    detect_sensitive_surface_leak,
+    DEFAULT_ALLOWED_URL_SCHEMES, DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES,
+    DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard, EmergencyStopDeviceError,
+    EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES, IMMUTABLE_PROTECTED_PHONE_BUNDLES,
+    InMemorySecretProvider, InMemoryVault, LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN,
+    MAX_CUSTOM_PROTECTED_APP_ENTRIES, MAX_OPEN_URL_BYTES, NeutralPolicyGuard,
+    PROTECTED_APPS_SCHEMA_VERSION, PixelGuard, PixelGuardConfig, PrivacyCurtainGate,
+    PrivacyCurtainHold, ProtectedAppsConfig, ProtectedAppsMigrationResult, ResumeToken,
+    SecretScopePolicy, SensitiveSurfaceLeak, TaintState, TaintTracker, UrlOpenPolicy,
+    UrlValidationError, ValidatedOpenUrl, WaitAuthChallenge, WaitAuthController, WaitAuthIssue,
+    WaitAuthRejection, WaitAuthResumed, detect_sensitive_surface_leak, is_hard_blocked_scheme,
+    is_immutable_protected, migrate_protected_apps_once, normalize_bundle_id, validate_open_url,
 };
 pub use input_budget::{InputBudget, scope_input_budget};
 pub use ios_diagnostics::{
@@ -83,15 +88,15 @@ pub use pin::{
 };
 pub use protocol::{
     ActionEffect, ActionReceipt, BatchActionReceipt, BatchActionRequest, BoundingBox,
-    CommandReceipt, CommandTarget, CommandVerdict, DEFAULT_SCROLL_MAX_SWIPES,
-    DEFAULT_SCROLL_MIN_VISIBLE_RATIO, DEFAULT_SCROLL_SPINNER_GRACE_MS, DEFAULT_SCROLL_STEP_RATIO,
-    DeviceCapabilities, DeviceDescriptor, DigitizerEdge, DriverCommand, ElementRef,
-    ExecutionJournal, FillSecretMode, ForegroundProbe, KeyboardSummary, LiveInputEvent,
-    LockStateReport, MAX_SCROLL_SWIPES, Observation, ObservationMedia, ObserveCapture,
-    ObservedElement, Orientation, PhoneCommand, PhoneDriver, PhoneError, Platform, PolicyContext,
-    PolicyDecision, PolicyGuard, ScrollDirection, ScrollMovement, ScrollUntilVisibleOptions,
-    SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider, SecretValue, SnapshotId,
-    SwipeMotion, redact_secure_element_values,
+    ClipboardAction, ClipboardCapabilityScope, CommandReceipt, CommandTarget, CommandVerdict,
+    DEFAULT_SCROLL_MAX_SWIPES, DEFAULT_SCROLL_MIN_VISIBLE_RATIO, DEFAULT_SCROLL_SPINNER_GRACE_MS,
+    DEFAULT_SCROLL_STEP_RATIO, DeviceCapabilities, DeviceDescriptor, DigitizerEdge, DriverCommand,
+    ElementRef, ExecutionJournal, FillSecretMode, ForegroundProbe, KeyboardSummary, LiveInputEvent,
+    LockStateReport, MAX_CLIPBOARD_BYTES, MAX_SCROLL_SWIPES, Observation, ObservationMedia,
+    ObserveCapture, ObservedElement, Orientation, PhoneCommand, PhoneDriver, PhoneError, Platform,
+    PolicyContext, PolicyDecision, PolicyGuard, ScrollDirection, ScrollMovement,
+    ScrollUntilVisibleOptions, SecretAccessScope, SecretAliasMeta, SecretHandle, SecretProvider,
+    SecretValue, SnapshotId, SwipeMotion, redact_secure_element_values,
 };
 pub use provision::{
     ANDROID_DEX_ENV, AUTO_INSTALL_ENV, DEV_BIN_ENV, LEGACY_DEV_BIN_ENV, ProvisionError,

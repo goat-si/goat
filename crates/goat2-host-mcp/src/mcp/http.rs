@@ -102,6 +102,7 @@ pub fn router_with_circuit_breaker(
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         listen_sessions: Arc::new(ListenSessionTracker::default()),
         event_bus: Arc::clone(events::global_mcp_event_bus()),
+        exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
         #[cfg(test)]
         producer_entry: None,
     };
@@ -132,6 +133,7 @@ pub fn router_with_challenge_store(
         history_reads: Arc::new(tokio::sync::Semaphore::new(HISTORY_READ_CONCURRENCY_LIMIT)),
         listen_sessions: Arc::new(ListenSessionTracker::default()),
         event_bus: Arc::clone(events::global_mcp_event_bus()),
+        exec_approval_gate: Arc::new(exec_approval_gate::McpExecApprovalGate::new()),
         #[cfg(test)]
         producer_entry: None,
     };

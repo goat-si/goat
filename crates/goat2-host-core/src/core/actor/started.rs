@@ -631,6 +631,23 @@ impl Actor {
     }
 
     pub(super) async fn turn_model_inner(&self, card: &ThreadCard) -> TurnModelResult {
+        let planned = self.policy_turn_model(card).await?;
+        let batch = self.batch_from(&self.pending());
+        let own = planned.as_ref().map(|p| &p.0);
+        let (rt, brief) = (self.host.bot_runtime(), self.brief_due.is_some());
+        let routed = (planned.as_ref().is_none_or(|p| p.1.is_none()) && !batch.is_empty())
+            .then(|| rt.fast_route(&self.host, card, &batch, brief, own))
+            .flatten();
+        let Some((selection, why)) = routed else {
+            return Ok(planned);
+        };
+        crate::bot::output_allowed(&self.host, &self.id)
+            .await
+            .map_err(|why| (why, None))?;
+        Ok(Some((selection, Some(why))))
+    }
+
+    async fn policy_turn_model(&self, card: &ThreadCard) -> TurnModelResult {
         use crate::bot::model_policy;
         let batch = self.batch_from(&self.pending());
         if batch.is_empty() || (self.held && self.start_only.is_none()) {
@@ -688,7 +705,8 @@ impl Actor {
         settings: &TurnSettings,
         fallback_reason: Option<goat2_contracts::FallbackReason>,
     ) -> Option<Box<goat2_contracts::ActualExecution>> {
-        if !crate::bot::model_policy::enabled(&self.host) {
+        let fast = goat2_host_ports::bot::fast_route::fast_why(fallback_reason.as_ref()).is_some();
+        if !fast && !crate::bot::model_policy::enabled(&self.host) {
             return None;
         }
         let provider = &self.session.as_ref()?.provider_instance_id;

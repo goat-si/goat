@@ -413,6 +413,8 @@ impl CuaAppEngine {
             active_until: self.active_until.clone(),
             pause: self.pause.clone(),
             session_locked: self.session_locked.clone(),
+            settings: self.settings.clone(),
+            enabled_default: self.enabled_default.clone(),
             escape_tap_available: self.escape_tap_available.clone(),
             desk: self.desk.clone(),
             activity_tx: self.activity_tx.clone(),
