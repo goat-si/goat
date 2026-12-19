@@ -76,5 +76,14 @@ final class S8ThreadsPendingServedTests: XCTestCase {
         XCTAssertTrue(title.hasSuffix("..."))
         XCTAssertFalse(title.unicodeScalars.contains { $0.value == 0xFFFD }, "no split surrogate pair")
     }
+
+    /// Parity pass 18 P18B-03: a failed pending listing with no threads and no drafts still draws the list, so its
+    /// error and Retry show instead of the empty state.
+    @MainActor
+    func testAFailedListingWithNothingElseStillShowsTheList() {
+        XCTAssertTrue(ThreadsTabView.showsList(hasThreads: false, hasPending: false, pendingError: "Outbox unavailable"))
+        XCTAssertFalse(ThreadsTabView.showsList(hasThreads: false, hasPending: false, pendingError: nil), "otherwise the empty state")
+        XCTAssertTrue(ThreadsTabView.showsList(hasThreads: true, hasPending: false, pendingError: nil))
+    }
 }
 
