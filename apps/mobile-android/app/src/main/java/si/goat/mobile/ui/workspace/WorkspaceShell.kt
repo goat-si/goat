@@ -92,6 +92,25 @@ fun GoatWorkspaceApp(
     navigation: GoatNavigationState = remember { GoatNavigationState() },
     modifier: Modifier = Modifier,
 ) {
+    WorkspaceFleetSelection {
+        WorkspaceContent(
+            coreClient, cutoverStateFlow, onRetryCutover, isPreviewDemoActive,
+            onTogglePreviewDemo, biometricAuthorizer, navigation, modifier,
+        )
+    }
+}
+
+@Composable
+private fun WorkspaceContent(
+    coreClient: GoatCoreClient,
+    cutoverStateFlow: StateFlow<CutoverMigrationState>,
+    onRetryCutover: () -> Unit,
+    isPreviewDemoActive: Boolean,
+    onTogglePreviewDemo: (() -> Unit)?,
+    biometricAuthorizer: InboxBiometricAuthorizer,
+    navigation: GoatNavigationState,
+    modifier: Modifier,
+) {
     val holder: WorkspaceTabViewModelsHolder = viewModel()
     val tabs = holder.models(coreClient, cutoverStateFlow, isPreviewDemoActive)
     val latestRetry by rememberUpdatedState(onRetryCutover)

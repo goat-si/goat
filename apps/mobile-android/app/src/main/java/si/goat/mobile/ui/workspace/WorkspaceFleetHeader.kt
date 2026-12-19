@@ -1,13 +1,11 @@
 package si.goat.mobile.ui.workspace
 
-import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalContext
-import si.goat.mobile.core.FleetPreferences
+import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
 import si.goat.mobile.core.FleetSelectionState
 import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.WorkspaceSnapshot
@@ -37,10 +35,7 @@ internal val LocalWorkspaceFleet = staticCompositionLocalOf<WorkspaceFleet?> { n
 
 @Composable
 internal fun rememberWorkspaceFleet(): WorkspaceFleet {
-    val context = LocalContext.current.applicationContext
-    val store = remember(context) {
-        FleetSelectionStore(FleetPreferences(context.getSharedPreferences("goat.fleet.ui", Context.MODE_PRIVATE)))
-    }
+    val store = checkNotNull(LocalFleetSelectionStore.current)
     val selection by store.stateFlow.collectAsStateWithLifecycle()
     return remember(store, selection) { WorkspaceFleet(store, selection) }
 }
