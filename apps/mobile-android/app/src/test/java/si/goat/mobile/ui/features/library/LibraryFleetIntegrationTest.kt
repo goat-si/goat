@@ -4,10 +4,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.core.FleetSelectionStore
 import si.goat.mobile.core.InMemoryFleetKeyValueStore
 
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class LibraryFleetIntegrationTest {
     @Test fun newerSharedChoiceReplacesLocalWithoutLosingLastBrowsable() {
         val store = FleetSelectionStore(InMemoryFleetKeyValueStore())

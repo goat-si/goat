@@ -43,4 +43,25 @@ class MemoryControllerTest {
         wait.complete(MemoryDocument(file.path, "late", 1)); runCurrent()
         assertEquals(MemoryReader.Closed, controller.reader)
     }
+    @Test fun refreshingDoesNotReplaceAFileOpenedWhileTheListIsLoading() = runTest {
+        val first = MemoryFile("first.md", 1)
+        val second = MemoryFile("second.md", 1)
+        val pendingList = CompletableDeferred<List<MemoryFile>>()
+        val client = object : GoatMemoryClient {
+            var delayList = false
+            override suspend fun memoryStatus(environmentId: String): MemoryStatus? = null
+            override suspend fun memoryListFiles(environmentId: String) = if (delayList) pendingList.await() else listOf(first, second)
+            override suspend fun memoryReadFile(environmentId: String, path: String) = MemoryDocument(path, path, 1)
+            override suspend fun listBotNotes(environmentId: String) = BotNotes(emptyList())
+        }
+        val controller = MemoryController(client, "m", this)
+        controller.load(); runCurrent(); controller.open(first); runCurrent()
+        client.delayList = true
+        controller.load()
+        assertTrue(controller.reader is MemoryReader.Loading)
+        runCurrent(); controller.open(second); runCurrent()
+        pendingList.complete(listOf(first, second)); runCurrent()
+        assertEquals(second, (controller.reader as MemoryReader.Ready).file)
+    }
+
 }
