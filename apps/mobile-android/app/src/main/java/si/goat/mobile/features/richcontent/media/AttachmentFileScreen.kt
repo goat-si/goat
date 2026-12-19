@@ -67,6 +67,7 @@ fun AttachmentFileScreen(
     route: GoatRoute.ThreadAttachment,
     host: GoatRichContentHost,
     modifier: Modifier = Modifier,
+    draftTarget: AttachmentDraftTarget? = null,
 ) {
     val markdownScope = remember(host, route.ref) {
         RichContentScope(
@@ -81,6 +82,7 @@ fun AttachmentFileScreen(
         isDraft = false,
         routeName = route.fileName,
         routeSizeBytes = route.sizeBytes,
+        draftTarget = draftTarget,
         loadPayload = {
             host.loadThreadAttachment(
                 environmentId = route.ref.environmentId,
@@ -111,6 +113,7 @@ fun AttachmentFileScreen(
         isDraft = true,
         routeName = route.fileName,
         routeSizeBytes = route.sizeBytes,
+        draftTarget = source.draftTarget,
         loadPayload = { source.load(route.attachmentId) },
         markdownScope = null,
         canPasteInlineFromSource = { source.canPasteInline(route.attachmentId) },
@@ -126,6 +129,7 @@ private fun AttachmentFileScreenContent(
     isDraft: Boolean,
     routeName: String?,
     routeSizeBytes: Long?,
+    draftTarget: AttachmentDraftTarget?,
     loadPayload: suspend () -> HostCallResult<HostMediaPayload>,
     markdownScope: RichContentScope?,
     canPasteInlineFromSource: () -> Boolean,
@@ -250,6 +254,7 @@ private fun AttachmentFileScreenContent(
             payload = payload,
             fallbackSubtitle = subtitle,
             markdownScope = markdownScope,
+            draftTarget = draftTarget,
             onBack = { navigator.goBack() },
             onSaveZip = triggerShare,
             onRemoveFromDraft = handleRemoveFromDraft,

@@ -680,4 +680,6 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">실시간</string>
+    <string name="files_add_to_chat">채팅에 추가</string>
+    <string name="files_add_to_chat_failed_title">채팅에 파일을 추가하지 못했어요</string>
 </resources>

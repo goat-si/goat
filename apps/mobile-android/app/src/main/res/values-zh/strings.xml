@@ -680,4 +680,6 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">实时</string>
+    <string name="files_add_to_chat">添加到聊天</string>
+    <string name="files_add_to_chat_failed_title">无法将文件添加到聊天</string>
 </resources>

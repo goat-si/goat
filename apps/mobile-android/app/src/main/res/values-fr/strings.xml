@@ -684,4 +684,6 @@
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
     <string name="rich_badge_live">En direct</string>
+    <string name="files_add_to_chat">Ajouter au chat</string>
+    <string name="files_add_to_chat_failed_title">Impossible d’ajouter le fichier au chat</string>
 </resources>

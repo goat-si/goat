@@ -738,6 +738,8 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case richTemplatePromptSpreadsheet = "rich_template_prompt_spreadsheet"
     case richTemplateUse = "rich_template_use"
     case richTemplateUseA11y = "rich_template_use_a11y"
+    case filesAddToChat = "files_add_to_chat"
+    case filesAddToChatFailedTitle = "files_add_to_chat_failed_title"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
@@ -1368,6 +1370,8 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .richTemplatePromptSpreadsheet: return "Create a spreadsheet using this %1$@ about…"
         case .richTemplateUse: return "Use template"
         case .richTemplateUseA11y: return "Use %1$@ template"
+        case .filesAddToChat: return "Add to chat"
+        case .filesAddToChatFailedTitle: return "Could not add file to chat"
         }
     }
 }
