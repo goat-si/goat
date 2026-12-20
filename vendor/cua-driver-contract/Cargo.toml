@@ -1,11 +1,11 @@
-# Vendored from goat-si/goat-cu-src rust/crates/cua-driver-contract at 5bbc61c6373d255807d4086637c631b23989f96b
-# (release cua-driver-rs-v0.76.8-goat.1), MIT. This manifest differs from that commit: the
+# Vendored from goat-si/goat-cu-src rust/crates/cua-driver-contract at 4fc428ad4a3bd1d6533f578ac8470d1c2f68015e
+# (release cua-driver-rs-v0.79.2-goat.1), MIT. This manifest differs from that commit: the
 # `*.workspace = true` fields are written out with goat-cu-src's rust/Cargo.toml values at the same commit,
 # and `[lints] workspace = true` is left out (goat-cu-src's workspace lints do not exist here); src/witness.rs gains one
 # discipline-allow comment. See README.md.
 [package]
 name = "cua-driver-contract"
-version = "0.76.8-goat.1"
+version = "0.79.2-goat.1"
 edition = "2021"
 license = "MIT"
 publish = false

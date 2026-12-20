@@ -15,6 +15,7 @@ use crate::connect::{
 use super::service_cmd::{ServicePlatform, validate_label};
 
 mod access;
+mod board;
 mod connect;
 mod domains;
 mod history;
@@ -26,6 +27,8 @@ mod storage;
 mod thread;
 
 use access::*;
+pub use board::BoardCommand;
+use board::*;
 use connect::*;
 use domains::*;
 use history::*;
@@ -121,6 +124,9 @@ Commands:
   repl guide
   wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
   thread wait <thread_id> [--timeout <secs>] [--after-seq <n>] [--stream]
+  board status <board_id> [--machine <node_id_or_name>]
+  board watch <board_id> [--machine <node_id_or_name>] [--after-seq <n>] [--timeout <secs>]
+  board wake <board_id> [--member <id_or_alias>] [--urgent] [--machine <node_id_or_name>]
   slot run [--slot <name>] [--dir <path>] [--max-slots <n>] [--timeout-secs <n>] [--wait-secs <n>] [--env KEY=VAL]... -- <command> [args...]";
 
 /// Arguments for `goat2 slot run`.
@@ -456,6 +462,7 @@ pub enum CliCommand {
     Auth(AuthCommand),
     Repl(ReplCommand),
     ThreadWait(ThreadWaitArgs),
+    Board(BoardCommand),
     Doctor(DoctorCommand),
     Storage(StorageCommand),
     Import(ImportCommand),
@@ -658,6 +665,7 @@ fn parse_command(
         "channel" | "channels" => parse_channel(tail, json),
         "wait" => parse_wait(tail, json),
         "thread" | "threads" => parse_thread(tail, json),
+        "board" | "boards" => parse_board(tail, json),
         "doctor" => parse_doctor(tail, json),
         "storage" => parse_storage(tail, json),
         "import" | "migrate" => parse_import(tail, json),

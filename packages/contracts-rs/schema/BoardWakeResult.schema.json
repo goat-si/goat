@@ -1,0 +1,54 @@
+{
+  "$defs": {
+    "BoardId": {
+      "description": "A board. Anchored to its owner thread's identity (`brd_<ownerThreadId>`), never to a title, a display\nparent or a hub address, so renaming or moving the owner keeps the same board.",
+      "type": "string"
+    },
+    "BoardMemberId": {
+      "description": "One membership of a thread on a board (`bmb_<uuid>`).",
+      "type": "string"
+    },
+    "ThreadId": {
+      "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Answer to `BoardWsAction::Wake`.",
+  "properties": {
+    "boardId": {
+      "$ref": "#/$defs/BoardId"
+    },
+    "delivered": {
+      "type": "boolean"
+    },
+    "inputId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "memberId": {
+      "$ref": "#/$defs/BoardMemberId"
+    },
+    "requestId": {
+      "type": "string"
+    },
+    "threadKey": {
+      "$ref": "#/$defs/ThreadId"
+    },
+    "urgent": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "boardId",
+    "memberId",
+    "threadKey",
+    "urgent",
+    "delivered",
+    "requestId"
+  ],
+  "title": "BoardWakeResult",
+  "type": "object"
+}

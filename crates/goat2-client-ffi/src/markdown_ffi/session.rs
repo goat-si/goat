@@ -219,6 +219,33 @@ impl StreamingMarkdownSession {
             Ok(())
         })
     }
+
+    /// Crate-internal atomic replace + optional finish under a single session lock (`M1-INT`).
+    pub(crate) fn reset_and_maybe_finish(
+        &self,
+        full_text: &str,
+        is_final: bool,
+    ) -> Result<(), FfiMarkdownError> {
+        self.with_guard(|s| {
+            s.check_size(full_text.len() as u64)?;
+            let next_rev = s.next_revision()?;
+            let batch = s.stream.reset(full_text);
+            s.revision = next_rev;
+            let _ = s.apply_batch_single_pass(&batch);
+            if is_final && !s.stream.is_finished() {
+                let next_rev = s.next_revision()?;
+                let batch = s.stream.finish();
+                s.revision = next_rev;
+                let _ = s.apply_batch_single_pass(&batch);
+            }
+            Ok(())
+        })
+    }
+
+    /// Crate-internal check for whether this session has already been finished.
+    pub(crate) fn is_finished(&self) -> Result<bool, FfiMarkdownError> {
+        self.with_guard(|s| Ok(s.stream.is_finished()))
+    }
 }
 
 #[uniffi::export]

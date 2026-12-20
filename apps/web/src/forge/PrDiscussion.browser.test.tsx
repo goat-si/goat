@@ -297,6 +297,7 @@ it("keeps the posted discussion comment visible if the follow-up close fails", a
   await page.getByRole("button", { name: "Edit comment" }).click();
   await page.getByRole("textbox", { name: "Edit comment" }).fill("Edited on host");
   await page.getByRole("button", { name: "Save comment" }).click();
+  await expect.element(page.getByRole("textbox", { name: "Edit comment" })).not.toBeInTheDocument();
   await expect.element(page.getByText("Edited on host")).toBeVisible();
   await page.getByRole("button", { name: "Add a reaction" }).click();
   await page.getByRole("button", { name: "thumbs up" }).click();

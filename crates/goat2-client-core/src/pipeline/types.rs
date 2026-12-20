@@ -20,6 +20,26 @@ pub struct PipelineThreadMeta {
     pub is_final: bool,
 }
 
+/// Log lifecycle event decoded from `thread_event`, `thread_event_batch`, or a top-level log frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThreadLifecycleEvent {
+    RunStarted {
+        run_id: Option<String>,
+        seq: Option<u64>,
+    },
+    ItemCompleted {
+        run_id: Option<String>,
+        item_id: String,
+        item_type: Option<String>,
+        seq: Option<u64>,
+    },
+    RunFinished {
+        run_id: Option<String>,
+        outcome: Option<String>,
+        seq: Option<u64>,
+    },
+}
+
 /// Decoded Rust-internal host frame payload routed by [`super::NativeClientRuntime`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedPipelineFrame {
@@ -30,6 +50,7 @@ pub enum ParsedPipelineFrame {
         text: String,
         stream_kind: Option<String>,
         is_final: bool,
+        replace: bool,
         title: Option<String>,
         needs_you: Option<bool>,
     },
@@ -37,8 +58,16 @@ pub enum ParsedPipelineFrame {
         thread_id: String,
         title: Option<String>,
         preview: Option<String>,
-        is_running: bool,
-        needs_you: bool,
+        is_running: Option<bool>,
+        needs_you: Option<bool>,
+    },
+    ThreadLifecycle {
+        thread_id: String,
+        events: Vec<ThreadLifecycleEvent>,
+    },
+    ThreadReset {
+        thread_id: String,
+        epoch: Option<String>,
     },
     OutboxAck {
         client_request_id: String,
@@ -187,6 +216,28 @@ pub struct PipelineChangeBatch {
     pub approx_bytes: u64,
 }
 
+/// Streaming markdown / coalescer lifecycle directive emitted by [`super::NativeClientRuntime`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamLifecycleAction {
+    /// Discard pending coalesced deltas and clear active streaming state for `(environment_id, thread_id)`.
+    ResetStream {
+        environment_id: String,
+        thread_id: String,
+    },
+    /// Finish and clear active streaming state for a completed item (`item.completed`).
+    FinishItem {
+        environment_id: String,
+        thread_id: String,
+        item_id: String,
+        is_assistant_message: bool,
+    },
+    /// Flush any pending deltas with `is_final: true` and clear active streaming state for the thread.
+    FinishRun {
+        environment_id: String,
+        thread_id: String,
+    },
+}
+
 /// Deterministic routing output returned by [`super::NativeClientRuntime::process_parsed_frame`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipelineDecision {
@@ -196,6 +247,7 @@ pub struct PipelineDecision {
     pub visible_delta: Option<VisibleDeltaEmit>,
     pub outbox_ack_client_request_id: Option<String>,
     pub persist_delta_text: Option<PersistDeltaDirective>,
+    pub stream_actions: Vec<StreamLifecycleAction>,
 }
 
 /// Active visible thread delta routed to streaming Markdown and coalescer.
@@ -206,7 +258,9 @@ pub struct VisibleDeltaEmit {
     pub item_id: String,
     pub offset_utf16: u64,
     pub text: String,
+    pub stream_kind: Option<String>,
     pub is_final: bool,
+    pub replace: bool,
 }
 
 /// Lightweight persistence directive for `conversations.sqlite` when lifecycle is `Active`.

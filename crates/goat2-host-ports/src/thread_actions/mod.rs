@@ -3,7 +3,9 @@
 
 pub mod direct_organize;
 pub mod display_parent;
+pub mod receipts_ops;
 pub mod timers_state;
+pub use receipts_ops::{peek_restore_bot_id, peek_restore_bundle, purge_delete_receipt_locked};
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;

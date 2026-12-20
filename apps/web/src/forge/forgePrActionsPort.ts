@@ -89,7 +89,7 @@ export function createPrActionsPort(client: HostClient, hooks: {
     const actual = await fingerprint(scope);
     if (actual !== previous.fingerprint || previous.generation !== hooks.generation(scope) || previous.epoch !== hooks.epoch()) {
       if (actual !== previous.fingerprint) invalidateChangedAccounts(scope, actual);
-      else { capabilityAccounts.delete(key); hooks.invalidate(scope); }
+      else if (capabilityAccounts.get(key) === previous) { capabilityAccounts.delete(key); hooks.invalidate(scope); }
       throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChanged"), retryable: false }, "");
     }
     return previous.accountId;
@@ -142,8 +142,11 @@ export function createPrActionsPort(client: HostClient, hooks: {
       if (!result.value?.pullRequestCapabilities) throw new Error(webT("pullRequestPanel.permissionsInvalidResponse"));
       const after = await fingerprint(scope);
       if (before !== after || generation !== hooks.generation(scope) || epoch !== hooks.epoch() || !supports("pull_request_capabilities")) {
-        if (before !== after) invalidateChangedAccounts(scope, after);
-        capabilityAccounts.delete(hooks.scopeKey(scope));
+        invalidateChangedAccounts(scope, after);
+        const key = hooks.scopeKey(scope), current = capabilityAccounts.get(key);
+        if (current && (!supports("pull_request_capabilities") || current.generation !== hooks.generation(scope) || current.epoch !== hooks.epoch())) {
+          capabilityAccounts.delete(key);
+        }
         throw new PrActionError({ code: "failed_precondition", reason: "account_changed", message: webT("pullRequestPanel.forgeAccountChangedWhileLoadingPermissions"), retryable: false }, "");
       }
       const accountId = result.value.pullRequestCapabilities.accountId;

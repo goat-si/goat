@@ -817,6 +817,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
             "unsupported_dispatch",
             "wait commands must be executed via cli::domains::wait_cmd::execute_output",
         ),
+        CliCommand::Board(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "board commands must be executed via cli::domains::board_cmd::execute_output",
+        ),
     }
 }
 
