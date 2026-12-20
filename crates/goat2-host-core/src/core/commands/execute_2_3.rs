@@ -397,6 +397,9 @@ pub(super) async fn execute_2(
             attachment,
             ..
         } => create_attachment_upload_boxed(host, client_request_id, thread_id, attachment).await,
+        Command::DeleteAttachmentUpload { attachment_id, .. } => {
+            delete_attachment_upload_boxed(host, attachment_id).await
+        }
         // R-D phones: reached only on a host that serves no phones (with phones the command path above makes it)
         // slice 4's host part serves cancel_phone_invite; until then it passes, so a resend runs again then
         // C5-38 / WL-101 / WL-201: answered above where crate::cua::status serves it (macOS,

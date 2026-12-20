@@ -809,7 +809,7 @@ machine?: MachineRef, } | { "type": "create_attachment_upload_url", reqId: strin
  * `attachment_not_uploaded`; the host reveals nothing about other threads. An unbound upload's token covers only the
  * attachment's own id, type, name, MIME type and size. Absent-only; null is invalid.
  */
-threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, machine?: MachineRef, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean,
+threadId?: ThreadId, attachment: AttachmentUploadRequest, } | { "type": "delete_attachment_upload", reqId: string, clientRequestId: string, attachmentId: string, } | { "type": "mcp_app_request", reqId: string, clientRequestId: string, threadId: ThreadId, itemId: ItemId, request: McpAppRequestBody, machine?: MachineRef, } | { "type": "refresh_providers", reqId: string, clientRequestId: string, instanceId?: ProviderInstanceId, cwd?: string, refreshModels?: boolean,
 /**
  * Target another Pen-linked machine (only sent when `host_status.remoteSettings` is true).
  */

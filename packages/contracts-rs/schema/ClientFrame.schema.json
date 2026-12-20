@@ -13884,6 +13884,38 @@
     },
     {
       "additionalProperties": false,
+      "description": "Removes an unused pending draft upload (`attachments.delete`, #6592). Only unowned,\nunsent, unbound draft uploads can be removed; already-deleted uploads succeed\nidempotently and missing/bound/foreign ids return `not_found`.",
+      "properties": {
+        "attachmentId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clientRequestId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "reqId": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "type": {
+          "const": "delete_attachment_upload",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "reqId",
+        "clientRequestId",
+        "attachmentId"
+      ],
+      "type": "object"
+    },
+    {
+      "additionalProperties": false,
       "description": "One request from the McpApp of a finished tool call (`itemId`). Answer: `command_result`\nwith `mcpCallTool`, `mcpToolInfo` or `mcpReadResource` (ok for `update_model_context`); a\nrefusal's `error.reason` is a [crate::McpAppRequestErrorReason] value.\nWith `machine` the request goes to the thread's own machine over Pen 2\n(`ui_thread_control.mcp_apps/1`); an older machine is refused with `remote_outdated`.",
       "properties": {
         "clientRequestId": {

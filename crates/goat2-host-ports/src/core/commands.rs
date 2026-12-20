@@ -144,6 +144,7 @@ pub fn execute_part(frame: &Command) -> u8 {
         | Command::ResumeComputerUse { .. }
         | Command::ComputerUseInstallDriver { .. }
         | Command::CreateAttachmentUploadUrl { .. }
+        | Command::DeleteAttachmentUpload { .. }
         | Command::CreatePhoneInvite { .. }
         | Command::GetThreadWorkspaceStatus { .. }
         | Command::ListWorktrees { .. }

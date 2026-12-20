@@ -64,6 +64,32 @@ pub(super) async fn create_attachment_upload(
     }
 }
 
+/// `delete_attachment_upload` (`attachments.delete`, #6592), boxed to keep `execute` stack bounded.
+#[inline(never)]
+pub(super) fn delete_attachment_upload_boxed(
+    host: &Host,
+    attachment_id: String,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<CommandValue, Refused>> + Send + '_>>
+{
+    Box::pin(async move {
+        use crate::assets::uploads::DiscardError as E;
+        let uploads = host.inner.files.uploads().clone();
+        match tokio::task::spawn_blocking(move || uploads.discard_draft_upload(&attachment_id))
+            .await
+            .map_err(|_| command_error(Reason::Internal, "the upload could not be removed"))?
+        {
+            Ok(()) | Err(E::Discarded) => Ok(CommandValue::default()),
+            Err(E::NotFound | E::Swept | E::Sent | E::NotOwner) => {
+                Err(command_error(Reason::AttachmentNotFound, "attachment not found").into())
+            }
+            Err(E::Storage) => Err(Refused::passing(
+                Reason::Internal,
+                "the upload could not be removed",
+            )),
+        }
+    })
+}
+
 /// [resolve_attachments] for send_input, marking them sent, in its own frame (\`#[inline(never)]\`,
 /// a boxed refusal): [execute]'s debug poll frame keeps every arm's temporaries, and a merge test
 /// runs it on a 2 MiB stack.

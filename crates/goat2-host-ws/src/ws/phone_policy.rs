@@ -358,6 +358,7 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::BotChatTab { .. }
         | ClientFrame::CreateAssetUrl { .. }
         | ClientFrame::CreateAttachmentUploadUrl { .. }
+        | ClientFrame::DeleteAttachmentUpload { .. }
         | ClientFrame::AnswerSecretRequest { .. }
         | ClientFrame::UpdateProject { .. }
         | ClientFrame::DeleteProject { .. }

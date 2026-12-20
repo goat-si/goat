@@ -2301,6 +2301,13 @@ export const client_frame__create_side_chat = {
   "type": "create_side_chat"
 } satisfies ClientFrame;
 
+export const client_frame__delete_attachment_upload = {
+  "attachmentId": "att_1",
+  "clientRequestId": "c",
+  "reqId": "r",
+  "type": "delete_attachment_upload"
+} satisfies ClientFrame;
+
 export const client_frame__delete_bot = {
   "botId": "bot-example",
   "clientRequestId": "example",
