@@ -5,6 +5,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.diffviewer.registerDevToolsDestinations
+import si.goat.mobile.features.newtask.registerNewTaskDestinations
 import si.goat.mobile.features.domainkit.registerGitNotesMediaDestinations
 import si.goat.mobile.features.goatbotfull.registerGoatBot
 import si.goat.mobile.features.pullrequests.registerPullRequestDestinations
@@ -54,6 +55,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             "goat bot" to names { registerGoatBot(coreClient) },
             "git, notes and media" to names { registerGitNotesMediaDestinations(coreClient) },
             "dev tools" to names { registerDevToolsDestinations(coreClient) },
+            "new task" to names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) },
             "rich content" to names { registerRichContentDestinations(coreClient) },
         )
         lanes.forEach { (lane, routes) -> assertTrue("$lane registers no route", routes.isNotEmpty()) }
@@ -89,6 +91,7 @@ class WorkspaceDestinationsUniqueRegistrationTest {
             addAll(names { registerGoatBot(coreClient) })
             addAll(names { registerGitNotesMediaDestinations(coreClient) })
             addAll(names { registerDevToolsDestinations(coreClient) })
+            addAll(names { registerNewTaskDestinations(coreClient, ThreadDraftStore()) })
             addAll(names { registerRichContentDestinations(coreClient) })
         }
         assertEquals(expected, all)
