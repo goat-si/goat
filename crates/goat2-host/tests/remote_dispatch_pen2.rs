@@ -9344,6 +9344,7 @@ async fn auto_inferred_remote_worktree_launch_task_create_and_auto_host_routing(
     let coord_tid = a
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -9362,7 +9363,6 @@ async fn auto_inferred_remote_worktree_launch_task_create_and_auto_host_routing(
             }),
             runtime_mode: Some(RuntimeMode::FullAccess),
             cwd: Some(work.to_string_lossy().into_owned()),
-            additional_workspace_roots: None,
             text: Some("boot".into()),
             mode: None,
             workspace_strategy: None,
