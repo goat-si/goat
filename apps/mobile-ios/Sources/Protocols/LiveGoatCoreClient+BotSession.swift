@@ -612,6 +612,11 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
                         if !deltaText.isEmpty {
                             if s.activeRowID != rowID {
+                                // Remove any temporary `"streaming-tail"` placeholder row before inserting a concrete item row
+                                // so snapshot + delta interleaving never renders two duplicate streaming bubbles.
+                                if rowID != "streaming-tail", s.knownRowIDs.remove("streaming-tail") != nil {
+                                    events.append(.removeRow(rowID: "streaming-tail"))
+                                }
                                 events.append(.turnRunning(true))
                                 events.append(.liveStatus(.working))
                                 let alreadyKnown = s.knownRowIDs.contains(rowID)

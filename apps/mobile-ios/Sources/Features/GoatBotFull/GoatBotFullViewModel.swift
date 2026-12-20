@@ -130,6 +130,8 @@ public final class GoatBotFullViewModel {
     public internal(set) var oldestSeq: UInt64?
     /// When `true` (production `GoatBotRouteScreen`), `open(bot:)` defers `reloadHome()` until the Home sheet opens.
     public var deferHomeLoad = false
+    /// Set by `cancelAllTasks()` when the view disappears so returning triggers a catch-up refresh.
+    var needsResumeRefresh = false
 
     // MARK: Internals
 
@@ -229,6 +231,10 @@ public final class GoatBotFullViewModel {
         }
         do {
             let listed = try await service.listBots()
+            guard !Task.isCancelled else {
+                if rows.isEmpty && loadPhase == .loading { loadPhase = .idle }
+                return
+            }
             bots = listed
             // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
             let target = requestedBotID.map { id in
@@ -260,6 +266,12 @@ public final class GoatBotFullViewModel {
             }
             open(bot: first)
         } catch {
+            if error is CancellationError || Task.isCancelled {
+                if rows.isEmpty && loadPhase == .loading {
+                    loadPhase = .idle
+                }
+                return
+            }
             if seededBotID == nil || rows.isEmpty {
                 loadPhase = .failed(Self.message(for: error))
             } else {

@@ -67,7 +67,7 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         }
     }
 
-    /// Loads offline-sanitized cached bots for `scopeKey` filtered to currently paired `machines`.
+    /// Loads offline-sanitized cached bots for `scopeKey` strictly filtered to currently paired `machines`.
     public func loadOfflineBots(
         scopeKey: String,
         machines: [MachineSummary],
@@ -78,15 +78,13 @@ public final class BotRosterDiskCache: @unchecked Sendable {
         let envelope: CachedScopeEnvelope? = lock.withLock {
             ensureLoadedLocked()
             return scopesByKey?[normalizedKey]
-                ?? scopesByKey?[Self.allScopeKey]
         }
         guard let envelope else { return [] }
         let age = now.timeIntervalSince1970 - envelope.savedAt
         guard age >= 0, age <= Self.ttlSeconds else { return [] }
         let pairedIDs = Set(machines.map(\.id))
         return envelope.bots.compactMap { dto in
-            // Preserve remote Pool Hub bots (whose machineID may be a hub node ID) as well as directly paired machines.
-            if !pairedIDs.contains(dto.machineID) && !dto.isOwnedAgent && dto.machineID.isEmpty {
+            guard !dto.machineID.isEmpty, pairedIDs.contains(dto.machineID) else {
                 return nil
             }
             return BotRosterItem(
@@ -188,9 +186,6 @@ public final class BotsViewModel {
         lastPersistedSignature = (scopeKey: scope, bots: bots)
         cachedOfflineFallback = nil
         rosterCache.save(bots: bots, scopeKey: scope, now: now)
-        if !scope.isEmpty {
-            rosterCache.save(bots: bots, scopeKey: "", now: now)
-        }
     }
 
     /// Returns persisted offline-sanitized bots when the live workspace has not yet hydrated (`0/21` cold start).

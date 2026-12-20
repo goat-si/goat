@@ -46,7 +46,7 @@ public actor SentAttachmentByteCache {
     private var memoryBytesTotal = 0
     private var inFlight: [String: Task<Data, any Error>] = [:]
     #if canImport(UIKit) && !os(macOS)
-    private var memoryObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
     #endif
 
     public init(

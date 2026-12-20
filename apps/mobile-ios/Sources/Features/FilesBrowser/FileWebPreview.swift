@@ -17,8 +17,8 @@ final class FileWebViewPool {
     private var idleWebViews: [WKWebView] = []
     private var refillTask: Task<Void, Never>?
     #if canImport(UIKit) && !os(macOS)
-    private var memoryObserver: (any NSObjectProtocol)?
-    private var backgroundObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
     #endif
 
     init(maxIdleCount: Int = 2) {
@@ -38,6 +38,13 @@ final class FileWebViewPool {
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.drain() }
         }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit) && !os(macOS)
+        if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
         #endif
     }
 

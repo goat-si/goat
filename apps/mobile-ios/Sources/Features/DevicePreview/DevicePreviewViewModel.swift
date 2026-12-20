@@ -66,7 +66,7 @@ public final class DevicePreviewViewModel {
     private var activeStreamKey: String?
     private var streamTask: Task<Void, Never>?
     private var frameDecodeTask: Task<Void, Never>?
-    private var pendingDecodeSeq: UInt64?
+    private var latestPendingFrame: DevicePreviewFrame?
     private var bootstrapTask: Task<Void, Never>?
     private var drainTask: Task<Void, Never>?
     private var recoveredOnce = false
@@ -238,28 +238,37 @@ public final class DevicePreviewViewModel {
     private func accept(_ incoming: DevicePreviewFrame) {
         guard !liveAccessGate.isBlocked else { return }
         if let last = lastFrameSeq, incoming.seq <= last { return }
-        if let pending = pendingDecodeSeq, incoming.seq <= pending { return }
-        frameDecodeTask?.cancel()
-        pendingDecodeSeq = incoming.seq
+        if let pending = latestPendingFrame, incoming.seq <= pending.seq { return }
+        // Single-flight + latest-pending coalescing: guarantees at most 1 detached decode in flight
+        // and prevents starvation/livelock when frame arrival interval < decode duration.
+        latestPendingFrame = incoming
+        guard frameDecodeTask == nil else { return }
         let generation = streamGeneration
-        let bytes = incoming.imageData
         frameDecodeTask = Task { [weak self] in
-            let image = await Task.detached(priority: .userInitiated) {
-                Self.decodeImage(bytes)
-            }.value
-            guard let self, !Task.isCancelled, self.streamGeneration == generation, !self.liveAccessGate.isBlocked else {
-                return
+            defer {
+                if let self, self.streamGeneration == generation {
+                    self.frameDecodeTask = nil
+                }
             }
-            if self.pendingDecodeSeq == incoming.seq {
-                self.pendingDecodeSeq = nil
+            while let self, !Task.isCancelled, self.streamGeneration == generation, !self.liveAccessGate.isBlocked {
+                guard let next = self.latestPendingFrame else { break }
+                self.latestPendingFrame = nil
+                if let last = self.lastFrameSeq, next.seq <= last { continue }
+                let bytes = next.imageData
+                let image = await Task.detached(priority: .userInitiated) {
+                    Self.decodeImage(bytes)
+                }.value
+                guard !Task.isCancelled, self.streamGeneration == generation, !self.liveAccessGate.isBlocked else {
+                    break
+                }
+                if let last = self.lastFrameSeq, next.seq <= last { continue }
+                guard let image else { continue }
+                self.frame = next
+                self.frameImage = image
+                self.lastFrameSeq = next.seq
+                self.stalledMessage = nil
+                if self.streamStatus == .connecting { self.handle(.status(.streaming)) }
             }
-            if let last = self.lastFrameSeq, incoming.seq <= last { return }
-            guard let image else { return }
-            self.frame = incoming
-            self.frameImage = image
-            self.lastFrameSeq = incoming.seq
-            self.stalledMessage = nil
-            if self.streamStatus == .connecting { self.handle(.status(.streaming)) }
         }
     }
 
@@ -464,7 +473,7 @@ public final class DevicePreviewViewModel {
         streamTask = nil
         frameDecodeTask?.cancel()
         frameDecodeTask = nil
-        pendingDecodeSeq = nil
+        latestPendingFrame = nil
         bootstrapTask?.cancel()
         bootstrapTask = nil
         if let drainTask {

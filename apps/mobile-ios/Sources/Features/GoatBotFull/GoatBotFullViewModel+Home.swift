@@ -63,6 +63,7 @@ extension GoatBotFullViewModel {
 
     /// Cancels active load, stream, and home tasks (wired to `GoatBotChatView.onDisappear`).
     public func cancelAllTasks() {
+        needsResumeRefresh = true
         streamEpoch += 1
         loadTask?.cancel()
         streamTask?.cancel()
@@ -70,12 +71,30 @@ extension GoatBotFullViewModel {
         loadTask = nil
         streamTask = nil
         homeTask = nil
+        if loadPhase == .loading && rows.isEmpty {
+            loadPhase = .idle
+        }
     }
 
-    /// Resumes live event streaming when returning to an already-loaded chat view.
+    /// Resumes live event streaming (and reconciles missed updates) when returning to the chat view.
     public func resumeStreamingIfNeeded() {
-        guard loadPhase == .loaded, bot != nil, chatID != nil, streamTask == nil else { return }
-        subscribe(generation: generation)
+        if loadPhase == .idle {
+            needsResumeRefresh = false
+            loadTask?.cancel()
+            loadTask = Task { [weak self] in await self?.start() }
+            return
+        }
+        guard bot != nil, chatID != nil else { return }
+        if needsResumeRefresh {
+            needsResumeRefresh = false
+            let captured = generation
+            loadTask?.cancel()
+            loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
+            return
+        }
+        if loadPhase == .loaded, streamTask == nil {
+            subscribe(generation: generation)
+        }
     }
 
     /// Pull-to-refresh handler for the active chat.

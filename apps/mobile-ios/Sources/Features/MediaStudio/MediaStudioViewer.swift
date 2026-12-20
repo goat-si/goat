@@ -471,6 +471,7 @@ private struct MediaStudioViewerCachedImageView: View {
     @State private var decoded: GoatCachedImage?
     @State private var decodedKey: String?
     @State private var failedKey: String?
+    @State private var reloadNonce = 0
 
     private static let diskCachedSession: URLSession = {
         let config = URLSessionConfiguration.default
@@ -497,6 +498,7 @@ private struct MediaStudioViewerCachedImageView: View {
 
     var body: some View {
         let key = cacheKey
+        let taskID = "\(key ?? "")#\(reloadNonce)"
         let resolved = key.flatMap { k in
             (decodedKey == k ? decoded : nil) ?? GoatImageCache.shared.cachedImage(forKey: k)
         }
@@ -513,7 +515,7 @@ private struct MediaStudioViewerCachedImageView: View {
                 Text("Media unavailable").font(.system(size: 14)).foregroundStyle(Color.white)
             }
         }
-        .task(id: key) {
+        .task(id: taskID) {
             guard let key else { return }
             if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
                 decodedKey = key
@@ -547,6 +549,11 @@ private struct MediaStudioViewerCachedImageView: View {
             if !active {
                 decoded = nil
                 decodedKey = nil
+            } else if let key = cacheKey,
+                      decodedKey != key,
+                      GoatImageCache.shared.cachedImage(forKey: key) == nil {
+                // Re-trigger `.task(id:)` when swiping back to a page whose cache entry was evicted.
+                reloadNonce &+= 1
             }
         }
         .onDisappear {

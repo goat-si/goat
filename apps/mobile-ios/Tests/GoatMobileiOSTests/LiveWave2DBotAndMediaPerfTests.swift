@@ -677,6 +677,27 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
             now: baseNow.addingTimeInterval(BotRosterDiskCache.ttlSeconds + 60)
         )
         XCTAssertTrue(expired.isEmpty)
+
+        // C-Gate R1 P1 #6: unpaired machines are strictly filtered out and scopes never bleed.
+        let otherMachine = MachineSummary(
+            id: "env-other",
+            name: "Other Mac",
+            transportLabel: "Pen",
+            status: .offline,
+            activeThreadCount: 0
+        )
+        let unpairedFiltered = BotRosterDiskCache(defaults: defaults).loadOfflineBots(
+            scopeKey: "env-mbp",
+            machines: [otherMachine],
+            now: baseNow.addingTimeInterval(60)
+        )
+        XCTAssertTrue(unpairedFiltered.isEmpty, "Unpaired machine bots must be filtered out")
+        let crossScope = BotRosterDiskCache(defaults: defaults).loadOfflineBots(
+            scopeKey: "env-other",
+            machines: [machine, otherMachine],
+            now: baseNow.addingTimeInterval(60)
+        )
+        XCTAssertTrue(crossScope.isEmpty, "Different scope must not bleed env-mbp cached bots")
     }
 
     func testBuild5Bug5_SentAttachmentRemotePrefixAutoRetryDedupDiskCacheAndConcurrencyCap() async throws {
@@ -946,11 +967,23 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
         XCTAssertEqual(vm.rows.first?.id, "r-50")
         XCTAssertEqual(vm.rows.last?.id, "r-449")
 
-        // cancelAllTasks cancels active stream & load tasks cleanly.
+        // cancelAllTasks cancels active stream & load tasks cleanly and resume recovers from loading.
         vm.cancelAllTasks()
         XCTAssertNil(vm.streamTask)
         XCTAssertNil(vm.loadTask)
         XCTAssertNil(vm.homeTask)
+        XCTAssertTrue(vm.needsResumeRefresh)
+
+        // C-Gate R1 P1 #2: cancelling during initial loading resets to .idle so returning never wedges in .loading.
+        let vmLoading = GoatBotFullViewModel(service: service, clock: GoatBotFullFixtures.clock, now: { GoatBotFullFixtures.referenceDate })
+        await service.hold("listBots")
+        let startTask = Task { await vmLoading.start() }
+        await service.arrived("listBots")
+        vmLoading.cancelAllTasks()
+        startTask.cancel()
+        await service.release("listBots")
+        await startTask.value
+        XCTAssertEqual(vmLoading.loadPhase, .idle, "Cancelling during initial load must reset to .idle instead of wedging in .loading or .failed")
     }
 
     // MARK: - Deliverable 3 (Perf-F) Tests
@@ -1007,5 +1040,15 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
             encoding: .utf8
         )
         XCTAssertTrue(posterSource.contains("maximumSize"), "FileVideoPoster must set AVAssetImageGenerator.maximumSize")
+
+        // C-Gate R1 P0 #1: iOS Swift 6 actor deinit safety guard.
+        let sentModelSource = try String(
+            contentsOf: sourcesRoot.appendingPathComponent("Thread/SentAttachmentImageModel.swift"),
+            encoding: .utf8
+        )
+        XCTAssertTrue(
+            sentModelSource.contains("nonisolated(unsafe) private var memoryObserver"),
+            "SentAttachmentByteCache actor deinit requires nonisolated(unsafe) memoryObserver for Swift 6 iOS builds"
+        )
     }
 }
