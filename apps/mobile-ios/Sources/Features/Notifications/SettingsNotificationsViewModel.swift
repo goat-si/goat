@@ -43,6 +43,11 @@ public final class SettingsNotificationsViewModel {
         hostSnapshot = await hostSettings?.read()
     }
 
+    /// Re-reads system notification permission when returning from iOS Settings.
+    public func refreshPermission() async {
+        permission = await notifications.currentPermission()
+    }
+
     /// Combined switch value: preference on AND the system permission is enabled (tsx:27-28).
     private var botAlertsOn: Bool {
         preferences.document.resolvedGoatBotLocalAlerts && permission == .enabled
@@ -353,6 +358,15 @@ public final class SettingsNotificationsViewModel {
         case .saved(let settings):
             hostSnapshot = HostNotificationSettingsSnapshot(settings: settings, canWrite: snapshot.canWrite)
             hostError = nil
+            // RN HostNotificationSettingsSection.tsx:131-133: prompt once if permission was never asked.
+            if permission == .undetermined {
+                let outcome = await notifications.requestPermission()
+                if outcome == .granted {
+                    permission = .enabled
+                } else if outcome == .denied {
+                    permission = .disabled
+                }
+            }
         case .failed(let message):
             hostSnapshot = previous
             hostError = (message?.isEmpty == false) ? message : GoatL10n.string(.settingsHostSettingNotSaved)

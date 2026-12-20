@@ -97,7 +97,8 @@ extension SettingsPageDestinations {
                 onOpenURL: { await SettingsSystemLinks.open($0) }
             )) { SettingsAboutPage(model: $0) }) },
             .settingsDiagnostics: { _, _ in AnyView(SettingsStatefulPage(SettingsDiagnosticsViewModel(
-                crashes: nil,
+                crashes: LocalCrashLogSource(),
+                streams: LiveStreamDiagnosticsStore.shared,
                 copier: SystemReportCopier(),
                 version: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0",
                 build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev",
@@ -126,8 +127,14 @@ extension SettingsPageDestinations {
                 let machine = context.machines().first { $0.status == .online || $0.status == .degraded } ?? context.machines().first
                 return AnyView(SettingsStatefulPage(SettingsAccountViewModel(
                     machine: machine, service: accountService, copier: SettingsPasteboardCopier(), onOpen: open,
-                    canOpen: { $0 != .settingsAccountDelete }
+                    canOpen: { _ in true }
                 )) { SettingsAccountPage(model: $0) })
+            }
+            builders[.settingsAccountDelete] = { _, _ in
+                let machine = context.machines().first { $0.status == .online || $0.status == .degraded }
+                    ?? context.machines().first
+                    ?? SettingsMachineRecord(id: "", label: "Computer", status: .offline)
+                return AnyView(SettingsAccountDeleteLoaderHost(machine: machine, service: accountService))
             }
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
@@ -138,18 +145,32 @@ extension SettingsPageDestinations {
         for (name, builder) in providerAccountsBuilders(context) { builders[name] = builder }
         builders[.settingsEnvironments] = machinesBuilder(context)
         builders[.settingsEnvironmentDetail] = machineDetailBuilder(context)
+        builders[.settingsHubNodes] = { _, open in
+            AnyView(SettingsStatefulPage(SettingsHubNodesViewModel(
+                service: DefaultSettingsHubNodesService(machines: context.machines),
+                canOpen: context.canOpenExternal,
+                onOpen: open
+            )) { SettingsHubNodesPage(model: $0) })
+        }
+        let usageService = ClientUsageService(client: context.client)
+        for (name, builder) in usageBuilders(service: usageService) {
+            builders[name] = builder
+        }
         builders[.settingsProjectGrouping] = { _, open in AnyView(SettingsStatefulPage(SettingsProjectGroupingPageModel(preferences: preferences, onOpen: open)) {
             SettingsProjectGroupingPage(model: $0, onOpen: open)
         }) }
         builders[.settingsOrganization] = builders[.settingsProjectGrouping]
         #if os(iOS)
         builders[.settingsMicrophone] = { _, open in AnyView(SettingsStatefulPage(SettingsMicrophonePageModel(
-            preferences: preferences, permissionSource: AVAudioSessionMicrophonePermission(),
-            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }, onOpen: open
+            preferences: preferences,
+            permissionSource: AVAudioSessionMicrophonePermission(),
+            voiceEnvironments: context.machines().filter(\.isOnline).map { SettingsVoiceEnvironmentOption(id: $0.id, label: $0.label) },
+            onOpenSystemSettings: { SystemNotificationSettingsOpener.open() },
+            onOpen: open
         )) { SettingsMicrophonePage(model: $0, onOpen: open) }) }
         builders[.settingsNotifications] = { _, _ in AnyView(SettingsStatefulPage(SettingsNotificationsViewModel(
             preferences: preferences, notifications: SystemLocalNotificationCenter(),
-            hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines),
+            hostSettings: ClientHostNotificationSettings(client: context.client, machines: context.machines, preferences: preferences),
             onOpenSystemSettings: { SystemNotificationSettingsOpener.open() }
         )) { SettingsNotificationsPage(model: $0) }) }
         #endif
@@ -193,6 +214,46 @@ extension SettingsPageDestinations {
                 canOpen: context.canOpenExternal, onOpen: open,
                 onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) }
             )) { SettingsMachineDetailPage(model: $0) })
+        }
+    }
+}
+
+/// Loads current account status before displaying Delete account when navigated directly.
+private struct SettingsAccountDeleteLoaderHost: View {
+    @Environment(\.goatPalette) private var palette
+    let machine: SettingsMachineRecord
+    let service: any SettingsAccountServing
+    @State private var model: SettingsAccountDeleteViewModel?
+    @State private var error: String?
+
+    var body: some View {
+        Group {
+            if let model {
+                SettingsAccountDeletePage(model: model)
+            } else if let error {
+                ScrollView {
+                    Text(error)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.danger.color)
+                        .padding(20)
+                }
+                .background(palette.screen.color)
+                .navigationTitle(SettingsRouteName.settingsAccountDelete.title)
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(palette.screen.color)
+                    .navigationTitle(SettingsRouteName.settingsAccountDelete.title)
+            }
+        }
+        .task {
+            guard model == nil else { return }
+            do {
+                let status = try await service.loadStatus(machineID: machine.id)
+                model = SettingsAccountDeleteViewModel(machine: machine, status: status, service: service)
+            } catch {
+                self.error = SettingsHostErrorText.message(error, fallback: SettingsAccountCopy.loadError)
+            }
         }
     }
 }
@@ -250,7 +311,9 @@ public final class SystemReportCopier: SettingsReportCopying {
     public func copy(_ text: String) -> Bool {
         #if canImport(UIKit)
         UIPasteboard.general.string = text
-        return UIPasteboard.general.string == text
+        let ok = UIPasteboard.general.string == text
+        if ok { GoatHaptics.shared.selectionTick() }
+        return ok
         #else
         return false
         #endif

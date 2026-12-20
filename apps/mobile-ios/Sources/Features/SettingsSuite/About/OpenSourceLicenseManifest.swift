@@ -120,7 +120,15 @@ public struct OpenSourceLicenseManifest: Equatable, Sendable {
             switch scalar {
             case "\"": out += "\\\""
             case "\\": out += "\\\\"
-            default: out.append(Character(scalar))
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.append(Character(scalar))
+                }
             }
         }
         out += "\""
@@ -148,8 +156,36 @@ public protocol OpenSourceLicenseProviding: AnyObject {
     func loadManifest() -> OpenSourceLicenseManifest?
 }
 
-/// Native builds do not bundle a license manifest yet, so the page shows the unavailable state.
+/// Loads a bundled open-source license manifest JSON from app/module resources, falling back to
+/// bundled TerminalThirdPartyNotices.md when no full generated JSON manifest is packaged yet.
 public final class BundledOpenSourceLicenseProvider: OpenSourceLicenseProviding {
     public init() {}
-    public func loadManifest() -> OpenSourceLicenseManifest? { nil }
+
+    public func loadManifest() -> OpenSourceLicenseManifest? {
+        for bundle in [Bundle.main, Bundle.module] {
+            for resource in ["open-source-licenses", "third-party-licenses", "mobile-third-party-licenses"] {
+                if let url = bundle.url(forResource: resource, withExtension: "json"),
+                   let data = try? Data(contentsOf: url),
+                   let manifest = try? OpenSourceLicenseManifest.decode(data) {
+                    return manifest
+                }
+            }
+        }
+        if let url = Bundle.module.url(forResource: "TerminalThirdPartyNotices", withExtension: "md"),
+           let text = try? String(contentsOf: url, encoding: .utf8),
+           !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return OpenSourceLicenseManifest(entries: [
+                OpenSourceLicenseEntry(
+                    bundles: ["ios"],
+                    kind: .custom,
+                    license: "MIT",
+                    name: "libghostty",
+                    noticeText: text,
+                    sourceURL: "https://github.com/ghostty-org/ghostty",
+                    version: nil
+                ),
+            ])
+        }
+        return nil
+    }
 }

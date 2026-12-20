@@ -1,6 +1,15 @@
 import Foundation
 import Observation
 
+public struct SettingsVoiceEnvironmentOption: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public init(id: String, label: String) {
+        self.id = id
+        self.label = label
+    }
+}
+
 @Observable
 @MainActor
 public final class SettingsMicrophonePageModel {
@@ -13,19 +22,42 @@ public final class SettingsMicrophonePageModel {
     public let preferredOrderFooter = "Voice input records from the first connected microphone in this list. Wired and Bluetooth devices are added by name after you use voice input with them connected; until then, the Other row ranks them."
     public let voiceSectionTitle = "Voice transcription"
     public let voiceInputLabel = "Use existing voice input"
-    public let voiceInputDetail: String? = "Selected"
-    public let voiceEnvironmentLabels: [String] = []
+    public let voiceEnvironments: [SettingsVoiceEnvironmentOption]
+
+    public var selectedVoiceEnvironmentID: String? {
+        preferences.document.voiceTranscriptionEnvironmentId
+    }
+
+    public var voiceInputDetail: String? {
+        selectedVoiceEnvironmentID == nil ? "Selected" : nil
+    }
+
+    public var voiceEnvironmentLabels: [String] {
+        voiceEnvironments.map(\.label)
+    }
+
+    public var voiceSectionFooter: String? {
+        voiceEnvironments.isEmpty
+            ? nil
+            : "Choose a connected computer to transcribe voice recordings remotely, or use this device's built-in voice input."
+    }
+
+    public func selectVoiceEnvironment(_ id: String?) {
+        preferences.update { $0.voiceTranscriptionEnvironmentId = id }
+    }
 
     public init(
         preferences: SettingsPreferences,
         permission: SettingsMicrophonePermission = .checking,
         permissionSource: (any SettingsMicrophonePermissionReading)? = nil,
+        voiceEnvironments: [SettingsVoiceEnvironmentOption] = [],
         onOpenSystemSettings: @escaping () -> Void = {},
         onOpen: @escaping (SettingsRouteRequest) -> Void = { _ in }
     ) {
         self.preferences = preferences
         self.permission = permission
         self.permissionSource = permissionSource
+        self.voiceEnvironments = voiceEnvironments
         self.onOpenSystemSettings = onOpenSystemSettings
         self.onOpen = onOpen
     }

@@ -34,7 +34,7 @@ public struct SettingsAppearancePage: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             } header: {
-                Text("Color scheme")
+                sectionHeader("Color scheme")
             }
             Section {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
@@ -45,7 +45,7 @@ public struct SettingsAppearancePage: View {
                 .listRowBackground(Color.clear)
                 .listRowInsets(EdgeInsets(top: 8, leading: 0, bottom: 8, trailing: 0))
             } header: {
-                Text("Themes")
+                sectionHeader("Themes")
             }
             Section {
                 SettingsSymbolToggle(
@@ -55,7 +55,7 @@ public struct SettingsAppearancePage: View {
                     isOn: Binding(get: { model.syncHostTheme }, set: { model.setSyncHostTheme($0) })
                 )
             } header: {
-                Text("Computer theme")
+                sectionHeader("Computer theme")
             }
             if model.showsAgentThemeReset {
                 Section {
@@ -69,9 +69,9 @@ public struct SettingsAppearancePage: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
-                    .listRowBackground(palette.groupedCard.color)
+                    .listRowBackground(palette.card.color)
                 } header: {
-                    Text("Agent theme")
+                    sectionHeader("Agent theme")
                 }
             }
             textSection
@@ -81,6 +81,13 @@ public struct SettingsAppearancePage: View {
         .task { await model.loadHostAppearance() }
     }
 
+    private func sectionHeader(_ text: String) -> some View {
+        Text(text)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(palette.foregroundMuted.color)
+            .textCase(nil)
+    }
+
     private func modeCard(_ mode: SettingsThemeMode) -> some View {
         let selected = model.themeMode == mode
         let label = mode == .system ? "System" : (mode == .light ? "Light" : "Dark")
@@ -88,13 +95,20 @@ public struct SettingsAppearancePage: View {
             VStack(spacing: 8) {
                 SettingsSchemePreview(mode: mode, light: model.lightThemeID, dark: model.darkThemeID)
                 Text(label)
-                    .font(.body)
+                    .font(selected ? .body.weight(.semibold) : .body)
                     .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity)
-            .padding(8)
-            .background(selected ? palette.rowSelected.color : palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(selected ? palette.focus.color : palette.border.color, lineWidth: selected ? 2 : 1) }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 8)
+            .background(
+                selected ? palette.rowSelected.color : palette.card.color,
+                in: RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous)
+            )
+            .overlay {
+                RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous)
+                    .strokeBorder(selected ? palette.primary.color : palette.border.color, lineWidth: selected ? 2 : 1)
+            }
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label + " appearance")
@@ -104,26 +118,36 @@ public struct SettingsAppearancePage: View {
     private func themeCard(_ option: SettingsThemeOption) -> some View {
         let lightOn = model.lightThemeID == option.id
         let darkOn = model.darkThemeID == option.id
-        return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                orb(option.id, appearance: .light, selected: lightOn)
-                orb(option.id, appearance: .dark, selected: darkOn)
-            }
+        return ZStack {
             Button { model.selectBoth(option.id) } label: {
-                Text(option.label)
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity)
+                RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous)
+                    .fill(palette.card.color)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous)
+                            .strokeBorder(palette.border.color, lineWidth: 1)
+                    }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(option.label + " theme")
             .accessibilityHint("Sets both light and dark appearances")
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Spacer(minLength: 0)
+                    orb(option.id, appearance: .light, selected: lightOn)
+                    orb(option.id, appearance: .dark, selected: darkOn)
+                    Spacer(minLength: 0)
+                }
+                Text(option.label)
+                    .font(.headline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .allowsHitTesting(false)
+            }
+            .padding(.vertical, 16)
+            .padding(.horizontal, 8)
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 8)
-        .background(palette.groupedCard.color, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border.color, lineWidth: 1) }
     }
 
     private func orb(_ id: GoatThemePaletteID, appearance: SettingsThemeAppearance, selected: Bool) -> some View {
@@ -132,20 +156,45 @@ public struct SettingsAppearancePage: View {
         let label = optionLabel(id)
         return Button { model.selectTheme(id, appearance: appearance, active: activeAppearance) } label: {
             ZStack {
-                Circle().fill(swatch.canvas.color)
-                Circle().fill(swatch.accent.color.opacity(0.55))
-                Circle().strokeBorder(selected ? palette.focus.color : Color.clear, lineWidth: 3)
+                // 66pt outer selection ring with 2pt gap around 56pt orb (ThemeAppearanceSection.tsx:100-158).
+                Circle()
+                    .strokeBorder(selected ? palette.primary.color : Color.clear, lineWidth: 3)
+                    .frame(width: 66, height: 66)
+
+                ZStack {
+                    Circle().fill(swatch.canvas.color)
+                    Circle().fill(
+                        RadialGradient(
+                            colors: [swatch.accent.color.opacity(0.85), swatch.accent.color.opacity(0.0)],
+                            center: UnitPoint(x: 0.3, y: 0.25),
+                            startRadius: 2,
+                            endRadius: 34
+                        )
+                    )
+                    Circle().fill(
+                        RadialGradient(
+                            colors: [swatch.surface.color.opacity(0.7), Color.clear],
+                            center: UnitPoint(x: 0.78, y: 0.78),
+                            startRadius: 2,
+                            endRadius: 28
+                        )
+                    )
+                }
+                .frame(width: 56, height: 56)
+                .clipShape(Circle())
+                .overlay(Circle().strokeBorder(palette.border.color.opacity(0.6), lineWidth: 0.5))
+
                 if selected {
                     Image(systemName: appearance == .light ? "sun.max" : "moon")
-                        .font(.caption2.weight(.medium))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(palette.icon.color)
-                        .padding(3)
-                        .background(palette.groupedCard.color, in: Circle())
+                        .padding(4)
+                        .background(palette.card.color, in: Circle())
                         .overlay { Circle().strokeBorder(palette.border.color, lineWidth: 1) }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                        .offset(x: 20, y: 20)
                 }
             }
-            .frame(width: 56, height: 56)
+            .frame(width: 66, height: 66)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label + (appearance == .light ? " light theme" : " dark theme"))
@@ -166,7 +215,7 @@ public struct SettingsAppearancePage: View {
                 set: { model.setMathRenderingEnabled($0) }
             ))
         } header: {
-            Text("Text")
+            sectionHeader("Text")
         }
     }
 
@@ -181,7 +230,7 @@ public struct SettingsAppearancePage: View {
                 fontSlider(.terminal)
             }
         } header: {
-            Text("Terminal")
+            sectionHeader("Terminal")
         }
     }
 
@@ -201,7 +250,7 @@ public struct SettingsAppearancePage: View {
                 set: { model.setCodeWordBreak($0) }
             ))
         } header: {
-            Text("Code & Diffs")
+            sectionHeader("Code & Diffs")
         }
     }
 
@@ -234,24 +283,51 @@ public struct SettingsAppearancePage: View {
             step = 1
         }
         return VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(label).font(.body)
+            HStack(spacing: 10) {
+                Image(systemName: "textformat.size")
+                    .font(.system(size: 18))
+                    .foregroundStyle(palette.icon.color)
+                    .frame(width: 24)
+                    .accessibilityHidden(true)
+                Text(label)
+                    .font(.body)
+                    .foregroundStyle(palette.foreground.color)
                 Spacer()
-                Text(valueLabel).font(.body).foregroundStyle(palette.foregroundMuted.color)
+                Text(valueLabel)
+                    .font(.body)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .monospacedDigit()
             }
-            HStack(spacing: 8) {
-                Image(systemName: "textformat.size.smaller").foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
+            HStack(spacing: 10) {
+                Image(systemName: "textformat.size.smaller")
+                    .font(.system(size: 15))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
                 Slider(value: Binding(get: { value }, set: { newValue in
+                    let changed: Bool
                     switch kind {
-                    case .text: model.setBaseFontSize(Int(newValue.rounded()))
-                    case .terminal: model.setTerminalFontSize(newValue)
-                    case .code: model.setCodeFontSize(Int(newValue.rounded()))
+                    case .text:
+                        let rounded = Int(newValue.rounded())
+                        changed = rounded != model.baseFontSize
+                        model.setBaseFontSize(rounded)
+                    case .terminal:
+                        changed = abs(newValue - model.terminalFontSize) > 0.01
+                        model.setTerminalFontSize(newValue)
+                    case .code:
+                        let rounded = Int(newValue.rounded())
+                        changed = rounded != model.codeFontSize
+                        model.setCodeFontSize(rounded)
                     }
+                    if changed { GoatHaptics.shared.selectionTick() }
                 }), in: range, step: step)
-                Image(systemName: "textformat.size.larger").foregroundStyle(palette.iconMuted.color).accessibilityHidden(true)
+                .tint(palette.primary.color)
+                Image(systemName: "textformat.size.larger")
+                    .font(.system(size: 22))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
             }
         }
-        .listRowBackground(palette.groupedCard.color)
+        .padding(.vertical, 4)
+        .listRowBackground(palette.card.color)
     }
 }
-

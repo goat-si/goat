@@ -48,6 +48,9 @@ public struct SettingsTabRootView: View {
             probeMemoryReachability: { try await client.loadMemoryReachability() },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
             scopeStore: scopeStore,
+            onReconnectMachine: { machineID in
+                _ = try? await client.reconnectMachine(id: machineID)
+            },
             onOpen: { router.open($0) }
         )
         box.model = model

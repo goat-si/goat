@@ -17,11 +17,14 @@ public struct SettingsHubView: View {
                 Section {
                     ForEach(section.rows) { row in
                         SettingsHubRowButton(row: row) { model.open(row.request) }
-                            .listRowBackground(palette.groupedCard.color)
+                            .listRowBackground(palette.card.color)
                     }
                 } header: {
                     if let title = section.title {
                         Text(title)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .textCase(nil)
                     }
                 }
             }

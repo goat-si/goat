@@ -78,17 +78,27 @@ struct SettingsDeviceList: View {
                 Section {
                     if let banner = section.banner {
                         SettingsSectionErrorBanner(text: banner)
-                            .listRowBackground(palette.groupedCard.color)
+                            .listRowBackground(palette.card.color)
                     }
                     ForEach(section.rows) { row in
                         rowBody(row)
-                            .listRowBackground(palette.groupedCard.color)
+                            .opacity(row.isDisabled ? 0.5 : 1)
+                            .listRowBackground(palette.card.color)
                             .disabled(row.isDisabled)
                     }
                 } header: {
-                    if let title = section.title { Text(title) }
+                    if let title = section.title {
+                        Text(title)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .textCase(nil)
+                    }
                 } footer: {
-                    if let footer = section.footer { Text(footer) }
+                    if let footer = section.footer {
+                        Text(footer)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                 }
             }
         }
