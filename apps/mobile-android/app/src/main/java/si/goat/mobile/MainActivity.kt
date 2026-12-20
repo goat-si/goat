@@ -14,8 +14,6 @@ import java.util.Locale
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
@@ -90,7 +88,6 @@ class MainActivity : FragmentActivity() {
     private val voicePermissionLock = Any()
     private var pendingVoicePermission: CompletableDeferred<Boolean>? = null
     private var voicePermissionHostHandle: AutoCloseable? = null
-    private lateinit var recordAudioPermissionLauncher: ActivityResultLauncher<String>
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(wrapLegacyLocaleContext(newBase, Build.VERSION.SDK_INT))
@@ -99,16 +96,6 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        recordAudioPermissionLauncher = registerForActivityResult(
-            ActivityResultContracts.RequestPermission(),
-        ) { granted ->
-            val pending = synchronized(voicePermissionLock) {
-                val p = pendingVoicePermission
-                pendingVoicePermission = null
-                p
-            }
-            pending?.complete(granted)
-        }
         VoiceAudioPermissionHost.setApplicationContext(applicationContext)
         voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
             requestRecordAudioPermission()
@@ -234,18 +221,41 @@ class MainActivity : FragmentActivity() {
         }
         if (shouldLaunch && !isFinishing && !isDestroyed) {
             withContext(Dispatchers.Main.immediate) {
-                runCatching { recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) }
-                    .onFailure {
-                        synchronized(voicePermissionLock) {
-                            if (pendingVoicePermission === deferred) pendingVoicePermission = null
-                        }
-                        deferred.complete(false)
+                runCatching {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQUEST_CODE_RECORD_AUDIO,
+                    )
+                }.onFailure {
+                    synchronized(voicePermissionLock) {
+                        if (pendingVoicePermission === deferred) pendingVoicePermission = null
                     }
+                    deferred.complete(false)
+                }
             }
         }
         val granted = runCatching { deferred.await() }.getOrDefault(false)
         val canAskAgain = granted || ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)
         return VoicePermission(granted = granted, canAskAgain = canAskAgain)
+    }
+
+    @Deprecated("Overrides FragmentActivity permission callback for RECORD_AUDIO voice dictation.")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_RECORD_AUDIO) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val pending = synchronized(voicePermissionLock) {
+                val p = pendingVoicePermission
+                pendingVoicePermission = null
+                p
+            }
+            pending?.complete(granted)
+        }
     }
 
     override fun onDestroy() {
@@ -312,6 +322,8 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        private const val REQUEST_CODE_RECORD_AUDIO: Int = 0x60A7
+
         /**
          * Applies the stored per-app locale below Android 13 (`S10-07`). On API 33+,
          * `LocaleManager` handles per-app locales at the OS level and [base] is returned unchanged.
