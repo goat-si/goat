@@ -140,13 +140,25 @@ object ThreadFeedSourceResolver {
             val message = if (item.kind == ThreadMessageKind.ASSISTANT && targets != null) {
                 item.copy(artifacts = targets)
             } else item
-            entries.add(ThreadFeedSourceEntry.Message(ThreadFeedMessage(message, runId = item.runId, createdAt = at)))
+            val lifecycle = if (item.isStreaming) ThreadFeedLifecycle.IN_PROGRESS else ThreadFeedLifecycle.COMPLETED
+            entries.add(
+                ThreadFeedSourceEntry.Message(
+                    ThreadFeedMessage(
+                        item = message,
+                        runId = item.runId,
+                        phase = item.phase,
+                        createdAt = at,
+                        lifecycle = lifecycle,
+                    ),
+                ),
+            )
         }
         return ThreadFeedSource(
             entries, latestRun = run,
             activeWorkStartedAt = if (run?.isUnsettled == true || isStreaming) run?.startedAt ?: lastPrompt else null,
             runlessWorkActive = isStreaming && run == null,
             timingKnown = boundaries.isNotEmpty() || items.all { it.createdAtEpochMs != null },
+            runBoundaries = boundaries,
         )
     }
 

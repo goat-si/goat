@@ -218,7 +218,8 @@ private fun DetailColumn(
 
 /**
  * Home in the detail column (WorkspaceRootScreen.android.tsx:96-121, HomeRouteScreen.tsx:290-312): the Threads
- * tab shows its header and the empty detail; Bots, Inbox and Library show their own page.
+ * and Bots tabs keep their list in the sidebar and show the empty detail beside it (never duplicating the list
+ * in the detail column); Inbox and Library are full-width workspace pages rendered via [homeContent].
  */
 @Composable
 private fun SplitHomeDetail(
@@ -229,7 +230,7 @@ private fun SplitHomeDetail(
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val tab = navigator.selectedTab
-    if (tab != WorkspaceTab.THREADS) {
+    if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) {
         homeContent(tab)
         return
     }
@@ -248,7 +249,7 @@ private fun SplitHomeDetail(
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
-                text = stringResource(R.string.threads_title),
+                text = stringResource(if (tab == WorkspaceTab.BOTS) R.string.bots_title else R.string.threads_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.foreground,
@@ -256,10 +257,10 @@ private fun SplitHomeDetail(
             )
         }
         WorkspaceEmptyDetail(
-            kind = EmptyDetailKind.THREADS,
+            kind = if (tab == WorkspaceTab.BOTS) EmptyDetailKind.BOTS else EmptyDetailKind.THREADS,
             hubConnected = hubConnected,
             onAddConnection = addConnection,
-            onStartNewTask = newThread.takeIf { !panes.sidebarVisible },
+            onStartNewTask = newThread.takeIf { !panes.sidebarVisible && tab == WorkspaceTab.THREADS },
         )
     }
 }

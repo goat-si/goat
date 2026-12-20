@@ -40,6 +40,13 @@ internal class LiveGoatCoreClientRuntime(
         val attachmentEpoch: Long,
     )
 
+    internal data class ResolvedRouteTarget(
+        val transportEnvironmentId: String,
+        val remoteMachine: Pair<String, String>? = null,
+    )
+
+    val newTaskCatalogFlow = MutableStateFlow(NewTaskCatalog.NotAttached)
+
     val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val drainRunning = AtomicBoolean(false)
     private val wakePending = AtomicBoolean(false)
@@ -96,6 +103,7 @@ internal class LiveGoatCoreClientRuntime(
         latestSeqByThread = latestSeqByThread,
         frames = frames,
         isConnected = ::isConnected,
+        resolveRouteTarget = ::resolveRouteTarget,
         activeEnvironmentIdProvider = { activeEnvironmentId },
         monotonicOutboxGeneration = ::monotonicOutboxGeneration,
         performCanonicalRpc = { envId, method, params, cid -> performCanonicalRpc(envId, method, params, cid) },
@@ -145,20 +153,54 @@ internal class LiveGoatCoreClientRuntime(
 
     fun threadRequestTarget(requestId: String): Pair<String, String>? = frames.threadRequestTarget(requestId)
 
-    fun isConnected(environmentId: String): Boolean = attachedSockets.containsKey(environmentId)
+    fun isConnected(environmentId: String): Boolean {
+        if (attachedSockets.containsKey(environmentId)) return true
+        val peer = frames.fleetState.relayHubForMachine(environmentId)
+        if (peer != null && peer.isOnline && attachedSockets.containsKey(peer.hubEnvironmentId)) return true
+        val cardHub = frames.remoteCardHub(environmentId)
+        return cardHub != null && attachedSockets.containsKey(cardHub.first)
+    }
+
+    /** Resolves direct paired socket OR fleet hub relay target for [environmentId]. */
+    fun resolveRouteTarget(environmentId: String?): ResolvedRouteTarget? {
+        val target = environmentId?.trim().orEmpty()
+        if (target.isEmpty()) {
+            val attached = resolveAttachedSocket(null) ?: return null
+            return ResolvedRouteTarget(attached.environmentId, null)
+        }
+        if (attachedSockets.containsKey(target) || hostLookup(target) != null) {
+            return ResolvedRouteTarget(target, null)
+        }
+        val peer = frames.fleetState.relayHubForMachine(target)
+        if (peer != null) {
+            return ResolvedRouteTarget(peer.hubEnvironmentId, peer.nodeId to peer.name)
+        }
+        val cardHub = frames.remoteCardHub(target)
+        if (cardHub != null) {
+            return ResolvedRouteTarget(cardHub.first, target to cardHub.second)
+        }
+        return null
+    }
 
     fun latestSeqForThread(scopedThreadId: String): Long =
         latestSeqByThread[scopedThreadId]?.coerceAtLeast(1L) ?: 1L
 
     fun ensureThreadSubscribed(scoped: HostScopedThreadId) {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
-        if (!attachedSockets.containsKey(scoped.environmentId)) return
+        val route = resolveRouteTarget(scoped.environmentId) ?: return
+        if (!attachedSockets.containsKey(route.transportEnvironmentId)) return
         if (subscribedThreads.add(scoped.compositeId)) {
+            val params = JSONObject().apply {
+                put("threadId", scoped.threadId)
+                route.remoteMachine?.let { (nodeId, name) ->
+                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                }
+            }
             subscribeOnHost(
                 scopeId = "thread:${scoped.compositeId}",
-                environmentId = scoped.environmentId,
+                environmentId = route.transportEnvironmentId,
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD,
-                params = JSONObject().apply { put("threadId", scoped.threadId) },
+                params = params,
             )
             scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
         }
@@ -386,8 +428,8 @@ internal class LiveGoatCoreClientRuntime(
             }
             return
         }
-        if (matchesActive && active != null) {
-            attachedSockets.remove(envId, active)
+        if (matchesActive) {
+            attachedSockets.remove(envId, active!!)
             frames.botRoster.disconnect(envId, active.socketId)
             connectedSocketIdsByEnv.remove(envId, active.socketId)
         }
@@ -541,6 +583,7 @@ internal class LiveGoatCoreClientRuntime(
         val knownIds = HashSet<String>(localHosts.size * 2)
         val summaries = ArrayList<HostConnectionSummary>(localHosts.size + fleetMachines.size)
 
+        val newTaskEnvs = ArrayList<NewTaskEnvironment>(localHosts.size + fleetMachines.size)
         for (host in localHosts) {
             knownIds.add(host.environmentId)
             knownIds.add(host.nodeId)
@@ -558,10 +601,19 @@ internal class LiveGoatCoreClientRuntime(
                     activeThreadCount = localFleet?.activeThreadCount ?: 0,
                 ),
             )
+            newTaskEnvs.add(
+                NewTaskEnvironment(
+                    environmentId = host.environmentId,
+                    label = host.label,
+                    phase = if (online) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                    statusText = host.direct.firstOrNull() ?: host.relays.firstOrNull().orEmpty(),
+                ),
+            )
         }
         for (peer in fleetMachines) {
-            if (peer.isLocalHub || peer.nodeId in knownIds) continue
+            if (peer.isLocalHub || peer.nodeId in knownIds || (peer.penNodeId.isNotEmpty() && peer.penNodeId in knownIds)) continue
             knownIds.add(peer.nodeId)
+            if (peer.penNodeId.isNotEmpty()) knownIds.add(peer.penNodeId)
             summaries.add(
                 HostConnectionSummary(
                     id = peer.nodeId,
@@ -573,8 +625,28 @@ internal class LiveGoatCoreClientRuntime(
                     activeThreadCount = peer.activeThreadCount,
                 ),
             )
+            newTaskEnvs.add(
+                NewTaskEnvironment(
+                    environmentId = peer.nodeId,
+                    label = peer.name,
+                    phase = if (peer.isOnline) NewTaskConnectionPhase.CONNECTED else NewTaskConnectionPhase.OFFLINE,
+                    statusText = peer.endpointSummary,
+                    fleet = NewTaskFleetMachine(
+                        transportEnvironmentId = peer.hubEnvironmentId,
+                        status = if (peer.isOnline) NewTaskFleetStatus.ONLINE else NewTaskFleetStatus.OFFLINE,
+                    ),
+                ),
+            )
         }
         workspaceFlow.update { it.copy(hosts = summaries) }
+        val projects = frames.allProjects()
+        newTaskCatalogFlow.value = NewTaskCatalog(
+            attached = true,
+            hasConnections = newTaskEnvs.isNotEmpty(),
+            hasLoadedProjects = projects.isNotEmpty(),
+            environments = newTaskEnvs,
+            projects = projects,
+        )
     }
 
     fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean {
@@ -612,6 +684,8 @@ internal class LiveGoatCoreClientRuntime(
     fun refreshOutboxSnapshots() = outboxSync.refreshOutboxSnapshots()
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId = outboxSync.resolveScopedThreadId(rawThreadId)
+
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult = outboxSync.loadOlderThreadHistory(threadId)
 
     fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot = outboxSync.defaultThreadSnapshot(scopedThreadId)
 

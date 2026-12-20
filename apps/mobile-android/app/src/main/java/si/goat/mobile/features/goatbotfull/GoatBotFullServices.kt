@@ -39,6 +39,14 @@ interface GoatBotFullService {
     suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reopenClosedChat"))
 
+    /** Switches to a specific bot chat tab (supports >32 tabs). */
+    suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
+        loadSnapshot()
+
+    /** Loads an earlier page of conversation history (`read_page` with `before` cursor). */
+    suspend fun loadOlderHistory(): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadOlderHistory"))
+
     /** Uploads staged composer attachments (`GoatBotComposerAttachments.tsx`, `useMobileGoatBotSession.ts`). */
     suspend fun uploadAttachments(
         attachments: List<GoatBotDraftAttachment>,

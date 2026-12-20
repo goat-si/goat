@@ -13,6 +13,8 @@ internal data class ParsedThreadPage(
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
     val sawRunLifecycle: Boolean = false,
     val hasOpenRun: Boolean = false,
+    val hasMore: Boolean = false,
+    val oldestSeq: Long? = null,
 )
 
 /**
@@ -95,10 +97,35 @@ internal object LiveGoatCoreClientProjections {
 
     fun projectOutboxItems(entries: List<NativeOutboxEntryRecord>, environmentId: String, rawThreadId: String): List<OutboxMessageItem> =
         entries
-            .filter { it.kind == NativeOutboxKind.THREAD_MESSAGE && it.environmentId == environmentId && it.threadId == rawThreadId }
-            .map { entry ->
+            .mapNotNull { entry ->
+                if (entry.kind != NativeOutboxKind.THREAD_MESSAGE || entry.threadId != rawThreadId) return@mapNotNull null
                 val payload = runCatching { JSONObject(entry.payloadJson) }.getOrNull()
-                val text = (payload?.optJSONObject("params") ?: payload)?.optString("text", "").orEmpty()
+                val paramsObj = payload?.optJSONObject("params") ?: payload
+                val logicalEnv = paramsObj?.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                    ?: entry.environmentId
+                if (logicalEnv != environmentId) return@mapNotNull null
+                val text = paramsObj?.optString("text", "").orEmpty()
+                val attArr = paramsObj?.optJSONArray("attachments")
+                val outboxAttachments = if (attArr == null) emptyList() else buildList(attArr.length()) {
+                    for (i in 0 until attArr.length()) {
+                        val a = attArr.optJSONObject(i) ?: continue
+                        val aid = a.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                        val name = a.optString("name", aid).ifBlank { aid }
+                        val mime = a.optString("mimeType", "").takeIf { it.isNotBlank() }
+                        val isImage = a.optString("type").equals("image", ignoreCase = true) ||
+                            mime?.startsWith("image/", ignoreCase = true) == true
+                        add(
+                            ComposerAttachment(
+                                id = aid,
+                                name = name,
+                                kind = if (isImage) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                                sizeLabel = "",
+                                mimeType = mime,
+                                sizeBytes = a.optLong("sizeBytes", -1L).takeIf { it >= 0L },
+                            ),
+                        )
+                    }
+                }
                 val config = payload?.optJSONObject("changeThread")
                 val model = config?.optJSONObject("modelSelection")
                 val selection = if (model == null) ComposerSelection() else ComposerSelection(
@@ -109,8 +136,9 @@ internal object LiveGoatCoreClientProjections {
                     effort = model.optJSONArray("options")?.optJSONObject(0)?.string("value").orEmpty(),
                 )
                 OutboxMessageItem(
-                    id = entry.entryId, threadId = HostScopedThreadId.format(entry.environmentId, entry.threadId),
-                    text = text, selection = selection, status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
+                    id = entry.entryId, threadId = HostScopedThreadId.format(logicalEnv, entry.threadId),
+                    text = text, selection = selection, attachments = outboxAttachments,
+                    status = entry.status, errorReason = entry.lastError, createdRelativeLabel = "now",
                 )
             }
 

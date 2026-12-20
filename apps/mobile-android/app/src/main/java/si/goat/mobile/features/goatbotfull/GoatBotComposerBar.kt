@@ -57,6 +57,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.util.UUID
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
+import si.goat.mobile.features.composerattach.isImageMimeOrExtension
 import si.goat.mobile.ui.components.GoatComposerCapsule
 import si.goat.mobile.ui.components.GoatComposerFieldText
 import si.goat.mobile.ui.components.GoatComposerSendButton
@@ -348,55 +352,25 @@ private fun GoatBotAttachmentStrip(
     attachments: List<GoatBotDraftAttachment>,
     onRemove: (String) -> Unit,
 ) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        attachments.forEach { item ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Icon(
-                        imageVector = if (item.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "${item.name} (${item.sizeLabel})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 160.dp),
-                    )
-                    IconButton(
-                        onClick = { onRemove(item.id) },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove attachment",
-                            tint = colors.foregroundMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
+    val mapped = remember(attachments) {
+        attachments.map { item ->
+            val isImg = item.isImage || isImageMimeOrExtension(item.name, item.mimeType)
+            ComposerAttachment(
+                id = item.id,
+                name = item.name,
+                kind = if (isImg) AttachmentKind.IMAGE else AttachmentKind.FILE,
+                sizeLabel = item.sizeLabel,
+                uriString = item.uriString,
+                mimeType = item.mimeType,
+                sizeBytes = item.sizeBytes,
+            )
         }
+    }
+    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+        ComposerAttachmentStrip(
+            attachments = mapped,
+            onRemove = onRemove,
+        )
     }
 }
 

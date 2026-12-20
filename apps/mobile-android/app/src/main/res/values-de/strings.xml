@@ -363,6 +363,8 @@
     <string name="adaptive_connect_hub_title">Hub verbinden</string>
     <string name="adaptive_connect_hub_detail">Scannen Sie den QR-Code Ihres Hubs, um dessen Sitzungen hier zu sehen.</string>
     <string name="adaptive_scan_qr_code">QR-Code scannen</string>
+    <string name="adaptive_empty_bot_title">Bot auswählen</string>
+    <string name="adaptive_empty_bot_detail">Wählen Sie einen Bot in der Seitenleiste aus, um zu chatten.</string>
     <string name="adaptive_empty_thread_title">Thread auswählen</string>
     <string name="adaptive_empty_thread_detail">Wählen Sie einen Thread in der Seitenleiste oder starten Sie einen neuen Thread.</string>
     <string name="adaptive_empty_setting_title">Einstellung auswählen</string>

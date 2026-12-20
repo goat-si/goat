@@ -49,6 +49,7 @@ fun deriveRunFolds(
     latestRun: ThreadFeedRun?,
     runlessWorkActive: Boolean,
     timingKnown: Boolean = true,
+    runBoundaries: List<ThreadRunBoundary> = emptyList(),
 ): Map<String, ThreadFeedRunFold> {
     data class RunGroup(
         val entries: MutableList<ThreadFeedGroupedEntry> = mutableListOf(),
@@ -94,6 +95,7 @@ fun deriveRunFolds(
             if (activity.isSevereProviderError) failed.add(run)
         }
     }
+    val boundaryByRun = runBoundaries.associateBy { it.runId }
     val folds = linkedMapOf<String, ThreadFeedRunFold>()
     for ((runId, group) in groups) {
         val entries = group.entries
@@ -127,8 +129,9 @@ fun deriveRunFolds(
         if (!hidesWork(entries)) continue
         val first = entries.first()
         val last = entries.last()
-        val started = if (latestRun?.runId == runId) latestRun.startedAt else null
-        val completed = if (latestRun?.runId == runId) latestRun.completedAt else null
+        val runBoundary = boundaryByRun[runId]
+        val started = (if (latestRun?.runId == runId) latestRun.startedAt else null) ?: runBoundary?.startedAtEpochMs
+        val completed = (if (latestRun?.runId == runId) latestRun.completedAt else null) ?: runBoundary?.finishedAtEpochMs
         val elapsed = if (started != null && completed != null) completed - started else {
             maxOf(entries.firstOrNull { it.id == terminalId }?.endedAt ?: last.endedAt, last.endedAt) -
                 (group.start ?: first.createdAt)

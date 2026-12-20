@@ -219,5 +219,9 @@ sealed interface PrActionKind {
 /** Explicit value-or-error envelope for M4-A async developer surface reads/mutations. */
 sealed interface CoreValueResult<out T> {
     data class Success<T>(val value: T) : CoreValueResult<T>
-    data class Failure(val message: String, val isUnavailable: Boolean = false) : CoreValueResult<Nothing>
+    data class Failure(
+        val message: String,
+        val isUnavailable: Boolean = false,
+        val errorCode: String? = null,
+    ) : CoreValueResult<Nothing>
 }

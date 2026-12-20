@@ -76,6 +76,23 @@ class CutoverGatedGoatCoreClient(
     override val supportsNewTaskCatalog: Boolean
         get() = if (isCutoverAllowed()) resolvedClientFlow.value?.supportsNewTaskCatalog == true else false
 
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(cutoverState, resolvedClientFlow) { state, client ->
+        state to client
+    }
+        .flatMapLatest { (state, client) ->
+            if (isCutoverAllowed(state) && client != null) client.newTaskCatalog
+            else NewTaskCatalog.notAttachedFlow
+        }
+        .stateIn(scope, SharingStarted.Eagerly, NewTaskCatalog.notAttachedFlow.value)
+
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): si.goat.mobile.features.goatbotfull.GoatBotFullService =
+        if (isCutoverAllowed()) {
+            resolvedClientFlow.value?.goatBotFull(botId, rosterEnvironmentId)
+                ?: si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService()
+        } else {
+            si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService()
+        }
+
     private fun gateReason(state: CutoverMigrationState = cutoverState.value): String = when (state) {
         CutoverMigrationState.Pending,
         CutoverMigrationState.Running,
@@ -399,6 +416,8 @@ class CutoverGatedGoatCoreClient(
     ) = gatedAction { it.answerInlineAsk(threadId, askId, answer, attachments) }
     override suspend fun dismissInlineAsk(threadId: String, askId: String) =
         gatedAction { it.dismissInlineAsk(threadId, askId) }
+    override suspend fun loadOlderThreadHistory(threadId: String) =
+        gatedAction { it.loadOlderThreadHistory(threadId) }
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) =
         gatedAction { it.retryOutboxItem(threadId, outboxId) }
     override suspend fun cancelOutboxItem(threadId: String, outboxId: String) =
@@ -491,4 +510,69 @@ class CutoverGatedGoatCoreClient(
     override suspend fun refreshUsageLimits(
         environmentIds: Set<String>?,
     ): CoreValueResult<UsageSnapshotData> = gatedValue { it.refreshUsageLimits(environmentIds) }
+
+    // ---- GoatRichContentHost forwarding (fail-closed while gated) ----
+
+    private suspend inline fun <T> gatedHostCall(
+        block: (GoatCoreClient) -> HostCallResult<T>,
+    ): HostCallResult<T> {
+        val client = resolveActiveClientOffMain()
+            ?: return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = gateReason()))
+        return block(client)
+    }
+
+    override fun observeEnvironmentLink(environmentId: String): StateFlow<EnvironmentLinkPhase> =
+        combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+            .flatMapLatest { (state, client) ->
+                if (isCutoverAllowed(state) && client != null) client.observeEnvironmentLink(environmentId)
+                else flowOf(EnvironmentLinkPhase.DISCONNECTED)
+            }
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), EnvironmentLinkPhase.DISCONNECTED)
+
+    override suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> =
+        gatedHostCall { it.openArtifactCache(environmentId) }
+
+    override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
+        gatedHostCall { it.listArtifacts(environmentId) }
+
+    override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
+        gatedHostCall { it.getArtifact(environmentId, artifactId) }
+
+    override suspend fun readArtifactText(environmentId: String, artifactId: String, version: Int): HostCallResult<ArtifactText> =
+        gatedHostCall { it.readArtifactText(environmentId, artifactId, version) }
+
+    override suspend fun setArtifactPinned(environmentId: String, artifactId: String, version: Int, pinned: Boolean): HostCallResult<ArtifactDetail> =
+        gatedHostCall { it.setArtifactPinned(environmentId, artifactId, version, pinned) }
+
+    override suspend fun renameArtifact(environmentId: String, artifactId: String, title: String): HostCallResult<ArtifactDetail> =
+        gatedHostCall { it.renameArtifact(environmentId, artifactId, title) }
+
+    override suspend fun setArtifactStarred(environmentId: String, artifactId: String, starred: Boolean): HostCallResult<ArtifactDetail> =
+        gatedHostCall { it.setArtifactStarred(environmentId, artifactId, starred) }
+
+    override suspend fun deleteArtifact(environmentId: String, artifactId: String, expectedVersion: Int): HostCallResult<ArtifactDeleted> =
+        gatedHostCall { it.deleteArtifact(environmentId, artifactId, expectedVersion) }
+
+    override suspend fun restoreArtifactVersion(environmentId: String, artifactId: String, version: Int, expectedVersion: Int): HostCallResult<ArtifactWrite> =
+        gatedHostCall { it.restoreArtifactVersion(environmentId, artifactId, version, expectedVersion) }
+
+    override suspend fun loadTurnArtifacts(environmentId: String, threadId: String): HostCallResult<Map<String, List<TurnArtifactTarget>>> =
+        gatedHostCall { it.loadTurnArtifacts(environmentId, threadId) }
+
+    override suspend fun loadThreadImage(environmentId: String, threadId: String?, source: String): HostCallResult<HostMediaPayload> =
+        gatedHostCall { it.loadThreadImage(environmentId, threadId, source) }
+
+    override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> =
+        gatedHostCall { it.loadThreadAttachment(environmentId, threadId, attachmentId) }
+
+    override fun heldThreadRefs(): List<HeldThreadRef> =
+        if (isCutoverAllowed()) resolvedClientFlow.value?.heldThreadRefs().orEmpty() else emptyList()
+
+    override fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> =
+        combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
+            .flatMapLatest { (state, client) ->
+                if (isCutoverAllowed(state) && client != null) client.observeAwaitingUser(environmentId, threadId)
+                else flowOf(false)
+            }
+            .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), false)
 }

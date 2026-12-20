@@ -449,8 +449,14 @@ private fun GoatModalSheet(
         confirmValueChange = { target -> dismissible || target != SheetValue.Hidden },
     )
     val scope = rememberCoroutineScope()
+    var closed by remember { mutableStateOf(false) }
+    fun closeOnce() {
+        if (closed) return
+        closed = true
+        onClose()
+    }
     ModalBottomSheet(
-        onDismissRequest = { if (dismissible) onClose() },
+        onDismissRequest = { if (dismissible) closeOnce() },
         sheetState = sheetState,
         containerColor = colors.card,
         shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
@@ -458,8 +464,12 @@ private fun GoatModalSheet(
     ) {
         BackHandler(enabled = true) {
             if (!dismissible) return@BackHandler
-            scope.launch { sheetState.hide() }.invokeOnCompletion {
-                if (!sheetState.isVisible) onClose()
+            scope.launch {
+                try {
+                    sheetState.hide()
+                } finally {
+                    closeOnce()
+                }
             }
         }
         content()

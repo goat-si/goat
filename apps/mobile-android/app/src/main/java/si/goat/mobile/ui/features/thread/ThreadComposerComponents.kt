@@ -52,6 +52,7 @@ import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.InlineDecisionState
 import si.goat.mobile.core.OutboxMessageItem
 import si.goat.mobile.core.OutboxStatus
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.ui.adaptive.adaptiveComposerInput
 import si.goat.mobile.ui.components.GoatComposerAttachButton
 import si.goat.mobile.ui.components.GoatComposerCapsule
@@ -288,20 +289,11 @@ internal fun ThreadComposerBar(
                                 attachmentsStrip()
                             }
                         } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                state.attachments.forEach { attachment ->
-                                    AttachmentChip(
-                                        attachment = attachment,
-                                        enabled = !state.isSending,
-                                        onRemove = { onRemoveAttachment(attachment.id) },
-                                    )
-                                }
+                            Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                                ComposerAttachmentStrip(
+                                    attachments = state.attachments,
+                                    onRemove = { id -> if (!state.isSending) onRemoveAttachment(id) },
+                                )
                             }
                         }
                     }
@@ -412,46 +404,6 @@ internal fun ComposerCompactModelTrigger(
             tint = colors.foregroundMuted,
             modifier = Modifier.size(16.dp),
         )
-    }
-}
-
-@Composable
-private fun AttachmentChip(
-    attachment: ComposerAttachment,
-    onRemove: () -> Unit,
-    enabled: Boolean = true,
-) {
-    val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = colors.groupedCard,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-    ) {
-        Row(
-            modifier = Modifier.padding(start = 10.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Text(
-                text = "${attachment.name} (${attachment.sizeLabel})",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.foreground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            IconButton(
-                onClick = onRemove,
-                enabled = enabled,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "Remove attachment",
-                    tint = if (enabled) colors.foregroundMuted else colors.foregroundTertiary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
     }
 }
 

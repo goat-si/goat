@@ -362,6 +362,8 @@
     <string name="adaptive_connect_hub_title">Connect your hub</string>
     <string name="adaptive_connect_hub_detail">Scan the QR code your hub shows to see its sessions here.</string>
     <string name="adaptive_scan_qr_code">Scan QR code</string>
+    <string name="adaptive_empty_bot_title">Select a bot</string>
+    <string name="adaptive_empty_bot_detail">Choose a bot from the sidebar to start chatting.</string>
     <string name="adaptive_empty_thread_title">Select a thread</string>
     <string name="adaptive_empty_thread_detail">Choose a thread from the sidebar or start a new thread.</string>
     <string name="adaptive_empty_setting_title">Select a setting</string>

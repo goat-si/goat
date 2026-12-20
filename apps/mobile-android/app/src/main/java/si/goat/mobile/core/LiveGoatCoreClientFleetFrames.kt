@@ -13,6 +13,7 @@ internal data class FleetPeerMachineRecord(
     val activeThreadCount: Int,
     val attentionCount: Int,
     val isLocalHub: Boolean,
+    val penNodeId: String = "",
 )
 
 internal data class HostStatusRecord(
@@ -53,6 +54,18 @@ internal class LiveGoatCoreClientFleetState(
 
     fun allMachines(): List<FleetPeerMachineRecord> = synchronized(lock) {
         machinesByHubEnv.values.flatMap { it.values }
+    }
+
+    /** Finds a fleet peer by its `nodeId` or `penNodeId`, preferring an online hub relay. */
+    fun relayHubForMachine(machineId: String): FleetPeerMachineRecord? {
+        val trimmed = machineId.trim()
+        if (trimmed.isEmpty()) return null
+        return synchronized(lock) {
+            val matches = machinesByHubEnv.values.flatMap { it.values }.filter { rec ->
+                !rec.isLocalHub && (rec.nodeId == trimmed || (rec.penNodeId.isNotEmpty() && rec.penNodeId == trimmed))
+            }
+            matches.firstOrNull { it.isOnline } ?: matches.firstOrNull()
+        }
     }
 
     fun hostStatus(environmentId: String): HostStatusRecord? = synchronized(lock) {
@@ -160,12 +173,12 @@ internal class LiveGoatCoreClientFleetState(
         val isOnline = state == "online"
         val penNodeId = entry.optNonNullString("penNodeId").trim()
         val hasLink = statusObj.optJSONObject("link") != null
-        val isLocalHub = penNodeId.isEmpty() && !hasLink
+        val pathRaw = statusObj.optNonNullString("path").trim().lowercase()
+        val isLocalHub = (penNodeId.isEmpty() && !hasLink && (pathRaw == "local" || nodeId == hubEnvironmentId || pathRaw.isEmpty()))
 
         val directRoute = statusObj.optJSONObject("directRoute")
         val directEndpoint = directRoute?.optNonNullString("address").orEmpty().trim()
             .ifEmpty { directRoute?.optNonNullString("url").orEmpty().trim() }
-        val pathRaw = statusObj.optNonNullString("path").trim().lowercase()
         val routeKind = when {
             !isOnline -> ConnectionRouteKind.OFFLINE
             directEndpoint.startsWith("100.") -> ConnectionRouteKind.TAILSCALE
@@ -186,6 +199,7 @@ internal class LiveGoatCoreClientFleetState(
             activeThreadCount = running,
             attentionCount = attention,
             isLocalHub = isLocalHub,
+            penNodeId = penNodeId,
         )
     }
 
@@ -200,17 +214,27 @@ internal class LiveGoatCoreClientFleetState(
         val name = (machineObj?.optNonNullString("name") ?: entry.optNonNullString("name")).trim().ifEmpty { nodeId }
         val state = entry.optNonNullString("state").trim().lowercase()
         val isOnline = state == "online" || entry.optBoolean("online", false)
-        val isLocalHub = entry.optBoolean("isLocal", false) || entry.optBoolean("self", false)
+        val pathRaw = entry.optNonNullString("path").trim().lowercase()
+        val isLocalHub = entry.optBoolean("isLocal", false) ||
+            entry.optBoolean("self", false) ||
+            pathRaw == "local" ||
+            nodeId == hubEnvironmentId
         val workObj = entry.optJSONObject("work")
         val running = workObj?.optInt("running", 0) ?: entry.optInt("running", 0)
-        val attention = workObj?.optInt("attention", 0) ?: entry.optInt("attention", 0)
+        val attention = workObj?.optInt("attention", 0)
+            ?: if (entry.has("waiting")) entry.optInt("waiting", 0) else entry.optInt("attention", 0)
+        val routeKind = when {
+            !isOnline -> ConnectionRouteKind.OFFLINE
+            pathRaw == "direct" -> ConnectionRouteKind.DIRECT_LAN
+            else -> ConnectionRouteKind.PEN_RELAY
+        }
         return FleetPeerMachineRecord(
             hubEnvironmentId = hubEnvironmentId,
             nodeId = nodeId,
             name = name,
             isOnline = isOnline,
-            routeKind = if (isOnline) ConnectionRouteKind.PEN_RELAY else ConnectionRouteKind.OFFLINE,
-            endpointSummary = if (isOnline) ConnectionRouteKind.PEN_RELAY.label else "Offline",
+            routeKind = routeKind,
+            endpointSummary = if (isOnline) routeKind.label else "Offline",
             activeThreadCount = running.coerceAtLeast(0),
             attentionCount = attention.coerceAtLeast(0),
             isLocalHub = isLocalHub,

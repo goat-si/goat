@@ -60,6 +60,10 @@ fun inlineMarkdown(
 
 const val LINK_TAG = "rich-link"
 
+/** Annotation over an inline thread chip (`goat-thread://v1/...`) for monochrome pill rendering. */
+const val THREAD_CHIP_TAG = "rich-thread-chip"
+const val THREAD_CHIP_ID_PREFIX = "rich-thread-chip:"
+
 /** Annotation over an inline formula's placeholder; its item is the TeX ([MarkdownText] sizes and draws it). */
 const val INLINE_MATH_TAG = "rich-inline-math"
 
@@ -125,7 +129,15 @@ private fun appendInline(
             val link = matchLink(text, i)
             if (link != null) {
                 flush()
-                if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink, rules.canOpenThreadLink)) {
+                val threadId = parseThreadLinkHref(link.href)
+                if (threadId != null && rules.canOpenThreadLink(threadId)) {
+                    val label = link.label.ifBlank { threadId }
+                    builder.pushStringAnnotation(LINK_TAG, link.href)
+                    builder.pushStringAnnotation(THREAD_CHIP_TAG, label)
+                    builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + label, label)
+                    builder.pop()
+                    builder.pop()
+                } else if (isOpenableMarkdownHref(link.href, rules.allowFileLinks, rules.canOpenAppLink, rules.canOpenThreadLink)) {
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStyle(SpanStyle(color = colors.link))
                     appendInline(builder, link.label, colors, rules)
@@ -159,8 +171,8 @@ private fun appendInline(
             if (bare != null && threadId != null && rules.canOpenThreadLink(threadId)) {
                 flush()
                 builder.pushStringAnnotation(LINK_TAG, bare.value)
-                builder.pushStyle(SpanStyle(color = colors.link))
-                builder.append(bare.value)
+                builder.pushStringAnnotation(THREAD_CHIP_TAG, threadId)
+                builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + threadId, bare.value)
                 builder.pop()
                 builder.pop()
                 i = bare.range.last + 1
@@ -221,20 +233,48 @@ private fun String.countRun(start: Int, char: Char): Int {
 private fun wordBoundaryBefore(text: String, index: Int): Boolean = index == 0 || !text[index - 1].isLetterOrDigit()
 
 private fun findClose(text: String, from: Int, delimiter: String): Int {
+    val len = text.length
+    val dLen = delimiter.length
     var index = from
-    while (true) {
-        val found = text.indexOf(delimiter, index)
-        if (found < 0) return -1
-        val single = delimiter.length == 1
-        val doubled = single && (text.getOrNull(found + 1) == delimiter[0] || text.getOrNull(found - 1) == delimiter[0])
-        if (!text[found - 1].isWhitespace() && !doubled &&
-            (delimiter[0] != '_' || found + delimiter.length >= text.length || !text[found + delimiter.length].isLetterOrDigit())
-        ) {
-            return found
+    while (index + dLen <= len) {
+        val ch = text[index]
+        if (ch == '\\' && index + 1 < len) {
+            index += 2
+            continue
         }
-        index = found + delimiter.length
-        if (index >= text.length) return -1
+        // Skip inline code spans so `a**b` or `LiveGoatCoreClient` inside **bold** never breaks delimiter matching.
+        if (ch == '`') {
+            val ticks = text.countRun(index, '`')
+            val closeTick = text.indexOf("`".repeat(ticks), index + ticks)
+            if (closeTick > index) {
+                index = closeTick + ticks
+                continue
+            }
+        }
+        // Skip full markdown links [label](href) so underscores/asterisks inside URLs (e.g. thr_abc) never break emphasis.
+        if (ch == '[') {
+            val link = matchLink(text, index)
+            if (link != null) {
+                index = link.end
+                continue
+            }
+        }
+        if (text.startsWith(delimiter, index)) {
+            val single = dLen == 1
+            val doubled = single && (text.getOrNull(index + 1) == delimiter[0] || text.getOrNull(index - 1) == delimiter[0])
+            if (index > from && !text[index - 1].isWhitespace() && !doubled &&
+                (delimiter[0] != '_' || index + dLen >= len || !text[index + dLen].isLetterOrDigit())
+            ) {
+                // For ***bold italic***, prefer the trailing two stars so inner *italic* closes cleanly.
+                if (delimiter == "**" && index + 2 < len && text[index + 2] == '*') {
+                    return index + 1
+                }
+                return index
+            }
+        }
+        index++
     }
+    return -1
 }
 
 private data class LinkMatch(val label: String, val href: String, val end: Int)
@@ -245,6 +285,14 @@ private fun matchLink(text: String, start: Int): LinkMatch? {
     while (index < text.length) {
         when (text[index]) {
             '\\' -> index++
+            '`' -> {
+                val ticks = text.countRun(index, '`')
+                val closeTick = text.indexOf("`".repeat(ticks), index + ticks)
+                if (closeTick > index) {
+                    index = closeTick + ticks
+                    continue
+                }
+            }
             '[' -> depth++
             ']' -> {
                 depth--
@@ -254,10 +302,33 @@ private fun matchLink(text: String, start: Int): LinkMatch? {
         index++
     }
     if (index >= text.length || text.getOrNull(index + 1) != '(') return null
-    val close = text.indexOf(')', index + 2)
-    if (close < 0) return null
-    val target = text.substring(index + 2, close).trim()
-    val href = target.substringBefore(' ').removePrefix("<").removeSuffix(">")
-    if (href.isEmpty()) return null
-    return LinkMatch(text.substring(start + 1, index), href, close + 1)
+    val destStart = index + 2
+    if (destStart >= text.length) return null
+    if (text[destStart] == '<') {
+        val closeAngle = text.indexOf('>', destStart + 1)
+        if (closeAngle < 0 || text.getOrNull(closeAngle + 1) != ')') return null
+        val href = text.substring(destStart + 1, closeAngle).trim()
+        if (href.isEmpty()) return null
+        return LinkMatch(text.substring(start + 1, index), href, closeAngle + 2)
+    }
+    var parenDepth = 0
+    var pos = destStart
+    while (pos < text.length) {
+        when (text[pos]) {
+            '\\' -> pos++
+            '(' -> parenDepth++
+            ')' -> {
+                if (parenDepth == 0) {
+                    val target = text.substring(destStart, pos).trim()
+                    val href = target.substringBefore(' ').removePrefix("<").removeSuffix(">")
+                    if (href.isEmpty()) return null
+                    return LinkMatch(text.substring(start + 1, index), href, pos + 1)
+                }
+                parenDepth--
+            }
+            '\n' -> return null
+        }
+        pos++
+    }
+    return null
 }

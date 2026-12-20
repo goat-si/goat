@@ -29,7 +29,10 @@ internal class LiveGoatCoreClientRpc(
             CoreValueResult.Success(change.resultJson ?: "{}")
         } else {
             val codeSuffix = change.errorCode?.let { " (code $it)" }.orEmpty()
-            CoreValueResult.Failure("Host rejected '${change.method}'$codeSuffix.")
+            CoreValueResult.Failure(
+                message = "Host rejected '${change.method}'$codeSuffix.",
+                errorCode = change.errorCode?.toString(),
+            )
         }
         val waiter = synchronized(lock) {
             val pending = pendingRpcs.remove(change.requestId)

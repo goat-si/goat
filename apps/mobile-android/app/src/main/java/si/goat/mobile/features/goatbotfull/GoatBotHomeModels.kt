@@ -454,6 +454,7 @@ data class GoatBotFullUiState(
     val stoppingFollowedThreadKeys: Set<String> = emptySet(),
     val taskSearch: GoatBotTaskSearchUiState = GoatBotTaskSearchUiState(),
     val isSwitchingChat: Boolean = false,
+    val isLoadingOlderHistory: Boolean = false,
     val findOpen: Boolean = false,
     val findQuery: String = "",
     val findMatchEntryIds: List<String> = emptyList(),

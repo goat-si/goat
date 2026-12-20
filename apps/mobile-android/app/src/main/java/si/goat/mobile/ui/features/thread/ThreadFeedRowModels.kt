@@ -43,7 +43,11 @@ sealed interface ThreadFeedRow {
         val failed: Boolean get() = activity.outcome == ThreadFeedActivityOutcome.FAILURE
         val opensChildThreadId: String? get() = activity.notifiedChildThreadId
     }
-    data class Subagents(override val key: String, val subagents: List<ThreadFeedSubagent>) : ThreadFeedRow {
+    data class Subagents(
+        override val key: String,
+        val subagents: List<ThreadFeedSubagent>,
+        val expanded: Boolean = false,
+    ) : ThreadFeedRow {
         val header: String get() = "${subagents.size} ${if (subagents.size == 1) "subagent" else "subagents"}"
         val statusCounts: Map<ThreadFeedSubagentStatus, Int> get() = subagents.groupingBy { it.status }.eachCount()
     }

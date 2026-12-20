@@ -249,20 +249,38 @@ private fun visibleShare(state: AnchoredDraggableState<SheetAnchor>): Float {
     return ((hidden - offset) / (hidden - open)).coerceIn(0f, 1f)
 }
 
-/** Content scrolls first; what it leaves drags the sheet, as Material 3's bottom sheet does. */
+/**
+ * Content scrolls first; what it leaves drags the sheet only when the sheet is already moving or
+ * the list is resting at top (`consumed.y == 0f` with downward pull `available.y > 0f`), so
+ * scrolling UP inside a list like `NewTaskModelPickerScreen` never spills into sheet dismissal.
+ */
 @OptIn(ExperimentalFoundationApi::class)
-private fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = object : NestedScrollConnection {
-    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-        val delta = available.y
-        return if (delta < 0 && source == NestedScrollSource.UserInput) Offset(0f, state.dispatchRawDelta(delta)) else Offset.Zero
+internal fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = object : NestedScrollConnection {
+    private fun isSheetPulledDown(): Boolean {
+        val top = state.anchors.minAnchor()
+        val offset = state.offset
+        return !top.isNaN() && !offset.isNaN() && offset > top + 0.5f
     }
 
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-        if (source == NestedScrollSource.UserInput) Offset(0f, state.dispatchRawDelta(available.y)) else Offset.Zero
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        val delta = available.y
+        return if (delta < 0f && source == NestedScrollSource.UserInput && isSheetPulledDown()) {
+            Offset(0f, state.dispatchRawDelta(delta))
+        } else {
+            Offset.Zero
+        }
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        val delta = available.y
+        if (delta == 0f) return Offset.Zero
+        val canDragSheet = isSheetPulledDown() || (delta > 0f && consumed.y == 0f)
+        return if (canDragSheet) Offset(0f, state.dispatchRawDelta(delta)) else Offset.Zero
+    }
 
     override suspend fun onPreFling(available: Velocity): Velocity {
-        val top = state.anchors.minAnchor()
-        return if (available.y < 0 && state.offset > top) {
+        return if (available.y < 0f && isSheetPulledDown()) {
             state.settle(available.y)
             available
         } else {
@@ -271,6 +289,8 @@ private fun sheetNestedScroll(state: AnchoredDraggableState<SheetAnchor>) = obje
     }
 
     override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+        val shouldSettle = isSheetPulledDown() || (consumed.y == 0f && available.y > 0f)
+        if (!shouldSettle) return Velocity.Zero
         state.settle(available.y)
         return available
     }

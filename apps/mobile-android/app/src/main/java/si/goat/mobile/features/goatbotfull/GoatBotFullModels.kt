@@ -359,6 +359,12 @@ data class GoatBotFullSnapshot(
     val workErrorMessage: String? = null,
     /** Access denied reading this bot's work (`MobileBotWork.tsx:589`). */
     val workAccessDenied: Boolean = false,
+    /** Whether earlier history pages are available via `read_page(before)` (Bug 10). */
+    val hasMoreHistory: Boolean = false,
+    /** Open chat tabs on this bot (`BotProfile.chatTabs`; zero 32-tab cap). */
+    val chatTabs: List<GoatBotChatTab> = emptyList(),
+    /** Currently active chat tab id. */
+    val activeChatTabId: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
@@ -376,6 +382,14 @@ enum class GoatBotHomeTab(val label: String) {
     HOME("Home"),
     LIBRARY("Library"),
 }
+
+/** One open or closed chat tab on a bot (`BotProfile.chatTabs`; zero client-side cap). */
+data class GoatBotChatTab(
+    val tabId: String,
+    val title: String,
+    val threadId: String,
+    val closedAt: String? = null,
+)
 
 /** File saved by the bot's workers (`MobileBotLibrary.tsx:95-198`). */
 data class GoatBotLibraryFile(

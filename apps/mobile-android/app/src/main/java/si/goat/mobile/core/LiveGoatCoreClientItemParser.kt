@@ -36,10 +36,15 @@ internal object LiveGoatCoreClientItemParser {
             "assistant_message" -> {
                 val text = item.optNonNullString("text")
                 val files = item.messageAttachments()
+                val phase = when (item.optNonNullString("phase").trim().lowercase()) {
+                    "commentary", "partial_answer" -> ThreadFeedAnswerPhase.COMMENTARY
+                    "final_answer" -> ThreadFeedAnswerPhase.FINAL_ANSWER
+                    else -> null
+                }
                 if (text.isBlank() && files.isEmpty()) null else ThreadFeedItem(
                     attachments = files, id = id, kind = ThreadMessageKind.ASSISTANT, authorLabel = "Assistant",
                     body = text, timestampLabel = timestampLabel, isStreaming = item.optBoolean("streaming", false),
-                    runId = runId, createdAtEpochMs = tsMs,
+                    runId = runId, createdAtEpochMs = tsMs, phase = phase,
                 )
             }
             "proposed_plan" -> {
@@ -472,12 +477,29 @@ private fun JSONObject.messageAttachments(): List<ComposerAttachment> {
         for (i in 0 until files.length()) {
             val file = files.optJSONObject(i) ?: continue
             val id = file.optString("id").takeIf { it.isNotBlank() && !file.isNull("id") } ?: continue
-            val mime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }
-            val image = file.optString("type") == "image" || mime?.startsWith("image/") == true
+            val name = file.optString("name", id).ifBlank { id }
+            val rawMime = file.optString("mimeType").takeUnless { file.isNull("mimeType") }?.trim()
+            val ext = name.substringAfterLast('.', "").lowercase()
+            val isImageExt = ext in setOf("png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "bmp", "avif")
+            val image = file.optString("type").equals("image", ignoreCase = true) ||
+                rawMime?.startsWith("image/", ignoreCase = true) == true ||
+                (rawMime.isNullOrBlank() && isImageExt)
+            val resolvedMime = rawMime?.takeIf { it.isNotEmpty() } ?: if (image) {
+                when (ext) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "gif" -> "image/gif"
+                    "webp" -> "image/webp"
+                    "heic" -> "image/heic"
+                    "heif" -> "image/heif"
+                    else -> "image/png"
+                }
+            } else {
+                null
+            }
             add(ComposerAttachment(
-                id = id, name = file.optString("name", id),
+                id = id, name = name,
                 kind = if (image) AttachmentKind.IMAGE else AttachmentKind.FILE,
-                sizeLabel = "", mimeType = mime, sizeBytes = file.optLong("sizeBytes", -1).takeIf { it >= 0 },
+                sizeLabel = "", mimeType = resolvedMime, sizeBytes = file.optLong("sizeBytes", -1).takeIf { it >= 0 },
             ))
         }
     }

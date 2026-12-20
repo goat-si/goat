@@ -140,4 +140,5 @@ data class ThreadFeedSource(
     val runlessWorkActive: Boolean = false,
     val outbox: List<OutboxMessageItem> = emptyList(),
     val timingKnown: Boolean = true,
+    val runBoundaries: List<ThreadRunBoundary> = emptyList(),
 )

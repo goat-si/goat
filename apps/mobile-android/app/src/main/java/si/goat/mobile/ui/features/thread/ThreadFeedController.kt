@@ -238,8 +238,18 @@ class ThreadFeedController(
         }
     }
 
+    private var loadingOlderHistory = false
+
     fun loadOlderHistory() {
-        scope.launch { report(coreClient.loadOlderThreadHistory(threadId)) }
+        if (loadingOlderHistory) return
+        loadingOlderHistory = true
+        scope.launch {
+            try {
+                report(coreClient.loadOlderThreadHistory(threadId))
+            } finally {
+                loadingOlderHistory = false
+            }
+        }
     }
 
     private fun respond(requestId: String, onAccepted: () -> Unit = {}, call: suspend () -> CoreActionResult) {

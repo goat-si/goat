@@ -48,6 +48,10 @@ internal class SplitBackRouter(
     fun retain(keys: Set<Long>) {
         entryDispatchers.keys.retainAll(keys)
         enabledChildren.keys.retainAll(keys + HOME)
+        val active = forwarding
+        if (active != null && active !== homeDispatcher && active !in entryDispatchers.values) {
+            forwarding = null
+        }
     }
 
     private fun fallbackTab(): WorkspaceTab? = androidFallbackBackTab(WorkspaceTab.FIXED_ORDER, navigator.selectedTab)
@@ -69,11 +73,14 @@ internal class SplitBackRouter(
 
     override fun handleOnBackProgressed(backEvent: BackEventCompat) {
         if (railMenuOpen()) return
-        val child = forwarding
+        val child = forwarding?.takeIf { it.hasEnabledCallbacks() }
         if (child != null) {
             child.dispatchOnBackProgressed(backEvent)
-        } else if (navigator.stack.isNotEmpty()) {
-            popProgress = backEvent.progress
+        } else {
+            forwarding = null
+            if (navigator.stack.isNotEmpty()) {
+                popProgress = backEvent.progress
+            }
         }
     }
 
@@ -85,14 +92,18 @@ internal class SplitBackRouter(
 
     override fun handleOnBackPressed() {
         if (railMenuOpen()) {
+            forwarding = null
+            popProgress = 0f
             closeRailMenu()
+            refreshEnabled()
             return
         }
-        val child = forwarding ?: target()
+        val child = forwarding?.takeIf { it.hasEnabledCallbacks() } ?: target()
         forwarding = null
         popProgress = 0f
         if (child != null) {
             child.onBackPressed()
+            refreshEnabled()
             return
         }
         val stack = navigator.stack
