@@ -101,6 +101,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     ThreadsTerminalClient,
     LiveTerminalStreamClient,
     PushRegistrationClient,
+    ClientPresenceClient,
     OAuthCallbackClient,
     LiveViewHostRpc {
 
@@ -262,6 +263,15 @@ internal class CutoverGatedGoatCoreClientDelegates(
         val client = resolveClient() as? PushRegistrationClient
             ?: return CoreActionResult.Unavailable(gateMessage().ifBlank { "Push registration unavailable." })
         return client.unregisterFcmPushToken(environmentId)
+    }
+
+    // ClientPresenceClient
+    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
+        (currentClient() as? ClientPresenceClient)?.setActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
+        (currentClient() as? ClientPresenceClient)?.clearActiveThreadPresence(environmentId, rawThreadId)
     }
 
     // OAuthCallbackClient

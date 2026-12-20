@@ -54,6 +54,7 @@ class LiveGoatCoreClient private constructor(
     ThreadsTerminalClient,
     LiveTerminalStreamClient,
     PushRegistrationClient,
+    ClientPresenceClient,
     OAuthCallbackClient,
     LiveViewHostRpc,
     GitHostCalls by surfaces,
@@ -234,7 +235,7 @@ class LiveGoatCoreClient private constructor(
     )
 
     private val pushController: LiveFcmPushController = LiveFcmPushController(
-        gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge),
+        gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge, ioDispatcher),
         connectedEnvironments = { runtime.connectedEnvironmentIds() },
         pushTargetForEnvironment = { envId -> runtime.frames.pushTargetFor(envId) },
         noiseKeyForEnvironment = { envId ->
@@ -736,6 +737,14 @@ class LiveGoatCoreClient private constructor(
     override suspend fun unregisterFcmPushToken(environmentId: String?): CoreActionResult =
         pushController.unregisterFcmPushToken(environmentId)
 
+    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
+        runtime.setActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
+        runtime.clearActiveThreadPresence(environmentId, rawThreadId)
+    }
+
     override suspend fun handleOAuthCallback(callbackUrl: String) = cloudAuthController.completeOAuthCallback(callbackUrl)
     override suspend fun loadPullRequests(filter: PrFilter) = devSurfaces.loadPullRequests(filter)
     override suspend fun loadPullRequestDetail(prId: String) = devSurfaces.loadPullRequestDetail(prId)
@@ -811,8 +820,14 @@ class LiveGoatCoreClient private constructor(
             ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         return try {
             val (status, body) = penHttp.get(envId, path)
-            if (status in 200..299) CoreValueResult.Success(body)
-            else CoreValueResult.Failure("Device request failed (HTTP $status).")
+            when (status) {
+                in 200..299 -> CoreValueResult.Success(body)
+                404, 405, 501 -> CoreValueResult.Failure(
+                    "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
+                    isUnavailable = true,
+                )
+                else -> CoreValueResult.Failure("Device request failed (HTTP $status).")
+            }
         } catch (t: Throwable) {
             CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
         }
@@ -823,8 +838,14 @@ class LiveGoatCoreClient private constructor(
             ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         return try {
             val (status, body) = penHttp.post(envId, path, "application/json", bodyJson.toByteArray(Charsets.UTF_8))
-            if (status in 200..299) CoreValueResult.Success(body)
-            else CoreValueResult.Failure("Device request failed (HTTP $status).")
+            when (status) {
+                in 200..299 -> CoreValueResult.Success(body)
+                404, 405, 501 -> CoreValueResult.Failure(
+                    "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
+                    isUnavailable = true,
+                )
+                else -> CoreValueResult.Failure("Device request failed (HTTP $status).")
+            }
         } catch (t: Throwable) {
             CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
         }

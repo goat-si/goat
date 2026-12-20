@@ -140,9 +140,12 @@ internal object MobileOAuthContract {
     val ALLOWED_OAUTH_SCHEMES: Set<String> = setOf("goat2", "goat2-dev", "goat2-preview")
 
     fun defaultRedirectUri(): String {
+        val rnScheme = BuildConfig.RN_APP_SCHEME.trim().lowercase()
         val scheme = when {
-            BuildConfig.APPLICATION_ID.endsWith(".dev") -> "goat2-dev"
-            BuildConfig.APPLICATION_ID.contains("preview") -> "goat2-preview"
+            rnScheme in ALLOWED_OAUTH_SCHEMES -> rnScheme
+            BuildConfig.GOAT_APP_CHANNEL.equals("dev", ignoreCase = true) ||
+                BuildConfig.GOAT_APP_CHANNEL.equals("devCutover", ignoreCase = true) -> "goat2-dev"
+            BuildConfig.GOAT_APP_CHANNEL.equals("preview", ignoreCase = true) -> "goat2-preview"
             else -> "goat2"
         }
         return "$scheme://$OAUTH_CALLBACK_HOST$OAUTH_CALLBACK_PATH"
@@ -346,7 +349,10 @@ internal class LiveCloudAuthAndQrController(
     val pendingAuthUrl: String?
         get() = synchronized(lock) { pendingFlow?.authUrl }
 
-    fun currentEntitlement(): String = synchronized(lock) { cachedEntitlement.orEmpty() }
+    fun currentEntitlement(): String {
+        ensureHydrated()
+        return synchronized(lock) { cachedEntitlement.orEmpty() }
+    }
 
     fun toCloudAccountSnapshot(snap: AccountSessionSnapshot = _accountSession.value): CloudAccountSnapshot {
         val status = when (snap.status) {
@@ -396,6 +402,13 @@ internal class LiveCloudAuthAndQrController(
         }
         val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
         val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
+        val tokenObj = rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (tokenObj != null) {
+            synchronized(lock) {
+                cachedEntitlement = tokenObj.optString("entitlement", "").trim().ifEmpty { null }
+                cachedAssertionJson = tokenObj.optString("assertionJson", "").trim().ifEmpty { null }
+            }
+        }
         if (rawMeta.isNullOrBlank()) return
         val meta = runCatching { JSONObject(rawMeta) }.getOrNull() ?: return
         val accountId = meta.optString("accountId", "").trim()
@@ -404,11 +417,8 @@ internal class LiveCloudAuthAndQrController(
         val meshId = meta.optString("meshId", "").trim().ifEmpty { null }
         val machines = parseAccountMachines(meta.optJSONArray("machines"))
         val memberMetas = parseCloudMemberMetas(meta.optJSONArray("machines"))
-        val tokenObj = rawTokens?.let { runCatching { JSONObject(it) }.getOrNull() }
         synchronized(lock) {
             cachedMeshId = meshId
-            cachedEntitlement = tokenObj?.optString("entitlement", "")?.trim()?.ifEmpty { null }
-            cachedAssertionJson = tokenObj?.optString("assertionJson", "")?.trim()?.ifEmpty { null }
             memberMetaByNodeId.clear()
             memberMetas.forEach { memberMetaByNodeId[it.nodeId] = it }
         }

@@ -1,10 +1,13 @@
 package si.goat.mobile.core
 
 import java.security.MessageDigest
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 import si.goat.mobile.BuildConfig
 
 /**
@@ -15,6 +18,16 @@ data class PushRegistrationState(
     val registeredEnvironments: Set<String> = emptySet(),
     val tokenFingerprint: String? = null,
 )
+
+/**
+ * Optional client seam for active-thread presence reporting (`set_client_presence.activeThreadIds`)
+ * so leaving a thread clears its active status and re-enables alerts for it.
+ */
+interface ClientPresenceClient {
+    fun setActiveThreadPresence(environmentId: String, rawThreadId: String)
+
+    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null)
+}
 
 /**
  * Optional client seam for FCM push registration/unregistration on [LiveGoatCoreClient] and
@@ -60,6 +73,7 @@ internal interface LivePushGateway {
  */
 internal class PenRelayPushGateway(
     private val bridge: NativeClientBridge,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : LivePushGateway {
     override suspend fun register(
         noiseKeyB64: String,
@@ -70,16 +84,18 @@ internal class PenRelayPushGateway(
         pushToken: String,
         environment: String,
         entitlement: String,
-    ): Boolean = bridge.registerPushDevice(
-        noiseKeyB64 = noiseKeyB64,
-        baseUrl = baseUrl,
-        accountId = accountId,
-        deviceId = deviceId,
-        platform = platform,
-        pushToken = pushToken,
-        environment = environment,
-        entitlement = entitlement,
-    )
+    ): Boolean = withContext(ioDispatcher) {
+        bridge.registerPushDevice(
+            noiseKeyB64 = noiseKeyB64,
+            baseUrl = baseUrl,
+            accountId = accountId,
+            deviceId = deviceId,
+            platform = platform,
+            pushToken = pushToken,
+            environment = environment,
+            entitlement = entitlement,
+        )
+    }
 
     override suspend fun unregister(
         noiseKeyB64: String,
@@ -87,7 +103,7 @@ internal class PenRelayPushGateway(
         accountId: String,
         deviceId: String,
         entitlement: String,
-    ): Boolean {
+    ): Boolean = withContext(ioDispatcher) {
         bridge.unregisterPushDevice(
             noiseKeyB64 = noiseKeyB64,
             baseUrl = baseUrl,
@@ -95,7 +111,7 @@ internal class PenRelayPushGateway(
             deviceId = deviceId,
             entitlement = entitlement,
         )
-        return true
+        true
     }
 }
 

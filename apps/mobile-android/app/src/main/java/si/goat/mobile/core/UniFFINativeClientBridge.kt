@@ -242,6 +242,20 @@ class UniFFINativeClientBridge private constructor(
         return outbound
     }
 
+    override fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean,
+    ): NativeRpcOutboundFrame? {
+        val raw = invokeInstance(rpcHandle, "unsubscribe", subscriptionId) ?: return null
+        val outbound = parseOutboundFrame(raw)
+        if (sendViaPen) {
+            val targetSocket = outbound.socketId.ifBlank { socketId }
+            invokeInstance(penTransportHandle, "sendText", targetSocket, outbound.payloadJson)
+        }
+        return outbound
+    }
+
     override fun sendRawTextFrame(socketId: String, payloadJson: String) {
         invokeInstance(penTransportHandle, "sendText", socketId, payloadJson)
     }

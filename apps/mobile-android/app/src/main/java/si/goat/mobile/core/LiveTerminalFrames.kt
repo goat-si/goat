@@ -327,9 +327,15 @@ internal class LiveTerminalFrameState(
             val nextLines = buf.rebuildOutputLines()
             val prevCursor = buf.session.cursor
             val nextCursor = if (cursorObj != null) {
+                val position = when {
+                    cursorObj.has("position") && !cursorObj.isNull("position") ->
+                        cursorObj.optLong("position", prevCursor.byteOffset + data.length)
+                    else ->
+                        cursorObj.optLong("byteOffset", prevCursor.byteOffset + data.length)
+                }
                 TerminalCursor(
                     epoch = cursorObj.optLong("epoch", prevCursor.epoch),
-                    byteOffset = cursorObj.optLong("byteOffset", prevCursor.byteOffset + data.length),
+                    byteOffset = position,
                 )
             } else {
                 prevCursor.copy(byteOffset = prevCursor.byteOffset + data.length)

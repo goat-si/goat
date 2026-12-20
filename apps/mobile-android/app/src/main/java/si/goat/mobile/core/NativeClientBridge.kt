@@ -228,6 +228,12 @@ interface NativeClientBridge {
         sendViaPen: Boolean = true,
     ): NativeRpcOutboundFrame
 
+    fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean = true,
+    ): NativeRpcOutboundFrame? = null
+
     fun sendRawTextFrame(socketId: String, payloadJson: String)
 
     fun ingestRawFrame(

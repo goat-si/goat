@@ -452,10 +452,21 @@ internal class LiveGoatCoreClientRuntime(
         }
     }
 
-    fun clearActiveThreadPresence() {
-        if (activeThreadIdsByEnv.isEmpty()) return
-        activeThreadIdsByEnv.clear()
-        attachedSockets.values.forEach(::reportPresence)
+    fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null) {
+        if (environmentId == null) {
+            if (activeThreadIdsByEnv.isEmpty()) return
+            activeThreadIdsByEnv.clear()
+            attachedSockets.values.forEach(::reportPresence)
+            return
+        }
+        val removed = if (rawThreadId == null) {
+            activeThreadIdsByEnv.remove(environmentId) != null
+        } else {
+            activeThreadIdsByEnv.remove(environmentId, rawThreadId)
+        }
+        if (removed) {
+            attachedSockets[environmentId]?.let(::reportPresence)
+        }
     }
 
     fun reportPresenceForAll() {
@@ -658,7 +669,17 @@ internal class LiveGoatCoreClientRuntime(
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {
         if (subId.isBlank()) return
-        sendFireAndForgetFrame(environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
+        val attached = resolveAttachedSocket(environmentId)
+        val removedByRust = runCatching {
+            bridge.unsubscribeStream(
+                socketId = attached?.socketId.orEmpty(),
+                subscriptionId = subId,
+                sendViaPen = attached != null,
+            )
+        }.getOrNull()
+        if (removedByRust == null && attached != null) {
+            sendFireAndForgetFrame(attached.environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
+        }
     }
 
     suspend fun performCanonicalRpc(

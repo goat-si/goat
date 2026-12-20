@@ -30,6 +30,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.ClientPresenceClient
 import si.goat.mobile.core.CloudAuthHttpTransport
 import si.goat.mobile.core.CloudHttpResponse
 import si.goat.mobile.core.CoreActionResult
@@ -57,6 +58,9 @@ import si.goat.mobile.features.cloudprojects.CloudAccountStatus
 import si.goat.mobile.features.cloudprojects.MeshApprovalRequest
 import si.goat.mobile.features.cloudprojects.TempWebApprovalRequest
 import si.goat.mobile.features.cloudprojects.TempWebGrant
+import si.goat.mobile.features.devicepreview.DeviceHardwareButton
+import si.goat.mobile.features.devicepreview.DeviceInput
+import si.goat.mobile.features.devicepreview.DevicePreviewKey
 import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
 import si.goat.mobile.features.remotebrowser.RemoteBrowserControlState
 import si.goat.mobile.features.remotebrowser.RemoteBrowserController
@@ -233,7 +237,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 .put("type", "terminal_output")
                 .put("subId", "sub-t")
                 .put("terminalId", "term-1")
-                .put("cursor", JSONObject().put("epoch", 2).put("byteOffset", 64))
+                .put("cursor", JSONObject().put("epoch", 2).put("position", 64))
                 .put("data", "\u001B[32mBuilding 100%\u001B[0m\nDone\n")
                 .toString(),
         )
@@ -245,6 +249,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals("Done", TerminalAnsiParser.stripAnsi(lines[1].text))
         assertEquals(TerminalStatus.RUNNING, vm.uiState.value.activeSession?.status)
         assertEquals(2L, vm.uiState.value.activeSession?.cursor?.epoch)
+        assertEquals(64L, vm.uiState.value.activeSession?.cursor?.byteOffset)
 
         // Sending input preserves existing scrollback output instead of wiping it!
         vm.updateCommandInput("ls")
@@ -356,7 +361,13 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                             .put("viewportHeight", 960)
                             .put("mime", "image/jpeg")
                             .put("data", jpegB64)
-                            .put("cursor", JSONObject().put("fx", 0.5).put("fy", 0.25).put("phase", "active")),
+                            .put(
+                                "cursor",
+                                JSONObject()
+                                    .put("windowId", 1)
+                                    .put("point", JSONObject().put("fx", 0.5).put("fy", 0.25))
+                                    .put("phase", "acting"),
+                            ),
                     )
                     .toString(),
             )
@@ -368,6 +379,8 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             assertEquals(1280, image?.viewportWidth)
             assertTrue(jpegBytes.contentEquals(image!!.bytes))
             assertEquals(0.5, image.cursor!!.fx, 0.0001)
+            assertEquals(0.25, image.cursor!!.fy, 0.0001)
+            assertEquals("acting", image.cursor!!.phase)
 
             // live_view_control_changed updates controller state
             bridge.emitInboundFrame(
@@ -405,6 +418,10 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             handle.close()
         }
         assertTrue(
+            "Closing preview handle must unregister from Rust HostRpcClientHandle via unsubscribeStream",
+            bridge.unsubscribedIds.contains("sub-preview:browser:env-1::t-1"),
+        )
+        assertTrue(
             "Closing preview handle must unsubscribe using the Rust-assigned subId",
             bridge.sentRawTextFrames.any { (_, raw) ->
                 val obj = JSONObject(raw)
@@ -427,10 +444,12 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
             0x00, 0x00, 0x00, 120, 0x00, 0x00, 0x01, 0x04, // width=120, height=260
         )
-        val penPaths = mutableListOf<String>()
-        val penExecutor: suspend (JSONObject, ByteArray?) -> JSONObject = { req, _ ->
+        val penCalls = mutableListOf<Triple<String, String, String>>()
+        val penExecutor: suspend (JSONObject, ByteArray?) -> JSONObject = { req, bodyBytes ->
             val path = req.getString("path")
-            penPaths.add(path)
+            val nodeId = req.getString("nodeId")
+            val bodyStr = bodyBytes?.toString(Charsets.UTF_8).orEmpty()
+            penCalls.add(Triple(nodeId, path, bodyStr))
             val sink = req.optString("sinkPath")
             when {
                 path == "/api/device/state" -> {
@@ -440,15 +459,28 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                                 .put("supportsHostRetry", true)
                                 .put("supportsToolInspection", true)
                                 .put(
+                                    "hosts",
+                                    JSONArray().put(JSONObject().put("id", "mbp").put("label", "MacBook Pro")),
+                                )
+                                .put(
                                     "devices",
                                     JSONArray().put(
                                         JSONObject()
-                                            .put("hostId", "env-1")
-                                            .put("deviceId", "sim-1")
-                                            .put("threadId", "env-1::t-1")
+                                            .put("hostId", "mbp")
+                                            .put("id", "sim-1")
                                             .put("platform", "ios")
                                             .put("physical", false)
                                             .put("name", "GOAT Dev iPhone"),
+                                    ),
+                                )
+                                .put(
+                                    "sessions",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("hostId", "mbp")
+                                            .put("deviceId", "sim-1")
+                                            .put("threadId", "env-1::t-1")
+                                            .put("platform", "ios"),
                                     ),
                                 )
                                 .toString(),
@@ -459,6 +491,9 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 path.startsWith("/api/device-hub/vendor/serve-sim/api/screenshot") -> {
                     if (sink.isNotBlank()) java.io.File(sink).writeBytes(pngBytes)
                     JSONObject().put("status", 200).put("contentType", "image/png")
+                }
+                path == "/api/device/action" || path == "/api/device/shutdown" || path == "/api/device/list" -> {
+                    JSONObject().put("status", 200).put("body", """{"ok":true}""")
                 }
                 else -> JSONObject().put("status", 404).put("body", "{}")
             }
@@ -486,15 +521,81 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         try {
             runCurrent()
             assertTrue("Must NOT send LocalUiOnly device_settings over WS", bridge.sentRpcs.none { it.method == "device_settings" })
-            assertTrue("Must fetch state via Pen HTTP /api/device/state", penPaths.contains("/api/device/state"))
-            assertTrue("Must fetch screenshot via Pen HTTP serve-sim", penPaths.any { it.startsWith("/api/device-hub/vendor/serve-sim/api/screenshot") })
-            assertEquals("LiveDevicePreviewSource must populate devices", 1, vm.uiState.value.previews.size)
+            assertTrue("Must fetch state via Pen HTTP /api/device/state", penCalls.any { it.second == "/api/device/state" })
+            assertTrue("Must fetch screenshot via Pen HTTP serve-sim", penCalls.any { it.second.startsWith("/api/device-hub/vendor/serve-sim/api/screenshot") })
+            assertEquals("LiveDevicePreviewSource must join sessions and devices", 1, vm.uiState.value.previews.size)
+            assertEquals("MacBook Pro", vm.uiState.value.previews.single().hostLabel)
             assertTrue(vm.uiState.value.hostState.supportsHostRetry)
             assertTrue(vm.uiState.value.hostState.supportsToolInspection)
             assertNotNull("LiveDevicePreviewSource must deliver screenshot bytes", vm.uiState.value.frame)
             assertTrue(pngBytes.contentEquals(vm.uiState.value.frame!!))
             assertEquals(120, vm.uiState.value.frameWidth)
             assertEquals(260, vm.uiState.value.frameHeight)
+
+            // ROTATE sends canonical Rust DeviceActionInput::SetOrientation to paired env-1 (even when key.hostId = "mbp")
+            val devKey = DevicePreviewKey("mbp", "sim-1")
+            deviceSource.client.sendInput(devKey, DeviceInput.Button(DeviceHardwareButton.ROTATE))
+            val actionCall = penCalls.last { it.second == "/api/device/action" }
+            assertEquals("node-1", actionCall.first)
+            val actionBody = JSONObject(actionCall.third)
+            assertEquals("setOrientation", actionBody.getString("type"))
+            assertEquals("mbp", actionBody.getString("hostId"))
+            assertEquals("sim-1", actionBody.getString("deviceId"))
+            assertEquals("landscape_left", actionBody.getString("value"))
+            assertFalse("Must NOT send invalid nested 'action' wrapper", actionBody.has("action"))
+
+            // Simulator tap must fail honestly rather than sending invalid JSON to /api/device/action
+            val tapFailed = runCatching {
+                deviceSource.client.sendInput(devKey, DeviceInput.Tap(0.5, 0.5))
+            }.exceptionOrNull()
+            assertTrue("Simulator tap must throw UnsupportedOperationException", tapFailed is UnsupportedOperationException)
+
+            // Shutdown routes to paired env-1 while sending hostId="mbp" in JSON body
+            deviceSource.client.shutdown(devKey)
+            val shutdownCall = penCalls.last { it.second == "/api/device/shutdown" }
+            assertEquals("node-1", shutdownCall.first)
+            val shutdownBody = JSONObject(shutdownCall.third)
+            assertEquals("mbp", shutdownBody.getString("hostId"))
+            assertEquals("sim-1", shutdownBody.getString("deviceId"))
+            assertEquals("ios", shutdownBody.getString("platform"))
+        } finally {
+            handle.close()
+        }
+    }
+
+    @Test
+    fun liveDevicePreviewSourceHandles404PhoneTunnelGracefullyWithoutPollingStorm() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        seedPairedHost(store, envId = "env-1", nodeId = "node-1")
+        val penPaths = mutableListOf<String>()
+        val live = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            secretStore = store,
+            ioDispatcher = dispatcher,
+            alertContext = context,
+            penHttpExecutor = { req, _ ->
+                penPaths.add(req.getString("path"))
+                JSONObject().put("status", 404).put("body", "")
+            },
+        )
+        runCurrent()
+        val socketId = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitInboundFrame("env-1", socketId, """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+
+        val deviceSource = liveWave11FServices(live).devicePreviewSource!!
+        val vm = DevicePreviewViewModel(client = deviceSource.client, threadId = "env-1::t-1")
+        val handle = deviceSource.connect("env-1::t-1", vm)
+        try {
+            runCurrent()
+            advanceTimeBy(5_000L)
+            runCurrent()
+            assertEquals(listOf("/api/device/state"), penPaths)
+            assertTrue(vm.uiState.value.previews.isEmpty())
+            assertNotNull("404 tunnel must surface clear unavailable loadError", vm.uiState.value.loadError)
         } finally {
             handle.close()
         }
@@ -613,6 +714,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals("ABCD-1234", queryMap["code"])
         val state = queryMap["state"]!!
         val redirectUri = queryMap["callback"]!!
+        assertEquals("${BuildConfig.RN_APP_SCHEME}://oauth/callback", redirectUri)
         assertTrue(MobileOAuthContract.isAllowedRedirectUri(redirectUri))
 
         // 2) Continue sign-in reopens the exact same in-flight URL
@@ -872,9 +974,19 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         manager.cancelAll()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
+        val store = InMemorySecretStore()
+        // Pre-seed persisted cloud entitlement to verify cold-start hydration without opening Cloud UI
+        store.putString(
+            MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY,
+            JSONObject()
+                .put("accountId", "acct-push-1")
+                .put("assertionJson", """{"sig":"stored"}""")
+                .put("entitlement", "ent-cold-start-jwt")
+                .toString(),
+        )
         val registeredCalls = mutableListOf<String>()
-        bridge.pushRegisterHandler = { _, baseUrl, accountId, deviceId, platform, pushToken, _, _ ->
-            registeredCalls.add("$baseUrl|$accountId|$deviceId|$platform|$pushToken")
+        bridge.pushRegisterHandler = { _, baseUrl, accountId, deviceId, platform, pushToken, _, entitlement ->
+            registeredCalls.add("$baseUrl|$accountId|$deviceId|$platform|$pushToken|$entitlement")
             true
         }
         bridge.pushUnregisterHandler = { _, _, _, _, _ ->
@@ -883,6 +995,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         val live = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
+            secretStore = store,
             ioDispatcher = dispatcher,
             alertContext = context,
         )
@@ -905,7 +1018,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         )
         runCurrent()
 
-        // Observing a thread publishes activeThreadIds in set_client_presence
+        // Observing a thread publishes activeThreadIds; leaving clears it via ClientPresenceClient
         live.observeThread("env-1::t-1")
         val presenceFrames = bridge.sentRawTextFrames
             .map { JSONObject(it.second) }
@@ -917,13 +1030,24 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 arr != null && arr.length() == 1 && arr.optString(0) == "t-1"
             },
         )
+        // Clearing a different thread must NOT clear active t-1
+        (live as ClientPresenceClient).clearActiveThreadPresence("env-1", "t-other")
+        // Clearing t-1 emits an empty activeThreadIds set_client_presence frame
+        live.clearActiveThreadPresence("env-1", "t-1")
+        val latestPresence = bridge.sentRawTextFrames
+            .map { JSONObject(it.second) }
+            .last { it.optString("type") == "set_client_presence" }
+        assertEquals(0, latestPresence.optJSONArray("activeThreadIds")?.length())
 
-        // Register FCM token via PenRelayPushGateway: never exposes raw token, suppresses duplicate viaPush=true alerts
+        // Register FCM token via PenRelayPushGateway: hydrates persisted entitlement, never exposes raw token
         val regResult = (live as PushRegistrationClient).registerFcmPushToken("fcm-secret-token-abc")
         assertEquals(CoreActionResult.Accepted, regResult)
         assertTrue(live.pushRegistrationState.value.registered)
         assertFalse(live.pushRegistrationState.value.tokenFingerprint.orEmpty().contains("fcm-secret-token-abc"))
-        assertEquals(listOf("https://push.trygoat.ai|acct-push-1|phone-42|android|fcm-secret-token-abc"), registeredCalls)
+        assertEquals(
+            listOf("https://push.trygoat.ai|acct-push-1|phone-42|android|fcm-secret-token-abc|ent-cold-start-jwt"),
+            registeredCalls,
+        )
 
         live.didEnterBackground()
         bridge.emitInboundFrame(

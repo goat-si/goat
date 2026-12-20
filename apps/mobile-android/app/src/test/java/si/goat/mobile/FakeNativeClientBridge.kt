@@ -45,6 +45,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
+    val unsubscribedIds = CopyOnWriteArrayList<String>()
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
@@ -214,6 +215,27 @@ internal class FakeNativeClientBridge : NativeClientBridge {
             clientRequestId = null,
             subscriptionId = "sub-$scopeId",
             payloadJson = paramsJson ?: "{}",
+        )
+    }
+
+    override fun unsubscribeStream(
+        socketId: String,
+        subscriptionId: String,
+        sendViaPen: Boolean,
+    ): NativeRpcOutboundFrame? {
+        unsubscribedIds.add(subscriptionId)
+        val payload = org.json.JSONObject().put("type", "unsubscribe").put("subId", subscriptionId).toString()
+        if (sendViaPen) {
+            sentRawTextFrames.add(socketId to payload)
+        }
+        return NativeRpcOutboundFrame(
+            environmentId = "",
+            socketId = socketId,
+            attachmentEpoch = 0L,
+            requestId = null,
+            clientRequestId = null,
+            subscriptionId = subscriptionId,
+            payloadJson = payload,
         )
     }
 
