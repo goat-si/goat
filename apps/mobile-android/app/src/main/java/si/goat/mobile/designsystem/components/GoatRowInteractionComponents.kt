@@ -37,7 +37,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import java.util.Locale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -273,12 +275,14 @@ private fun SwipeActionTrayButton(
                 modifier = Modifier.size(iconSize),
             )
         }
+        val config = LocalConfiguration.current
+        val locale = if (!config.locales.isEmpty) config.locales[0] ?: Locale.getDefault() else Locale.getDefault()
         Text(
             text = spec.label,
             style = MaterialTheme.typography.labelMedium.copy(
                 fontSize = 12.sp,
-                lineHeight = 14.sp,
-                fontWeight = FontWeight.Medium,
+                lineHeight = 18.sp,
+                fontWeight = GoatTokens.emphasisWeight(FontWeight.Medium, locale),
             ),
             color = labelTint,
             maxLines = 1,

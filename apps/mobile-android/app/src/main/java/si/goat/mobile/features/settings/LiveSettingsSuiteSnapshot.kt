@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.NotificationManager
 import android.content.pm.PackageManager
 import android.os.Build
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.WorkspaceSnapshot
@@ -20,7 +21,8 @@ import si.goat.mobile.features.settings.pages.SettingsControlIds
 import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
 import java.util.Locale
 
-internal fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
+internal suspend fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
+    val appCacheBytes = computeAppCacheBytesImpl()
     val ws = runtime.workspaceFlow.value
     val targetEnvId = targetEnvironmentId()
     val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
@@ -120,7 +122,7 @@ internal fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsSche
             automaticServerUpdates = hostToggles[SettingsControlIds.SERVER_UPDATES] ?: hostSettings?.optBoolean("automaticServerUpdates", false) ?: false,
             shareUsageData = toggles[SettingsControlIds.SERVER_USAGE] ?: false,
         ),
-        caches = buildCaches(ws),
+        caches = buildCaches(ws, appCacheBytes),
         about = SettingsAboutState(versionLabel = versionLabelProvider()),
         webSessions = cachedWebSessions,
         webSessionsPendingRevokeNotice = pendingWebSessionRevokeNotice,
@@ -257,10 +259,17 @@ private fun LiveSettingsSuiteService.buildDevices(ws: WorkspaceSnapshot): List<S
     return out.values.toList()
 }
 
-private fun LiveSettingsSuiteService.buildCaches(ws: WorkspaceSnapshot): List<SettingsEnvironmentCache> {
-    val appCacheBytes = runCatching {
-        contextProvider()?.cacheDir?.takeIf { it.isDirectory }?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length().coerceAtLeast(0L) } ?: 0L
+internal suspend fun LiveSettingsSuiteService.computeAppCacheBytesImpl(): Long = withContext(ioDispatcher) {
+    runCatching {
+        contextProvider()?.cacheDir?.takeIf { it.isDirectory }
+            ?.walkTopDown()
+            ?.filter { it.isFile }
+            ?.sumOf { it.length().coerceAtLeast(0L) }
+            ?: 0L
     }.getOrDefault(0L)
+}
+
+private fun LiveSettingsSuiteService.buildCaches(ws: WorkspaceSnapshot, appCacheBytes: Long): List<SettingsEnvironmentCache> {
     val perEnv = if (ws.hosts.isNotEmpty() && appCacheBytes > 0L) (appCacheBytes / ws.hosts.size).coerceAtLeast(1L)
     else (ws.cacheSummary.cachedThreadsCount.toLong() * 4096L).coerceAtLeast(if (ws.threads.isNotEmpty()) 4096L else 0L)
     return ws.hosts.map { host -> SettingsEnvironmentCache(host.id, host.name, if (host.id in clearedCacheEnvs) 0L else perEnv) }
@@ -303,7 +312,10 @@ private fun LiveSettingsSuiteService.buildGoatBotPrefs(
         mainBotPurpose = mainProfile?.entry?.purpose ?: mainSummary?.roleSummary.orEmpty(),
         homeEnvironmentId = homeEnvId,
         modelProvider = parsedModel?.instanceId ?: mainSummary?.defaultProviderInstanceId.orEmpty(),
-        modelChoices = models.map { SettingsModelChoice("${it.providerInstanceId ?: it.provider.lowercase(Locale.US)}:${it.id}", it.label, it.providerInstanceId ?: it.provider.lowercase(Locale.US)) },
+        modelChoices = models.map {
+            val providerId = it.providerInstanceId ?: it.provider.lowercase(Locale.US)
+            SettingsModelChoice(id = "$providerId:${it.id}", label = it.label, provider = providerId, modelSlug = it.id)
+        },
         sessionRouting = cachedBotFastRoutingByKey[botCacheKey(homeEnvId, mainBotId)] ?: true,
     )
 }

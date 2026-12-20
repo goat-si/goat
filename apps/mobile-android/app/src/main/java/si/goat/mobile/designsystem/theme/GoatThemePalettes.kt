@@ -5,6 +5,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import java.util.concurrent.ConcurrentHashMap
@@ -512,10 +513,16 @@ fun GoatPaletteTheme(
     content: @Composable () -> Unit,
 ) {
     val tokens = GoatThemePalettes.tokensFor(paletteId, darkTheme)
-    CompositionLocalProvider(LocalGoatColors provides tokens) {
+    val activeLocale = rememberActiveThemeLocale()
+    val typography = remember(activeLocale) { GoatTokens.typographyForLocale(activeLocale) }
+    val typeScale = remember(activeLocale) { GoatType.scaleForLocale(activeLocale) }
+    CompositionLocalProvider(
+        LocalGoatColors provides tokens,
+        LocalGoatType provides typeScale,
+    ) {
         MaterialTheme(
             colorScheme = tokens.toMaterialColorScheme(),
-            typography = GoatTokens.TypographySet,
+            typography = typography,
             content = content,
         )
     }
