@@ -389,6 +389,25 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
     private var entries: [String: Entry] = [:]
     private var order: [String] = []
     private var foldedTurnsByScopedThread: [String: [[String: Any]]] = [:]
+    private var lastSavedBaselineSignature: [String: (seq: UInt64, byteCount: Int)] = [:]
+
+    func shouldPersistBaseline(scopedThreadID: String, seq: UInt64, byteCount: Int) -> Bool {
+        lock.withLock {
+            if let prev = lastSavedBaselineSignature[scopedThreadID],
+               prev.seq == seq,
+               prev.byteCount == byteCount
+            {
+                return false
+            }
+            return true
+        }
+    }
+
+    func recordPersistedBaseline(scopedThreadID: String, seq: UInt64, byteCount: Int) {
+        lock.withLock {
+            lastSavedBaselineSignature[scopedThreadID] = (seq: seq, byteCount: byteCount)
+        }
+    }
 
     init(maxThreads: Int = 16, maxLinesPerThread: Int = ThreadHistoryPageMerger.maxCachedLinesPerThread) {
         self.maxThreads = max(1, maxThreads)
@@ -722,6 +741,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         lock.withLock {
             entries.removeValue(forKey: scopedThreadID)
             foldedTurnsByScopedThread.removeValue(forKey: scopedThreadID)
+            lastSavedBaselineSignature.removeValue(forKey: scopedThreadID)
             order.removeAll { $0 == scopedThreadID }
         }
     }
@@ -731,6 +751,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         lock.withLock {
             entries = entries.filter { !$0.key.hasPrefix(prefix) }
             foldedTurnsByScopedThread = foldedTurnsByScopedThread.filter { !$0.key.hasPrefix(prefix) }
+            lastSavedBaselineSignature = lastSavedBaselineSignature.filter { !$0.key.hasPrefix(prefix) }
             order.removeAll { $0.hasPrefix(prefix) }
         }
     }
@@ -739,6 +760,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         lock.withLock {
             entries.removeAll()
             foldedTurnsByScopedThread.removeAll()
+            lastSavedBaselineSignature.removeAll()
             order.removeAll()
         }
     }
@@ -911,7 +933,18 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         try cache.removeThreadBaseline(environmentID: environmentID, threadID: threadID)
     }
 
-    private static func isValidBaselineIdentifier(_ value: String) -> Bool {
+    private static let baselinePersistQueue = DispatchQueue(
+        label: "si.goat.native.conversation-cache.baseline-persist",
+        qos: .utility
+    )
+
+    private static func isValidBaselineEnvironmentID(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !value.contains("\0")
+            && !value.contains(":")
+    }
+
+    private static func isValidBaselineThreadID(_ value: String) -> Bool {
         !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !value.contains("\0")
     }
 
@@ -921,28 +954,64 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
     ) -> ThreadParsedPage {
         let envID = HostScopedThreadID.environmentID(from: scoped)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: scoped)
-        let hasValidScope = envID.map(Self.isValidBaselineIdentifier) == true
-            && Self.isValidBaselineIdentifier(rawThreadID)
+        let hasValidScope = envID.map(Self.isValidBaselineEnvironmentID) == true
+            && Self.isValidBaselineThreadID(rawThreadID)
 
         if let pageJSON, !pageJSON.isEmpty {
             let parsed = historyPages.mergeLatestPageParsed(
                 scopedThreadID: scoped,
                 pageJSON: pageJSON
             )
+            if parsed.lines.isEmpty && parsed.inheritedSegments.isEmpty && parsed.inheritedNextCursor == nil {
+                // Online empty page (e.g., after clear_session) must evict stale in-memory & persisted baselines.
+                if pageJSON.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("{") {
+                    historyPages.clearThread(scoped)
+                    if hasValidScope, let envID {
+                        try? removePersistedThreadBaseline(environmentID: envID, threadID: rawThreadID)
+                    }
+                }
+                return parsed
+            }
             if hasValidScope, let envID, !parsed.lines.isEmpty {
-                do {
-                    try savePersistedThreadBaseline(
-                        environmentID: envID,
-                        threadID: rawThreadID,
-                        seq: parsed.newestSeq ?? 0,
-                        payloadJSON: pageJSON,
-                        essential: false
-                    )
-                } catch {
-                    GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)")
+                let seq = parsed.newestSeq ?? 0
+                let byteCount = pageJSON.utf8.count
+                if historyPages.shouldPersistBaseline(scopedThreadID: scoped, seq: seq, byteCount: byteCount) {
+                    let persistWork: @Sendable () -> Void = { [weak self] in
+                        guard let self else { return }
+                        do {
+                            try self.savePersistedThreadBaseline(
+                                environmentID: envID,
+                                threadID: rawThreadID,
+                                seq: seq,
+                                payloadJSON: pageJSON,
+                                essential: false
+                            )
+                            self.historyPages.recordPersistedBaseline(
+                                scopedThreadID: scoped,
+                                seq: seq,
+                                byteCount: byteCount
+                            )
+                        } catch {
+                            GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)")
+                        }
+                    }
+                    if Thread.isMainThread {
+                        Self.baselinePersistQueue.async(execute: persistWork)
+                    } else {
+                        persistWork()
+                    }
                 }
             }
             return parsed
+        }
+
+        if let envID {
+            let isRevoked = lock.withLock { revokedEnvIDs.contains(envID) }
+                || ((try? isNotesEnvironmentRevoked(environmentID: envID)) == true)
+            if isRevoked {
+                historyPages.clearEnvironment(envID)
+                return .empty
+            }
         }
 
         if let cached = historyPages.cachedParsedPage(scopedThreadID: scoped),

@@ -258,65 +258,101 @@ public struct NoteConflictView: View {
         outbox: GoatNotesOutboxStore
     ) async -> ResolutionOutcome {
         let inFlightEntry: GoatNoteOutboxEntry
+        var clearedConflict = false
         do {
-            if try outbox.isRevokedEnv(environmentID: environmentID) {
-                return .failed(entry: entry, message: "This hub was revoked. Re-pair to resolve note conflicts.")
+            let clientRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
+            let outboxRevoked = try outbox.isRevokedEnv(environmentID: environmentID)
+            if clientRevoked || outboxRevoked {
+                return .failed(entry: nil, message: "This hub was revoked. Re-pair to resolve note conflicts.")
             }
-            _ = try outbox.resolveConflict(
-                environmentID: environmentID,
-                path: path,
-                keepMine: true,
-                newBaseRevision: current.revision
-            )
+            let liveEntry = outbox.entry(environmentID: environmentID, path: path)
+            if liveEntry?.isConflict == true {
+                _ = try outbox.resolveConflict(
+                    environmentID: environmentID,
+                    path: path,
+                    keepMine: true,
+                    newBaseRevision: current.revision
+                )
+                clearedConflict = true
+            } else if liveEntry == nil {
+                return .failed(entry: nil, message: "No unresolved conflict.")
+            }
             inFlightEntry = try outbox.markInFlight(environmentID: environmentID, path: path)
         } catch {
-            return .failed(entry: entry, message: error.localizedDescription)
+            if clearedConflict {
+                _ = try? outbox.markConflict(environmentID: environmentID, path: path, remote: current)
+            }
+            return .failed(entry: outbox.entry(environmentID: environmentID, path: path) ?? entry, message: error.localizedDescription)
         }
 
         do {
             let outcome = try await client.writeNote(
                 environmentID: environmentID,
                 path: path,
-                body: entry.body,
-                status: entry.status,
+                body: inFlightEntry.body,
+                status: inFlightEntry.status,
                 baseRevision: current.revision
             )
             switch outcome {
             case .saved(let doc):
                 let trimmedRev = doc.revision?.trimmingCharacters(in: .whitespacesAndNewlines)
-                let ackRevision = (trimmedRev?.isEmpty == false) ? trimmedRev! : "saved-\(inFlightEntry.localUpdatedAtMs)"
-                _ = try? outbox.ack(
-                    environmentID: environmentID,
-                    path: path,
-                    sentUpdatedAtMs: inFlightEntry.localUpdatedAtMs,
-                    newRevision: ackRevision
-                )
-                return .resolved
+                do {
+                    let remaining: GoatNoteOutboxEntry?
+                    if let realRev = trimmedRev, !realRev.isEmpty {
+                        remaining = try outbox.ack(
+                            environmentID: environmentID,
+                            path: path,
+                            sentUpdatedAtMs: inFlightEntry.localUpdatedAtMs,
+                            newRevision: realRev
+                        )
+                    } else {
+                        let live = outbox.entry(environmentID: environmentID, path: path)
+                        if live == nil || live?.localUpdatedAtMs == inFlightEntry.localUpdatedAtMs {
+                            _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+                            remaining = nil
+                        } else {
+                            remaining = live
+                        }
+                    }
+                    if let remaining {
+                        return .failed(entry: remaining, message: "A newer local edit is still pending save.")
+                    }
+                    return .resolved
+                } catch {
+                    return .failed(entry: outbox.entry(environmentID: environmentID, path: path), message: error.localizedDescription)
+                }
             case .conflict(let newer):
                 let msg = "The hub changed again while saving. Review the latest version."
-                let updated = (try? outbox.markConflict(
-                    environmentID: environmentID,
-                    path: path,
-                    remote: newer
-                )) ?? GoatNoteOutboxEntry(
-                    environmentID: environmentID,
-                    path: path,
-                    title: entry.title,
-                    body: entry.body,
-                    status: entry.status,
-                    baseRevision: current.revision,
-                    conflictCurrent: newer,
-                    lastError: msg
-                )
-                return .conflicted(updated, message: msg)
+                do {
+                    let updated = try outbox.markConflict(
+                        environmentID: environmentID,
+                        path: path,
+                        remote: newer
+                    )
+                    return .conflicted(updated, message: msg)
+                } catch {
+                    return .failed(entry: outbox.entry(environmentID: environmentID, path: path), message: error.localizedDescription)
+                }
             }
         } catch {
-            let restored = (try? outbox.markConflict(
-                environmentID: environmentID,
-                path: path,
-                remote: current
-            )) ?? entry
-            return .failed(entry: restored, message: error.localizedDescription)
+            let isRevoked = (try? client.isNotesEnvironmentRevoked(environmentID: environmentID)) == true
+                || (try? outbox.isRevokedEnv(environmentID: environmentID)) == true
+            if isRevoked {
+                return .failed(entry: nil, message: "This hub was revoked. Re-pair to resolve note conflicts.")
+            }
+            do {
+                let restored = try outbox.markConflict(
+                    environmentID: environmentID,
+                    path: path,
+                    remote: current
+                )
+                return .failed(entry: restored, message: error.localizedDescription)
+            } catch let markError {
+                return .failed(
+                    entry: outbox.entry(environmentID: environmentID, path: path),
+                    message: "\(error.localizedDescription) (\(markError.localizedDescription))"
+                )
+            }
         }
     }
 

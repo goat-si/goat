@@ -332,9 +332,14 @@ public struct NotesRouteScreen: View {
         NotesRouteView(viewModel: viewModel) { hubID, row in
             if row.sync == .pending {
                 let store = GoatNotesOutboxStore.forClient(workspace.client)
-                if store.entry(environmentID: hubID, path: row.path) == nil,
-                   (try? store.isRevokedEnv(environmentID: hubID)) != true
-                {
+                let isRevoked = (try? workspace.client.isNotesEnvironmentRevoked(environmentID: hubID)) == true
+                    || (try? store.isRevokedEnv(environmentID: hubID)) == true
+                if isRevoked {
+                    viewModel.inlineError = "This hub was revoked. Re-pair to create notes."
+                    viewModel.rows.removeAll { $0.path == row.path && $0.sync == .pending }
+                    return
+                }
+                if store.entry(environmentID: hubID, path: row.path) == nil {
                     _ = try? store.enqueue(
                         environmentID: hubID,
                         path: row.path,
@@ -409,7 +414,8 @@ public struct NotesRouteScreen: View {
             let existing = byPath[draft.path]
             let parts = draft.path.split(separator: "/").map(String.init)
             let fileName = parts.last ?? draft.path
-            let title = existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
+            let draftTitle = draft.title.flatMap { $0.isEmpty ? nil : $0 }
+            let title = draftTitle ?? existing?.title ?? (fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName)
             let folder = parts.count > 1 ? parts.dropLast().joined(separator: "/") : nil
             let preview = draft.body
                 .split(whereSeparator: \.isNewline)

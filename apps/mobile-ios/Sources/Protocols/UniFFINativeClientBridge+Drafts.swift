@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(ObjectiveC)
+import ObjectiveC
+#endif
 #if canImport(GoatClientCore)
 import GoatClientCore
 #endif
@@ -274,7 +277,7 @@ extension UniFFINativeClientBridge: NativeThreadBaselineCacheBridge {
         }
         return NativeThreadBaselineRecord(
             scopeKey: scope.scope,
-            seq: scope.cursorSeq,
+            seq: scope.baselineSeq,
             payloadJSON: String(decoding: scope.baseline, as: UTF8.self)
         )
     }
@@ -450,31 +453,35 @@ extension UniFFINativeClientBridge: NativeComposerDraftsBridge {
     }
 }
 
-/// Per-bridge weak-to-strong cache so `NotesStoreHandle.openWithShellCache` opens once per
-/// `UniFFINativeClientBridge` and releases automatically on bridge deinit (zero retain cycle,
-/// zero duplicate `CacheShellHandle`, 100% `0xdead10cc`-quiesced).
-private final class RustNotesBackendCache: @unchecked Sendable {
-    static let shared = RustNotesBackendCache()
-    private let lock = NSLock()
-    private let table = NSMapTable<UniFFINativeClientBridge, RustNotesOutboxBackend>.weakToStrongObjects()
+/// Associated-object attachment so `NotesStoreHandle.openWithShellCache` opens once per
+/// `UniFFINativeClientBridge` (never holding locks across SQLite open) and releases
+/// deterministically during `UniFFINativeClientBridge.deinit` (`0xdead10cc`-safe).
+private enum RustNotesBackendAssociation {
+    nonisolated(unsafe) static var key: UInt8 = 0
 
-    func backend(for bridge: UniFFINativeClientBridge) -> RustNotesOutboxBackend? {
-        lock.withLock {
-            if let existing = table.object(forKey: bridge) {
+    static func backend(for bridge: UniFFINativeClientBridge) -> RustNotesOutboxBackend? {
+        if let existing = bridge.lock.withLock({
+            objc_getAssociatedObject(bridge, &key) as? RustNotesOutboxBackend
+        }) {
+            return existing
+        }
+        let created: RustNotesOutboxBackend
+        do {
+            let handle = try NotesStoreHandle.openWithShellCache(
+                environmentId: "default",
+                shellCache: bridge.shellCache
+            )
+            created = RustNotesOutboxBackend(handle: handle)
+        } catch {
+            GoatCoreLog.error("NotesStoreHandle.openWithShellCache failed: \(error)")
+            return nil
+        }
+        return bridge.lock.withLock {
+            if let existing = objc_getAssociatedObject(bridge, &key) as? RustNotesOutboxBackend {
                 return existing
             }
-            do {
-                let handle = try NotesStoreHandle.openWithShellCache(
-                    environmentId: "default",
-                    shellCache: bridge.shellCache
-                )
-                let created = RustNotesOutboxBackend(handle: handle)
-                table.setObject(created, forKey: bridge)
-                return created
-            } catch {
-                GoatCoreLog.error("NotesStoreHandle.openWithShellCache failed: \(error)")
-                return nil
-            }
+            objc_setAssociatedObject(bridge, &key, created, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            return created
         }
     }
 }
@@ -662,7 +669,7 @@ final class RustNotesOutboxBackend: GoatNotesOutboxBackend, @unchecked Sendable 
 
 extension UniFFINativeClientBridge: NativeNotesOutboxBridge {
     public var notesOutboxBackend: (any GoatNotesOutboxBackend)? {
-        RustNotesBackendCache.shared.backend(for: self)
+        RustNotesBackendAssociation.backend(for: self)
     }
 }
 

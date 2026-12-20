@@ -389,7 +389,18 @@ private final class EphemeralNotesOutboxBackend: GoatNotesOutboxBackend, @unchec
             guard var row = rows[k] else { throw GoatCoreError.rpcFailure(message: "missing entry") }
             row.entry.inFlight = false
             row.entry.conflictRemoteJSON = remoteNoteJSON
-            row.entry.conflictCurrent = GoatNoteDocument.decodeRemoteNoteJSON(remoteNoteJSON, fallbackEnvironmentID: environmentID, fallbackPath: path)
+            row.entry.conflictCurrent = GoatNoteDocument.decodeRemoteNoteJSON(
+                remoteNoteJSON,
+                fallbackEnvironmentID: environmentID,
+                fallbackPath: path
+            ) ?? GoatNoteDocument(
+                environmentID: environmentID,
+                path: path,
+                title: row.entry.title ?? path,
+                body: "",
+                status: row.entry.status,
+                revision: nil
+            )
             row.entry.lastError = "This note changed on the hub. Compare versions to resolve."
             row.flightTs = nil
             rows[k] = row
@@ -446,6 +457,88 @@ private final class EphemeralNotesOutboxBackend: GoatNotesOutboxBackend, @unchec
     func listRevokedEnvs() throws -> [GoatRevokedEnvTombstone] { lock.withLock { Array(tombstones.values) } }
 }
 
+/// Dynamic client-forwarding backend that resolves `client.notesOutboxBackend` on every call
+/// so deferred/gated clients never pin a screen to `GoatNotesOutboxStore.shared` or leak across cutover gates.
+private final class ClientForwardingNotesOutboxBackend: GoatNotesOutboxBackend, @unchecked Sendable {
+    private let client: any GoatCoreClientProtocol
+
+    init(client: any GoatCoreClientProtocol) {
+        self.client = client
+    }
+
+    private func resolve(operation: String) throws -> any GoatNotesOutboxBackend {
+        if let backend = client.notesOutboxBackend {
+            return backend
+        }
+        if client.allowsEphemeralNotesOutboxFallback {
+            return GoatNotesOutboxStore.shared.underlyingBackend
+        }
+        throw GoatCoreError.coreBindingNotAttached(operation: operation)
+    }
+
+    func enqueueNoteOutbox(
+        environmentID: String, path: String, title: String?, body: String,
+        status: GoatNoteStatus?, tags: [String], baseRevision: String?, nowMs: UInt64
+    ) throws -> GoatNoteOutboxEntry {
+        try resolve(operation: "NotesStoreHandle.enqueueNoteOutbox").enqueueNoteOutbox(
+            environmentID: environmentID, path: path, title: title, body: body,
+            status: status, tags: tags, baseRevision: baseRevision, nowMs: nowMs
+        )
+    }
+
+    func listNoteOutbox(environmentID: String?) throws -> [GoatNoteOutboxEntry] {
+        try resolve(operation: "NotesStoreHandle.listNoteOutbox").listNoteOutbox(environmentID: environmentID)
+    }
+
+    func markNoteOutboxInFlight(environmentID: String, path: String) throws -> GoatNoteOutboxEntry {
+        try resolve(operation: "NotesStoreHandle.markNoteOutboxInFlight").markNoteOutboxInFlight(environmentID: environmentID, path: path)
+    }
+
+    func ackNoteOutbox(environmentID: String, path: String, sentUpdatedAtMs: UInt64, newRevision: String) throws -> GoatNoteOutboxEntry? {
+        try resolve(operation: "NotesStoreHandle.ackNoteOutbox").ackNoteOutbox(
+            environmentID: environmentID, path: path, sentUpdatedAtMs: sentUpdatedAtMs, newRevision: newRevision
+        )
+    }
+
+    func markNoteOutboxConflict(environmentID: String, path: String, remoteNoteJSON: String) throws -> GoatNoteOutboxEntry {
+        try resolve(operation: "NotesStoreHandle.markNoteOutboxConflict").markNoteOutboxConflict(
+            environmentID: environmentID, path: path, remoteNoteJSON: remoteNoteJSON
+        )
+    }
+
+    func resolveNoteOutboxConflict(environmentID: String, path: String, keepMine: Bool, newBaseRevision: String?) throws -> GoatNoteOutboxEntry? {
+        try resolve(operation: "NotesStoreHandle.resolveNoteOutboxConflict").resolveNoteOutboxConflict(
+            environmentID: environmentID, path: path, keepMine: keepMine, newBaseRevision: newBaseRevision
+        )
+    }
+
+    func removeNoteOutbox(environmentID: String, path: String) throws -> Bool {
+        try resolve(operation: "NotesStoreHandle.removeNoteOutbox").removeNoteOutbox(environmentID: environmentID, path: path)
+    }
+
+    func revokeEnvironment(environmentID: String, reason: GoatRevokedEnvReason, nowMs: UInt64) throws -> GoatRevokedEnvTombstone {
+        try resolve(operation: "NotesStoreHandle.revokeEnvironment").revokeEnvironment(
+            environmentID: environmentID, reason: reason, nowMs: nowMs
+        )
+    }
+
+    func reinstateEnvironment(environmentID: String) throws -> GoatRevokedEnvTombstone? {
+        try resolve(operation: "NotesStoreHandle.reinstateEnvironment").reinstateEnvironment(environmentID: environmentID)
+    }
+
+    func getRevokedEnvTombstone(environmentID: String) throws -> GoatRevokedEnvTombstone? {
+        try resolve(operation: "NotesStoreHandle.getRevokedEnvTombstone").getRevokedEnvTombstone(environmentID: environmentID)
+    }
+
+    func isEnvironmentRevoked(environmentID: String) throws -> Bool {
+        try resolve(operation: "NotesStoreHandle.isEnvironmentRevoked").isEnvironmentRevoked(environmentID: environmentID)
+    }
+
+    func listRevokedEnvs() throws -> [GoatRevokedEnvTombstone] {
+        try resolve(operation: "NotesStoreHandle.listRevokedEnvs").listRevokedEnvs()
+    }
+}
+
 /// Thin facade delegating durable note outbox, conflict state, and environment revocation tombstones
 /// to Rust `NotesStoreHandle` (`shell-store.sqlite`) via `GoatNotesOutboxBackend`.
 public final class GoatNotesOutboxStore: @unchecked Sendable {
@@ -453,15 +546,14 @@ public final class GoatNotesOutboxStore: @unchecked Sendable {
 
     private let backend: any GoatNotesOutboxBackend
 
+    var underlyingBackend: any GoatNotesOutboxBackend { backend }
+
     public init(backend: (any GoatNotesOutboxBackend)? = nil) {
         self.backend = backend ?? EphemeralNotesOutboxBackend()
     }
 
     public static func forClient(_ client: any GoatCoreClientProtocol) -> GoatNotesOutboxStore {
-        if let rustBackend = client.notesOutboxBackend {
-            return GoatNotesOutboxStore(backend: rustBackend)
-        }
-        return .shared
+        GoatNotesOutboxStore(backend: ClientForwardingNotesOutboxBackend(client: client))
     }
 
     private static func nowMs() -> UInt64 {
@@ -624,6 +716,9 @@ public protocol GoatCoreNotesCalling: Sendable {
     var canEditNotes: Bool { get }
     /// Durable Rust `NotesStoreHandle` backend sharing `CacheShellHandle`, when available.
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { get }
+    /// True only for Preview / non-Rust test clients allowed to use the ephemeral in-memory fallback.
+    var allowsEphemeralNotesOutboxFallback: Bool { get }
+    func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool
     func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot
     func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument
     func writeNote(
@@ -648,6 +743,16 @@ public protocol GoatCoreNotesCalling: Sendable {
 public extension GoatCoreNotesCalling {
     var canEditNotes: Bool { false }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { nil }
+    var allowsEphemeralNotesOutboxFallback: Bool { true }
+
+    func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool {
+        if let backend = notesOutboxBackend {
+            return try backend.isEnvironmentRevoked(environmentID: environmentID)
+        }
+        return allowsEphemeralNotesOutboxFallback
+            ? try GoatNotesOutboxStore.shared.isRevokedEnv(environmentID: environmentID)
+            : false
+    }
 
     func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         throw GoatCoreError.coreBindingNotAttached(operation: "loadNotesFeed(\(environmentID))")
@@ -702,20 +807,30 @@ extension LiveGoatCoreClient {
         (bridge as? any NativeNotesOutboxBridge)?.notesOutboxBackend
     }
 
+    public var allowsEphemeralNotesOutboxFallback: Bool {
+        !UniFFINativeClientBridge.isAvailable
+    }
+
     public func revokeNotesEnvironment(
         environmentID: String,
         reason: GoatRevokedEnvReason,
         nowMs: UInt64? = nil
     ) throws -> GoatRevokedEnvTombstone {
-        try GoatNotesOutboxStore.forClient(self).revokeEnv(
+        let tombstone = try GoatNotesOutboxStore.forClient(self).revokeEnv(
             environmentID: environmentID,
             reason: reason,
             nowMs: nowMs
         )
+        if tombstone.active {
+            lock.withLock { _ = revokedEnvIDs.insert(environmentID) }
+        }
+        return tombstone
     }
 
     public func reinstateNotesEnvironment(environmentID: String) throws -> GoatRevokedEnvTombstone? {
-        try GoatNotesOutboxStore.forClient(self).reinstateEnv(environmentID: environmentID)
+        let reinstated = try GoatNotesOutboxStore.forClient(self).reinstateEnv(environmentID: environmentID)
+        lock.withLock { _ = revokedEnvIDs.remove(environmentID) }
+        return reinstated
     }
 
     public func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool {
@@ -1042,6 +1157,15 @@ extension CutoverGatedGoatCoreClient {
         cutoverGate.allowsClientStartupSync ? underlying.notesOutboxBackend : nil
     }
 
+    public var allowsEphemeralNotesOutboxFallback: Bool {
+        cutoverGate.allowsClientStartupSync && underlying.allowsEphemeralNotesOutboxFallback
+    }
+
+    public func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool {
+        guard cutoverGate.allowsClientStartupSync else { return false }
+        return try underlying.isNotesEnvironmentRevoked(environmentID: environmentID)
+    }
+
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         try await ensureCutoverAllowed(operation: "loading notes")
         return try await underlying.loadNotesFeed(environmentID: environmentID)
@@ -1102,6 +1226,12 @@ extension CutoverGatedGoatCoreClient {
 extension DeferredLiveGoatCoreClient {
     var canEditNotes: Bool { resolvedClientIfReady()?.canEditNotes ?? false }
     var notesOutboxBackend: (any GoatNotesOutboxBackend)? { resolvedClientIfReady()?.notesOutboxBackend }
+    var allowsEphemeralNotesOutboxFallback: Bool { resolvedClientIfReady()?.allowsEphemeralNotesOutboxFallback ?? false }
+
+    func isNotesEnvironmentRevoked(environmentID: String) throws -> Bool {
+        guard let ready = resolvedClientIfReady() else { return false }
+        return try ready.isNotesEnvironmentRevoked(environmentID: environmentID)
+    }
 
     func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
         try await resolveForPenPairing().loadNotesFeed(environmentID: environmentID)

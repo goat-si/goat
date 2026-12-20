@@ -879,4 +879,142 @@ final class LiveWaveWireIOS2Tests: XCTestCase {
         XCTAssertThrowsError(try plainClient.getPersistedStickyModelSelection())
         XCTAssertThrowsError(try plainClient.flushPersistedComposerDrafts())
     }
+
+    // MARK: - C-Gate P1 Regression Proofs (P1-2, P1-3, P1-4, P1-5, P1-6, P1-7)
+
+    func testP1_6_And_P1_7_BaselineDedupEmptyClearAndRevokedOfflineBlock() async throws {
+        let (client, bridge) = makeClient(connected: true)
+        let threadID = "thr-p1-6-7"
+        let scoped = HostScopedThreadID.format(environmentID: Self.envID, threadID: threadID)
+        let pageJSON = #"""
+        {
+          "type": "page",
+          "threadId": "thr-p1-6-7",
+          "hasMore": false,
+          "lines": [
+            {"v": 1, "seq": 1, "type": "item.completed", "runId": "r1", "item": {"id": "u1", "type": "user_message", "messageId": "u1", "text": "Original prompt"}}
+          ]
+        }
+        """#
+        let emptyPageJSON = #"{"type":"page","threadId":"thr-p1-6-7","hasMore":false,"lines":[]}"#
+        let respondEmptyBox = NSLock()
+        nonisolated(unsafe) var respondEmpty = false
+        bridge.inner.rpcResponder = { method, _ in
+            guard method == "read_page" else { return (true, "{}", nil) }
+            let empty = respondEmptyBox.withLock { respondEmpty }
+            return (true, empty ? emptyPageJSON : pageJSON, nil)
+        }
+
+        // P1-7: Two identical online refreshes must persist baseline ONCE (deduplicated).
+        _ = try await client.loadThreadDetail(threadID: scoped, machineID: Self.envID)
+        _ = try await client.loadThreadDetail(threadID: scoped, machineID: Self.envID)
+        XCTAssertEqual(bridge.savedBaselineScopes.count, 1, "Unchanged (scoped, seq, byteCount) must skip redundant SQLite write")
+
+        // P1-6a: Empty online page evicts both in-memory historyPages and persisted Rust baseline.
+        respondEmptyBox.withLock { respondEmpty = true }
+        let cleared = try await client.loadThreadDetail(threadID: scoped, machineID: Self.envID)
+        XCTAssertTrue(cleared.messages.isEmpty)
+        XCTAssertEqual(bridge.removedBaselineScopes, ["\(Self.envID):\(threadID)"])
+
+        // Offline reload after clear must NOT resurrect pre-clear messages.
+        client.lock.withLock {
+            client.socketIDByEnv.removeAll()
+            client.connectionStatusByEnv[Self.envID] = .offline
+        }
+        let offlineAfterClear = try await client.loadThreadDetail(threadID: scoped, machineID: Self.envID)
+        XCTAssertTrue(offlineAfterClear.messages.isEmpty, "Cleared thread must not resurrect stale baseline offline")
+
+        // P1-6b: Revoked environment must NOT serve persisted ConversationCache baseline offline.
+        try client.savePersistedThreadBaseline(
+            environmentID: Self.envID,
+            threadID: threadID,
+            seq: 1,
+            payloadJSON: pageJSON,
+            essential: true
+        )
+        _ = try client.revokeNotesEnvironment(environmentID: Self.envID, reason: .ws4401, nowMs: 9_000)
+        XCTAssertTrue(try client.isNotesEnvironmentRevoked(environmentID: Self.envID))
+        let offlineRevoked = try await client.loadThreadDetail(threadID: scoped, machineID: Self.envID)
+        XCTAssertTrue(offlineRevoked.messages.isEmpty, "Revoked environment must never hydrate cached baseline offline")
+
+        // P1-5: reinstateNotesEnvironment clears revokedEnvIDs so isNotesEnvironmentRevoked flips false.
+        _ = try client.reinstateNotesEnvironment(environmentID: Self.envID)
+        XCTAssertFalse(try client.isNotesEnvironmentRevoked(environmentID: Self.envID))
+    }
+
+    @MainActor
+    func testP1_2_And_P1_3_And_P1_4_DynamicOutboxGatingConflictProtectionAndTagsPreservation() async throws {
+        // P1-2: CutoverGatedGoatCoreClient never leaks into GoatNotesOutboxStore.shared while gated,
+        // and dynamically resolves underlying Rust backend once cutover completes.
+        let (liveClient, bridge) = makeClient(connected: true)
+        let protectedData = ProtectedDataGate(provider: FakeProtectedDataProvider(available: true))
+        let reader = LegacyExpoSecureStoreReader(
+            accessGroup: "test.wavewire2.cutover.\(UUID().uuidString)",
+            backend: InMemoryKeychainBackend(),
+            protectedDataGate: protectedData
+        )
+        let gate = BootstrapCutoverGate(migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedData))
+        let gated = CutoverGatedGoatCoreClient(underlying: liveClient, cutoverGate: gate)
+        let dynamicOutbox = GoatNotesOutboxStore.forClient(gated)
+        XCTAssertThrowsError(
+            try dynamicOutbox.enqueue(environmentID: Self.envID, path: "gated.md", body: "blocked", status: .idea),
+            "Gated client must fail closed instead of leaking into GoatNotesOutboxStore.shared"
+        )
+        _ = await gate.awaitMigration(waitForUnlock: false)
+        _ = try dynamicOutbox.enqueue(environmentID: Self.envID, path: "gated.md", body: "persisted", status: .doing, nowMs: 1_000)
+        XCTAssertEqual(try bridge.notesStoreFake.listNoteOutbox(environmentID: Self.envID).map(\.path), ["gated.md"])
+
+        // P1-4: NoteDetailViewModel.save() refuses to overwrite an unresolved conflict and preserves tags on retry.
+        let previewClient = PreviewGoatCoreClient()
+        let backend = FakeRustNotesOutboxBackend()
+        let outbox = GoatNotesOutboxStore(backend: backend)
+        let initialDoc = try await previewClient.readNote(environmentID: "studio", path: "standup.md")
+        _ = try outbox.enqueue(
+            environmentID: "studio",
+            path: "standup.md",
+            title: "standup",
+            body: "# Tagged draft",
+            status: .doing,
+            tags: ["ios", "rs2"],
+            baseRevision: initialDoc.revision,
+            nowMs: 1_000
+        )
+        previewClient.forcedError = GoatCoreError.rpcFailure(message: "offline")
+        let vm = NoteDetailViewModel(environmentID: "studio", path: "standup.md", client: previewClient, outbox: outbox)
+        let savedOffline = await vm.save()
+        XCTAssertFalse(savedOffline)
+        let afterRetryableErr = try XCTUnwrap(outbox.entry(environmentID: "studio", path: "standup.md"))
+        XCTAssertEqual(afterRetryableErr.tags, ["ios", "rs2"], "Transient save failure must preserve note tags")
+        XCTAssertFalse(afterRetryableErr.inFlight)
+
+        // Mark conflict and verify direct save() refuses without erasing conflict state.
+        let conflicted = try outbox.markConflict(environmentID: "studio", path: "standup.md", remote: initialDoc)
+        previewClient.forcedError = nil
+        let savedWhileConflicted = await vm.save()
+        XCTAssertFalse(savedWhileConflicted, "Direct save/status tap must refuse while conflict is unresolved")
+        XCTAssertEqual(outbox.entry(environmentID: "studio", path: "standup.md")?.isConflict, true)
+
+        // P1-3: performResolveMine sends live inFlightEntry.body (not stale view entry.body).
+        let staleCopy = GoatNoteOutboxEntry(
+            environmentID: "studio",
+            path: "standup.md",
+            title: "standup",
+            body: "# STALE BODY",
+            status: .idea,
+            baseRevision: "stale",
+            conflictCurrent: initialDoc
+        )
+        XCTAssertEqual(conflicted.body, "# Tagged draft")
+        let resolveResult = await NoteConflictView.performResolveMine(
+            environmentID: "studio",
+            path: "standup.md",
+            entry: staleCopy,
+            current: initialDoc,
+            client: previewClient,
+            outbox: outbox
+        )
+        XCTAssertEqual(resolveResult, .resolved)
+        let savedOnHub = try await previewClient.readNote(environmentID: "studio", path: "standup.md")
+        XCTAssertEqual(savedOnHub.body, "# Tagged draft", "Keep mine must send live outbox body, not stale view state")
+    }
 }
