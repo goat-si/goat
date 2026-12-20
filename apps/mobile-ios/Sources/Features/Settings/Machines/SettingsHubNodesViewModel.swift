@@ -70,6 +70,9 @@ public final class SettingsHubNodesViewModel {
 
     public func selectHub(_ id: String) async {
         selectedHubID = id
+        if snapshot?.hubID != id {
+            snapshot = nil
+        }
         await refreshSelectedHub()
     }
 

@@ -386,7 +386,8 @@ public final class SettingsScheduledTasksModel {
         guard refreshGenerations[target.id] == generation else { return }
         inFlightEnvironments.remove(target.id)
         if case .loading = states[target.id] {
-            states[target.id] = .failed(GoatL10n.string(.fleetLoadTasksFailed))
+            lastFailureAtByEnv[target.id] = Date()
+            states[target.id] = .failed(GoatL10n.string(.errorRequestTimedOut))
         }
     }
 

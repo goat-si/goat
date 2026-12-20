@@ -11,8 +11,8 @@ extension LiveGoatCoreClientBotSettingsStore {
     }
 
     static func parseHelloCapabilities(_ raw: Any?) -> ParsedHelloCapabilities {
-        if let arr = raw as? [String] {
-            let caps = Set(arr)
+        if let arr = raw as? [Any] {
+            let caps = Set(arr.compactMap { $0 as? String })
             return ParsedHelloCapabilities(
                 hostMemory: caps.contains("host_memory"),
                 botModelPolicy: caps.contains("bot_model_policy/1"),

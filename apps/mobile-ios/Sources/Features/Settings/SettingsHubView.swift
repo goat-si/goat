@@ -4,6 +4,7 @@ import SwiftUI
 /// title "Settings" with no back button (Stack.tsx:283-296); scope and search share the trailing toolbar.
 public struct SettingsHubView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsHubViewModel
     @State private var searchQuery = ""
     @State private var isSearchPresented = false
@@ -14,7 +15,8 @@ public struct SettingsHubView: View {
     }
 
     public var body: some View {
-        let sections = SettingsHubModel.filtered(model.sections, query: searchQuery)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        let sections = SettingsHubModel.filtered(model.sections(locale: effectiveLocale), query: searchQuery)
         List {
             if searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 SettingsChecklistSection(model: model)
@@ -49,7 +51,7 @@ public struct SettingsHubView: View {
         #if os(iOS)
         .navigationTitle("")
         #else
-        .navigationTitle(SettingsRouteName.settings.title)
+        .navigationTitle(SettingsRouteName.settings.localizedTitle(locale: effectiveLocale))
         #endif
         .toolbar {
             #if os(iOS)
@@ -69,12 +71,12 @@ public struct SettingsHubView: View {
                     Image(systemName: isSearchPresented ? "xmark" : "magnifyingglass")
                 }
                 .tint(palette.icon.color)
-                .accessibilityLabel(isSearchPresented ? closeSearchLabel : searchSettingsLabel)
+                .accessibilityLabel(isSearchPresented ? closeSearchLabel(locale: effectiveLocale) : searchSettingsLabel(locale: effectiveLocale))
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if isSearchPresented {
-                TextField(searchSettingsLabel, text: $searchQuery)
+                TextField(searchSettingsLabel(locale: effectiveLocale), text: $searchQuery)
                     .focused($searchFocused)
                     .onAppear { searchFocused = true }
                     .autocorrectionDisabled()
@@ -89,12 +91,12 @@ public struct SettingsHubView: View {
         .onDisappear { model.stopObservingHostChanges() }
     }
 
-    private var searchSettingsLabel: String {
-        GoatL10n.isKoreanLocale() ? "설정 검색" : "Search settings"
+    private func searchSettingsLabel(locale: Locale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "설정 검색" : "Search settings"
     }
 
-    private var closeSearchLabel: String {
-        GoatL10n.isKoreanLocale() ? "검색 닫기" : "Close search"
+    private func closeSearchLabel(locale: Locale) -> String {
+        GoatL10n.isKoreanLocale(locale) ? "검색 닫기" : "Close search"
     }
 
     private var title: some View {
@@ -104,10 +106,12 @@ public struct SettingsHubView: View {
 
 struct SettingsHubLeadingTitle: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     var text: String? = nil
 
     var body: some View {
-        Text(text ?? SettingsRouteName.settings.title)
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+        Text(text ?? SettingsRouteName.settings.localizedTitle(locale: effectiveLocale))
             .goatFont(.headerTitle, emphasized: true)
             .foregroundStyle(palette.foreground.color)
             .lineLimit(1)

@@ -24,8 +24,13 @@ public final class SettingsLanguagePageModel {
 
     /// RN SettingsLanguageRouteScreen.tsx: System default, then SUPPORTED_LOCALES. Unset resolves to system.
     public var choices: [SettingsMarkedChoice] {
+        choices(locale: nil)
+    }
+
+    public func choices(locale: Locale? = nil) -> [SettingsMarkedChoice] {
+        let effectiveLocale = locale ?? GoatL10n.activeLocale
         let selected = preferences.document.resolvedLanguage
-        let systemLabel = SettingsHubModel.languageValue("system", locale: GoatL10n.activeLocale)
+        let systemLabel = SettingsHubModel.languageValue("system", locale: effectiveLocale)
         var rows = [SettingsMarkedChoice(id: "system", label: systemLabel, isSelected: selected == "system")]
         for code in Self.orderedCodes {
             let label = SettingsHubModel.nativeLanguageNames[code] ?? code
@@ -36,6 +41,9 @@ public final class SettingsLanguagePageModel {
 
     public func select(_ id: String) {
         preferences.update { $0.language = id }
+        if preferences === SettingsPreferences.app {
+            GoatL10n.syncActiveLocaleIfNeeded(GoatL10n.resolveAppLocale(preference: id))
+        }
         rustPreferences.applyPatch(["locale": id])
     }
 }

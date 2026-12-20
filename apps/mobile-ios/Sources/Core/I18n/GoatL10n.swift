@@ -293,7 +293,7 @@ public enum GoatL10n {
     public static func effectiveTypographyLocale(
         environmentLocale: Locale,
         activeLocale: Locale = GoatL10n.activeLocale,
-        systemLocale: Locale = .current
+        systemLocale: Locale = .autoupdatingCurrent
     ) -> Locale {
         if environmentLocale.identifier != systemLocale.identifier {
             return environmentLocale

@@ -379,6 +379,7 @@ public struct GoatIconButton: View {
 public struct GoatSearchField: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.isEnabled) private var environmentIsEnabled
+    @Environment(\.locale) private var locale
     @FocusState private var isFieldFocused: Bool
     public let placeholder: String
     @Binding public var text: String
@@ -422,7 +423,10 @@ public struct GoatSearchField: View {
                         .goatMinTouchTarget()
                 }
                 .buttonStyle(GoatPlainChromeButtonStyle())
-                .accessibilityLabel(GoatL10n.isKoreanLocale() ? "검색어 지우기" : "Clear search")
+                .accessibilityLabel(
+                    GoatL10n.isKoreanLocale(GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
+                        ? "검색어 지우기" : "Clear search"
+                )
             }
         }
         .padding(.leading, 12)
