@@ -19,26 +19,26 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GitDeleteBranchOutcome
-import si.goat.mobile.core.GitPreparePullRequestThreadMode
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientPairing
-import si.goat.mobile.core.LiveGoatCoreClientRuntime
-import si.goat.mobile.core.LiveGoatRichContentHost
-import si.goat.mobile.core.LiveLibraryAndMemoryClients
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.LiveRichContentHost
-import si.goat.mobile.core.MemoryClientException
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PreviewGitHostCalls
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.git.GitDeleteBranchOutcome
+import si.goat.mobile.features.git.GitPreparePullRequestThreadMode
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.transport.LiveGoatCoreClientPairing
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.media.LiveGoatRichContentHost
+import si.goat.mobile.features.library.LiveLibraryAndMemoryClients
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.media.LiveRichContentHost
+import si.goat.mobile.features.library.MemoryClientException
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.features.git.PreviewGitHostCalls
+import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.artifacts.ArtifactCacheEpochStore
 import si.goat.mobile.features.artifacts.ArtifactExportFormat
 import si.goat.mobile.features.artifacts.ArtifactExporter
@@ -47,17 +47,17 @@ import si.goat.mobile.features.artifacts.ArtifactListState
 import si.goat.mobile.features.artifacts.ArtifactStrings
 import si.goat.mobile.features.artifacts.ArtifactsController
 import si.goat.mobile.features.artifacts.createArtifactCache
-import si.goat.mobile.features.cloudprojects.ApprovalCodec
+import si.goat.mobile.features.library.projects.ApprovalCodec
 import si.goat.mobile.features.git.GitActionStateStore
 import si.goat.mobile.features.git.GitLiveSubscriptionDecoder
-import si.goat.mobile.features.pullrequests.data.PreviewPullRequestCalls
-import si.goat.mobile.features.pullrequests.data.PullRequestChangeType
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffFileContentsInput
-import si.goat.mobile.features.pullrequests.data.PullRequestLiveSubscriptionDecoder
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PreviewPullRequestCalls
+import si.goat.mobile.features.prs.data.PullRequestChangeType
+import si.goat.mobile.features.prs.data.PullRequestDiffFileContentsInput
+import si.goat.mobile.features.prs.data.PullRequestLiveSubscriptionDecoder
+import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsLiveSubscriptionDecoder
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsLiveSubscriptionDecoder
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
@@ -585,10 +585,10 @@ class WaveParityAndroid3Test {
         )
         cache.writeList(listOf(rec), now = 1000L, complete = true)
         cache.writeDetail(
-            si.goat.mobile.core.ArtifactDetail(
+            si.goat.mobile.core.media.ArtifactDetail(
                 artifact = rec,
                 versions = listOf(
-                    si.goat.mobile.core.ArtifactVersionRecord(
+                    si.goat.mobile.core.media.ArtifactVersionRecord(
                         artifactId = rec.artifactId,
                         version = 1,
                         versionId = "artv_1",

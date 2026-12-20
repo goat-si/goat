@@ -6,10 +6,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.ArtifactVersionRecord
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactVersionRecord
 
 class ArtifactCacheTest {
 

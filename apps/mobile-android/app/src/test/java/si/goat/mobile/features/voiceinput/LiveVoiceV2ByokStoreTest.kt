@@ -12,19 +12,19 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.cutover.SecureSecretStore
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokProvider
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokSecret
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokValidationError
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHearingProvider
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpResponse
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceSpeakingProvider
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2ByokStore
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2WireClient
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketConnection
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWsFrame
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
+import si.goat.mobile.features.voice.live.LiveVoiceByokSecret
+import si.goat.mobile.features.voice.live.LiveVoiceByokValidationError
+import si.goat.mobile.features.voice.live.LiveVoiceHearingProvider
+import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
+import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceSpeakingProvider
+import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
+import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
+import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

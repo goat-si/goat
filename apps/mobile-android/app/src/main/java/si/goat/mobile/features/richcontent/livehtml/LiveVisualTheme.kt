@@ -5,7 +5,7 @@ import androidx.compose.ui.graphics.toArgb
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import si.goat.mobile.ui.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
 
 const val MOBILE_FONT_SCALE_MIN: Float = 0.85f
 const val MOBILE_FONT_SCALE_MAX: Float = 1.35f

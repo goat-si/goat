@@ -7,13 +7,21 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskModelCatalog
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskStartRequest
-import si.goat.mobile.core.NewTaskStarted
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.defaultSelection
+import si.goat.mobile.features.threads.newtask.folderStartLocation
+import si.goat.mobile.features.threads.newtask.noProjectStartLocation
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * Review P1-5: switching a draft from a Git project to No project or a non-Git folder clears

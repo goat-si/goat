@@ -7,7 +7,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.MediaByteStream
+import si.goat.mobile.core.media.MediaByteStream
+import si.goat.mobile.features.media.studio.cacheHostVideoStream
 
 /** Host videos stream to the bounded cache file and are never held whole in memory (RN lib/environmentMediaUri.ts:110). */
 class MediaVideoStreamTest {

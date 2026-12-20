@@ -11,11 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import si.goat.mobile.core.ArtifactDetail
-import si.goat.mobile.core.ArtifactKeyValueStore
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactDetail
+import si.goat.mobile.core.media.ArtifactKeyValueStore
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 
 /** RN `ARTIFACT_PREFIX` (artifactsCache.ts:11). */
 const val ARTIFACT_PREFIX: String = "artifacts:v1"

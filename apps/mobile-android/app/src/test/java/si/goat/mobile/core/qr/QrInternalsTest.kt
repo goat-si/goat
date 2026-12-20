@@ -8,6 +8,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayOutputStream
+import si.goat.mobile.features.pairing.qr.QrErrorCorrectionLevel
+import si.goat.mobile.features.pairing.qr.QrMatrixDecoder
+import si.goat.mobile.features.pairing.qr.QrReedSolomon
+import si.goat.mobile.features.pairing.qr.QrVersionTable
 
 class QrInternalsTest {
     @Test

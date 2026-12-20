@@ -26,19 +26,19 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.voiceinput.live.LiveV2ErrorCode
-import si.goat.mobile.features.voiceinput.live.LiveV2Role
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokProvider
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokUiState
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2CaptionItem
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2Error
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2Overlay
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2OverlayTokens
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2SessionState
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2UiSnapshot
-import si.goat.mobile.features.voiceinput.live.resolveLiveVoiceStatusPalette
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.voice.live.LiveV2ErrorCode
+import si.goat.mobile.features.voice.live.LiveV2Role
+import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
+import si.goat.mobile.features.voice.live.LiveVoiceByokUiState
+import si.goat.mobile.features.voice.live.LiveVoiceV2CaptionItem
+import si.goat.mobile.features.voice.live.LiveVoiceV2Error
+import si.goat.mobile.features.voice.live.LiveVoiceV2Overlay
+import si.goat.mobile.features.voice.live.LiveVoiceV2OverlayTokens
+import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
+import si.goat.mobile.features.voice.live.LiveVoiceV2UiSnapshot
+import si.goat.mobile.features.voice.live.resolveLiveVoiceStatusPalette
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @OptIn(ExperimentalComposeUiApi::class)
 @RunWith(RobolectricTestRunner::class)

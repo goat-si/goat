@@ -7,8 +7,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
-import si.goat.mobile.core.UniFFINativeClientBridge
-import si.goat.mobile.core.UniFFIReflectionSupport
+import si.goat.mobile.core.ffi.UniFFINativeClientBridge
+import si.goat.mobile.core.ffi.UniFFIReflectionSupport
 import si.goat.mobile.features.richcontent.math.INLINE_MATH_ID_PREFIX
 import si.goat.mobile.features.richcontent.math.isRenderableInlineMath
 import si.goat.mobile.navigation.GoatDeepLink

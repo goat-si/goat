@@ -33,8 +33,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatDestinationRegistry
@@ -44,7 +44,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.time.Duration
 
 /**

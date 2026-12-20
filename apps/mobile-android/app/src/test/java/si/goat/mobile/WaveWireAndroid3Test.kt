@@ -19,36 +19,36 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.LiveMediaHostCalls
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenMediaProxyClient
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.PreviewMediaHostCalls
-import si.goat.mobile.features.media.CachedDecodedMedia
-import si.goat.mobile.features.media.FleetRoutedMediaHostCalls
-import si.goat.mobile.features.media.MEDIA_DISK_CACHE_DEFAULT_TTL_MS
-import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_IMAGES
-import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_IMAGE_BYTES
-import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_VIDEOS
-import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_VIDEO_BYTES
-import si.goat.mobile.features.media.MediaDiskLruCache
-import si.goat.mobile.features.media.PenMediaCacheKind
-import si.goat.mobile.features.media.PenMediaDiskCacheBackend
-import si.goat.mobile.features.media.PenMediaDiskCacheConfig
-import si.goat.mobile.features.media.PenMediaDiskCacheEntry
-import si.goat.mobile.features.media.PenMediaDiskCacheReservation
-import si.goat.mobile.features.media.PenMediaDiskCacheStats
-import si.goat.mobile.features.media.ResolvedVideoSource
-import si.goat.mobile.features.media.UniFFIPenMediaDiskCacheBackend
-import si.goat.mobile.features.media.UnifiedMediaStore
-import si.goat.mobile.features.media.VideoViewResourceHolder
-import si.goat.mobile.features.media.attachmentMediaCacheKey
-import si.goat.mobile.features.media.extractFleetRoutedFields
-import si.goat.mobile.features.media.parseMediaDiskScope
-import si.goat.mobile.features.media.resolveStreamingVideoSource
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.media.LiveMediaHostCalls
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenMediaProxyClient
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.core.media.PreviewMediaHostCalls
+import si.goat.mobile.features.media.studio.CachedDecodedMedia
+import si.goat.mobile.features.media.studio.FleetRoutedMediaHostCalls
+import si.goat.mobile.features.media.studio.MEDIA_DISK_CACHE_DEFAULT_TTL_MS
+import si.goat.mobile.features.media.studio.MEDIA_DISK_CACHE_MAX_IMAGES
+import si.goat.mobile.features.media.studio.MEDIA_DISK_CACHE_MAX_IMAGE_BYTES
+import si.goat.mobile.features.media.studio.MEDIA_DISK_CACHE_MAX_VIDEOS
+import si.goat.mobile.features.media.studio.MEDIA_DISK_CACHE_MAX_VIDEO_BYTES
+import si.goat.mobile.features.media.studio.MediaDiskLruCache
+import si.goat.mobile.features.media.studio.PenMediaCacheKind
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheBackend
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheConfig
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheEntry
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheReservation
+import si.goat.mobile.features.media.studio.PenMediaDiskCacheStats
+import si.goat.mobile.features.media.studio.ResolvedVideoSource
+import si.goat.mobile.features.media.studio.UniFFIPenMediaDiskCacheBackend
+import si.goat.mobile.features.media.studio.UnifiedMediaStore
+import si.goat.mobile.features.media.studio.VideoViewResourceHolder
+import si.goat.mobile.features.media.studio.attachmentMediaCacheKey
+import si.goat.mobile.features.media.studio.extractFleetRoutedFields
+import si.goat.mobile.features.media.studio.parseMediaDiskScope
+import si.goat.mobile.features.media.studio.resolveStreamingVideoSource
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
@@ -634,7 +634,7 @@ class WaveWireAndroid3Test {
 
         // R8 obfuscation resilience: private fields renamed to a/b/c still extract (peerEnv, wireTarget, delegate).
         class ObfuscatedFleetWrapper(
-            private val a: si.goat.mobile.core.MediaHostCalls,
+            private val a: si.goat.mobile.core.media.MediaHostCalls,
             private val b: String,
             private val c: String,
         )
@@ -854,7 +854,7 @@ class WaveWireAndroid3Test {
             ?: File(".")
         val bitmapCacheSrc = File(
             repoRoot,
-            "apps/mobile-android/app/src/main/java/si/goat/mobile/features/media/MediaBitmapCache.kt",
+            "apps/mobile-android/app/src/main/java/si/goat/mobile/features/media/studio/MediaBitmapCache.kt",
         ).readText()
         assertFalse(
             "Local Kotlin disk eviction (evictLocked) must be deleted in favor of Rust PenMediaDiskCache",
@@ -875,7 +875,7 @@ class WaveWireAndroid3Test {
 
         val videoPlayerSrc = File(
             repoRoot,
-            "apps/mobile-android/app/src/main/java/si/goat/mobile/features/media/MediaVideoPlayer.kt",
+            "apps/mobile-android/app/src/main/java/si/goat/mobile/features/media/studio/MediaVideoPlayer.kt",
         ).readText()
         assertFalse(
             "MediaVideoPlayer must delete full-blob cacheHostVideoStream buffering",

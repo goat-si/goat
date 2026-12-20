@@ -12,19 +12,19 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestListInput
-import si.goat.mobile.features.pullrequests.data.PullRequestListResult
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
-import si.goat.mobile.features.pullrequests.list.InMemoryPullRequestListPreferencesStore
-import si.goat.mobile.features.pullrequests.list.PullRequestsScreen
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestListInput
+import si.goat.mobile.features.prs.data.PullRequestListResult
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.list.InMemoryPullRequestListPreferencesStore
+import si.goat.mobile.features.prs.list.PullRequestsScreen
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * N7-306: reaching the end of the pull request list loads the next page by itself (RN PullRequestsScreen.tsx:258-259,

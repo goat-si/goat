@@ -6,7 +6,13 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.library.BotNotes
+import si.goat.mobile.features.library.GoatMemoryClient
+import si.goat.mobile.features.library.MemoryDocument
+import si.goat.mobile.features.library.MemoryFile
+import si.goat.mobile.features.library.MemoryStatus
+import si.goat.mobile.features.library.memory.MemoryController
+import si.goat.mobile.features.library.memory.MemoryReader
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MemoryControllerTest {

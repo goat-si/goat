@@ -4,8 +4,15 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.pairing.ConnectHubIntent
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.pairing.flow.ClassifiedPairingInput
+import si.goat.mobile.features.pairing.flow.HostAndCode
+import si.goat.mobile.features.pairing.flow.PairingInput
+import si.goat.mobile.features.pairing.flow.PenChannelMismatch
+import si.goat.mobile.features.pairing.flow.UnrecognizedReason
+import si.goat.mobile.features.pairing.flow.pairingScreenCopy
+import si.goat.mobile.features.pairing.flow.resolveConnectHubIntent
 
 /** Cases ported from RN pairingClipboard.test.ts and pairing.test.ts. */
 class PairingInputTest {

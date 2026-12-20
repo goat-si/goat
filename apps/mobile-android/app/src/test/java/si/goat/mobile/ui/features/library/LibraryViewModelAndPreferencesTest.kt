@@ -9,13 +9,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.NotificationPrivacyMode
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.auth.NotificationPrivacyMode
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.library.memory.LibraryViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class LibraryViewModelAndPreferencesTest {

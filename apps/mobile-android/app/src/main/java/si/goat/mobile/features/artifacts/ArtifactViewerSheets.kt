@@ -29,11 +29,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.GoatModalSheet
-import si.goat.mobile.ui.components.GoatTextField
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.GoatModalSheet
+import si.goat.mobile.designsystem.components.GoatTextField
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

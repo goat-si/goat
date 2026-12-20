@@ -10,16 +10,37 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.A8TestStringResolver
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachHostCalls
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.HOST_CALL_NOT_ATTACHED
-import si.goat.mobile.core.PreviewComposerAttachHostCalls
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadPersistenceState
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.features.thread.ThreadViewModel
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachHostCalls
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.HOST_CALL_NOT_ATTACHED
+import si.goat.mobile.features.threads.PreviewComposerAttachHostCalls
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadPersistenceState
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.detail.ThreadViewModel
+import si.goat.mobile.features.threads.attach.ALERT_TITLE_ATTACH_FILE
+import si.goat.mobile.features.threads.attach.ALERT_TITLE_ATTACH_MEDIA
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_ATTACHMENTS
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_FILE_BYTES
+import si.goat.mobile.features.threads.attach.COMPOSER_MAX_IMAGE_BYTES
+import si.goat.mobile.features.threads.attach.CandidateAttachmentInput
+import si.goat.mobile.features.threads.attach.ComposerAttachText
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuActionId
+import si.goat.mobile.features.threads.attach.ComposerAttachmentMenuConfig
+import si.goat.mobile.features.threads.attach.ComposerCameraRefusal
+import si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan
+import si.goat.mobile.features.threads.attach.attachmentFailureDialog
+import si.goat.mobile.features.threads.attach.buildComposerAttachmentMenuItems
+import si.goat.mobile.features.threads.attach.cameraRefusalDialog
+import si.goat.mobile.features.threads.attach.clampFileAttachmentUploadBytes
+import si.goat.mobile.features.threads.attach.fileAttachmentTooLargeMessage
+import si.goat.mobile.features.threads.attach.formatComposerAttachmentSize
+import si.goat.mobile.features.threads.attach.resolveComposerMediaPickerPlan
+import si.goat.mobile.features.threads.attach.validateCapturedPhotoCandidate
+import si.goat.mobile.features.threads.attach.validatePickedFileCandidates
+import si.goat.mobile.features.threads.attach.validatePickedMediaCandidates
 
 internal fun ComposerAttachText.resolveEnglish(): String = when (this) {
     is ComposerAttachText.Res -> {

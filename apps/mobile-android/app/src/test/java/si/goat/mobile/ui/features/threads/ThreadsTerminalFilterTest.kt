@@ -2,6 +2,8 @@ package si.goat.mobile.ui.features.threads
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.threads.list.TerminalRosterStatus
+import si.goat.mobile.features.threads.list.classifyTerminal
 
 class ThreadsTerminalFilterTest {
     @Test

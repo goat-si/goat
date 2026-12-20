@@ -18,21 +18,21 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.cutover.SecureSecretStore
-import si.goat.mobile.features.voiceinput.live.LiveV2AudioFormat
-import si.goat.mobile.features.voiceinput.live.LiveV2ErrorCode
-import si.goat.mobile.features.voiceinput.live.LiveV2Offer
-import si.goat.mobile.features.voiceinput.live.LiveV2Role
-import si.goat.mobile.features.voiceinput.live.LiveVoiceAudioBridge
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpResponse
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2ByokStore
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2SessionState
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2StateHolder
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2WireClient
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketConnection
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWsFrame
+import si.goat.mobile.core.storage.SecureSecretStore
+import si.goat.mobile.features.voice.live.LiveV2AudioFormat
+import si.goat.mobile.features.voice.live.LiveV2ErrorCode
+import si.goat.mobile.features.voice.live.LiveV2Offer
+import si.goat.mobile.features.voice.live.LiveV2Role
+import si.goat.mobile.features.voice.live.LiveVoiceAudioBridge
+import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
+import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceV2ByokStore
+import si.goat.mobile.features.voice.live.LiveVoiceV2SessionState
+import si.goat.mobile.features.voice.live.LiveVoiceV2StateHolder
+import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
+import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)

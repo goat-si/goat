@@ -6,6 +6,18 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.palette.MessageMatch
+import si.goat.mobile.features.adaptive.palette.RankMessageMatchesOptions
+import si.goat.mobile.features.adaptive.palette.RankableMessageMatch
+import si.goat.mobile.features.adaptive.palette.SearchRange
+import si.goat.mobile.features.adaptive.palette.ThreadOpenStats
+import si.goat.mobile.features.adaptive.palette.ThreadSearchPick
+import si.goat.mobile.features.adaptive.palette.ThreadSearchSubject
+import si.goat.mobile.features.adaptive.palette.findSearchTokenRanges
+import si.goat.mobile.features.adaptive.palette.messageMatcher
+import si.goat.mobile.features.adaptive.palette.messagePhrase
+import si.goat.mobile.features.adaptive.palette.messageSearchTokens
+import si.goat.mobile.features.adaptive.palette.rankMessageMatches
 
 /**
  * Unit tests for message match ranking, snippet token range highlighting, and message grading.

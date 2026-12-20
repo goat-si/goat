@@ -4,6 +4,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.prs.detail.PullRequestAttachmentKind
+import si.goat.mobile.features.prs.detail.PullRequestInlineSpan
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownBlock
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownLogic
 
 class PullRequestMarkdownLogicTest {
     @Test

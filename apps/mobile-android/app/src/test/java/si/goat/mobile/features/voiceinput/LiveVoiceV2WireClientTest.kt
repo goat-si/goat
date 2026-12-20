@@ -12,37 +12,37 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.voiceinput.live.LIVE_V2_CAPABILITIES_PATH
-import si.goat.mobile.features.voiceinput.live.LIVE_V2_CLIENT_MAX_BYTES
-import si.goat.mobile.features.voiceinput.live.LIVE_V2_SERVER_MAX_BYTES
-import si.goat.mobile.features.voiceinput.live.LIVE_V2_SESSIONS_PATH
-import si.goat.mobile.features.voiceinput.live.LiveV2AudioFormat
-import si.goat.mobile.features.voiceinput.live.LiveV2Binding
-import si.goat.mobile.features.voiceinput.live.LiveV2CaptionOp
-import si.goat.mobile.features.voiceinput.live.LiveV2ClientControl
-import si.goat.mobile.features.voiceinput.live.LiveV2ErrorCode
-import si.goat.mobile.features.voiceinput.live.LiveV2InputPhase
-import si.goat.mobile.features.voiceinput.live.LiveV2Media
-import si.goat.mobile.features.voiceinput.live.LiveV2Offer
-import si.goat.mobile.features.voiceinput.live.LiveV2OutputPhase
-import si.goat.mobile.features.voiceinput.live.LiveV2Provider
-import si.goat.mobile.features.voiceinput.live.LiveV2Role
-import si.goat.mobile.features.voiceinput.live.LiveV2ServerPayload
-import si.goat.mobile.features.voiceinput.live.LiveV2StartRequest
-import si.goat.mobile.features.voiceinput.live.LiveV2Transport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokProvider
-import si.goat.mobile.features.voiceinput.live.LiveVoiceByokSecret
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpResponse
-import si.goat.mobile.features.voiceinput.live.LiveVoiceHttpTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2Codec
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2Error
-import si.goat.mobile.features.voiceinput.live.LiveVoiceV2WireClient
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketConnection
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWebSocketTransport
-import si.goat.mobile.features.voiceinput.live.LiveVoiceWsFrame
-import si.goat.mobile.features.voiceinput.live.buildLiveV2TargetRef
-import si.goat.mobile.features.voiceinput.live.classifyLiveVoiceHttpError
-import si.goat.mobile.features.voiceinput.live.isValidLiveV2SocketId
+import si.goat.mobile.features.voice.live.LIVE_V2_CAPABILITIES_PATH
+import si.goat.mobile.features.voice.live.LIVE_V2_CLIENT_MAX_BYTES
+import si.goat.mobile.features.voice.live.LIVE_V2_SERVER_MAX_BYTES
+import si.goat.mobile.features.voice.live.LIVE_V2_SESSIONS_PATH
+import si.goat.mobile.features.voice.live.LiveV2AudioFormat
+import si.goat.mobile.features.voice.live.LiveV2Binding
+import si.goat.mobile.features.voice.live.LiveV2CaptionOp
+import si.goat.mobile.features.voice.live.LiveV2ClientControl
+import si.goat.mobile.features.voice.live.LiveV2ErrorCode
+import si.goat.mobile.features.voice.live.LiveV2InputPhase
+import si.goat.mobile.features.voice.live.LiveV2Media
+import si.goat.mobile.features.voice.live.LiveV2Offer
+import si.goat.mobile.features.voice.live.LiveV2OutputPhase
+import si.goat.mobile.features.voice.live.LiveV2Provider
+import si.goat.mobile.features.voice.live.LiveV2Role
+import si.goat.mobile.features.voice.live.LiveV2ServerPayload
+import si.goat.mobile.features.voice.live.LiveV2StartRequest
+import si.goat.mobile.features.voice.live.LiveV2Transport
+import si.goat.mobile.features.voice.live.LiveVoiceByokProvider
+import si.goat.mobile.features.voice.live.LiveVoiceByokSecret
+import si.goat.mobile.features.voice.live.LiveVoiceHttpResponse
+import si.goat.mobile.features.voice.live.LiveVoiceHttpTransport
+import si.goat.mobile.features.voice.live.LiveVoiceV2Codec
+import si.goat.mobile.features.voice.live.LiveVoiceV2Error
+import si.goat.mobile.features.voice.live.LiveVoiceV2WireClient
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketConnection
+import si.goat.mobile.features.voice.live.LiveVoiceWebSocketTransport
+import si.goat.mobile.features.voice.live.LiveVoiceWsFrame
+import si.goat.mobile.features.voice.live.buildLiveV2TargetRef
+import si.goat.mobile.features.voice.live.classifyLiveVoiceHttpError
+import si.goat.mobile.features.voice.live.isValidLiveV2SocketId
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -360,7 +360,7 @@ class LiveVoiceV2WireClientTest {
         }
         val client = LiveVoiceV2WireClient(http, FakeWebSocketTransport())
 
-        val barge = client.bargeIn("sess_99", si.goat.mobile.features.voiceinput.live.LiveV2BargeInRequest(expectedTurnId = 6L)).getOrThrow()
+        val barge = client.bargeIn("sess_99", si.goat.mobile.features.voice.live.LiveV2BargeInRequest(expectedTurnId = 6L)).getOrThrow()
         assertTrue(barge.accepted)
         assertEquals("sess_99", barge.sessionId)
         assertEquals(6L, barge.cancelledTurnId)

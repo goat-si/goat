@@ -29,23 +29,29 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLink
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsSheetContent
-import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsSheetContent
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.files.PullRequestDiffRow
+import si.goat.mobile.features.prs.files.PullRequestFileDiffContent
+import si.goat.mobile.features.prs.files.PullRequestFileDiffStateHolder
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
+import si.goat.mobile.features.prs.files.PullRequestFilesSheetContent
+import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
 
 /**
  * Headless Light/Dark renders for slice `files` (`PullRequestFiles`, `PullRequestFile`, `ThreadPullRequests`).

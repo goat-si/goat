@@ -2,6 +2,15 @@ package si.goat.mobile.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.bots.BotRosterPhase
+import si.goat.mobile.features.bots.BotRosterSnapshot
+import si.goat.mobile.features.bots.BotTapAction
+import si.goat.mobile.features.bots.NewBotAction
+import si.goat.mobile.features.bots.botTapAction
+import si.goat.mobile.features.bots.generatedBotName
+import si.goat.mobile.features.bots.newBotAction
+import si.goat.mobile.features.bots.newBotUnavailable
 
 class BotRosterActionTest {
     @Test fun newBotTapChecksCatalogBeforePairingAndAvailability() {

@@ -13,14 +13,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotAvatarPathContract
-import si.goat.mobile.core.BotFaceContractBridge
-import si.goat.mobile.core.LiveBotAvatarCache
-import si.goat.mobile.core.RustDerivedBotFace
-import si.goat.mobile.core.avatarPath
-import si.goat.mobile.core.isValidBotAvatarPath
-import si.goat.mobile.core.validateBotAvatarPath
-import si.goat.mobile.features.goatbotfull.goatBotFaceEntry
+import si.goat.mobile.features.bots.BotAvatarPathContract
+import si.goat.mobile.features.bots.BotFaceContractBridge
+import si.goat.mobile.features.bots.LiveBotAvatarCache
+import si.goat.mobile.features.bots.RustDerivedBotFace
+import si.goat.mobile.features.bots.avatarPath
+import si.goat.mobile.features.bots.isValidBotAvatarPath
+import si.goat.mobile.features.bots.validateBotAvatarPath
+import si.goat.mobile.features.bots.chat.goatBotFaceEntry
 import si.goat.mobile.features.richcontent.code.openFenceCode
 import si.goat.mobile.features.richcontent.markdown.INLINE_MATH_TAG
 import si.goat.mobile.features.richcontent.markdown.InlineMarkdownColors
@@ -46,12 +46,12 @@ import si.goat.mobile.features.richcontent.markdown.THREAD_CHIP_TAG
 import si.goat.mobile.features.richcontent.markdown.TableColumnAlignment
 import si.goat.mobile.features.richcontent.markdown.inlineMarkdown
 import si.goat.mobile.features.richcontent.markdown.parseRichBlocks
-import si.goat.mobile.ui.features.thread.MarkdownBlock
-import si.goat.mobile.ui.features.thread.ThreadMarkdownBlockCache
-import si.goat.mobile.ui.theme.GoatThemePaletteBridge
-import si.goat.mobile.ui.theme.GoatThemePaletteId
-import si.goat.mobile.ui.theme.GoatThemePalettes
-import si.goat.mobile.ui.theme.RustMobileThemePaletteTokens
+import si.goat.mobile.features.threads.detail.MarkdownBlock
+import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
+import si.goat.mobile.designsystem.theme.GoatThemePaletteBridge
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
+import si.goat.mobile.designsystem.theme.RustMobileThemePaletteTokens
 
 /**
  * Wave-Wire-Android-4 verification suite:
@@ -153,9 +153,9 @@ class WaveWireAndroid4Test {
     @Test
     fun rs8_zeroDuplicatedAvatarPathRegexesInOwnedCoreFiles() {
         val ownedFiles = listOf(
-            "core/LiveBotAvatarCache.kt",
-            "core/LiveGoatBotFullService.kt",
-            "core/LiveBotRosterFrames.kt",
+            "features/bots/LiveBotAvatarCache.kt",
+            "features/bots/LiveGoatBotFullService.kt",
+            "features/bots/LiveBotRosterFrames.kt",
         )
         ownedFiles.forEach { rel ->
             val src = readAndroidMainSource(rel)

@@ -14,23 +14,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.LiveViewHostRpc
-import si.goat.mobile.core.ScopedLedgerResultStatus
-import si.goat.mobile.core.ScopedUsageLedgerData
-import si.goat.mobile.core.UsageChartKind
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLimitGroup
-import si.goat.mobile.core.UsageLongRangeView
-import si.goat.mobile.core.UsageMetric
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.core.UsageRange
-import si.goat.mobile.core.UsageResetCreditStatus
-import si.goat.mobile.core.UsageScopedTarget
-import si.goat.mobile.core.UsageSnapshotData
-import si.goat.mobile.core.UsageTab
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.liveview.LiveViewHostRpc
 
 sealed interface UsageScope {
     data object Connected : UsageScope

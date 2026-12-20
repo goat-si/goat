@@ -34,16 +34,16 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.components.GoatHairline
-import si.goat.mobile.ui.components.GoatSecondaryButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHairline
+import si.goat.mobile.designsystem.components.GoatSecondaryButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 internal enum class InitialLoadStatus {
     LOADING,

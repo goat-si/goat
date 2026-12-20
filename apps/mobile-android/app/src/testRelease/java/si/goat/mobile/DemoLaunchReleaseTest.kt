@@ -10,7 +10,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.app.GoatNativeApplication
+import si.goat.mobile.app.MainActivity
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

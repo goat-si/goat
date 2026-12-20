@@ -18,17 +18,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteRevocationReason
-import si.goat.mobile.core.NoteRevokedEnvironmentTombstone
-import si.goat.mobile.core.NoteSentEdit
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteWriteOutcome
-import si.goat.mobile.core.NoteWriteRequest
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
 
 interface NotesOutboxStorage {
     suspend fun load(): List<NoteOutboxRow>

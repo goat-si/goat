@@ -2,7 +2,7 @@ package si.goat.mobile.features.artifacts
 
 import org.json.JSONArray
 import org.json.JSONObject
-import si.goat.mobile.core.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactRecord
 import java.util.Locale
 
 /** Canonical 6 artifact export formats matching `goat2-contracts` `ArtifactKind`. */

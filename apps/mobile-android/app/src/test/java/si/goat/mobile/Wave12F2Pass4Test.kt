@@ -4,27 +4,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.pairing.ConnectHubIntent
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsChecklistStep
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsPage
-import si.goat.mobile.features.settingssuite.SettingsPageSection
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.SettingsWorkspaceDock
-import si.goat.mobile.features.settingssuite.openableChecklistSteps
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.renderedSections
-import si.goat.mobile.features.settingssuite.settingsActions
-import si.goat.mobile.features.settingssuite.settingsHubShowsBack
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.pairing.pairing.ConnectHubIntent
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.SettingsChecklistStep
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsPage
+import si.goat.mobile.features.settings.pages.SettingsPageSection
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.SettingsWorkspaceDock
+import si.goat.mobile.features.settings.machines.openableChecklistSteps
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.pages.renderedSections
+import si.goat.mobile.features.settings.settingsActions
+import si.goat.mobile.features.settings.settingsHubShowsBack
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.features.pairing.registerPairingDestinations
+import si.goat.mobile.features.pairing.flow.registerPairingDestinations
 
 /** Parity pass 4 rows of lane 12F: N5-303, N5-305 and N5-308. */
 class Wave12F2Pass4Test {

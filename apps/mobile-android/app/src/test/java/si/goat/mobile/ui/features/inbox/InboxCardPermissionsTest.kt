@@ -5,7 +5,17 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.inbox.InboxHandoffAction
+import si.goat.mobile.features.inbox.InboxHandoffKind
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.inbox.InboxQueueSnapshot
+import si.goat.mobile.features.inbox.InboxSecretKind
+import si.goat.mobile.features.inbox.InboxSecretReply
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.inbox.acceptsSecret
+import si.goat.mobile.features.inbox.allowsHandoff
+import si.goat.mobile.features.inbox.InboxQueueState
+import si.goat.mobile.features.inbox.InboxQueueViewModel
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class InboxCardPermissionsTest {

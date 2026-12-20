@@ -22,47 +22,47 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.FeedReadReceiptRow
-import si.goat.mobile.core.FeedRowDeliveryState
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.HostConnectionSummary
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientFrames
-import si.goat.mobile.core.LiveGoatCoreClientRuntime
-import si.goat.mobile.core.LiveHostRpcSessionCoordinator
-import si.goat.mobile.core.LiveRequestWire
-import si.goat.mobile.core.LiveViewHostRpc
-import si.goat.mobile.core.MobileWireFfi
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeRpcOutboundFrame
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ProviderApprovalDecision
-import si.goat.mobile.core.ReplayedHostSubscription
-import si.goat.mobile.core.RustRpcFfiAdapter
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.features.threadboard.BoardAuthor
-import si.goat.mobile.features.threadboard.BoardEventKind
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardPostKind
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.MobileWireBoardProjector
-import si.goat.mobile.features.threadboard.ProjectedBoardUpdate
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
-import si.goat.mobile.features.wave11f.LiveWave11FThreadServices
-import si.goat.mobile.features.wave11f.liveWave11FServices
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.FeedReadReceiptRow
+import si.goat.mobile.core.rpc.FeedRowDeliveryState
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFrames
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.core.rpc.LiveHostRpcSessionCoordinator
+import si.goat.mobile.core.rpc.LiveRequestWire
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.core.rpc.MobileWireFfi
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeRpcOutboundFrame
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ProviderApprovalDecision
+import si.goat.mobile.core.rpc.ReplayedHostSubscription
+import si.goat.mobile.core.rpc.RustRpcFfiAdapter
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.features.threads.board.BoardAuthor
+import si.goat.mobile.features.threads.board.BoardEventKind
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardPostKind
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.MobileWireBoardProjector
+import si.goat.mobile.features.threads.board.ProjectedBoardUpdate
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.liveview.overlay.LiveWave11FThreadServices
+import si.goat.mobile.features.liveview.overlay.liveWave11FServices
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -193,7 +193,7 @@ class WaveWireAndroid5Test {
         // Subscribe to an active thread and deliver cursors for both cards and thread.
         runtime.setActiveThreadPresence(host.environmentId, "thr-99")
         runtime.ensureThreadSubscribed(
-            si.goat.mobile.core.HostScopedThreadId(host.environmentId, "thr-99"),
+            si.goat.mobile.core.models.HostScopedThreadId(host.environmentId, "thr-99"),
             loadInitialPage = false,
         )
         bridge.emitInboundFrame(

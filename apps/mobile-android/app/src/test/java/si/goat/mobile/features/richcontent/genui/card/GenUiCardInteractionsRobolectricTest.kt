@@ -37,7 +37,7 @@ import si.goat.mobile.features.richcontent.genui.card.GenUiCardTestFixtures.text
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Robolectric Compose interaction tests for GenUI cards: `text_input` IME submit gating,

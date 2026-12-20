@@ -12,7 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 
 /** Review finding 1 on a wide window: the rail's New thread and the empty pane's New thread both open the draft. */
 @RunWith(RobolectricTestRunner::class)

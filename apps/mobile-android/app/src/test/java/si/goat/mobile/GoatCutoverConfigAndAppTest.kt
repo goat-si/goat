@@ -14,10 +14,10 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.cutover.KeyStoreLookup
-import si.goat.mobile.cutover.LegacyExpoSecureStoreMigrator
-import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.storage.KeyStoreLookup
+import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
+import si.goat.mobile.core.storage.SecureSecretStore
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetProvider
 import java.io.File
 import java.nio.charset.StandardCharsets
@@ -27,6 +27,8 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.GoatNativeApplication
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])

@@ -1,8 +1,8 @@
 package si.goat.mobile.features.artifacts
 
 import kotlinx.coroutines.flow.update
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.HostCallResult
 
 /**
  * Mutation flows for [ArtifactsController] (pin, rename, star, delete, restore), mirroring RN

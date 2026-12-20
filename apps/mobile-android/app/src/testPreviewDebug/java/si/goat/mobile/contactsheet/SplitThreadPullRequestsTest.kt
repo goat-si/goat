@@ -11,7 +11,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 
 /** N17-103. The split header has no PRs pill. The linked sheet still accepts the same scoped route as the list. */
 @RunWith(RobolectricTestRunner::class)

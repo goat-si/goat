@@ -15,13 +15,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotRosterEntry
-import si.goat.mobile.core.InboxQueueItem
-import si.goat.mobile.core.InboxQueueKind
-import si.goat.mobile.core.botStatusLine
-import si.goat.mobile.ui.features.inbox.InboxQueueState
-import si.goat.mobile.ui.features.inbox.inboxVisibleKinds
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.bots.BotRosterEntry
+import si.goat.mobile.features.inbox.InboxQueueItem
+import si.goat.mobile.features.inbox.InboxQueueKind
+import si.goat.mobile.features.bots.botStatusLine
+import si.goat.mobile.features.inbox.InboxQueueState
+import si.goat.mobile.features.inbox.inboxVisibleKinds
+import si.goat.mobile.designsystem.theme.GoatTokens
 import java.io.File
 
 /**
@@ -37,32 +37,32 @@ class Wave7CCoreTabsAppearanceTest {
     @Test
     fun p1_typographyEnforces12spFloorAndNoSubFloorLabelSmallInOwnedUi() {
         val ownedFiles = listOf(
-            "ui/components/GoatCommonComponents.kt",
-            "ui/workspace/WorkspaceShell.kt",
-            "ui/workspace/WorkspaceTabHeader.kt",
-            "ui/workspace/WorkspaceMuseDock.kt",
-            "ui/features/bots/BotsScreen.kt",
-            "ui/features/bots/BotsRosterContent.kt",
-            "ui/features/threads/ThreadsScreen.kt",
-            "ui/features/threads/ThreadsTabHeader.kt",
-            "ui/features/threads/ThreadsFilterRow.kt",
-            "ui/features/threads/ThreadsComponents.kt",
-            "ui/features/threads/ThreadsRowMetaComponents.kt",
-            "ui/features/threads/ThreadsRowContextMenu.kt",
-            "ui/features/threads/ThreadsActionDialogs.kt",
-            "ui/features/threads/ThreadsSectionComponents.kt",
-            "ui/features/threads/ThreadsTerminalsView.kt",
-            "ui/features/threads/ThreadsEmptyBody.kt",
-            "ui/features/threads/OfflineHubRecoveryBanner.kt",
-            "ui/components/GoatWorkspaceControls.kt",
-            "ui/components/GoatEmptyAndRosterComponents.kt",
-            "ui/components/GoatListSectionComponents.kt",
-            "ui/components/GoatRowInteractionComponents.kt",
-            "ui/features/inbox/InboxScreen.kt",
-            "ui/components/GoatInboxGroup.kt",
-            "ui/components/GoatInboxControls.kt",
-            "ui/features/library/LibraryScreen.kt",
-            "ui/components/GoatLibraryComponents.kt",
+            "designsystem/components/GoatCommonComponents.kt",
+            "navigation/WorkspaceShell.kt",
+            "navigation/WorkspaceTabHeader.kt",
+            "navigation/WorkspaceMuseDock.kt",
+            "features/bots/tab/BotsScreen.kt",
+            "features/bots/tab/BotsRosterContent.kt",
+            "features/threads/list/ThreadsScreen.kt",
+            "features/threads/list/ThreadsTabHeader.kt",
+            "features/threads/list/ThreadsFilterRow.kt",
+            "features/threads/list/ThreadsComponents.kt",
+            "features/threads/list/ThreadsRowMetaComponents.kt",
+            "features/threads/list/ThreadsRowContextMenu.kt",
+            "features/threads/list/ThreadsActionDialogs.kt",
+            "features/threads/list/ThreadsSectionComponents.kt",
+            "features/threads/list/ThreadsTerminalsView.kt",
+            "features/threads/list/ThreadsEmptyBody.kt",
+            "features/threads/list/OfflineHubRecoveryBanner.kt",
+            "designsystem/components/GoatWorkspaceControls.kt",
+            "designsystem/components/GoatEmptyAndRosterComponents.kt",
+            "designsystem/components/GoatListSectionComponents.kt",
+            "designsystem/components/GoatRowInteractionComponents.kt",
+            "features/inbox/InboxScreen.kt",
+            "designsystem/components/GoatInboxGroup.kt",
+            "designsystem/components/GoatInboxControls.kt",
+            "features/library/memory/LibraryScreen.kt",
+            "designsystem/components/GoatLibraryComponents.kt",
         )
         ownedFiles.forEach { path ->
             val content = source(path)
@@ -106,12 +106,12 @@ class Wave7CCoreTabsAppearanceTest {
         assertFalse(settledStatus.working)
         assertEquals("Support", settledStatus.subtitle)
 
-        val botsComponents = source("ui/features/bots/BotsRosterContent.kt")
-        val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
-        val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
-        val inboxGroup = source("ui/components/GoatInboxGroup.kt")
-        val inboxControls = source("ui/components/GoatInboxControls.kt")
-        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
+        val botsComponents = source("features/bots/tab/BotsRosterContent.kt")
+        val threadsComponents = source("features/threads/list/ThreadsComponents.kt")
+        val inboxScreen = source("features/inbox/InboxScreen.kt")
+        val inboxGroup = source("designsystem/components/GoatInboxGroup.kt")
+        val inboxControls = source("designsystem/components/GoatInboxControls.kt")
+        val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
 
         assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Online' badge", botsComponents.contains("\"Online\""))
         assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
@@ -119,7 +119,7 @@ class Wave7CCoreTabsAppearanceTest {
         assertFalse("P1/PHIL-02: InboxScreen must not render 'Completed' badge", inboxScreen.contains("\"Completed\""))
         assertFalse("P1/PHIL-02: GoatInboxGroup must not render 'Completed' badge", inboxGroup.contains("\"Completed\""))
 
-        val threadsSectionComponents = source("ui/features/threads/ThreadsSectionComponents.kt")
+        val threadsSectionComponents = source("features/threads/list/ThreadsSectionComponents.kt")
         assertFalse("P1/PHIL-03: BotsRosterContent must not use green statusOnline", botsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsComponents must not use green statusOnline", threadsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsSectionComponents must not use green statusOnline", threadsSectionComponents.contains("statusOnline"))
@@ -127,7 +127,7 @@ class Wave7CCoreTabsAppearanceTest {
         // overflow button) and gate the interactive PR control on navigator.canOpen.
         assertFalse("TICKET-09: ThreadsComponents must use flat rows, not bordered cards", threadsComponents.contains("BorderStroke"))
         assertFalse("TICKET-09: ThreadsComponents must not show fabricated MoreVert overflow button", threadsComponents.contains("MoreVert"))
-        val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
+        val threadsScreen = source("features/threads/list/ThreadsScreen.kt")
         assertTrue(
             "pass-3 N2-08: ThreadsScreen must gate row/PR navigation on navigator.canOpen",
             threadsScreen.contains("navigator.canOpen("),
@@ -140,10 +140,10 @@ class Wave7CCoreTabsAppearanceTest {
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
-        val inboxControls = source("ui/components/GoatInboxControls.kt")
-        val header = source("ui/workspace/WorkspaceTabHeader.kt")
-        val goatHeader = source("ui/components/GoatHeader.kt")
+        val libraryComponents = source("designsystem/components/GoatLibraryComponents.kt")
+        val inboxControls = source("designsystem/components/GoatInboxControls.kt")
+        val header = source("navigation/WorkspaceTabHeader.kt")
+        val goatHeader = source("designsystem/components/GoatHeader.kt")
 
         // Library rows use one shared card, without another nested surface.
         val libraryRowBlock = functionBody(libraryComponents, "fun GoatLibraryRow(")

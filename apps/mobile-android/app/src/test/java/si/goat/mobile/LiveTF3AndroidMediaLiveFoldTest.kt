@@ -19,40 +19,41 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.LiveGoatCoreClient
-import si.goat.mobile.core.LiveGoatCoreClientDevParsers
-import si.goat.mobile.core.LiveGoatCoreClientFeedParser
-import si.goat.mobile.core.LiveGoatCoreClientItemParser
-import si.goat.mobile.core.LivePenHttp
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeShellCardRecord
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PenPhoneIdentityRecord
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.TerminalStatus
-import si.goat.mobile.core.ThreadFeedItem
-import si.goat.mobile.core.ThreadFeedMessage
-import si.goat.mobile.core.ThreadListStatus
-import si.goat.mobile.core.ThreadMessageKind
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.core.ThreadsTerminalClient
-import si.goat.mobile.features.composerattach.DynamicPickVisualMediaContract
-import si.goat.mobile.features.composerattach.DynamicPickVisualMediaInput
-import si.goat.mobile.features.composerattach.resolveComposerMediaPickerPlan
-import si.goat.mobile.ui.features.thread.ThreadFeedController
-import si.goat.mobile.ui.features.thread.ThreadFeedRow
-import si.goat.mobile.ui.features.thread.ThreadMarkdownBlockCache
-import si.goat.mobile.ui.features.thread.deduplicateFeedRowKeys
-import si.goat.mobile.ui.features.threads.ThreadListV2Entry
-import si.goat.mobile.ui.features.threads.ThreadsViewModel
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientItemParser
+import si.goat.mobile.core.ffi.LivePenHttp
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.ffi.PenPhoneIdentityRecord
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadListStatus
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaContract
+import si.goat.mobile.features.threads.attach.DynamicPickVisualMediaInput
+import si.goat.mobile.features.threads.attach.resolveComposerMediaPickerPlan
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.detail.ThreadFeedRow
+import si.goat.mobile.features.threads.detail.ThreadMarkdownBlockCache
+import si.goat.mobile.features.threads.detail.deduplicateFeedRowKeys
+import si.goat.mobile.features.threads.list.ThreadListV2Entry
+import si.goat.mobile.features.threads.list.ThreadsViewModel
 import java.io.File
+import si.goat.mobile.app.CutoverMigrationState
 
 /**
  * Red-first contract suite for Android TF3-B real-device fixes:
@@ -181,9 +182,9 @@ class LiveTF3AndroidMediaLiveFoldTest {
         val first = resolveComposerMediaPickerPlan(existingCount = 0, maxVideoBytes = null, platformMaxItems = 100)
         val second = resolveComposerMediaPickerPlan(existingCount = 1, maxVideoBytes = null, platformMaxItems = 100)
         val third = resolveComposerMediaPickerPlan(existingCount = 2, maxVideoBytes = null, platformMaxItems = 100)
-        assertTrue(first is si.goat.mobile.features.composerattach.ComposerMediaPickerPlan.Multiple)
-        assertTrue(second is si.goat.mobile.features.composerattach.ComposerMediaPickerPlan.Multiple)
-        assertTrue(third is si.goat.mobile.features.composerattach.ComposerMediaPickerPlan.Multiple)
+        assertTrue(first is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
+        assertTrue(second is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
+        assertTrue(third is si.goat.mobile.features.threads.attach.ComposerMediaPickerPlan.Multiple)
     }
 
     // ---- Area 2 + Addendum (825CC3DE): Live Streaming, Stale Bubble, Seq Ordering, Role Alignment ----
@@ -521,8 +522,8 @@ class LiveTF3AndroidMediaLiveFoldTest {
         )
         runCurrent()
 
-        val liveAsCore: si.goat.mobile.core.GoatCoreClient = live
-        val gatedAsCore: si.goat.mobile.core.GoatCoreClient = gated
+        val liveAsCore: si.goat.mobile.core.models.GoatCoreClient = live
+        val gatedAsCore: si.goat.mobile.core.models.GoatCoreClient = gated
         assertTrue("LiveGoatCoreClient must implement ThreadsTerminalClient", liveAsCore is ThreadsTerminalClient)
         assertTrue("CutoverGatedGoatCoreClient must implement ThreadsTerminalClient", gatedAsCore is ThreadsTerminalClient)
 

@@ -14,43 +14,44 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotNotes
-import si.goat.mobile.core.ClientCacheSummary
-import si.goat.mobile.core.ConnectionRouteKind
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.CutoverGatedGoatCoreClient
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.GoatMemoryClient
-import si.goat.mobile.core.LiveGoatCoreClientReconnect
-import si.goat.mobile.core.LiveGoatCoreClientRuntime
-import si.goat.mobile.core.MemoryDocument
-import si.goat.mobile.core.MemoryFile
-import si.goat.mobile.core.MemoryStatus
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientBridge
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NativeShellCardRecord
-import si.goat.mobile.core.NoteDocumentItem
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteRevocationReason
-import si.goat.mobile.core.NoteRevokedEnvironmentTombstone
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PersistedPairedHost
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadControlOperationsClient
-import si.goat.mobile.core.UniFFIPenSocketProxy
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.core.resolveThreadControlOperationsClient
-import si.goat.mobile.ui.features.library.MemoryController
-import si.goat.mobile.ui.features.library.MemoryLoad
+import si.goat.mobile.features.library.BotNotes
+import si.goat.mobile.core.auth.ClientCacheSummary
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.rpc.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.library.GoatMemoryClient
+import si.goat.mobile.core.transport.LiveGoatCoreClientReconnect
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.library.MemoryDocument
+import si.goat.mobile.features.library.MemoryFile
+import si.goat.mobile.features.library.MemoryStatus
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientBridge
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.ffi.NativeShellCardRecord
+import si.goat.mobile.features.notes.NoteDocumentItem
+import si.goat.mobile.features.notes.NoteOutboxRow
+import si.goat.mobile.features.notes.NoteRevocationReason
+import si.goat.mobile.features.notes.NoteRevokedEnvironmentTombstone
+import si.goat.mobile.features.notes.NoteStatus
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.core.transport.PersistedPairedHost
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.ThreadControlOperationsClient
+import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.threads.resolveThreadControlOperationsClient
+import si.goat.mobile.features.library.memory.MemoryController
+import si.goat.mobile.features.library.memory.MemoryLoad
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
+import si.goat.mobile.app.CutoverMigrationState
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AndroidBeta6IntegrationAndBurstSafeguardsTest {
@@ -166,15 +167,15 @@ class AndroidBeta6IntegrationAndBurstSafeguardsTest {
         val recordedCalls = CopyOnWriteArrayList<String>()
         val preview = PreviewGoatCoreClient()
         val fakeUnderlying = object : GoatCoreClient by preview, ThreadControlOperationsClient {
-            override suspend fun goalControl(threadId: String, action: si.goat.mobile.core.GoalControlAction) = CoreActionResult.Accepted
-            override suspend fun persistenceControl(threadId: String, action: si.goat.mobile.core.PersistenceControlAction, expectedRunId: String) = CoreActionResult.Accepted
+            override suspend fun goalControl(threadId: String, action: si.goat.mobile.features.threads.GoalControlAction) = CoreActionResult.Accepted
+            override suspend fun persistenceControl(threadId: String, action: si.goat.mobile.features.threads.PersistenceControlAction, expectedRunId: String) = CoreActionResult.Accepted
             override suspend fun mergeBack(threadId: String, targetThreadId: String, runId: String?) = CoreActionResult.Accepted
-            override suspend fun restoreThreadWorkspace(threadId: String, mode: si.goat.mobile.core.WorkspaceRestoreMode) = CoreActionResult.Accepted
+            override suspend fun restoreThreadWorkspace(threadId: String, mode: si.goat.mobile.features.threads.WorkspaceRestoreMode) = CoreActionResult.Accepted
             override suspend fun changeThreadWorkspace(
                 threadId: String,
-                workspaceStrategy: si.goat.mobile.core.ThreadWorkspaceStrategy,
-                expectedWorktreePath: si.goat.mobile.core.NullableGuard<String>,
-                expectedBranch: si.goat.mobile.core.NullableGuard<String>,
+                workspaceStrategy: si.goat.mobile.features.threads.ThreadWorkspaceStrategy,
+                expectedWorktreePath: si.goat.mobile.features.threads.NullableGuard<String>,
+                expectedBranch: si.goat.mobile.features.threads.NullableGuard<String>,
             ) = CoreActionResult.Accepted
             override suspend fun reorderQueuedInputs(threadId: String, inputIds: List<String>, expectedQueueRevision: Long?) = CoreActionResult.Accepted
             override suspend fun promoteQueuedToSteer(threadId: String, inputId: String) = CoreActionResult.Accepted
@@ -187,9 +188,9 @@ class AndroidBeta6IntegrationAndBurstSafeguardsTest {
             }
             override suspend fun editQueuedInput(threadId: String, inputId: String, text: String, expectedQueueRevision: Long?) = CoreActionResult.Accepted
             override suspend fun resumeQueue(threadId: String, expectedQueueRevision: Long?) = CoreActionResult.Accepted
-            override suspend fun stopAgents(threadId: String, targets: List<si.goat.mobile.core.StopAgentTargetSpec>) = CoreActionResult.Accepted
+            override suspend fun stopAgents(threadId: String, targets: List<si.goat.mobile.features.threads.StopAgentTargetSpec>) = CoreActionResult.Accepted
             override suspend fun getTurnItem(threadId: String, itemId: String, runId: String?) = CoreValueResult.Success(org.json.JSONObject())
-            override suspend fun setMachineInterest(environmentId: String?, machineNodeId: String, machineName: String, level: si.goat.mobile.core.MachineInterestLevel) = CoreActionResult.Accepted
+            override suspend fun setMachineInterest(environmentId: String?, machineNodeId: String, machineName: String, level: si.goat.mobile.features.threads.MachineInterestLevel) = CoreActionResult.Accepted
 
             override suspend fun enqueueNoteOutboxRow(
                 environmentId: String,

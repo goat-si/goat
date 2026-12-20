@@ -9,8 +9,8 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.ui.features.bots.BotsConnectionStrip
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.bots.tab.BotsConnectionStrip
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

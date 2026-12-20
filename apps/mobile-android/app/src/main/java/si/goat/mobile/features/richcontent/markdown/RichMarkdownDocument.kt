@@ -73,8 +73,8 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.navigation.open
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 /**
  * Parsed document payload cached across 120Hz LazyColumn scroll recycles and produced incrementally
@@ -469,7 +469,7 @@ private fun shiftRichBlockOffset(block: RichBlock, delta: Int): RichBlock {
 }
 
 /**
- * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.ui.features.thread.ThreadAssistantReader])
+ * True when an ancestor (such as [RichMarkdownDocument] or [si.goat.mobile.features.threads.detail.ThreadAssistantReader])
  * already owns a [SelectionContainer], preventing per-paragraph / per-cell nested SelectionContainer explosion.
  */
 internal val LocalInsideSelectionContainer = staticCompositionLocalOf { false }

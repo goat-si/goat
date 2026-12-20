@@ -2,7 +2,13 @@ package si.goat.mobile.ui.features.thread
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedCommandAction
+import si.goat.mobile.features.threads.ThreadFeedCommandActionType
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedToolAction
+import si.goat.mobile.features.threads.detail.summarizeThreadWork
 
 class ThreadCommandSummaryTest {
     @Test fun mixedCommandActionsCountEachSearchAndListAndDeduplicateReads() {

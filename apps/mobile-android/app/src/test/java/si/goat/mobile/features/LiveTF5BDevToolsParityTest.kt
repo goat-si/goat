@@ -18,59 +18,59 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.FakeNativeClientBridge
-import si.goat.mobile.core.ClientCacheSummary
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.DiffFileStatus
-import si.goat.mobile.core.DiffLineItem
-import si.goat.mobile.core.DiffLineKind
-import si.goat.mobile.core.DiffScope
-import si.goat.mobile.core.FleetHubClient
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.GoatRemoteMachinesSource
-import si.goat.mobile.core.HostConnectionSummary
-import si.goat.mobile.core.LiveGoatCoreClientDevParsers
-import si.goat.mobile.core.LiveGoatCoreClientDevSurfaces
-import si.goat.mobile.core.LiveGoatCoreClientRuntime
-import si.goat.mobile.core.LiveTerminalFrameState
-import si.goat.mobile.core.LiveTerminalStreamClient
-import si.goat.mobile.core.LiveViewHostRpc
-import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskFleetMachine
-import si.goat.mobile.core.NewTaskFleetStatus
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.PairingState
-import si.goat.mobile.core.PenChannel
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.TerminalDimensions
-import si.goat.mobile.core.TerminalMetadata
-import si.goat.mobile.core.TerminalSessionItem
-import si.goat.mobile.core.TerminalSnapshot
-import si.goat.mobile.core.TerminalStatus
-import si.goat.mobile.core.ThreadDetailSnapshot
-import si.goat.mobile.core.ThreadSummary
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.features.diffviewer.DiffFileLoadState
-import si.goat.mobile.features.diffviewer.DiffLineCommentTarget
-import si.goat.mobile.features.diffviewer.DiffViewerLoadState
-import si.goat.mobile.features.diffviewer.DiffViewerViewModel
-import si.goat.mobile.features.diffviewer.ReviewCommentSelectionStore
-import si.goat.mobile.features.diffviewer.resolveProjectFilesArgs
-import si.goat.mobile.features.diffviewer.resolveThreadFileArgs
-import si.goat.mobile.features.diffviewer.resolveThreadFilesArgs
-import si.goat.mobile.features.diffviewer.resolveThreadReviewArgs
-import si.goat.mobile.features.diffviewer.resolveThreadTerminalArgs
-import si.goat.mobile.features.filesbrowser.FilePreviewLoadState
-import si.goat.mobile.features.filesbrowser.FilesBrowserLoadState
-import si.goat.mobile.features.filesbrowser.FilesBrowserViewModel
-import si.goat.mobile.features.terminal.TerminalLoadState
-import si.goat.mobile.features.terminal.TerminalQuickKey
-import si.goat.mobile.features.terminal.TerminalViewModel
+import si.goat.mobile.core.auth.ClientCacheSummary
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.DiffFileStatus
+import si.goat.mobile.features.devtools.DiffLineItem
+import si.goat.mobile.features.devtools.DiffLineKind
+import si.goat.mobile.features.devtools.DiffScope
+import si.goat.mobile.core.transport.FleetHubClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.library.GoatRemoteMachinesSource
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.features.devtools.LiveGoatCoreClientDevParsers
+import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.devtools.LiveTerminalFrameState
+import si.goat.mobile.features.devtools.LiveTerminalStreamClient
+import si.goat.mobile.features.liveview.LiveViewHostRpc
+import si.goat.mobile.core.ffi.NativeChangeKind
+import si.goat.mobile.core.ffi.NativeClientChange
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskFleetMachine
+import si.goat.mobile.core.models.NewTaskFleetStatus
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.auth.PairingState
+import si.goat.mobile.core.transport.PenChannel
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.TerminalDimensions
+import si.goat.mobile.features.devtools.TerminalMetadata
+import si.goat.mobile.features.devtools.TerminalSessionItem
+import si.goat.mobile.features.devtools.TerminalSnapshot
+import si.goat.mobile.features.devtools.TerminalStatus
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.devtools.diff.DiffFileLoadState
+import si.goat.mobile.features.devtools.diff.DiffLineCommentTarget
+import si.goat.mobile.features.devtools.diff.DiffViewerLoadState
+import si.goat.mobile.features.devtools.diff.DiffViewerViewModel
+import si.goat.mobile.features.devtools.diff.ReviewCommentSelectionStore
+import si.goat.mobile.features.devtools.diff.resolveProjectFilesArgs
+import si.goat.mobile.features.devtools.diff.resolveThreadFileArgs
+import si.goat.mobile.features.devtools.diff.resolveThreadFilesArgs
+import si.goat.mobile.features.devtools.diff.resolveThreadReviewArgs
+import si.goat.mobile.features.devtools.diff.resolveThreadTerminalArgs
+import si.goat.mobile.features.devtools.files.FilePreviewLoadState
+import si.goat.mobile.features.devtools.files.FilesBrowserLoadState
+import si.goat.mobile.features.devtools.files.FilesBrowserViewModel
+import si.goat.mobile.features.devtools.terminal.TerminalLoadState
+import si.goat.mobile.features.devtools.terminal.TerminalQuickKey
+import si.goat.mobile.features.devtools.terminal.TerminalViewModel
 import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatTerminalTarget
@@ -508,7 +508,7 @@ class LiveTF5BDevToolsParityTest {
                     path: String,
                     startLine: Int,
                     endLine: Int,
-                ): CoreValueResult<si.goat.mobile.core.FilePreviewResult> {
+                ): CoreValueResult<si.goat.mobile.features.devtools.FilePreviewResult> {
                     requestedRanges += Triple(path, startLine, endLine)
                     return base.loadFilePreview(threadId, "apps/mobile-ios/Package.swift", startLine, endLine)
                 }
@@ -1232,9 +1232,9 @@ class LiveTF5BDevToolsParityTest {
     fun s6_10_terminalAllowsKoreanCjkImeAndChunksLargePasteSurrogateSafely() =
         runTest(UnconfinedTestDispatcher()) {
             val terminalScreenFile = listOf(
-                File("src/main/java/si/goat/mobile/features/terminal/TerminalScreen.kt"),
-                File("app/src/main/java/si/goat/mobile/features/terminal/TerminalScreen.kt"),
-                File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/terminal/TerminalScreen.kt"),
+                File("src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
+                File("app/src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
+                File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/devtools/terminal/TerminalScreen.kt"),
             ).first { it.isFile }
             val text = terminalScreenFile.readText()
             assertFalse(

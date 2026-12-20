@@ -10,7 +10,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.features.newtask.DelayedNewTaskClient
-import si.goat.mobile.features.newtask.startNewTask
+import si.goat.mobile.features.threads.newtask.startNewTask
 
 /**
  * Pass 6 N7-209 in the running app: the draft takes typing while its models load, with RN's "Ask anything"

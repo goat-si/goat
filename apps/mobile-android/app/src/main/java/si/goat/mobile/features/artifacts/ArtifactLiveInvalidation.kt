@@ -8,9 +8,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.ArtifactWrite
-import si.goat.mobile.core.HostCallResult
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.ArtifactWrite
+import si.goat.mobile.core.media.HostCallResult
 
 /** Canonical result of `artifact_save_to_workspace`. */
 data class ArtifactSavedToWorkspace(

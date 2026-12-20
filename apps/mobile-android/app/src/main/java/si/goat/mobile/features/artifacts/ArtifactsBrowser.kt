@@ -52,16 +52,16 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
-import si.goat.mobile.core.ArtifactRecord
-import si.goat.mobile.core.GoatRichContentHost
+import si.goat.mobile.core.media.ArtifactRecord
+import si.goat.mobile.core.media.GoatRichContentHost
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
-import si.goat.mobile.ui.components.GoatIconButton
-import si.goat.mobile.ui.components.GoatPrimaryButton
-import si.goat.mobile.ui.theme.GoatRadius
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.theme.GoatType
+import si.goat.mobile.designsystem.components.GoatIconButton
+import si.goat.mobile.designsystem.components.GoatPrimaryButton
+import si.goat.mobile.designsystem.theme.GoatRadius
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatType
 
 /**
  * Embedded Artifacts list browser mirroring RN `ArtifactsBrowser` (ArtifactsBrowser.tsx:194-820) for

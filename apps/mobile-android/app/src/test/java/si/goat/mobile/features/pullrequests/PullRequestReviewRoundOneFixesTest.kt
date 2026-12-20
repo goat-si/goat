@@ -25,21 +25,21 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestRefreshSignals
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentLogic
-import si.goat.mobile.features.pullrequests.detail.PullRequestAgentTask
-import si.goat.mobile.features.pullrequests.detail.PullRequestDetailViewModel
-import si.goat.mobile.features.pullrequests.sheets.PullRequestEditStateHolder
-import si.goat.mobile.features.pullrequests.ui.PullRequestRetainedHolders
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestRefreshSignals
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestUpdateInput
+import si.goat.mobile.features.prs.detail.PullRequestAgentLogic
+import si.goat.mobile.features.prs.detail.PullRequestAgentTask
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.sheets.PullRequestEditStateHolder
+import si.goat.mobile.features.prs.ui.PullRequestRetainedHolders
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
 
 /** Regressions for review round 1: stale reads, refresh after writes, new-thread gating and retained holders. */
 @OptIn(ExperimentalCoroutinesApi::class)

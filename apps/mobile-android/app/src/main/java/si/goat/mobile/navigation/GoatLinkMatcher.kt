@@ -1,8 +1,7 @@
 package si.goat.mobile.navigation
 
 import java.net.URLDecoder
-// Hook for Wave 11F (N5-203/N5-205): ThreadBrowserPreview surface type.
-import si.goat.mobile.features.remotebrowser.RemoteBrowserSurface
+import si.goat.mobile.features.liveview.remotebrowser.RemoteBrowserSurface
 
 /** Matches a link path against the RN `linking` patterns in [GoatRouteName.linkingPath]. */
 internal object GoatLinkMatcher {

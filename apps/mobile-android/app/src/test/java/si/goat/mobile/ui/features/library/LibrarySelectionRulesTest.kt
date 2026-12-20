@@ -2,8 +2,10 @@ package si.goat.mobile.ui.features.library
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.FleetMachine
-import si.goat.mobile.core.FleetStatus
+import si.goat.mobile.core.transport.FleetMachine
+import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.features.library.memory.LibraryMachineSelection
+import si.goat.mobile.features.library.memory.orderedLibraryMachines
 
 class LibrarySelectionRulesTest {
     @Test fun allMachinesUsesSavedChoiceThenConnectionRankAndLatestActivity() {

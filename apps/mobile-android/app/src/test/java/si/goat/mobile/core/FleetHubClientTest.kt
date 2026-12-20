@@ -4,6 +4,8 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
 
 class FleetHubClientTest {
     @Test fun previewPromotesOnlyKnownMachines() = runBlocking {

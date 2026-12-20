@@ -14,6 +14,11 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.KeyboardRouteContext
+import si.goat.mobile.features.adaptive.keyboard.THREAD_JUMP_COMMANDS
+import si.goat.mobile.features.adaptive.keyboard.enabledHardwareKeyboardCommands
+import si.goat.mobile.features.adaptive.keyboard.keyboardRouteContext
 
 /**
  * Pure JVM tests for [enabledHardwareKeyboardCommands] and [keyboardRouteContext].

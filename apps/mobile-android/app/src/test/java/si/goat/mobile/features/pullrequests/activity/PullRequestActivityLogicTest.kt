@@ -4,16 +4,29 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestActivity
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestComment
-import si.goat.mobile.features.pullrequests.data.PullRequestCommentKind
-import si.goat.mobile.features.pullrequests.data.PullRequestCommit
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestReaction
-import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewThread
-import si.goat.mobile.features.pullrequests.data.PullRequestThreadComment
+import si.goat.mobile.features.prs.data.PullRequestActivity
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestComment
+import si.goat.mobile.features.prs.data.PullRequestCommentKind
+import si.goat.mobile.features.prs.data.PullRequestCommit
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestReaction
+import si.goat.mobile.features.prs.data.PullRequestReactionContent
+import si.goat.mobile.features.prs.data.PullRequestReviewThread
+import si.goat.mobile.features.prs.data.PullRequestThreadComment
+import si.goat.mobile.features.prs.activity.ActivityFilter
+import si.goat.mobile.features.prs.activity.ActivityFilterKind
+import si.goat.mobile.features.prs.activity.DEFAULT_ACTIVITY_FILTER
+import si.goat.mobile.features.prs.activity.PendingPullRequestReaction
+import si.goat.mobile.features.prs.activity.TimelineRowItem
+import si.goat.mobile.features.prs.activity.applyPendingPullRequestReactions
+import si.goat.mobile.features.prs.activity.buildTimelineRows
+import si.goat.mobile.features.prs.activity.collapsedTimelineCommentMarkdown
+import si.goat.mobile.features.prs.activity.discussionCommentCountLabel
+import si.goat.mobile.features.prs.activity.filterPullRequestActivity
+import si.goat.mobile.features.prs.activity.isLongTimelineComment
+import si.goat.mobile.features.prs.activity.pullRequestReactionTooltip
+import si.goat.mobile.features.prs.activity.pullRequestReactionsSignature
 
 class PullRequestActivityLogicTest {
     private val human = PullRequestActor(login = "reader", name = null, avatarUrl = null, isBot = false)

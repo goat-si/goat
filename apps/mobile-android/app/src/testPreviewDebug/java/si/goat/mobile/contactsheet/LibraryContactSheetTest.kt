@@ -14,14 +14,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.features.library.LibraryScreen
-import si.goat.mobile.ui.features.library.LibrarySearchState
-import si.goat.mobile.ui.features.library.LibrarySegment
-import si.goat.mobile.ui.features.library.LibraryTabHeaderTrailing
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.features.library.memory.LibraryScreen
+import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySegment
+import si.goat.mobile.features.library.memory.LibraryTabHeaderTrailing
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /** RN features/workspace/LibraryTabScreen.tsx:325-448,547-627. */
 @RunWith(RobolectricTestRunner::class)

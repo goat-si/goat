@@ -12,9 +12,9 @@ import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.cloudprojects.*
-import si.goat.mobile.features.cloudprojects.QrApprovalTranscripts.lp
-import si.goat.mobile.features.cloudprojects.QrApprovalTranscripts.uint64BE
+import si.goat.mobile.features.library.projects.*
+import si.goat.mobile.features.library.projects.QrApprovalTranscripts.lp
+import si.goat.mobile.features.library.projects.QrApprovalTranscripts.uint64BE
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class Wave12GQrApprovalProtocolTest {
