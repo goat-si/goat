@@ -12,5 +12,5 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="@color/widget_ink_muted"
-        android:textSize="11sp" />
+        android:textSize="12sp" />
 </LinearLayout>

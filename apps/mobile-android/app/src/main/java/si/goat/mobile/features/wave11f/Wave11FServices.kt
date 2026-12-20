@@ -79,13 +79,18 @@ object Wave11FShowcase {
 }
 
 /**
- * The transcriber the thread's dictation may use, or null to show no dictation entry. RN Android has no transcriber
- * (native/voiceTranscription.ts:3-12) and counts voice as available only with a local transcriber or in showcase mode
- * (VoiceAvailabilityObserver.tsx:38), so a live client never offers dictation on Android, whatever its services carry,
- * and the interactive demo offers it only under the showcase switch.
+ * The transcriber the thread's dictation may use, or null to show no dictation entry.
+ * - Live paired hosts (`LiveGoatCoreClient` / `CutoverGatedGoatCoreClient`) expose the host WAV
+ *   transcriber (`/api/voice/prewarm` + `/api/voice/transcribe`) when available.
+ * - The interactive demo (`PreviewGoatCoreClient`) offers dictation only under the showcase switch.
+ * - Unbound clients never offer dictation.
  */
 fun wave11fDictationTranscriber(coreClient: GoatCoreClient, services: Wave11FServices): VoiceTranscriber? =
-    if (coreClient is PreviewGoatCoreClient && Wave11FShowcase.dictation) services.thread?.voiceTranscriber else null
+    when (coreClient) {
+        is PreviewGoatCoreClient -> if (Wave11FShowcase.dictation) services.thread?.voiceTranscriber else null
+        is LiveGoatCoreClient, is CutoverGatedGoatCoreClient -> services.thread?.voiceTranscriber
+        else -> null
+    }
 
 /** The services for [coreClient], one instance per client so the shell and every thread screen share state. */
 fun wave11fServicesFor(coreClient: GoatCoreClient): Wave11FServices = synchronized(servicesByClient) {
