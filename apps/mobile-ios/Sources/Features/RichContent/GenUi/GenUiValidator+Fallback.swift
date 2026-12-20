@@ -1,8 +1,8 @@
 import Foundation
 
-#if !canImport(GoatClientCore)
-// Pure-Swift SwiftPM fallback for GenUI intents, bindings, and all 22 node types.
-// In live iOS builds (`canImport(GoatClientCore)`), Rust `wire_rich_ffi.rs::rich_validate_genui_card_json` is authoritative.
+// Pure-Swift SwiftPM fallback & test helper extension for GenUI intents, bindings, and all 22 node types.
+// In live iOS builds (`canImport(GoatClientCore)`), `GenUiValidator.parse` routes 100% through Rust
+// `wire_rich_ffi.rs::rich_validate_genui_card_json`.
 extension GenUiValidator {
     static func intent(_ raw: Any?) throws -> GenUiIntent {
         guard let object = raw as? [String: Any] else { throw reject("invalid_intent", "intent must be an object") }
@@ -153,4 +153,3 @@ extension GenUiValidator {
         }
     }
 }
-#endif

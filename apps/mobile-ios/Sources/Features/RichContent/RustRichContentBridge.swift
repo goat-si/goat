@@ -86,6 +86,18 @@ public enum RustRichContentBridge {
         return decodeLiveHtmlDocumentEnvelope(GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: fragment, optionsJson: optionsJSON))
     }
 
+    static func buildIsolatedBridgeScript(bridgeSecret: String) -> String? {
+        guard let optionsJSON = encodeJSONObject([
+            "schemaVersion": schemaVersion,
+            "mode": "live-html",
+            "bridgeNonce": bridgeSecret,
+            "includeIsolatedBridgeScript": true,
+        ]) else { return nil }
+        return decodeLiveHtmlDocumentEnvelope(
+            GoatClientCore.richBuildLiveHtmlDocumentJson(fragment: "", optionsJson: optionsJSON)
+        )?.isolatedBridgeScript
+    }
+
     static func navigationDecision(
         for url: URL, isMainFrame: Bool, isUserLinkActivated: Bool, mode: LiveHtmlRenderMode, sourceURL: URL?, allowedFrameDomains: [String]
     ) -> LiveHtmlNavigationDecision {
@@ -97,9 +109,23 @@ public enum RustRichContentBridge {
     }
 
     static func parseChartJson(_ raw: String, streaming: Bool) -> GoatChartParseResult {
-        decodeChartEnvelope(GoatClientCore.richParseChartJson(raw: raw, streaming: streaming), rawJSON: raw)
+        let formatHint = extractChartFormatHint(from: raw)
+        return decodeChartEnvelope(
+            GoatClientCore.richParseChartJson(raw: raw, streaming: streaming),
+            rawJSON: raw,
+            formatHint: formatHint
+        )
     }
     #endif
+
+    static func extractChartFormatHint(from raw: String) -> String? {
+        guard let data = raw.data(using: .utf8),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let meta = obj["meta"] as? [String: Any]
+        guard let str = (obj["format"] ?? meta?["format"]) as? String else { return nil }
+        let collapsed = str.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
+        return collapsed.isEmpty ? nil : String(collapsed.prefix(GoatChartParser.maxLabelChars))
+    }
 
     // MARK: - Envelope Encoders & Decoders
 
@@ -225,7 +251,10 @@ public enum RustRichContentBridge {
         fontScale: CGFloat, fullscreen: Bool, compact: Bool, isFinal: Bool, includeIsolatedBridgeScript: Bool
     ) -> String? {
         let clampedScale = Float(min(1.35, max(0.85, fontScale.isFinite ? fontScale : 1.0)))
-        let tokens = Dictionary(uniqueKeysWithValues: LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme, fontScale: fontScale))
+        let tokens = Dictionary(
+            LiveHtmlThemeTokens.cssVariables(for: palette, colorScheme: colorScheme, fontScale: fontScale),
+            uniquingKeysWith: { _, new in new }
+        )
         return encodeJSONObject([
             "schemaVersion": schemaVersion, "mode": rustRenderModeString(mode),
             "theme": ["mode": colorScheme == .dark ? "dark" : "light", "fontScale": clampedScale, "tokens": tokens],
@@ -272,7 +301,7 @@ public enum RustRichContentBridge {
         }
     }
 
-    static func decodeChartEnvelope(_ json: String, rawJSON: String) -> GoatChartParseResult {
+    static func decodeChartEnvelope(_ json: String, rawJSON: String, formatHint: String? = nil) -> GoatChartParseResult {
         guard let data = json.data(using: .utf8),
               let envelope = try? JSONDecoder().decode(FfiEnvelope<FfiChartParseData>.self, from: data),
               envelope.schemaVersion == schemaVersion else {
@@ -292,7 +321,7 @@ public enum RustRichContentBridge {
         }
         let spec = GoatChartSpec(
             kind: kind, title: result.spec.title, subtitle: result.spec.subtitle, footer: result.spec.footer,
-            unit: result.spec.unit, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
+            unit: result.spec.unit, format: formatHint, xLabel: result.spec.xLabel, yLabel: result.spec.yLabel,
             showValues: result.spec.showValues, showLegend: result.spec.showLegend, labels: result.spec.labels, series: series
         )
         return .success(spec, repaired: result.repaired)

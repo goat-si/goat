@@ -228,18 +228,7 @@ public enum LiveHtmlDocumentBuilder {
         let rustLinkBridge: String
         let clickListenerSnippet: String
         #if canImport(GoatClientCore)
-        if let rustIsolated = RustRichContentBridge.buildLiveHtmlDocument(
-            fragment: "",
-            mode: .liveHtml,
-            palette: .dark,
-            colorScheme: .dark,
-            bridgeSecret: bridgeSecret,
-            fontScale: 1.0,
-            fullscreen: false,
-            compact: false,
-            isFinal: true,
-            includeIsolatedBridgeScript: true
-        )?.isolatedBridgeScript {
+        if let rustIsolated = RustRichContentBridge.buildIsolatedBridgeScript(bridgeSecret: bridgeSecret) {
             rustLinkBridge = rustIsolated
             clickListenerSnippet = ""
         } else {

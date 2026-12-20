@@ -1,9 +1,8 @@
 import Foundation
 
-#if !canImport(GoatClientCore)
-/// SwiftPM fallback RFC 8259 JSON reader matching Rust `serde_json` semantics
-/// (duplicate struct field rejection, integer-vs-float literals, lone-surrogate rejection, 128-level cap).
-/// In live iOS builds (`canImport(GoatClientCore)`), Rust `wire_rich_ffi.rs::rich_validate_genui_card_json` is authoritative.
+/// RFC 8259 JSON reader matching Rust `serde_json` semantics (kept compiled for SwiftPM fallback & unit tests).
+/// In live iOS builds (`canImport(GoatClientCore)`), `GenUiValidator.parse` routes 100% through Rust
+/// `wire_rich_ffi.rs::rich_validate_genui_card_json`.
 enum GenUiJSON {
     static let maxDepth = 128
     struct Failure: Error, Equatable { let message: String }
@@ -199,4 +198,3 @@ enum GenUiJSON {
         }
     }
 }
-#endif

@@ -405,5 +405,14 @@ final class WaveArchIOSMig06Tests: XCTestCase {
             return XCTFail("Expected error envelope to return .fallback")
         }
         XCTAssertEqual(reason, "Empty chart-json block")
+
+        // Verify formatHint extraction & propagation for format-only chart specs (C-Gate R1 P2)
+        let formatHint = RustRichContentBridge.extractChartFormatHint(from: #"{"type":"bar","format":"percent","labels":["A"],"values":[42]}"#)
+        XCTAssertEqual(formatHint, "percent")
+        guard case .success(let formattedSpec, _) = RustRichContentBridge.decodeChartEnvelope(okEnvelope, rawJSON: "{}", formatHint: formatHint) else {
+            return XCTFail("Expected chart envelope with formatHint to decode")
+        }
+        XCTAssertEqual(formattedSpec.format, "percent")
+        XCTAssertNil(RichBlockDetector.classifyFenceLanguage("chart-json extra"))
     }
 }

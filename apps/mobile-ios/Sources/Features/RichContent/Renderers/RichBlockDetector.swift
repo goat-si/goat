@@ -75,16 +75,15 @@ public enum RichDocumentSegment: Identifiable, Sendable, Equatable {
 public enum RichBlockDetector {
     /// Classifies a normalized fence language tag into a rich visual renderer kind.
     public static func classifyFenceLanguage(_ rawLanguage: String) -> RichBlockKind? {
+        let trimmed = rawLanguage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(where: \.isWhitespace) else { return nil }
         #if canImport(GoatClientCore)
-        if let routed = RustRichContentBridge.routeFence(info: rawLanguage, isClosed: true) {
+        if let routed = RustRichContentBridge.routeFence(info: trimmed, isClosed: true) {
             return RichBlockKind(rawValue: routed.kindRaw)
         }
         return nil
         #else
-        let normalized = rawLanguage
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-            .replacingOccurrences(of: "_", with: "-")
+        let normalized = trimmed.lowercased().replacingOccurrences(of: "_", with: "-")
         switch normalized {
         case "chart-json", "chartjson", "chart": return .chartJson
         case "live-html", "livehtml": return .liveHtml
@@ -136,7 +135,9 @@ public enum RichBlockDetector {
         if let extracted = RustRichContentBridge.extractSegments(from: markdown) {
             return extracted.segments
         }
-        return []
+        return markdown.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? []
+            : [.markdown(id: "md-0", text: markdown)]
         #else
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false).map(String.init)

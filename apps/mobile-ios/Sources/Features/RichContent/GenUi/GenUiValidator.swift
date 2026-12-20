@@ -116,6 +116,7 @@ enum GenUiValidator {
         return GenUiCardSpec(version: version, cardId: cardId, title: title, subtitle: subtitle, root: root,
                              initialState: initialState, bindings: bindings, intents: intents, dismissible: dismissible)
     }
+    #endif
 
     static func reject(_ code: String, _ message: String) -> GenUiParseFailure { GenUiParseFailure(code: code, message: message) }
     static func present(_ value: Any?) -> Any? { guard let value, !(value is NSNull) else { return nil }; return value }
@@ -232,5 +233,4 @@ enum GenUiValidator {
         }
         throw reject("invalid_state_value", "\(field) must be null, boolean, number, string, or string[]")
     }
-    #endif
 }

@@ -181,11 +181,13 @@ public enum GoatChartParser {
         let rustResult = RustRichContentBridge.parseChartJson(rawJSON, streaming: streaming)
         if case .success = rustResult { return rustResult }
         // Rust owns all cartesian/radial chart kinds; only check KPI / Table extensions if raw JSON specifies them.
-        if let object = decodeJSONObject(trimmed) ?? (streaming ? tryRepairPartialJSON(trimmed).flatMap(decodeJSONObject) : nil),
+        let directObject = decodeJSONObject(trimmed)
+        let resolvedObject = directObject ?? (streaming ? tryRepairPartialJSON(trimmed).flatMap(decodeJSONObject) : nil)
+        if let object = resolvedObject,
            let extKind = resolveKind(rawKind: object["kind"] ?? object["type"] ?? object["chartType"],
                                      rawOrientation: object["orientation"], rawLayout: object["layout"], rawHorizontal: object["horizontal"]),
            extKind == .kpi || extKind == .table {
-            return normalize(object, rawJSON: rawJSON, repaired: decodeJSONObject(trimmed) == nil)
+            return normalize(object, rawJSON: rawJSON, repaired: directObject == nil)
         }
         return rustResult
         #else
