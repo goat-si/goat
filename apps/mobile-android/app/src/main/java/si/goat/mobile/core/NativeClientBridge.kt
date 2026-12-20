@@ -217,6 +217,8 @@ interface NativeClientBridge {
         nowMs: Long,
     ): NativeRpcOutboundFrame
 
+    fun cancelRpcRequest(requestId: String): Boolean = false
+
     fun subscribeStream(
         scopeId: String,
         environmentId: String,

@@ -7,6 +7,8 @@ import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import si.goat.mobile.features.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
 import si.goat.mobile.features.richcontent.livehtml.clearWidgetWebViewMemoryWarning
 import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryWarning
 import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
@@ -78,9 +80,10 @@ interface GoatMemoryTrimParticipant {
  * Built-in JVM cache and WebView memory-trim participant wired to [GoatAndroidLifecycleDriver].
  *
  * - On `TRIM_MEMORY_UI_HIDDEN`: evicts pooled live-visual WebViews via
- *   [evictWidgetWebViewsOnMemoryWarning] and clears [MermaidRenderCache].
+ *   [evictWidgetWebViewsOnMemoryWarning] and clears [MermaidRenderCache] + [UnifiedMediaCache] L1 memory.
  * - On `onTrimMemory(>= TRIM_MEMORY_RUNNING_LOW)` and `onLowMemory()`: evicts WebViews and clears
- *   [MermaidRenderCache] + [ThreadMarkdownBlockCache], plus [McpAppInlineHeightCache] on
+ *   [MermaidRenderCache], [UnifiedMediaCache] L1 memory, [ThreadMarkdownBlockCache], and
+ *   [SyntaxHighlighter], plus [McpAppInlineHeightCache] on
  *   [MemoryPressureLevel.MODERATE] and [MemoryPressureLevel.CRITICAL].
  * - On foreground return (`ON_START` / `ON_RESUME`): clears the WebView memory-warning cap via
  *   [clearWidgetWebViewMemoryWarning] so normal live-visual capacity recovers cleanly.
@@ -91,17 +94,22 @@ class GoatJvmCacheMemoryTrimParticipant(
     private val onClearMermaidCache: () -> Unit = MermaidRenderCache::clear,
     private val onClearMarkdownCache: () -> Unit = ThreadMarkdownBlockCache::clearForTests,
     private val onClearMcpHeightCache: () -> Unit = McpAppInlineHeightCache::clear,
+    private val onClearMediaMemoryCache: () -> Unit = UnifiedMediaCache::clearMemory,
+    private val onClearSyntaxHighlightCache: () -> Unit = SyntaxHighlighter::clearCache,
 ) : GoatMemoryTrimParticipant, GoatLifecycleParticipant {
 
     override fun onUiHidden() {
         onEvictWidgetWebViews()
         onClearMermaidCache()
+        onClearMediaMemoryCache()
     }
 
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
         onEvictWidgetWebViews()
         onClearMermaidCache()
+        onClearMediaMemoryCache()
         onClearMarkdownCache()
+        onClearSyntaxHighlightCache()
         if (severity == MemoryPressureLevel.MODERATE || severity == MemoryPressureLevel.CRITICAL) {
             onClearMcpHeightCache()
         }

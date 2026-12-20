@@ -159,7 +159,7 @@ private fun storeUnifiedDecodedMedia(cacheKey: String, media: DecodedMedia, disk
                 CachedDecodedMedia.Raster(
                     bitmap = media.bitmap,
                     imageBitmap = media.imageBitmap,
-                    byteCount = media.bitmap.allocationByteCount.coerceAtLeast(1),
+                    byteCount = si.goat.mobile.features.media.safeBitmapByteCount(media.bitmap),
                     name = media.name,
                     mimeType = media.mimeType,
                     diskFile = diskFile ?: media.diskFile,

@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -11,6 +12,8 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -65,6 +68,24 @@ internal class MediaByteLruCache<V : Any>(
 }
 
 /** Reserves 1/8 of JVM heap clamped to [8 MiB, 32 MiB] for decoded Media Studio bitmaps. */
+internal fun defaultMediaDecodeDispatcher(
+    fingerprint: String = Build.FINGERPRINT,
+): CoroutineDispatcher =
+    if (fingerprint.equals("robolectric", ignoreCase = true)) {
+        Dispatchers.Main.immediate
+    } else {
+        Dispatchers.Default
+    }
+
+internal fun defaultMediaIoDispatcher(
+    fingerprint: String = Build.FINGERPRINT,
+): CoroutineDispatcher =
+    if (fingerprint.equals("robolectric", ignoreCase = true)) {
+        Dispatchers.Main.immediate
+    } else {
+        Dispatchers.IO
+    }
+
 internal fun computeMediaBitmapCacheMaxBytes(
     runtimeMaxMemoryBytes: Long = Runtime.getRuntime().maxMemory(),
 ): Int {
@@ -114,6 +135,11 @@ internal fun shouldTriggerMediaPagination(
     return lastVisibleIndex >= totalItemsCount - 1 - threshold.coerceAtLeast(0)
 }
 
+internal fun safeBitmapByteCount(bitmap: Bitmap): Int =
+    runCatching { bitmap.allocationByteCount }
+        .getOrDefault(bitmap.width.coerceAtLeast(1) * bitmap.height.coerceAtLeast(1) * 4)
+        .coerceAtLeast(1)
+
 /** Two-pass bounded bitmap decode (`inJustDecodeBounds` + `inSampleSize`). */
 internal fun decodeBoundedMediaBitmap(
     bytes: ByteArray,
@@ -133,7 +159,7 @@ internal fun decodeBoundedMediaBitmap(
     val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
     return CachedMediaBitmap(
         image = bitmap.asImageBitmap(),
-        byteCount = bitmap.allocationByteCount.coerceAtLeast(1),
+        byteCount = safeBitmapByteCount(bitmap),
     )
 }
 
@@ -158,7 +184,7 @@ internal fun decodeBoundedMediaBitmapFromFile(
     val bitmap = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
     return CachedMediaBitmap(
         image = bitmap.asImageBitmap(),
-        byteCount = bitmap.allocationByteCount.coerceAtLeast(1),
+        byteCount = safeBitmapByteCount(bitmap),
     )
 }
 
@@ -481,6 +507,10 @@ internal class UnifiedMediaStore(
         }
     }
 
+    fun clearMemory() {
+        memory.evictAll()
+    }
+
     fun clearAll() {
         memory.evictAll()
         diskRef.get().evictAll()
@@ -505,6 +535,7 @@ internal object UnifiedMediaCache {
     fun commitDiskStagingFile(key: String, stagingFile: File, mimeType: String = "", name: String = ""): File? =
         store.commitDiskStagingFile(key, stagingFile, mimeType = mimeType, name = name)
     suspend fun <T> withSingleFlight(key: String, block: suspend () -> T): T = store.withSingleFlight(key, block)
+    fun clearMemory() = store.clearMemory()
     fun clearAll() = store.clearAll()
 }
 

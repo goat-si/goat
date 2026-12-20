@@ -117,7 +117,10 @@ internal fun GoatBotFaceMark(
                 val bytes = loader(url) ?: return@withContext null
                 val img = decodeBoundedMediaBitmap(bytes, targetWidthPx = targetPx)
                     ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
-                        si.goat.mobile.features.media.CachedMediaBitmap(bmp.asImageBitmap(), bmp.allocationByteCount.coerceAtLeast(1))
+                        si.goat.mobile.features.media.CachedMediaBitmap(
+                            bmp.asImageBitmap(),
+                            si.goat.mobile.features.media.safeBitmapByteCount(bmp),
+                        )
                     } ?: return@withContext null
                 UnifiedMediaCache.putMemory(key, CachedDecodedMedia.Raster(null, img.image, img.byteCount))
                 img.image

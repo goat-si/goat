@@ -78,6 +78,13 @@ internal class LiveBotAvatarCache(
         }
     }
 
+    fun clearMemory() {
+        synchronized(lock) {
+            cache.clear()
+            totalBytes = 0
+        }
+    }
+
     fun clearEnvironment(environmentId: String) {
         val prefix = "$environmentId|"
         synchronized(lock) {

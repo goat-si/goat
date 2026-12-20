@@ -1043,6 +1043,7 @@ class LiveGoatCoreClient private constructor(
     override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
         val targetCap = if (severity == MemoryPressureLevel.CRITICAL) 2 else LiveGoatCoreClientRuntime.MAX_CACHED_THREAD_FLOWS
         runtime.evictIdleThreadFlowsIfNeeded(maxEntries = targetCap)
+        botAvatarCache.clearMemory()
         runCatching { bridge.trimMemory(keepActiveSurface = severity != MemoryPressureLevel.CRITICAL) }
     }
 

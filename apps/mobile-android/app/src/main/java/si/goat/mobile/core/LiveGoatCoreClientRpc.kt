@@ -189,14 +189,19 @@ internal class LiveGoatCoreClientRpc(
                 CoreValueResult.Failure("Request '$canonicalMethod' timed out.", isUnavailable = true)
             }
         } finally {
-            synchronized(lock) {
+            val cancelledReqId = synchronized(lock) {
                 flight.activeWaiters = (flight.activeWaiters - 1).coerceAtLeast(0)
                 if (flight.activeWaiters == 0 && !flight.deferred.isCompleted) {
                     if (inFlightReads[key] === flight) inFlightReads.remove(key)
-                    flight.reqId?.let { id ->
-                        if (pendingRpcs[id] === flight) pendingRpcs.remove(id)
+                    flight.reqId?.takeIf { id -> pendingRpcs[id] === flight }?.also { id ->
+                        pendingRpcs.remove(id)
                     }
+                } else {
+                    null
                 }
+            }
+            if (cancelledReqId != null) {
+                runCatching { bridge.cancelRpcRequest(cancelledReqId) }
             }
         }
     }
@@ -252,26 +257,34 @@ internal class LiveGoatCoreClientRpc(
                     cont.resume(early)
                 } else {
                     cont.invokeOnCancellation {
-                        synchronized(lock) { pendingRpcs.remove(reqId) }
+                        val removed = synchronized(lock) { pendingRpcs.remove(reqId) }
+                        if (removed != null) {
+                            runCatching { bridge.cancelRpcRequest(reqId) }
+                        }
                     }
                 }
             }
         }
         if (awaited == null) {
-            synchronized(lock) { pendingRpcs.remove(reqId) }
+            val removed = synchronized(lock) { pendingRpcs.remove(reqId) }
+            if (removed != null) {
+                runCatching { bridge.cancelRpcRequest(reqId) }
+            }
             return CoreValueResult.Failure("Request '$canonicalMethod' timed out.", isUnavailable = true)
         }
         return awaited
     }
 
     fun failPendingRpcsForEnvironment(environmentId: String, message: String) {
-        val matching = synchronized(lock) {
+        val (matching, cancelledIds) = synchronized(lock) {
             val toFail = LinkedHashSet<PendingWaiter>()
+            val toCancel = ArrayList<String>()
             val iterator = pendingRpcs.entries.iterator()
             while (iterator.hasNext()) {
                 val entry = iterator.next()
                 if (entry.value.environmentId == environmentId) {
                     toFail.add(entry.value)
+                    toCancel.add(entry.key)
                     iterator.remove()
                 }
             }
@@ -280,16 +293,22 @@ internal class LiveGoatCoreClientRpc(
                 val entry = flightIter.next()
                 if (entry.value.environmentId == environmentId) {
                     toFail.add(entry.value)
+                    iteratorOrReqId(entry.value)?.let { toCancel.add(it) }
                     flightIter.remove()
                 }
             }
-            toFail.toList()
+            toFail.toList() to toCancel.distinct()
+        }
+        for (reqId in cancelledIds) {
+            runCatching { bridge.cancelRpcRequest(reqId) }
         }
         val failure = CoreValueResult.Failure(message, isUnavailable = true)
         for (waiter in matching) {
             waiter.complete(failure)
         }
     }
+
+    private fun iteratorOrReqId(flight: PendingWaiter.SharedRead): String? = flight.reqId
 
     companion object {
         const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L

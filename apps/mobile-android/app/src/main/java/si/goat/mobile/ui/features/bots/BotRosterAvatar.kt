@@ -16,13 +16,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.GoatBotRosterClient
 import si.goat.mobile.features.media.CachedDecodedMedia
 import si.goat.mobile.features.media.UnifiedMediaCache
 import si.goat.mobile.features.media.botAvatarBitmapCacheKey
 import si.goat.mobile.features.media.decodeBoundedMediaBitmap
+import si.goat.mobile.features.media.defaultMediaIoDispatcher
+import si.goat.mobile.features.media.safeBitmapByteCount
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -76,14 +77,14 @@ internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, w
         val url = bot.avatarImageUrl
         val key = avatarCacheKey
         if (client != null && environmentId != null && url != null && key != null) {
-            value = withContext(Dispatchers.IO) {
+            value = withContext(defaultMediaIoDispatcher()) {
                 try {
                     val bytes = client.botAvatarImage(environmentId, url)
                     val decoded = decodeBoundedMediaBitmap(bytes, targetWidthPx = targetPx)
                         ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
                             si.goat.mobile.features.media.CachedMediaBitmap(
                                 image = bmp.asImageBitmap(),
-                                byteCount = bmp.allocationByteCount.coerceAtLeast(1),
+                                byteCount = safeBitmapByteCount(bmp),
                             )
                         }
                     val img = requireNotNull(decoded)

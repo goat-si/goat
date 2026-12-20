@@ -28,8 +28,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import si.goat.mobile.features.media.defaultMediaDecodeDispatcher
 
 @Composable
 internal fun DeviceFrame(
@@ -44,7 +44,7 @@ internal fun DeviceFrame(
         if (bytes == null) {
             image = null
         } else {
-            val decoded = withContext(Dispatchers.Default) {
+            val decoded = withContext(defaultMediaDecodeDispatcher()) {
                 runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
             }
             if (decoded != null) image = decoded

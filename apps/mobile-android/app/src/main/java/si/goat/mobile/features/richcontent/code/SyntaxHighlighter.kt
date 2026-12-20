@@ -41,6 +41,13 @@ object SyntaxHighlighter {
     internal var highlightComputeCount: Long = 0L
         private set
 
+    fun clearCache() {
+        synchronized(cacheLock) {
+            highlightLru.clear()
+            highlightLinesLru.clear()
+        }
+    }
+
     internal fun clearCacheForTests() {
         synchronized(cacheLock) {
             highlightLru.clear()

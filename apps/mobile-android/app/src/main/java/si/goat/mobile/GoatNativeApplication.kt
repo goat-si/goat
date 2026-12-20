@@ -37,6 +37,7 @@ import si.goat.mobile.cutover.LocalCatalogMetadataProvider
 import si.goat.mobile.cutover.MigrationReport
 import si.goat.mobile.cutover.SQLiteCatalogMetadataProvider
 import si.goat.mobile.cutover.SecureSecretStore
+import si.goat.mobile.features.media.UnifiedMediaCache
 import si.goat.mobile.lifecycle.GoatAndroidLifecycleDriver
 import si.goat.mobile.lifecycle.GoatJvmCacheMemoryTrimParticipant
 import java.io.File
@@ -153,6 +154,7 @@ class GoatNativeApplication : Application() {
         lifecycleDriver.registerLifecycleParticipant(jvmCacheTrimParticipant)
         preferencesStore.preloadAsync(appScope)
         appScope.launch(Dispatchers.IO) {
+            UnifiedMediaCache.initCacheDir(this@GoatNativeApplication.cacheDir)
             FleetSelectionStore.preload(this@GoatNativeApplication)
             ThreadsFilterStore.preload(this@GoatNativeApplication)
         }

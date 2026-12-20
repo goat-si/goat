@@ -232,6 +232,11 @@ class UniFFINativeClientBridge private constructor(
         return parseOutboundFrame(raw)
     }
 
+    override fun cancelRpcRequest(requestId: String): Boolean =
+        runCatching {
+            invokeInstance(handle, "cancelRpcRequest", requestId) as? Boolean ?: false
+        }.getOrDefault(false)
+
     override fun subscribeStream(
         scopeId: String,
         environmentId: String,
