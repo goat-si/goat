@@ -217,8 +217,8 @@ impl MegazordInner {
         let active_key = surface_to_thread_key_ffi(&surface);
 
         // When leaving a previously visible thread (or moving to Workspace/Background), allocate a
-        // fresh stream fence epoch, close the departed coalescer session, and fence both runtime
-        // and active_markdown so any in-flight `flush_coalesced` cannot resurrect a stale slot.
+        // fresh stream fence epoch and fence runtime, coalescer, and active_markdown so any
+        // in-flight `flush_coalesced` or racing delta cannot resurrect a stale slot.
         let departed_key = prev_key.filter(|(prev_env, prev_thr)| {
             active_key
                 .as_ref()
@@ -229,11 +229,6 @@ impl MegazordInner {
         } else {
             None
         };
-        if let Some((ref prev_env, ref prev_thr)) = departed_key {
-            let _ = self
-                .thread_session
-                .close_thread_session(prev_env.clone(), prev_thr.clone());
-        }
 
         let _ = self.supervisor.set_client_surface(surface.clone(), now_ms);
         let _ = self.thread_session.set_active_surface(surface.clone());
@@ -247,13 +242,21 @@ impl MegazordInner {
             if let Some(fence) = fence_epoch {
                 if active_key.is_none() {
                     guard.advance_global_epoch(fence);
-                    guard.buffered_visible_meta.clear();
                 } else if let Some(ref prev) = departed_key {
                     guard.advance_stream_epoch(prev.clone(), fence);
-                    guard.buffered_visible_meta.remove(prev);
                 }
             }
             guard.runtime.set_active_surface(surface.into());
+        }
+
+        if let Some(fence) = fence_epoch {
+            if active_key.is_none() {
+                let _ = self.thread_session.fence_global_epoch(fence);
+            } else if let Some((ref prev_env, ref prev_thr)) = departed_key {
+                let _ = self
+                    .thread_session
+                    .fence_session_epoch(prev_env, prev_thr, fence, true);
+            }
         }
 
         let finished_slots = if let Some(fence) = fence_epoch {
@@ -396,28 +399,14 @@ impl MegazordInner {
         // streaming Markdown for this disconnected environment so stale partial replies or run
         // guards never survive socket drops or concurrent flushes.
         let fence = self.next_stream_epoch();
-        let buffered_threads: Vec<String> = {
+        {
             let mut guard = self.lock_runtime()?;
             guard.advance_env_epoch(environment_id, fence);
             guard.runtime.clear_environment_run_state(environment_id);
-            let keys: Vec<(String, String)> = guard
-                .buffered_visible_meta
-                .keys()
-                .filter(|(env, _)| env == environment_id)
-                .cloned()
-                .collect();
-            let mut threads = Vec::with_capacity(keys.len());
-            for key in keys {
-                guard.buffered_visible_meta.remove(&key);
-                threads.push(key.1);
-            }
-            threads
-        };
-        for thr in buffered_threads {
-            let _ = self
-                .thread_session
-                .drain_session_buffered_deltas(environment_id, &thr);
         }
+        let _ = self
+            .thread_session
+            .fence_environment_epoch(environment_id, fence);
         let closed_slots = {
             let mut md = self
                 .active_markdown

@@ -1153,3 +1153,168 @@ fn concurrent_flush_coalesced_and_run_finished_never_resurrect_active_markdown()
         );
     }
 }
+
+#[test]
+fn item_scoped_finish_item_preserves_sibling_buffered_and_live_streams() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-item-scope";
+    let sock = "sock-item-scope";
+    let epoch = attach(&handle, env_id, sock, 30_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-scope".into(),
+            },
+            30_010,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain");
+
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-scope", run_started_line(1, "run-scope")),
+            30_020,
+        )
+        .expect("run.started");
+
+    // Case A: Assistant item-a1 is live in active_markdown while cmd-1 (command_output) is
+    // buffered in OPT-7. Assistant item.completed for item-a1 must clear active_markdown WITHOUT
+    // dropping buffered cmd-1 or leaking cmd-1 into active_markdown!
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-scope", "item-a1", 0, "Assistant part"),
+            30_030,
+        )
+        .expect("chunk a1");
+    handle.flush_coalesced(30_100).expect("flush a1");
+    let _ = handle.drain_changes(0).expect("drain a1");
+
+    let cmd1_chunk = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-scope",
+        "itemId": "cmd-1",
+        "offset": 0,
+        "streamKind": "command_output",
+        "text": "$ cargo test\n"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd1_chunk, 30_110)
+        .expect("cmd1 chunk");
+
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame(
+                "thr-scope",
+                item_completed_line(
+                    2,
+                    "run-scope",
+                    "item-a1",
+                    "assistant_message",
+                    "Assistant part",
+                ),
+            ),
+            30_120,
+        )
+        .expect("a1 completed");
+    assert!(
+        handle.active_markdown_snapshot().expect("snap").is_none(),
+        "assistant item.completed must clear active_markdown"
+    );
+
+    // Flushing coalescer after a1 completed MUST still deliver preserved cmd-1 (not dropped!)
+    // and MUST NOT populate active_markdown with command_output!
+    handle.flush_coalesced(30_200).expect("flush cmd1");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after cmd1 flush")
+            .is_none(),
+        "flushed command_output must never leak into active_markdown"
+    );
+    let batch_a = handle.drain_changes(0).expect("drain batch A");
+    assert!(
+        batch_a.changes.iter().any(|c| matches!(
+            c,
+            FfiNativeClientChange::VisibleThreadDelta { item_id, text, .. }
+                if item_id == "cmd-1" && text == "$ cargo test\n"
+        )),
+        "assistant item.completed must NOT drop sibling buffered command_output"
+    );
+
+    // Case B: Assistant item-a2 streams "Part 1 " into active_markdown, then cmd-2 buffers and
+    // completes (command_execution). Next chunk "Part 2" for item-a2 MUST append to "Part 1 "
+    // instead of wiping active_markdown!
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-scope", "item-a2", 0, "Part 1 "),
+            30_210,
+        )
+        .expect("a2 part 1");
+    handle.flush_coalesced(30_300).expect("flush a2 part 1");
+    let _ = handle.drain_changes(0).expect("drain");
+
+    let cmd2_chunk = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-scope",
+        "itemId": "cmd-2",
+        "offset": 0,
+        "streamKind": "command_output",
+        "text": "cmd2 out"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd2_chunk, 30_310)
+        .expect("cmd2 chunk");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame(
+                "thr-scope",
+                item_completed_line(3, "run-scope", "cmd-2", "command_execution", "cmd2 out"),
+            ),
+            30_315,
+        )
+        .expect("cmd2 completed");
+
+    // Append Part 2 to item-a2 and flush.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-scope", "item-a2", 7, "Part 2"),
+            30_320,
+        )
+        .expect("a2 part 2");
+    handle.flush_coalesced(30_400).expect("flush a2 part 2");
+
+    let snap = handle
+        .active_markdown_snapshot()
+        .expect("snap a2")
+        .expect("item-a2 active markdown must stay alive");
+    let rendered = format!("{:?}", snap.tail_blocks);
+    assert!(
+        rendered.contains("Part 1 Part 2"),
+        "non-assistant item.completed must NOT wipe live assistant StreamingMarkdownSession; got {rendered}"
+    );
+}
