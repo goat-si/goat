@@ -108,12 +108,13 @@ public enum DiagnosticsRedactor {
     public static var compiledResidualPatternCount: Int { compiledResidualPatterns.count }
 
     /// Scrubs all sensitive values via Rust `wire_redact_diagnostics_json` / `wire_redact_diagnostics_text`
-    /// when `GoatClientCore` is linked, falling back to pre-compiled Swift rules in SwiftPM-only builds.
+    /// when `GoatClientCore` is linked, layered with mobile-specific credential rules for defense-in-depth.
     public static func redact(_ rawText: String) -> String {
         #if canImport(GoatClientCore)
-        return isLikelyJSONContainer(rawText)
+        let rustScrubbed = isLikelyJSONContainer(rawText)
             ? GoatClientCore.wireRedactDiagnosticsJson(jsonStr: rawText)
             : GoatClientCore.wireRedactDiagnosticsText(text: rawText)
+        return redact(rustScrubbed, using: compiledRules)
         #else
         return redact(rawText, using: compiledRules)
         #endif
@@ -128,15 +129,18 @@ public enum DiagnosticsRedactor {
     public static func containsResidualSecret(_ text: String) -> Bool {
         #if canImport(GoatClientCore)
         if text.utf8.count > maxDiagnosticsUTF8Bytes { return true }
-        if isLikelyJSONContainer(text),
-           let origObj = try? JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed]) as? NSObject {
-            let scrubbed = GoatClientCore.wireRedactDiagnosticsJson(jsonStr: text)
-            guard let nextObj = try? JSONSerialization.jsonObject(with: Data(scrubbed.utf8), options: [.fragmentsAllowed]) as? NSObject else {
+        if isLikelyJSONContainer(text) {
+            if let origObj = parseJSONContainer(text) as? NSObject {
+                let scrubbed = GoatClientCore.wireRedactDiagnosticsJson(jsonStr: text)
+                guard let nextObj = parseJSONContainer(scrubbed) as? NSObject,
+                      origObj.isEqual(nextObj) else { return true }
+            } else if GoatClientCore.wireRedactDiagnosticsText(text: text) != text {
                 return true
             }
-            if !origObj.isEqual(nextObj) { return true }
+        } else if GoatClientCore.wireRedactDiagnosticsText(text: text) != text {
+            return true
         }
-        return GoatClientCore.wireRedactDiagnosticsText(text: text) != text
+        return containsResidualSecret(text, using: compiledResidualPatterns)
         #else
         return containsResidualSecret(text, using: compiledResidualPatterns)
         #endif
@@ -149,7 +153,11 @@ public enum DiagnosticsRedactor {
     }
 
     public static func safeRedactedExport(_ rawText: String) throws -> String {
-        #if canImport(GoatClientCore)
+        guard !hasCompilationFailure else {
+            throw DiagnosticsRedactionError.redactionFailed(
+                reason: "Diagnostics export blocked: redaction engine regex compilation failed (fail-closed)."
+            )
+        }
         let scrubbed = redact(rawText)
         if scrubbed == failClosedRedactionMarker || containsResidualSecret(scrubbed) {
             throw DiagnosticsRedactionError.redactionFailed(
@@ -157,9 +165,6 @@ public enum DiagnosticsRedactor {
             )
         }
         return scrubbed
-        #else
-        return try safeRedactedExport(rawText, usingRules: compiledRules, residualPatterns: compiledResidualPatterns)
-        #endif
     }
 
     public static func safeRedactedExport(

@@ -372,23 +372,43 @@ public final class RustSettingsSuiteStore: @unchecked Sendable {
         )
     }
 
-    public func mergeHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) -> [String: Any] {
-        var patch: [String: Any] = [
-            "turnCompleteMode": settings.turnCompleteMode.rawValue, "phoneOnlyWhenAway": settings.phoneOnlyWhenAway,
-            "awayAfterSecs": max(5, min(3600, settings.awayAfterSecs)), "heldEscalationSecs": max(0, min(300, settings.heldEscalationSecs)),
-            "muteExemptNeedsYou": settings.muteExemptNeedsYou,
-        ]
-        if let agentScope = settings.agentScope { patch["agentScope"] = agentScope.rawValue }
+    /// Read-only outbound notification payload builder: overlays explicit `settings` over any cached
+    /// unknown sibling keys in Rust without mutating the store ahead of RPC confirmation.
+    public func buildHostNotificationPayload(environmentID: String, settings: HostNotificationSettings) -> [String: Any] {
+        var payload: [String: Any] = [:]
+        if let snap = try? snapshotSectionJSON(environmentID: environmentID, section: .notifications),
+           let root = try? JSONSerialization.jsonObject(with: Data(snap.payloadJSON.utf8)) as? [String: Any],
+           let existing = root["data"] as? [String: Any] {
+            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou"]
+            for (k, v) in existing where !known.contains(k) { payload[k] = v }
+        }
+        payload["turnCompleteMode"] = settings.turnCompleteMode.rawValue
+        payload["phoneOnlyWhenAway"] = settings.phoneOnlyWhenAway
+        payload["awayAfterSecs"] = max(5, min(3600, settings.awayAfterSecs))
+        payload["heldEscalationSecs"] = max(0, min(300, settings.heldEscalationSecs))
+        payload["muteExemptNeedsYou"] = settings.muteExemptNeedsYou
+        if let agentScope = settings.agentScope { payload["agentScope"] = agentScope.rawValue }
         if let quiet = settings.quietHours {
             var q: [String: Any] = ["enabled": quiet.enabled, "start": quiet.start.trimmingCharacters(in: .whitespacesAndNewlines), "end": quiet.end.trimmingCharacters(in: .whitespacesAndNewlines)]
             if let tz = quiet.timezone?.trimmingCharacters(in: .whitespacesAndNewlines), !tz.isEmpty { q["timezone"] = tz }
-            patch["quietHours"] = q
+            payload["quietHours"] = q
         }
-        if let data = try? JSONSerialization.data(withJSONObject: patch), let patchJSON = String(data: data, encoding: .utf8),
-           let env = try? mergeNotificationPreferencesJSON(environmentID: environmentID, patchJSON: patchJSON),
-           let root = try? JSONSerialization.jsonObject(with: Data(env.payloadJSON.utf8)) as? [String: Any],
-           let merged = root["data"] as? [String: Any] { return merged }
-        return patch
+        return payload
+    }
+
+    /// Hydrates confirmed host notification settings into Rust after a successful read or RPC reply,
+    /// explicitly clearing `agentScope` or `quietHours` when absent so stale cached values never linger.
+    public func hydrateConfirmedHostNotificationSettings(environmentID: String, settings: HostNotificationSettings, extraFromHost: [String: Any]? = nil) {
+        var patch = buildHostNotificationPayload(environmentID: environmentID, settings: settings)
+        if let extraFromHost {
+            let known: Set<String> = ["agentScope", "quietHours", "turnCompleteMode", "phoneOnlyWhenAway", "awayAfterSecs", "heldEscalationSecs", "muteExemptNeedsYou"]
+            for (k, v) in extraFromHost where !known.contains(k) { patch[k] = v }
+        }
+        if settings.agentScope == nil { patch["agentScope"] = NSNull() }
+        if settings.quietHours == nil { patch["quietHours"] = NSNull() }
+        if let data = try? JSONSerialization.data(withJSONObject: patch), let json = String(data: data, encoding: .utf8) {
+            _ = try? mergeNotificationPreferencesJSON(environmentID: environmentID, patchJSON: json)
+        }
     }
 
     #if !canImport(GoatClientCore)

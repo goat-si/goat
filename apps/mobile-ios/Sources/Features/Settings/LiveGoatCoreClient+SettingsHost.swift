@@ -10,7 +10,9 @@ extension LiveGoatCoreClient {
         await waitForSettingsSnapshotIfNeeded(environmentID: envID)
         let snap = frames.botSettings.snapshot(for: envID)
         let settings = snap.hostNotificationSettings ?? HostNotificationSettings()
-        _ = RustSettingsSuiteStore.shared.mergeHostNotificationSettings(environmentID: envID, settings: settings)
+        if snap.hostNotificationSettings != nil {
+            RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: settings)
+        }
         return HostNotificationSettingsSnapshot(settings: settings, canWrite: snap.canWriteSettings(connected: true))
     }
 
@@ -22,21 +24,21 @@ extension LiveGoatCoreClient {
         guard frames.botSettings.snapshot(for: envID).canWriteSettings(connected: true) else {
             throw GoatCoreError.rpcFailure(message: "This phone does not have permission to change notification settings on this computer.")
         }
-        let notificationsPayload = RustSettingsSuiteStore.shared.mergeHostNotificationSettings(environmentID: envID, settings: settings)
+        let notificationsPayload = RustSettingsSuiteStore.shared.buildHostNotificationPayload(environmentID: envID, settings: settings)
         let params = LiveGoatCoreClientProjections.encodeJSON(["notifications": notificationsPayload])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "update_settings", paramsJSON: params, clientRequestID: UUID().uuidString)
         let saved: HostNotificationSettings
-        if let raw,
-           let env = try? RustSettingsSuiteStore.shared.mergeNotificationPreferencesJSON(environmentID: envID, patchJSON: raw),
-           let decoded = RustSettingsSuiteStore.decodeHostNotificationSettings(fromSectionPayloadJSON: env.payloadJSON) {
-            saved = decoded
-        } else if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
-                  let settingsObj = (root["settings"] as? [String: Any]) ?? root as [String: Any]?,
-                  let notifObj = settingsObj["notifications"] as? [String: Any] {
+        let confirmedHostObj: [String: Any]?
+        if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+           let settingsObj = (root["settings"] as? [String: Any]) ?? root as [String: Any]?,
+           let notifObj = settingsObj["notifications"] as? [String: Any] {
             saved = LiveGoatCoreClientBotSettingsStore.parseHostNotificationSettings(notifObj)
+            confirmedHostObj = notifObj
         } else {
             saved = settings
+            confirmedHostObj = nil
         }
+        RustSettingsSuiteStore.shared.hydrateConfirmedHostNotificationSettings(environmentID: envID, settings: saved, extraFromHost: confirmedHostObj)
         frames.botSettings.updateLocalHostNotificationSettings(environmentID: envID, settings: saved)
         return saved
     }

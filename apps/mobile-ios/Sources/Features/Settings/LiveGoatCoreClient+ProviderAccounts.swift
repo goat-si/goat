@@ -255,7 +255,9 @@ final class LiveProviderAccountsStore: @unchecked Sendable {
 
     func clear(_ environmentID: String) {
         lock.withLock { snapshots[environmentID] = nil }
-        _ = try? RustSettingsSuiteStore.shared.removeEnvironment(environmentID: environmentID)
+        _ = try? RustSettingsSuiteStore.shared.hydrateSectionJSON(
+            environmentID: environmentID, section: .providerAccounts, payloadJSON: #"{"providers":[]}"#
+        )
     }
 
     fileprivate func snapshot(_ id: String) -> ProviderSnapshot? {

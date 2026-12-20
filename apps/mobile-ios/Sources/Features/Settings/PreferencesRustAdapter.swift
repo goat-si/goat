@@ -20,8 +20,10 @@ public struct RustClientPreferences: Sendable, Equatable {
         compactDensity: false, hapticsEnabled: true, liveActivitiesEnabled: true,
         syncHostTheme: true, activeMachineID: nil, locale: "system"
     )
+}
 
-    #if canImport(GoatClientCore)
+#if canImport(GoatClientCore)
+extension RustClientPreferences {
     init(_ ffi: GoatClientCore.FfiClientPreferences) {
         theme = switch ffi.theme { case .system: .system; case .light: .light; case .dark: .dark }
         agentVisibility = switch ffi.agentVisibility { case .ownedAgentsOnly: .ownedAgentsOnly; case .allWorkspaceAgents: .allWorkspaceAgents }
@@ -29,8 +31,8 @@ public struct RustClientPreferences: Sendable, Equatable {
         compactDensity = ffi.compactDensity; hapticsEnabled = ffi.hapticsEnabled; liveActivitiesEnabled = ffi.liveActivitiesEnabled
         syncHostTheme = ffi.syncHostTheme; activeMachineID = ffi.activeMachineId; locale = ffi.locale
     }
-    #endif
 }
+#endif
 
 /// Thin adapter over Rust `PreferencesStoreHandle` (`crates/goat2-client-ffi/src/core_platform_ffi/handles.rs`).
 public final class RustPreferencesStore: @unchecked Sendable {

@@ -106,12 +106,12 @@ public final class SettingsDiagnosticsViewModel {
         case "copy-crash":
             guard ready else { return }
             let raw = CrashReportText.format(records: records, version: version, build: build)
-            let text = (try? DiagnosticsRedactor.safeRedactedExport(raw)) ?? DiagnosticsRedactor.redact(raw)
+            guard let text = try? DiagnosticsRedactor.safeRedactedExport(raw) else { return }
             if copier.copy(text) { crashCopied = true }
         case "copy-stream":
             guard let streams else { return }
             let raw = "GOAT \(version) (\(build)), copied \(CrashReportText.iso8601(copiedAt()))\n\n\(streams.currentReport())"
-            let text = (try? DiagnosticsRedactor.safeRedactedExport(raw)) ?? DiagnosticsRedactor.redact(raw)
+            guard let text = try? DiagnosticsRedactor.safeRedactedExport(raw) else { return }
             if copier.copy(text) { streamCopied = true }
         default:
             break

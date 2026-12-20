@@ -83,6 +83,41 @@ struct WaveArchIOSMig05Tests {
         #expect(try store.listEnvironments().isEmpty)
     }
 
+    @Test func buildHostNotificationPayloadIsReadOnlyAndHydrateConfirmedClearsNilFields() throws {
+        let store = RustSettingsSuiteStore()
+        _ = try store.mergeNotificationPreferencesJSON(
+            environmentID: "env-ro",
+            patchJSON: #"{"agentScope":"owned_agents_only","quietHours":{"enabled":true,"start":"22:00","end":"08:00"},"customSibling":"keep"}"#
+        )
+        #expect(try store.revision(environmentID: "env-ro") == 1)
+
+        // Read-only outbound build preserves sibling keys without mutating cached revision or agentScope.
+        let requested = HostNotificationSettings(
+            quietHours: nil,
+            turnCompleteMode: .always,
+            phoneOnlyWhenAway: false,
+            awayAfterSecs: 9999,
+            heldEscalationSecs: -5,
+            muteExemptNeedsYou: false,
+            agentScope: .allAgents
+        )
+        let outbound = store.buildHostNotificationPayload(environmentID: "env-ro", settings: requested)
+        #expect(try store.revision(environmentID: "env-ro") == 1)
+        #expect(outbound["customSibling"] as? String == "keep")
+        #expect(outbound["awayAfterSecs"] as? Int == 3600)
+        #expect(outbound["heldEscalationSecs"] as? Int == 0)
+        #expect(outbound["agentScope"] as? String == "all_agents")
+
+        // Confirmed host reply dropping agentScope + quietHours clears both in Rust cache while keeping sibling.
+        let confirmed = HostNotificationSettings(quietHours: nil, turnCompleteMode: .always, agentScope: nil)
+        store.hydrateConfirmedHostNotificationSettings(environmentID: "env-ro", settings: confirmed)
+        let snap = try store.snapshotSectionJSON(environmentID: "env-ro", section: .notifications)
+        let decoded = try #require(RustSettingsSuiteStore.decodeHostNotificationSettings(fromSectionPayloadJSON: snap.payloadJSON))
+        #expect(decoded.agentScope == nil)
+        #expect(decoded.quietHours == nil)
+        #expect(snap.payloadJSON.contains("customSibling"))
+    }
+
     @Test func settingsSuiteStoreBuildsAll18ClosedSchemaFramesAndRejectsInvalidInputs() throws {
         let store = RustSettingsSuiteStore()
         let machine = RustSettingsMachineRef(nodeID: "mac-studio-1", name: "Mac Studio")
