@@ -178,15 +178,31 @@ fun ThreadDetailScreen(
             ThreadShareComposerBridge.consumeNotice(threadKey)
         }
     }
-    DisposableEffect(controlCoordinator, environmentId) {
-        val hostSummary = coreClient.workspace.value.hosts.firstOrNull { it.id == environmentId }
-        val nodeId = environmentId.takeIf { it.isNotBlank() }
-        if (nodeId != null && hostSummary != null && !hostSummary.isActive) {
-            controlCoordinator.setMachineInterest(nodeId, hostSummary.name, MachineInterestLevel.FOCUS)
+    DisposableEffect(controlCoordinator, coreClient, environmentId) {
+        val remoteFleetEnv = coreClient.newTaskCatalog.value.environments
+            .firstOrNull { it.environmentId == environmentId && it.fleet != null }
+        val hubEnvId = remoteFleetEnv?.fleet?.transportEnvironmentId?.takeIf { it.isNotBlank() }
+        val machineName = remoteFleetEnv?.label?.takeIf { it.isNotBlank() }
+            ?: coreClient.workspace.value.hosts.firstOrNull { it.id == environmentId }?.name
+            ?: environmentId
+        if (hubEnvId != null && environmentId.isNotBlank()) {
+            controlCoordinator.setMachineInterest(
+                hubEnvironmentId = hubEnvId,
+                machineNodeId = environmentId,
+                machineName = machineName,
+                level = MachineInterestLevel.FOCUS,
+            )
         }
         onDispose {
-            if (nodeId != null && hostSummary != null && !hostSummary.isActive) {
-                controlCoordinator.setMachineInterest(nodeId, hostSummary.name, MachineInterestLevel.VISIBLE)
+            if (hubEnvId != null && environmentId.isNotBlank()) {
+                // Use detached scope because `vmScope` is cancelled in the same disposal pass.
+                controlCoordinator.setMachineInterest(
+                    hubEnvironmentId = hubEnvId,
+                    machineNodeId = environmentId,
+                    machineName = machineName,
+                    level = MachineInterestLevel.VISIBLE,
+                    survivingScope = true,
+                )
             }
         }
     }
@@ -207,11 +223,23 @@ fun ThreadDetailScreen(
             onRetryPending = viewModel::retryOutbox,
             onCancelPending = viewModel::cancelOutbox,
             onEditPending = viewModel::editPending,
-            onPromoteToSteer = if (controlCoordinator.isAvailable) controlCoordinator::promoteQueuedToSteer else null,
+            onPromoteToSteer = if (controlCoordinator.isAvailable) {
+                { inputId ->
+                    if (ThreadControlCoordinator.isServerQueuedInputId(inputId)) {
+                        controlCoordinator.promoteQueuedToSteer(inputId)
+                    }
+                }
+            } else {
+                null
+            },
             onMoveQueuedUp = if (controlCoordinator.isAvailable) {
-                { outboxId ->
-                    val queuedIds = viewModel.uiState.value.outbox.map { it.id }
-                    controlCoordinator.moveQueuedInputUp(queuedIds, outboxId)
+                { inputId ->
+                    val serverQueuedIds = viewModel.uiState.value.outbox
+                        .map { it.id }
+                        .filter(ThreadControlCoordinator::isServerQueuedInputId)
+                    if (ThreadControlCoordinator.isServerQueuedInputId(inputId)) {
+                        controlCoordinator.moveQueuedInputUp(serverQueuedIds, inputId)
+                    }
                 }
             } else {
                 null
@@ -361,10 +389,12 @@ private fun ThreadHeaderSlot(
         )
     }
     val hasQueuedFlow = remember(viewModel) {
-        viewModel.uiState.map { it.outbox.isNotEmpty() }.distinctUntilChanged()
+        viewModel.uiState
+            .map { state -> state.outbox.any { ThreadControlCoordinator.isServerQueuedInputId(it.id) } }
+            .distinctUntilChanged()
     }
     val hasQueuedMessages by hasQueuedFlow.collectAsStateWithLifecycle(
-        initialValue = viewModel.uiState.value.outbox.isNotEmpty(),
+        initialValue = viewModel.uiState.value.outbox.any { ThreadControlCoordinator.isServerQueuedInputId(it.id) },
     )
     Box(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
         ThreadRouteHeader(

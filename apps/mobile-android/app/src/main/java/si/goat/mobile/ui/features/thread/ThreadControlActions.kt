@@ -2,6 +2,8 @@ package si.goat.mobile.ui.features.thread
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import si.goat.mobile.core.CoreActionResult
@@ -131,13 +133,40 @@ class ThreadControlCoordinator(
         }
     }
 
-    fun setMachineInterest(machineNodeId: String, machineName: String, level: MachineInterestLevel) {
+    fun setMachineInterest(
+        hubEnvironmentId: String?,
+        machineNodeId: String,
+        machineName: String,
+        level: MachineInterestLevel,
+        survivingScope: Boolean = false,
+    ) {
         val client = ops ?: return
         if (machineNodeId.isBlank()) return
-        scope.launch {
+        val dispatchScope = if (survivingScope) detachedInterestScope else scope
+        dispatchScope.launch {
             runCatching {
-                client.setMachineInterest(environmentId.ifBlank { null }, machineNodeId, machineName, level)
+                client.setMachineInterest(
+                    hubEnvironmentId?.ifBlank { null } ?: environmentId.ifBlank { null },
+                    machineNodeId,
+                    machineName,
+                    level,
+                )
             }
+        }
+    }
+
+    companion object {
+        private val detachedInterestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        /**
+         * Returns true only for host-acknowledged server queue `inputId`s, filtering out local
+         * offline SQLite outbox rows (`outbox-*`, `approval-*`) which the host queue does not know.
+         */
+        fun isServerQueuedInputId(id: String): Boolean {
+            val clean = id.trim()
+            return clean.isNotEmpty() &&
+                !clean.startsWith("outbox-") &&
+                !clean.startsWith("approval-")
         }
     }
 

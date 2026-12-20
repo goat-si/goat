@@ -158,7 +158,7 @@ internal fun ThreadRouteHeader(
             mergeBack = routes.mergeBack ?: chrome.mergeTarget?.takeIf { it.isNotBlank() }?.let { target ->
                 controlCoordinator?.takeIf { it.isAvailable }?.let { coord -> { coord.mergeBack(target) } }
             },
-            restoreWorkspace = routes.restoreWorkspace ?: if (chrome.hasWorkspaceRoot && controlCoordinator?.isAvailable == true) {
+            restoreWorkspace = routes.restoreWorkspace ?: if (chrome.hasWorkspaceRoot && !chrome.localWorkspaceAvailable && controlCoordinator?.isAvailable == true) {
                 { controlCoordinator.restoreThreadWorkspace() }
             } else {
                 null

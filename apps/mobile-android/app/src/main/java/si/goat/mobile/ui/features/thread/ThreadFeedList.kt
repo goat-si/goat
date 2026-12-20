@@ -126,6 +126,12 @@ internal fun ThreadFeedList(
     }
     val artifacts = rememberTurnArtifacts(terminalIds)
     val keyedReversed = remember(rows) { deduplicateFeedRowKeys(rows.asReversed()) }
+    val firstServerQueuedId = remember(rows) {
+        rows.asSequence()
+            .filterIsInstance<ThreadFeedRow.PendingMessage>()
+            .map { it.item.id }
+            .firstOrNull(ThreadControlCoordinator::isServerQueuedInputId)
+    }
     LazyColumn(
         state = listState,
         reverseLayout = true,
@@ -141,6 +147,7 @@ internal fun ThreadFeedList(
                 artifacts = if (row is ThreadFeedRow.Message) artifacts[row.message.item.id].orEmpty() else emptyList(),
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
+                firstServerQueuedId = firstServerQueuedId,
                 actions = actions,
                 onToggle = onToggleHaptic,
                 onCopy = copy,
@@ -157,6 +164,7 @@ private fun ThreadFeedRowView(
     artifacts: List<TurnArtifactTarget>,
     streamingState: State<String>,
     copied: Boolean,
+    firstServerQueuedId: String?,
     actions: ThreadFeedActions,
     onToggle: () -> Unit,
     onCopy: (String, String) -> Unit,
@@ -205,35 +213,38 @@ private fun ThreadFeedRowView(
                 )
             }
         }
-        is ThreadFeedRow.PendingMessage -> ThreadUserMessageRow(
-            item = si.goat.mobile.core.ThreadFeedItem(
-                id = row.item.id,
-                kind = ThreadMessageKind.USER,
-                authorLabel = "",
-                body = row.item.text,
-                timestampLabel = row.item.createdRelativeLabel,
-                attachments = row.item.attachments,
-            ),
-            footer = ThreadUserMessageFooter(
-                intentBadge = steerIntentBadge(row.item.intent, true),
-                pending = true,
-                waitReason = row.waitReason,
-                onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
-                onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
-                onPromoteToSteer = if (row.canEdit && !row.item.intent.isSteer) {
-                    actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
-                } else {
-                    null
-                },
-                onMoveQueuedUp = if (row.canEdit) {
-                    actions.onMoveQueuedUp?.let { moveUp -> { moveUp(row.item.id) } }
-                } else {
-                    null
-                },
-            ),
-            onCopy = { onCopy(row.key, it) },
-            onOpenThreadLink = actions.onOpenThread,
-        )
+        is ThreadFeedRow.PendingMessage -> {
+            val isServerQueued = ThreadControlCoordinator.isServerQueuedInputId(row.item.id)
+            ThreadUserMessageRow(
+                item = si.goat.mobile.core.ThreadFeedItem(
+                    id = row.item.id,
+                    kind = ThreadMessageKind.USER,
+                    authorLabel = "",
+                    body = row.item.text,
+                    timestampLabel = row.item.createdRelativeLabel,
+                    attachments = row.item.attachments,
+                ),
+                footer = ThreadUserMessageFooter(
+                    intentBadge = steerIntentBadge(row.item.intent, true),
+                    pending = true,
+                    waitReason = row.waitReason,
+                    onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
+                    onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
+                    onPromoteToSteer = if (isServerQueued && row.canEdit && !row.item.intent.isSteer) {
+                        actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
+                    } else {
+                        null
+                    },
+                    onMoveQueuedUp = if (isServerQueued && row.canEdit && firstServerQueuedId != null && row.item.id != firstServerQueuedId) {
+                        actions.onMoveQueuedUp?.let { moveUp -> { moveUp(row.item.id) } }
+                    } else {
+                        null
+                    },
+                ),
+                onCopy = { onCopy(row.key, it) },
+                onOpenThreadLink = actions.onOpenThread,
+            )
+        }
         is ThreadFeedRow.RunFold -> ThreadRunFoldRow(
             label = row.fold.label,
             expanded = row.expanded,

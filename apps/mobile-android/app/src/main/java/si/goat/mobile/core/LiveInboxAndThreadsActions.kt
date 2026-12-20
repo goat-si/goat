@@ -156,8 +156,10 @@ interface ThreadControlOperationsClient {
  */
 object ThreadControlWireCodec {
     private val SHA256_LOWER_HEX = Regex("^[0-9a-f]{64}$")
+    private val MACHINE_NODE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     private const val MAX_ID_LEN: Int = 256
     private const val MAX_STOP_AGENT_TARGETS: Int = 256
+    private const val MAX_SAFE_U64: Long = 9_007_199_254_740_991L
 
     private fun validId(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
@@ -165,6 +167,8 @@ object ThreadControlWireCodec {
         if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return null
         return trimmed
     }
+
+    private fun validQueueRevision(rev: Long?): Boolean = rev == null || rev in 0L..MAX_SAFE_U64
 
     fun goalControlParams(rawThreadId: String, action: GoalControlAction): JSONObject? {
         val tid = validId(rawThreadId) ?: return null
@@ -248,7 +252,7 @@ object ThreadControlWireCodec {
         expectedQueueRevision: Long? = null,
     ): JSONObject? {
         val tid = validId(rawThreadId) ?: return null
-        if (expectedQueueRevision != null && expectedQueueRevision < 0L) return null
+        if (!validQueueRevision(expectedQueueRevision)) return null
         val cleanIds = ArrayList<String>(inputIds.size)
         for (id in inputIds) {
             cleanIds.add(validId(id) ?: return null)
@@ -330,7 +334,7 @@ object ThreadControlWireCodec {
         val iid = validId(inputId) ?: return null
         val cleanText = text.trim()
         if (cleanText.isEmpty()) return null
-        if (expectedQueueRevision != null && expectedQueueRevision < 0L) return null
+        if (!validQueueRevision(expectedQueueRevision)) return null
         return JSONObject()
             .put("threadId", tid)
             .put("inputId", iid)
@@ -343,7 +347,7 @@ object ThreadControlWireCodec {
         expectedQueueRevision: Long? = null,
     ): JSONObject? {
         val tid = validId(rawThreadId) ?: return null
-        if (expectedQueueRevision != null && expectedQueueRevision < 0L) return null
+        if (!validQueueRevision(expectedQueueRevision)) return null
         return JSONObject()
             .put("threadId", tid)
             .apply { expectedQueueRevision?.let { put("expectedQueueRevision", it) } }
@@ -407,10 +411,14 @@ object ThreadControlWireCodec {
         level: MachineInterestLevel,
     ): JSONObject? {
         val nodeId = validId(machineNodeId) ?: return null
-        val name = machineName.trim().ifEmpty { nodeId }.take(MAX_ID_LEN)
-        if (name.any { it.isISOControl() }) return null
+        if (!MACHINE_NODE_ID_REGEX.matches(nodeId)) return null
+        val sanitizedName = machineName
+            .filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }
+            .trim()
+            .ifEmpty { nodeId }
+            .take(MAX_ID_LEN)
         return JSONObject()
-            .put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            .put("machine", JSONObject().put("nodeId", nodeId).put("name", sanitizedName))
             .put("level", level.wireValue)
     }
 }
@@ -432,7 +440,7 @@ private object ThreadControlOperationsRegistry {
 
 /**
  * Resolves the live [ThreadControlOperationsClient] for any [GoatCoreClient] without reflection:
- * direct implementation -> registered [LiveInboxAndThreadsActions] -> [LiveViewHostRpc] adapter.
+ * direct implementation -> registered [LiveInboxAndThreadsActions] -> fleet-aware [LiveViewHostRpc] adapter.
  */
 fun resolveThreadControlOperationsClient(coreClient: GoatCoreClient): ThreadControlOperationsClient? {
     if (coreClient is ThreadControlOperationsClient) return coreClient
@@ -440,22 +448,52 @@ fun resolveThreadControlOperationsClient(coreClient: GoatCoreClient): ThreadCont
         ThreadControlOperationsRegistry.lookup(coreClient.inboxQueue)?.let { return it }
     }
     if (coreClient is LiveViewHostRpc) {
-        return LiveViewRpcThreadControlAdapter(coreClient)
+        return LiveViewRpcThreadControlAdapter(coreClient, coreClient)
     }
     return null
 }
 
 private class LiveViewRpcThreadControlAdapter(
+    private val coreClient: GoatCoreClient,
     private val rpc: LiveViewHostRpc,
 ) : ThreadControlOperationsClient {
+
+    /**
+     * Resolves `(transportEnvironmentId, optionalMachineRef)` for fleet-relayed peers via
+     * [GoatCoreClient.newTaskCatalog] and [GoatCoreClient.workspace] so [CutoverGatedGoatCoreClient]
+     * routes remote peer RPCs cleanly through the relaying hub with `machine: { nodeId, name }`.
+     */
+    private fun resolveTransportAndMachine(targetEnvId: String?): Pair<String?, JSONObject?> {
+        val cleanTarget = targetEnvId?.trim()?.takeIf { it.isNotEmpty() } ?: return null to null
+        val catalogEnv = coreClient.newTaskCatalog.value.environments
+            .firstOrNull { it.environmentId == cleanTarget }
+        val fleet = catalogEnv?.fleet
+        if (fleet != null && fleet.transportEnvironmentId.isNotBlank()) {
+            val hostName = catalogEnv.label.takeIf { it.isNotBlank() }
+                ?: coreClient.workspace.value.hosts.firstOrNull { it.id == cleanTarget }?.name
+                ?: cleanTarget
+            val machineRef = JSONObject()
+                .put("nodeId", cleanTarget)
+                .put("name", hostName.filterNot { it.isISOControl() || it == '\u2028' || it == '\u2029' }.trim().ifEmpty { cleanTarget }.take(256))
+            return fleet.transportEnvironmentId to machineRef
+        }
+        return cleanTarget to null
+    }
+
     private suspend fun dispatch(threadId: String, method: String, params: JSONObject?): CoreActionResult {
         if (params == null) return CoreActionResult.Rejected("Invalid parameters for $method.")
         val scoped = HostScopedThreadId.parse(threadId)
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+        val wireParams = if (machineRef != null && !params.has("machine")) {
+            JSONObject(params.toString()).put("machine", machineRef)
+        } else {
+            params
+        }
         return when (
             val res = rpc.performLiveViewRpc(
-                scoped.environmentId.ifBlank { null },
+                transportEnv,
                 method,
-                params,
+                wireParams,
                 "crq-${UUID.randomUUID()}",
             )
         ) {
@@ -531,7 +569,13 @@ private class LiveViewRpcThreadControlAdapter(
         val scoped = HostScopedThreadId.parse(threadId)
         val params = ThreadControlWireCodec.getTurnItemParams(scoped.threadId, itemId, runId)
             ?: return CoreValueResult.Failure("Invalid parameters for get_turn_item.")
-        return when (val res = rpc.performLiveViewRpc(scoped.environmentId.ifBlank { null }, "get_turn_item", params, "crq-${UUID.randomUUID()}")) {
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+        val wireParams = if (machineRef != null && !params.has("machine")) {
+            JSONObject(params.toString()).put("machine", machineRef)
+        } else {
+            params
+        }
+        return when (val res = rpc.performLiveViewRpc(transportEnv, "get_turn_item", wireParams, "crq-${UUID.randomUUID()}")) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> runCatching { CoreValueResult.Success(JSONObject(res.value)) }
                 .getOrElse { CoreValueResult.Failure("Malformed get_turn_item response.") }
@@ -546,7 +590,12 @@ private class LiveViewRpcThreadControlAdapter(
     ): CoreActionResult {
         val params = ThreadControlWireCodec.setMachineInterestParams(machineNodeId, machineName, level)
             ?: return CoreActionResult.Rejected("Invalid parameters for set_machine_interest.")
-        return when (val res = rpc.performLiveViewRpc(environmentId?.ifBlank { null }, "set_machine_interest", params, "crq-${UUID.randomUUID()}")) {
+        // Always route `set_machine_interest` to the relaying hub for `machineNodeId` when present.
+        val resolvedHub = resolveTransportAndMachine(machineNodeId).first
+            ?.takeUnless { it == machineNodeId }
+            ?: environmentId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: resolveTransportAndMachine(environmentId).first
+        return when (val res = rpc.performLiveViewRpc(resolvedHub, "set_machine_interest", params, "crq-${UUID.randomUUID()}")) {
             is CoreValueResult.Success -> CoreActionResult.Accepted
             is CoreValueResult.Failure -> if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
         }
@@ -1154,7 +1203,11 @@ internal class LiveInboxAndThreadsActions(
     ): CoreActionResult {
         val frame = ThreadControlWireCodec.resyncItemFrame(subId, itemId)
             ?: return CoreActionResult.Rejected("Invalid resync_item parameters.")
-        return if (runtime.sendFireAndForgetFrame(environmentId?.ifBlank { null }, frame)) {
+        val targetEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val transportEnv = runtime.resolveRouteTarget(targetEnv)?.transportEnvironmentId
+            ?: runtime.resolveTransportAndMachine(targetEnv).first
+            ?: targetEnv
+        return if (runtime.sendFireAndForgetFrame(transportEnv, frame)) {
             CoreActionResult.Accepted
         } else {
             CoreActionResult.Unavailable("Host is not connected.")
@@ -1223,7 +1276,11 @@ internal class LiveInboxAndThreadsActions(
     ): CoreActionResult {
         val params = ThreadControlWireCodec.setMachineInterestParams(machineNodeId, machineName, level)
             ?: return CoreActionResult.Rejected("Invalid set_machine_interest parameters.")
-        return actions.rpcToAction(environmentId?.ifBlank { null }, "set_machine_interest", params)
+        val cleanExplicitEnv = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val transportEnv = runtime.resolveRouteTarget(machineNodeId)?.transportEnvironmentId
+            ?: cleanExplicitEnv?.let { runtime.resolveRouteTarget(it)?.transportEnvironmentId ?: it }
+            ?: runtime.resolveTransportAndMachine(machineNodeId).first
+        return actions.rpcToAction(transportEnv, "set_machine_interest", params)
     }
 
     private fun extractOnePasswordSecretProviders(settings: JSONObject?): List<InboxSecretProvider> {

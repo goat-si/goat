@@ -289,6 +289,7 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
         val envId = NotificationQuickActionBuilder.validOpaqueId(intent.getStringExtra(EXTRA_ENVIRONMENT_ID)) ?: return
         val threadId = NotificationQuickActionBuilder.validOpaqueId(intent.getStringExtra(EXTRA_THREAD_ID)) ?: return
         val requestId = intent.getStringExtra(EXTRA_REQUEST_ID)?.let(NotificationQuickActionBuilder::validOpaqueId)
+        val alertKind = intent.getStringExtra(EXTRA_ALERT_KIND)?.trim()?.lowercase().orEmpty()
         val notificationTag = intent.getStringExtra(EXTRA_NOTIFICATION_TAG)?.takeIf { it.isNotBlank() }
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 0)
 
@@ -300,31 +301,42 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
             null
         }
 
-        val client = resolveClient(context) ?: return
-        val scopedThreadId = HostScopedThreadId.format(envId, HostScopedThreadId.parse(threadId, envId).threadId)
+        val client = resolveClient(context) ?: run {
+            postFailureRecoveryNotification(context, envId, threadId, requestId, notificationTag, notificationId)
+            return
+        }
         val rawThreadId = HostScopedThreadId.parse(threadId, envId).threadId
+        val scopedThreadId = HostScopedThreadId.format(envId, rawThreadId)
 
         val work: suspend () -> Unit = {
             val result = withTimeoutOrNull(DISPATCH_TIMEOUT_MS) {
-                dispatchAction(
-                    client = client,
-                    action = action,
-                    envId = envId,
-                    rawThreadId = rawThreadId,
-                    scopedThreadId = scopedThreadId,
-                    requestId = requestId,
-                    replyText = replyText,
-                )
+                runCatching {
+                    dispatchAction(
+                        client = client,
+                        action = action,
+                        envId = envId,
+                        rawThreadId = rawThreadId,
+                        scopedThreadId = scopedThreadId,
+                        requestId = requestId,
+                        replyText = replyText,
+                    )
+                }.getOrElse { CoreActionResult.Unavailable("Could not send response.") }
             }
             if (result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline) {
                 cancelHandledNotification(context, notificationTag, notificationId)
-                val liveCount = client.workspace.value.needsYouCount
-                val currentStored = NotificationBadgeSynchronizer.currentCount(context)
-                if (liveCount > 0 && liveCount < currentStored) {
-                    NotificationBadgeSynchronizer.sync(context, liveCount)
-                } else {
-                    NotificationBadgeSynchronizer.decrement(context)
+                val affectsNeedsYouBadge = alertKind == "needs_you" || requestId != null
+                if (affectsNeedsYouBadge) {
+                    val liveCount = client.workspace.value.needsYouCount
+                    val currentStored = NotificationBadgeSynchronizer.currentCount(context)
+                    if (liveCount in 0 until currentStored) {
+                        NotificationBadgeSynchronizer.sync(context, liveCount)
+                    } else {
+                        NotificationBadgeSynchronizer.decrement(context)
+                    }
                 }
+            } else {
+                // Clear SystemUI's RemoteInput spinner cleanly on rejection, timeout, or transport failure.
+                postFailureRecoveryNotification(context, envId, rawThreadId, requestId, notificationTag, notificationId)
             }
         }
 
@@ -421,11 +433,65 @@ class NotificationReplyActionReceiver : BroadcastReceiver() {
     }
 
     private fun cancelHandledNotification(context: Context, tag: String?, id: Int) {
-        if (tag.isNullOrBlank()) return
+        if (tag.isNullOrBlank() && id == 0) return
         runCatching {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager?.cancel(tag, id)
         }
+    }
+
+    private fun postFailureRecoveryNotification(
+        context: Context,
+        envId: String,
+        rawThreadId: String,
+        requestId: String?,
+        tag: String?,
+        id: Int,
+    ) {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (tag.isNullOrBlank() && id == 0) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { manager.cancel(tag, id) }
+            return
+        }
+        val tapUri = Uri.parse("${BuildConfig.APP_SCHEME}://threads").buildUpon()
+            .appendPath(envId)
+            .appendPath(rawThreadId)
+            .build()
+        val tapIntent = Intent(Intent.ACTION_VIEW, tapUri, context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("environmentId", envId)
+            .putExtra("threadId", rawThreadId)
+            .apply { requestId?.let { putExtra("requestId", it) } }
+        val tapPi = PendingIntent.getActivity(
+            context,
+            notificationPendingIntentRequestCode("${tag ?: "$envId/$rawThreadId"}:retry", rawThreadId, requestId),
+            tapIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PhoneAlertPoster.ensureNotificationChannels(context)
+        }
+        val failureText = "Could not send response. Tap to open GOAT."
+        @Suppress("DEPRECATION")
+        fun newBuilder(): Notification.Builder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(context, PhoneAlertPoster.CHANNEL_NEEDS_YOU)
+            } else {
+                Notification.Builder(context)
+            }.setSmallIcon(R.drawable.ic_goat_bots)
+                .setContentTitle("GOAT")
+                .setContentText(failureText)
+        val notification = newBuilder()
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(newBuilder().build())
+            .setContentIntent(tapPi)
+            .setAutoCancel(true)
+            .build()
+        runCatching { manager.notify(tag, id, notification) }
+            .onFailure { runCatching { manager.cancel(tag, id) } }
     }
 
     private fun resolveClient(context: Context): GoatCoreClient? {

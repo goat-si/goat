@@ -64,6 +64,7 @@ object ThreadShareComposerBridge {
  */
 object ShareIntentIntake {
     const val MAX_ATTACHMENTS: Int = 10
+    const val MAX_COMPOSER_ATTACHMENTS: Int = 100
     const val MAX_FILE_BYTES: Long = 25L * 1024L * 1024L
     const val MAX_TOTAL_BYTES: Long = 50L * 1024L * 1024L
     const val MAX_TEXT_CHARS: Int = 32_768
@@ -81,6 +82,10 @@ object ShareIntentIntake {
         "application/x-dosexec",
         "application/x-msi",
         "application/x-bat",
+    )
+
+    private val BLOCKED_EXTENSIONS: Set<String> = setOf(
+        "apk", "dex", "exe", "msi", "bat", "cmd", "sh", "com", "scr", "jar",
     )
 
     private val UNSAFE_TEXT_SCHEMES: List<String> = listOf(
@@ -111,8 +116,8 @@ object ShareIntentIntake {
 
         val warnings = ArrayList<String>()
 
-        val subject = sanitizeSharedText(intent.getStringExtra(Intent.EXTRA_SUBJECT))
-        val body = sanitizeSharedText(intent.getStringExtra(Intent.EXTRA_TEXT))
+        val subject = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString())
+        val body = sanitizeSharedText(intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
         val rawCombined = when {
             subject.isNotEmpty() && body.isNotEmpty() && !body.contains(subject) -> "$subject\n$body"
             body.isNotEmpty() -> body
@@ -155,6 +160,10 @@ object ShareIntentIntake {
             }
             val (rawName, sizeBytes) = metadataResolver(uri)
             val safeName = sanitizeFilename(rawName)
+            if (resolvedMime == null && isBlockedFilenameExtension(safeName)) {
+                rejectedMimeCount += 1
+                continue
+            }
             if (sizeBytes > MAX_FILE_BYTES) {
                 rejectedSizeCount += 1
                 continue
@@ -217,9 +226,15 @@ object ShareIntentIntake {
             draftStore != null
         ) {
             val threadKey = threadKeyResolver(activeThreadRef.environmentId, activeThreadRef.threadId)
-            applyToThreadDraftStore(threadKey, validated, draftStore)
-            if (validated.warnings.isNotEmpty()) {
-                ThreadShareComposerBridge.recordNotice(threadKey, validated.warnings.joinToString(" "))
+            val overflowDropped = applyToThreadDraftStore(threadKey, validated, draftStore)
+            val allWarnings = buildList {
+                addAll(validated.warnings)
+                if (overflowDropped > 0) {
+                    add("Skipped $overflowDropped attachment(s) exceeding the $MAX_COMPOSER_ATTACHMENTS-attachment composer cap.")
+                }
+            }
+            if (allWarnings.isNotEmpty()) {
+                ThreadShareComposerBridge.recordNotice(threadKey, allWarnings.joinToString(" "))
             }
             return RouteDestination.ACTIVE_THREAD_COMPOSER
         }
@@ -233,10 +248,14 @@ object ShareIntentIntake {
         threadKey: String,
         share: ValidatedIncomingShare,
         draftStore: ThreadDraftStore,
-    ) {
+    ): Int {
+        var droppedOverflow = 0
         draftStore.mutate(threadKey) { current ->
             var seq = current.nextAttachmentSeq
-            val newAttachments = share.attachments.map { att ->
+            val remainingSlots = (MAX_COMPOSER_ATTACHMENTS - current.attachments.size).coerceAtLeast(0)
+            val admitted = share.attachments.take(remainingSlots)
+            droppedOverflow = (share.attachments.size - admitted.size).coerceAtLeast(0)
+            val newAttachments = admitted.map { att ->
                 val isImage = att.mimeType?.startsWith("image/", ignoreCase = true) == true
                 ComposerAttachment(
                     id = "share-att-${seq++}",
@@ -260,18 +279,24 @@ object ShareIntentIntake {
                 draftRevision = current.draftRevision + 1L,
             )
         }
+        return droppedOverflow
     }
 
     internal fun buildSanitizedNewTaskIntent(share: ValidatedIncomingShare): Intent {
         val uris = ArrayList<Uri>(share.attachments.map { it.uri })
         val single = uris.size <= 1
         val action = if (single) Intent.ACTION_SEND else Intent.ACTION_SEND_MULTIPLE
+        val distinctConcreteMimes = share.attachments
+            .mapNotNull { it.mimeType?.takeIf { mime -> mime.isNotBlank() && mime != "*/*" && !mime.endsWith("/*") } }
+            .distinct()
         return Intent(action).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             type = when {
                 share.attachments.isEmpty() -> "text/plain"
-                share.attachments.all { it.mimeType?.startsWith("image/", ignoreCase = true) == true } -> "image/*"
-                share.attachments.size == 1 && !share.attachments[0].mimeType.isNullOrBlank() -> share.attachments[0].mimeType
+                // Preserve exact concrete MIME only when every attachment shares the same concrete type;
+                // otherwise use "*/*" so IncomingShareIntentInbox resolves each URI via ContentResolver.
+                distinctConcreteMimes.size == 1 && share.attachments.all { it.mimeType == distinctConcreteMimes[0] } ->
+                    distinctConcreteMimes[0]
                 else -> "*/*"
             }
             if (share.text.isNotEmpty()) {
@@ -295,7 +320,7 @@ object ShareIntentIntake {
         val rawStr = uri.toString()
         if (rawStr.contains('\u0000')) return false
         val decodedPath = runCatching { Uri.decode(uri.encodedPath.orEmpty()) }.getOrDefault("")
-        if (decodedPath.split('/').any { it == ".." }) return false
+        if (decodedPath.contains('\u0000') || decodedPath.split('/').any { it == ".." }) return false
 
         val pkg = context.packageName.trim()
         if (pkg.isNotEmpty()) {
@@ -354,17 +379,23 @@ object ShareIntentIntake {
         else -> String.format(Locale.US, "%.1f MB", sizeBytes.toDouble() / (1024.0 * 1024.0))
     }
 
+    private fun isBlockedFilenameExtension(filename: String): Boolean {
+        val ext = filename.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.US)
+        return ext.isNotEmpty() && ext in BLOCKED_EXTENSIONS
+    }
+
     private fun extractSharedUris(action: String, intent: Intent): List<Uri> {
         val uris = ArrayList<Uri>()
+        val maxScan = MAX_ATTACHMENTS * 4
         if (action == Intent.ACTION_SEND) {
             extractParcelableUri(intent, Intent.EXTRA_STREAM)?.let(uris::add)
         } else {
-            extractParcelableUriList(intent, Intent.EXTRA_STREAM).forEach(uris::add)
+            extractParcelableUriList(intent, Intent.EXTRA_STREAM).take(maxScan).forEach(uris::add)
         }
         val clip = intent.clipData
         if (uris.isEmpty() && clip != null) {
-            val maxScan = clip.itemCount.coerceAtMost(MAX_ATTACHMENTS * 4)
-            for (i in 0 until maxScan) {
+            val scanCount = clip.itemCount.coerceAtMost(maxScan)
+            for (i in 0 until scanCount) {
                 clip.getItemAt(i)?.uri?.let(uris::add)
             }
         }

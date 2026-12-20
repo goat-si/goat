@@ -24,9 +24,11 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -201,14 +203,18 @@ class MainActivity : FragmentActivity() {
                 attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
             }
         }
-        // Keep Android notification badge count synchronized with live workspace attention count (PAR-14).
+        // Keep Android notification badge count synchronized off the main thread while started (PAR-14).
         lifecycleScope.launch {
-            client.workspace
-                .map { it.needsYouCount }
-                .distinctUntilChanged()
-                .collect { count ->
-                    NotificationBadgeSynchronizer.sync(applicationContext, count)
-                }
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                client.workspace
+                    .map { it.needsYouCount }
+                    .distinctUntilChanged()
+                    .collect { count ->
+                        withContext(Dispatchers.IO) {
+                            NotificationBadgeSynchronizer.sync(applicationContext, count)
+                        }
+                    }
+            }
         }
     }
 

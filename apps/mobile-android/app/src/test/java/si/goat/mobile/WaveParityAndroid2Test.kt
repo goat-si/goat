@@ -13,7 +13,9 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.core.app.RemoteInput
 import androidx.test.core.app.ApplicationProvider
+import android.text.SpannableString
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -32,6 +34,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
 import si.goat.mobile.core.GoalControlAction
 import si.goat.mobile.core.LiveGoatCoreClient
 import si.goat.mobile.core.MachineInterestLevel
@@ -55,6 +58,7 @@ import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.ui.features.thread.ShareIntentIntake
 import si.goat.mobile.ui.features.thread.ThreadChromeDestinations
 import si.goat.mobile.ui.features.thread.ThreadChromeSnapshot
+import si.goat.mobile.ui.features.thread.ThreadControlCoordinator
 import si.goat.mobile.ui.features.thread.ThreadDraftStore
 import si.goat.mobile.ui.features.thread.ThreadShareComposerBridge
 import si.goat.mobile.ui.features.thread.threadActionsMenuItems
@@ -622,5 +626,187 @@ class WaveParityAndroid2Test {
         receiver.onReceive(context, missingReq)
 
         assertTrue(bridge.sentRpcs.none { it.method == "resolve_request" || it.method == "send_input" })
+    }
+
+    // ---- C-Gate Regression Tests (P1-1..P1-5) ----
+
+    @Test
+    fun cgate_p1_1_sanitizedNewTaskIntentPreservesConcreteMimeAndReadsSpannableTextAndBlocksApkFallback() {
+        val singleImage = Intent(Intent.ACTION_SEND).apply {
+            type = "image/*"
+            putExtra(Intent.EXTRA_TEXT, SpannableString("Screenshot from Chrome"))
+            putExtra(Intent.EXTRA_STREAM, Uri.parse("content://com.example.photos/shot.png"))
+        }
+        val validatedSingle = ShareIntentIntake.validateIntent(
+            context = context,
+            intent = singleImage,
+            mimeResolver = { "image/png" },
+            metadataResolver = { "shot.png" to 2048L },
+        )
+        assertNotNull(validatedSingle)
+        assertEquals("Screenshot from Chrome", validatedSingle!!.text)
+        val sanitizedSingle = ShareIntentIntake.buildSanitizedNewTaskIntent(validatedSingle)
+        assertEquals("image/png", sanitizedSingle.type)
+
+        val mixedImages = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "*/*"
+            putParcelableArrayListExtra(
+                Intent.EXTRA_STREAM,
+                arrayListOf(
+                    Uri.parse("content://com.example.photos/a.png"),
+                    Uri.parse("content://com.example.photos/b.jpg"),
+                    Uri.parse("content://com.example.files/dropper.apk"),
+                    Uri.parse("content://com.example.files/nul%00path.txt"),
+                ),
+            )
+        }
+        val validatedMixed = ShareIntentIntake.validateIntent(
+            context = context,
+            intent = mixedImages,
+            mimeResolver = { uri ->
+                when (uri.lastPathSegment) {
+                    "a.png" -> "image/png"
+                    "b.jpg" -> "image/jpeg"
+                    else -> null
+                }
+            },
+            metadataResolver = { uri -> (uri.lastPathSegment ?: "file") to 1024L },
+        )
+        assertNotNull(validatedMixed)
+        assertEquals(2, validatedMixed!!.attachments.size)
+        val sanitizedMixed = ShareIntentIntake.buildSanitizedNewTaskIntent(validatedMixed)
+        assertEquals("*/*", sanitizedMixed.type)
+    }
+
+    @Test
+    fun cgate_p1_2_and_p1_3_cutoverGatedClientFailsClosedThenRoutesAndHubRoutesSetMachineInterest() = runBlocking {
+        val (bridge, live) = connectedClient()
+        val cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.Pending)
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            cutoverState = cutoverState,
+            underlyingProvider = { live },
+            scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        val ops = resolveThreadControlOperationsClient(gated)
+        assertNotNull(ops)
+        requireNotNull(ops)
+
+        // While cutover is gated, PAR-07 RPC fails closed.
+        val gatedRes = ops.goalControl("env-1::thr-1", GoalControlAction.PAUSE)
+        assertTrue(gatedRes is CoreActionResult.Unavailable)
+
+        // Once cutover completes, PAR-07 RPC succeeds through CutoverGatedGoatCoreClient.
+        cutoverState.value = CutoverMigrationState.NoLegacyData
+        val unlockedRes = ops.goalControl("env-1::thr-1", GoalControlAction.RESUME)
+        assertEquals(CoreActionResult.Accepted, unlockedRes)
+        assertTrue(bridge.sentRpcs.any { it.method == "goal_control" && it.paramsJson.contains("\"resume\"") })
+
+        // P1-3: set_machine_interest routes via relaying hub env-1, NOT targeting remote-peer socket.
+        val interestRes = ops.setMachineInterest(
+            environmentId = "env-1",
+            machineNodeId = "remote-peer-1",
+            machineName = "Studio",
+            level = MachineInterestLevel.FOCUS,
+        )
+        assertEquals(CoreActionResult.Accepted, interestRes)
+        val sentInterest = bridge.sentRpcs.last { it.method == "set_machine_interest" }
+        assertEquals("env-1", sentInterest.environmentId)
+        assertEquals("remote-peer-1", JSONObject(sentInterest.paramsJson).getJSONObject("machine").getString("nodeId"))
+    }
+
+    @Test
+    fun cgate_p1_4_localOfflineOutboxIdsExcludedFromServerQueueActions() {
+        assertFalse(ThreadControlCoordinator.isServerQueuedInputId("outbox-1234"))
+        assertFalse(ThreadControlCoordinator.isServerQueuedInputId("approval-5678"))
+        assertFalse(ThreadControlCoordinator.isServerQueuedInputId("   "))
+        assertTrue(ThreadControlCoordinator.isServerQueuedInputId("in-server-99"))
+    }
+
+    @Test
+    fun cgate_p1_5_receiverClearsSpinnerOnRejectionSyncsZeroBadgeAndDoesNotMutateBadgeOnBotReply() {
+        shadowOf(context as Application).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val bridge = FakeNativeClientBridge().apply {
+            rpcResponder = { sent ->
+                when (sent.method) {
+                    "resolve_request" -> false to """{"error":"rejected"}"""
+                    else -> true to """{"ok":true}"""
+                }
+            }
+        }
+        val client = LiveGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            bridge = bridge,
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        NotificationReplyActionReceiver.clientOverrideForTests = { client }
+        NotificationReplyActionReceiver.runSynchronouslyForTests = true
+
+        val manager = context.getSystemService(NotificationManager::class.java)!!
+        assertTrue(
+            NotificationQuickActionBuilder.postActionableAlert(
+                context = context,
+                environmentId = "env-1",
+                threadId = "thr-9",
+                requestId = "req-fail-1",
+                eventId = "ev-fail-1",
+                alertKind = "needs_you",
+                title = "Approval",
+                body = "Private command",
+                privacy = NotificationPrivacyMode.FULL,
+                badgeCount = 3,
+            ),
+        )
+        val postedTag = manager.activeNotifications.single().tag
+
+        val receiver = NotificationReplyActionReceiver()
+        // 1. Rejection clears SystemUI spinner by reposting a safe generic recovery notification without actions.
+        val failApprove = Intent(NotificationReplyActionReceiver.ACTION_QUICK_APPROVE).apply {
+            `package` = context.packageName
+            putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-fail-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
+            putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
+            putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
+        }
+        receiver.onReceive(context, failApprove)
+        val recovered = manager.activeNotifications.single { it.tag == postedTag }.notification
+        assertEquals(Notification.VISIBILITY_PRIVATE, recovered.visibility)
+        assertTrue(recovered.actions.isNullOrEmpty())
+        assertTrue(recovered.extras.getString(Notification.EXTRA_TEXT).orEmpty().contains("Could not send response"))
+
+        // 2. Replying to a bot_reply notification must NOT decrement needsYouCount badge.
+        NotificationBadgeSynchronizer.sync(context, 4)
+        val botReplyIntent = Intent(NotificationReplyActionReceiver.ACTION_DIRECT_REPLY).apply {
+            `package` = context.packageName
+            putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-bot")
+            putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "bot_reply")
+        }
+        val remoteInput = RemoteInput.Builder(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT).build()
+        RemoteInput.addResultsToIntent(
+            arrayOf(remoteInput),
+            botReplyIntent,
+            Bundle().apply { putCharSequence(NotificationReplyActionReceiver.KEY_DIRECT_REPLY_TEXT, "Thanks bot") },
+        )
+        receiver.onReceive(context, botReplyIntent)
+        assertEquals(4, NotificationBadgeSynchronizer.currentCount(context))
+
+        // 3. Accepting last needs_you when live needsYouCount == 0 syncs badge to 0 (not 3).
+        bridge.rpcResponder = { true to """{"ok":true}""" }
+        val okApprove = Intent(NotificationReplyActionReceiver.ACTION_QUICK_APPROVE).apply {
+            `package` = context.packageName
+            putExtra(NotificationReplyActionReceiver.EXTRA_ENVIRONMENT_ID, "env-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_THREAD_ID, "thr-9")
+            putExtra(NotificationReplyActionReceiver.EXTRA_REQUEST_ID, "req-last-1")
+            putExtra(NotificationReplyActionReceiver.EXTRA_ALERT_KIND, "needs_you")
+            putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_TAG, postedTag)
+            putExtra(NotificationReplyActionReceiver.EXTRA_NOTIFICATION_ID, 0)
+        }
+        receiver.onReceive(context, okApprove)
+        assertEquals(0, NotificationBadgeSynchronizer.currentCount(context))
     }
 }
