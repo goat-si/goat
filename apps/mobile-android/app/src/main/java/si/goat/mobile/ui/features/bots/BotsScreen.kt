@@ -5,16 +5,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.SmartToy
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -23,6 +20,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -34,11 +32,8 @@ import si.goat.mobile.core.BotSummary
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.components.GoatFilterPill
-import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.components.GoatStateCard
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
 @Composable
 fun BotsScreen(
@@ -47,6 +42,7 @@ fun BotsScreen(
     onOpenThread: (String) -> Unit,
     onSelectBot: (BotSummary) -> Unit = { bot -> onOpenThread("bot:${bot.id}") },
     viewModel: BotsViewModel? = null,
+    bottomContentPadding: Dp = 16.dp,
     modifier: Modifier = Modifier,
 ) {
     val activeViewModel = viewModel ?: rememberLocalBotsViewModel(coreClient, onOpenThread)
@@ -96,70 +92,70 @@ fun BotsScreen(
         return
     }
 
+    val (pinnedBots, unpinnedBots) = remember(state.visibleBots, state.pinnedBotIds) {
+        partitionBotRoster(state.visibleBots, state.pinnedBotIds)
+    }
+    val canPinMore = pinnedBots.size < MAX_PINNED_BOTS
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = bottomContentPadding + 16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        item(key = "bots-controls", contentType = "controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                GoatSearchField(
-                    query = state.searchQuery,
-                    placeholder = "Search bots or routines",
-                    onQueryChange = activeViewModel::updateSearchQuery,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    GoatFilterPill(
-                        label = "Owned agents only",
-                        selected = state.ownedAgentsOnly,
-                        onClick = activeViewModel::toggleOwnedAgentsOnly,
-                    )
-                    Text(
-                        text = "${state.activeRunningCount} running · ${state.totalScheduleCount} routines",
-                        style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
+        if (state.feedbackMessage != null && state.quickPromptBot == null) {
+            item(key = "bots-feedback", contentType = "feedback") {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    GoatFeedbackBanner(
+                        message = state.feedbackMessage.orEmpty(),
+                        isWarning = true,
+                        onDismiss = activeViewModel::dismissFeedback,
                     )
                 }
             }
         }
 
-        if (state.feedbackMessage != null && state.quickPromptBot == null) {
-            item(key = "bots-feedback", contentType = "feedback") {
-                GoatFeedbackBanner(
-                    message = state.feedbackMessage.orEmpty(),
-                    isWarning = true,
-                    onDismiss = activeViewModel::dismissFeedback,
-                )
-            }
-        }
-
         if (state.visibleBots.isEmpty()) {
             item(key = "bots-filtered-empty", contentType = "empty") {
-                GoatStateCard(
-                    icon = Icons.Outlined.SmartToy,
-                    headline = "No matching bots",
-                    detail = "No bots match your current search or ownership filter.",
-                    primaryLabel = "Reset filters",
-                    onPrimaryClick = activeViewModel::clearFilters,
-                )
+                Box(modifier = Modifier.padding(16.dp)) {
+                    GoatStateCard(
+                        icon = Icons.Outlined.SmartToy,
+                        headline = "No matching bots",
+                        detail = "No bots match your current machine or filter selection.",
+                        primaryLabel = "Reset filters",
+                        onPrimaryClick = activeViewModel::clearFilters,
+                    )
+                }
             }
         } else {
-            items(
-                items = state.visibleBots,
-                key = { bot -> "bot:${bot.id}" },
-                contentType = { "bot-card" },
-            ) { bot ->
-                BotRosterCard(
-                    bot = bot,
-                    onOpenThread = { onSelectBot(bot) },
-                    onQuickPrompt = { activeViewModel.openQuickPrompt(bot) },
+            item(key = "bots-pinned-hero", contentType = "pinned-hero") {
+                BotsPinnedHeroGrid(
+                    pinnedBots = pinnedBots,
+                    showHeroStatus = pinnedBots.size == 1,
+                    onSelectBot = onSelectBot,
+                    onQuickPrompt = activeViewModel::openQuickPrompt,
+                    onUnpin = activeViewModel::togglePinBot,
                 )
+            }
+
+            if (unpinnedBots.isNotEmpty()) {
+                item(key = "bots-section-header", contentType = "section-header") {
+                    BotsListSectionTitle("Bots")
+                }
+                items(
+                    items = unpinnedBots,
+                    key = { bot -> "bot:${bot.id}" },
+                    contentType = { "bot-row" },
+                ) { bot ->
+                    BotPairedListRow(
+                        bot = bot,
+                        canPin = canPinMore,
+                        onOpen = { onSelectBot(bot) },
+                        onQuickPrompt = { activeViewModel.openQuickPrompt(bot) },
+                        onPin = { activeViewModel.togglePinBot(bot.id) },
+                    )
+                }
             }
         }
     }

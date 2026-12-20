@@ -16,6 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.core.BotSummary
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.WorkspaceSnapshot
@@ -43,12 +44,15 @@ internal fun AdaptiveRailWorkspace(
     onRetryCutover: () -> Unit,
     selectedTab: WorkspaceTab,
     selectedThreadId: String?,
+    headerCenterContent: (@Composable () -> Unit)?,
     headerTrailingAction: (@Composable () -> Unit)?,
     isPreviewDemoActive: Boolean,
     onTogglePreviewDemo: (() -> Unit)?,
     onSelectTab: (WorkspaceTab) -> Unit,
+    onOpenAccountMenu: () -> Unit,
     onOpenPairing: () -> Unit,
     onOpenThread: (String) -> Unit,
+    onSelectBot: (BotSummary) -> Unit,
     onCreateNewThread: () -> Unit,
     onSelectLibrarySection: (LibrarySectionId?) -> Unit,
 ) {
@@ -77,8 +81,9 @@ internal fun AdaptiveRailWorkspace(
             WorkspaceTabHeader(
                 title = stringResource(selectedTab.labelRes),
                 accountInitial = snapshot.accountInitial,
-                onOpenAccount = onOpenPairing,
+                onOpenAccount = onOpenAccountMenu,
                 trailingAction = headerTrailingAction,
+                centerContent = headerCenterContent,
                 subRow = if (showTopCutoverAlert || workspaceNotice != null) {
                     {
                         WorkspaceHeaderBanners(
@@ -103,6 +108,7 @@ internal fun AdaptiveRailWorkspace(
                     onTogglePreviewDemo = onTogglePreviewDemo,
                     onOpenPairing = onOpenPairing,
                     onOpenThread = onOpenThread,
+                    onSelectBot = onSelectBot,
                     onSelectLibrarySection = onSelectLibrarySection,
                 )
             }
@@ -138,4 +144,3 @@ internal fun AdaptiveRailWorkspace(
         }
     }
 }
-

@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +26,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,6 +51,7 @@ fun WorkspaceTabHeader(
     trailingAction: (@Composable () -> Unit)? = null,
     subRow: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier,
+    centerContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = GoatTheme.colors
     val accountDescription = stringResource(R.string.action_open_account)
@@ -65,7 +66,9 @@ fun WorkspaceTabHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(GoatTokens.HeaderRowHeight)
-                .padding(horizontal = GoatTokens.HeaderEdgePadding),
+                // Centering 38dp circles inside 48dp touch slots adds 5dp slot padding on each side;
+                // inset by 11dp so both circles align optically at 16dp from screen edges.
+                .padding(horizontal = GoatTokens.HeaderEdgePadding - 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(GoatTokens.HeaderActionGap),
         ) {
@@ -74,19 +77,20 @@ fun WorkspaceTabHeader(
                     .size(GoatTokens.MinTouchTarget)
                     .semantics(mergeDescendants = true) { contentDescription = accountDescription }
                     .clickable(role = Role.Button, onClick = onOpenAccount),
-                contentAlignment = Alignment.CenterStart,
+                contentAlignment = Alignment.Center,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(34.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
-                        .background(colors.groupedCard),
+                        .background(colors.primary),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = accountInitial.take(1).uppercase(),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.foreground,
+                        text = accountInitial.trim().take(1).uppercase().ifEmpty { "G" },
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onPrimary,
+                        modifier = Modifier.clearAndSetSemantics {},
                     )
                 }
             }
@@ -95,14 +99,18 @@ fun WorkspaceTabHeader(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.semantics { heading() },
-                )
+                if (centerContent != null) {
+                    centerContent()
+                } else {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                }
             }
 
             Box(
@@ -120,11 +128,6 @@ fun WorkspaceTabHeader(
         if (subRow != null) {
             subRow()
         }
-
-        HorizontalDivider(
-            thickness = GoatTokens.BorderWidth,
-            color = colors.divider,
-        )
     }
 }
 

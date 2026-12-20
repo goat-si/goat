@@ -36,8 +36,9 @@ internal val WALK: List<WalkStep> = listOf(
     { ui, shot, _ -> ui.click("Android inline review and decisions"); ui.assertShows("Overview"); shot("06-pull-request-detail") },
     { ui, shot, _ -> ui.click("Activity"); ui.assertShows("Could the word diff skip whitespace-only changes?"); shot("07-pull-request-activity") },
     { ui, shot, back -> back(); back(); ui.click("Archive"); ui.assertShows("Legacy SecureStore AES-GCM key verification"); shot("08-archive") },
-    // The demo has a saved hub, so RN titles the pairing page "Change machine" (connectHubIntent.ts:6-16).
-    { ui, shot, _ -> ui.click("Account and connections"); ui.assertShows("Change machine"); shot("14-pairing") },
+    // Tapping the account avatar opens AccountMenuPopover; choosing "Pair a machine" opens pairing ("Change machine" when a hub exists).
+    { ui, shot, _ -> ui.click("Account and connections"); ui.assertShows("Paired hosts"); ui.assertShows("Pair a machine"); shot("14-account-popover") },
+    { ui, shot, _ -> ui.click("Pair a machine"); ui.assertShows("Change machine"); shot("14-pairing") },
     // With the Settings list registered, RN openSettings puts the page above it (settings-navigation.ts:73-92),
     // so Back returns to the Settings list first, then to the threads.
     { ui, shot, back -> back(); ui.assertShows("Search settings"); shot("15-settings") },

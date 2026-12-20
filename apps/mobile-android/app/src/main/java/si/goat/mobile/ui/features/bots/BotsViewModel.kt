@@ -20,7 +20,9 @@ class BotsViewModel(
 ) {
     private data class LocalBotsState(
         val searchQuery: String = "",
+        val selectedMachine: String? = null,
         val ownedAgentsOnly: Boolean = false,
+        val pinnedBotIds: Set<String> = emptySet(),
         val quickPromptBotId: String? = null,
         val quickPromptText: String = "",
         val isLaunchingPrompt: Boolean = false,
@@ -33,18 +35,26 @@ class BotsViewModel(
         coreClient.workspace,
         local,
     ) { workspace, localState ->
+        val machineNames = (workspace.bots.map { it.environmentName } + workspace.hosts.map { it.name })
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveMachine = localState.selectedMachine?.takeIf { it in machineNames }
         val filtered = filterBots(
             bots = workspace.bots,
             query = localState.searchQuery,
             ownedAgentsOnly = localState.ownedAgentsOnly,
+            selectedMachine = effectiveMachine,
         )
         BotsUiState(
             connectionState = workspace.connectionState,
             isLoading = workspace.isLoading,
             searchQuery = localState.searchQuery,
+            selectedMachine = effectiveMachine,
             ownedAgentsOnly = localState.ownedAgentsOnly,
+            hosts = workspace.hosts,
             allBots = workspace.bots,
             visibleBots = filtered,
+            pinnedBotIds = localState.pinnedBotIds,
             quickPromptBot = workspace.bots.find { it.id == localState.quickPromptBotId },
             quickPromptText = localState.quickPromptText,
             isLaunchingPrompt = localState.isLaunchingPrompt,
@@ -56,6 +66,7 @@ class BotsViewModel(
         initialValue = BotsUiState(
             connectionState = coreClient.workspace.value.connectionState,
             isLoading = coreClient.workspace.value.isLoading,
+            hosts = coreClient.workspace.value.hosts,
             allBots = coreClient.workspace.value.bots,
             visibleBots = coreClient.workspace.value.bots,
         ),
@@ -65,12 +76,29 @@ class BotsViewModel(
         local.update { it.copy(searchQuery = query) }
     }
 
+    fun selectMachine(machineName: String?) {
+        local.update { it.copy(selectedMachine = machineName) }
+    }
+
     fun toggleOwnedAgentsOnly() {
         local.update { it.copy(ownedAgentsOnly = !it.ownedAgentsOnly) }
     }
 
+    fun togglePinBot(botId: String) {
+        local.update { current ->
+            val next = if (botId in current.pinnedBotIds) {
+                current.pinnedBotIds - botId
+            } else if (current.pinnedBotIds.size < MAX_PINNED_BOTS - 1) {
+                current.pinnedBotIds + botId
+            } else {
+                current.pinnedBotIds
+            }
+            current.copy(pinnedBotIds = next)
+        }
+    }
+
     fun clearFilters() {
-        local.update { it.copy(searchQuery = "", ownedAgentsOnly = false) }
+        local.update { it.copy(searchQuery = "", selectedMachine = null, ownedAgentsOnly = false) }
     }
 
     fun openQuickPrompt(bot: BotSummary) {

@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +49,7 @@ fun LibraryScreen(
     onSelectSectionCallback: ((LibrarySectionId?) -> Unit)? = null,
     navigableSections: Set<LibrarySectionId> = DEFAULT_NAVIGABLE_LIBRARY_SECTIONS,
     viewModel: LibraryViewModel? = null,
+    bottomContentPadding: Dp = 16.dp,
     modifier: Modifier = Modifier,
 ) {
     val activeViewModel = viewModel ?: rememberLocalLibraryViewModel(
@@ -71,7 +73,12 @@ fun LibraryScreen(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 12.dp,
+            bottom = bottomContentPadding + 16.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (state.feedbackMessage != null) {
