@@ -45,20 +45,34 @@ interface RustWave2BotSessionAdapter {
             return buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val r = arr.optJSONObject(i) ?: continue
-                    val id = r.string("id") ?: r.string("scheduledTaskId") ?: continue
+                    val id = r.string("scheduledTaskId") ?: r.string("id") ?: continue
+                    val lastRun = r.optJSONObject("lastRun")
+                    val status = (r.string("lastRunStatus") ?: lastRun?.string("status"))?.lowercase(Locale.ROOT)
+                    val lastLabel = lastRun?.string("statusLabel") ?: when (status) {
+                        "succeeded" -> "Completed"; "failed" -> "Failed"; "running" -> "Running"
+                        "never", null, "" -> r.string("lastRunLabel")
+                        else -> status.replaceFirstChar { it.uppercaseChar() }
+                    }
+                    val nextMs = parseIsoTimestamp(r.string("nextRunAt")) ?: r.optLong("nextRunAtMillis", -1L).takeIf { it > 0L }
+                    val lastMs = parseIsoTimestamp(r.string("lastRunAt")) ?: parseIsoTimestamp(lastRun?.string("completedAt"))
+                        ?: parseIsoTimestamp(lastRun?.string("requestedAt")) ?: r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L }
+                    val lastFailed = status == "failed" || lastRun?.optBoolean("dispatchFailed", false) == true || r.optBoolean("lastFailed", false)
+                    val lastError = r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError")
                     add(
                         GoatBotRoutine(
                             id = id, title = r.optString("title"), prompt = r.optString("prompt"),
                             enabled = r.optBoolean("enabled", true), schedule = decodeRoutineSchedule(r.optJSONObject("schedule")),
-                            nextRunAtMillis = r.optLong("nextRunAtMillis", -1L).takeIf { it > 0L },
-                            lastRunAtMillis = r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L },
-                            lastRunLabel = r.string("lastRunLabel"), lastFailed = r.optBoolean("lastFailed", false),
-                            lastError = r.string("lastError"), workTrigger = r.optBoolean("workTrigger", false),
+                            nextRunAtMillis = nextMs, lastRunAtMillis = lastMs, lastRunLabel = lastLabel,
+                            lastFailed = lastFailed, lastError = lastError,
+                            workTrigger = r.optBoolean("isWorkTrigger", false) || r.string("routineMode") == "work_trigger",
                         ),
                     )
                 }
             }
         }
+
+        private fun parseIsoTimestamp(iso: String?): Long? =
+            iso?.trim()?.takeIf { it.isNotEmpty() }?.let { runCatching { Instant.parse(it).toEpochMilli() }.getOrNull() }
 
         internal fun decodeRoutineSchedule(obj: JSONObject?): GoatBotRoutineSchedule = when (obj?.string("type")?.lowercase(Locale.ROOT)) {
             "webhook", "app_event" -> GoatBotRoutineSchedule.Webhook
@@ -191,14 +205,23 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
                 val nextMs = parseIsoMs(r.string("nextRunAt")) ?: r.optLong("nextRunAtMillis", -1L).takeIf { it > 0L }
                 val lastMs = parseIsoMs(r.string("lastRunAt")) ?: parseIsoMs(lastRun?.string("completedAt")) ?: parseIsoMs(lastRun?.string("requestedAt")) ?: r.optLong("lastRunAtMillis", -1L).takeIf { it > 0L }
                 add(
-                    JSONObject().put("id", id).put("title", r.optString("title")).put("prompt", r.optString("prompt"))
-                        .put("enabled", r.optBoolean("enabled", true)).put("schedule", r.optJSONObject("schedule") ?: JSONObject())
-                        .put("lastFailed", status == "failed" || r.optBoolean("lastFailed", false))
-                        .put("workTrigger", r.string("routineMode") == "work_trigger")
+                    JSONObject().put("scheduledTaskId", id).put("environmentId", environmentId)
+                        .put("projectId", r.optString("projectId", "")).put("title", r.optString("title"))
+                        .put("prompt", r.optString("prompt")).put("enabled", r.optBoolean("enabled", true))
+                        .put("freshSession", r.optBoolean("freshSession", false))
+                        .put("isWorkTrigger", r.string("routineMode") == "work_trigger" || r.optBoolean("isWorkTrigger", false))
+                        .put("schedule", r.optJSONObject("schedule") ?: JSONObject())
+                        .put("lastRunStatus", status ?: "never")
                         .apply {
-                            nextMs?.let { put("nextRunAtMillis", it) }; lastMs?.let { put("lastRunAtMillis", it) }
+                            r.string("boundThreadId")?.let { put("boundThreadId", it) }
+                            r.string("routineMode")?.let { put("routineMode", it) }
+                            r.string("nextRunAt")?.let { put("nextRunAt", it) }
+                            nextMs?.let { put("nextRunAtMillis", it) }
+                            r.string("lastRunAt")?.let { put("lastRunAt", it) }
+                            lastMs?.let { put("lastRunAtMillis", it) }
+                            if (lastRun != null) put("lastRun", lastRun)
                             label?.let { put("lastRunLabel", it) }
-                            (r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError"))?.let { put("lastError", it) }
+                            (r.string("lastRunError") ?: lastRun?.string("error") ?: r.string("lastError"))?.let { put("lastRunError", it) }
                         },
                 )
             }
@@ -266,12 +289,13 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
     override fun buildClientFrameJson(requestJson: String): FfiBotSessionEnvelope {
         val req = JSONObject(requestJson).also(::checkVersion)
         val kind = req.string("kind")?.trim().orEmpty()
-        val frame = JSONObject().put("type", kind).apply {
-            req.string("reqId")?.let { put("reqId", it) }
-            req.string("clientRequestId")?.let { put("clientRequestId", it) }
-        }
+        val reqId = req.string("reqId")?.trim().orEmpty().also { require(it.isNotEmpty()) { "reqId must not be empty" } }
+        val cid = req.string("clientRequestId")?.trim().orEmpty().also { require(it.isNotEmpty()) { "clientRequestId must not be empty" } }
+        val params = JSONObject()
+        val method: String
         when (kind) {
             "bot_chat_tab" -> {
+                method = "bot_chat_tab"
                 val action = req.optJSONObject("action") ?: error("action required")
                 val op = action.string("op") ?: error("action.op required")
                 if (op == "close") {
@@ -279,31 +303,44 @@ private class LocalWave2BotSessionAdapter : RustWave2BotSessionAdapter {
                     val primary = action.string("sessionThreadId")
                     require(primary == null || tid != primary) { "Cannot close primary session thread $tid" }
                 }
-                frame.put("botId", req.string("botId") ?: error("botId required"))
+                params.put("botId", req.string("botId") ?: error("botId required"))
                     .put("action", JSONObject().put("op", op).apply { action.string("threadId")?.let { put("threadId", it) } })
             }
-            "reset_bot_memory" -> frame.put("botId", req.string("botId") ?: error("botId required"))
-            "clear_session" -> frame.put("threadId", req.string("threadId") ?: error("threadId required")).apply { req.string("reason")?.let { put("reason", it) } }
-            "list_scheduled_tasks" -> req.string("projectId")?.let { frame.put("projectId", it) }
+            "reset_bot_memory" -> { method = "reset_bot_memory"; params.put("botId", req.string("botId") ?: error("botId required")) }
+            "clear_session" -> { method = "clear_session"; params.put("threadId", req.string("threadId") ?: error("threadId required")).apply { req.string("reason")?.let { put("reason", it) } } }
+            "list_scheduled_tasks" -> { method = "list_scheduled_tasks"; req.string("projectId")?.let { params.put("projectId", it) } }
             "create_scheduled_task" -> {
-                frame.put("prompt", req.string("prompt") ?: error("prompt required"))
-                req.string("title")?.let { frame.put("title", it) }; req.optJSONObject("schedule")?.let { frame.put("schedule", it) }
-                req.string("notificationPolicy")?.let { frame.put("notificationPolicy", it) }
-                if (req.has("enabled")) frame.put("enabled", req.optBoolean("enabled", true))
+                method = "create_scheduled_task"
+                params.put("prompt", req.string("prompt") ?: error("prompt required"))
+                req.string("title")?.let { params.put("title", it) }; req.optJSONObject("schedule")?.let { params.put("schedule", it) }
+                req.string("notificationPolicy")?.let { params.put("notificationPolicy", it) }
+                if (req.has("enabled")) params.put("enabled", req.optBoolean("enabled", true))
             }
             "update_scheduled_task" -> {
-                frame.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required"))
+                method = "update_scheduled_task"
+                params.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required"))
                 for (k in listOf("title", "prompt", "enabled", "schedule", "boundThreadId", "gateScript", "gateTimeoutMs")) {
-                    if (req.has(k)) frame.put(k, req.opt(k) ?: JSONObject.NULL)
+                    if (req.has(k)) params.put(k, req.opt(k) ?: JSONObject.NULL)
                 }
             }
-            "toggle_scheduled_task" -> frame.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required")).put("enabled", req.optBoolean("enabled", false))
-            "run_scheduled_task", "delete_scheduled_task" -> frame.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required"))
-            "respond_approval" -> frame.put("type", "resolve_request").put("threadId", req.string("threadId") ?: error("threadId required"))
-                .put("requestId", req.string("requestId") ?: error("requestId required")).put("outcome", req.string("decision") ?: error("decision required"))
+            "toggle_scheduled_task" -> { method = "toggle_scheduled_task"; params.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required")).put("enabled", req.optBoolean("enabled", false)) }
+            "run_scheduled_task", "delete_scheduled_task" -> { method = kind; params.put("scheduledTaskId", req.string("scheduledTaskId") ?: error("scheduledTaskId required")) }
+            "respond_approval" -> {
+                method = "resolve_request"
+                params.put("threadId", req.string("threadId") ?: error("threadId required"))
+                    .put("requestId", req.string("requestId") ?: error("requestId required"))
+                    .put("outcome", req.string("decision") ?: error("decision required"))
+                req.string("optionId")?.let { params.put("optionId", it) }
+                req.string("text")?.let { params.put("text", it) }
+                req.optJSONObject("answers")?.let { params.put("answers", it) }
+            }
             else -> error("Unsupported bot client frame kind: $kind")
         }
-        return env(JSONObject().put("method", frame.getString("type")).put("frameJson", frame.toString()))
+        val frame = JSONObject(params.toString()).put("type", method).put("reqId", reqId).put("clientRequestId", cid)
+        return env(
+            JSONObject().put("method", method).put("reqId", reqId).put("clientRequestId", cid)
+                .put("frameJson", frame.toString()).put("paramsJson", params.toString()),
+        )
     }
 
     private fun projectTabsLocked(bot: BotRecord?): JSONObject {

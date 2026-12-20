@@ -245,13 +245,14 @@ class LiveVoiceV2StateHolder(
     ) {
         sessionJob?.cancel()
         runCatching {
-            voiceSession.dispatchEventJson(
-                JSONObject()
-                    .put("type", if (reconnectAttempt == 0) "begin_connect" else "reconnecting")
-                    .put("targetRef", params.targetRef)
-                    .apply { params.voice?.let { put("voice", it) } }
-                    .toString(),
-            )
+            val event = if (reconnectAttempt == 0) {
+                JSONObject().put("type", "begin_connect").put("targetRef", params.targetRef)
+                    .apply { params.voice?.let { put("voice", it) }; params.model?.let { put("model", it) } }
+            } else {
+                JSONObject().put("type", "transport_dropped").put("recoverable", true)
+                    .apply { retryAfterMs?.let { put("retryAfterMs", it) } }
+            }
+            voiceSession.dispatchEventJson(event.toString())
         }
         _state.update {
             it.copy(
@@ -373,13 +374,25 @@ class LiveVoiceV2StateHolder(
             }
 
             runCatching {
-                voiceSession.dispatchEventJson(
-                    JSONObject()
-                        .put("type", "session_started")
-                        .put("started", JSONObject().put("sessionId", started.sessionId).put("epoch", started.epoch))
-                        .toString(),
-                )
-                voiceSession.dispatchEventJson(JSONObject().put("type", "media_connected").toString())
+                val mediaJson = when (val m = started.media) {
+                    is LiveV2Media.CodexWebrtc -> JSONObject().put("kind", "codex_webrtc").put("answer", m.answer)
+                    is LiveV2Media.OpenaiWebrtc -> JSONObject().put("kind", "openai_webrtc").put("answer", m.answer)
+                    is LiveV2Media.GeminiPcm -> JSONObject().put("kind", "gemini_pcm").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+                    is LiveV2Media.LocalStt -> JSONObject().put("kind", "local_stt").put("format", m.format.wireValue).put("sampleRateHz", m.sampleRateHz)
+                }
+                val acceptedJson = JSONObject()
+                    .put("canType", started.acceptedFeatures.canType)
+                    .put("canSaveSummary", started.acceptedFeatures.canSaveSummary)
+                    .put("playbackFeedback", started.acceptedFeatures.playbackFeedback)
+                    .put("workScopes", org.json.JSONArray(started.acceptedFeatures.workScopes.map { it.wireValue }))
+                    .put("observations", org.json.JSONArray(started.acceptedFeatures.observations.map { it.wireValue }))
+                val startedJson = JSONObject()
+                    .put("sessionId", started.sessionId).put("epoch", started.epoch)
+                    .put("scopeRevision", started.scopeRevision).put("acceptedFeatures", acceptedJson)
+                    .put("media", mediaJson).put("expiresAt", started.expiresAt)
+                val eventType = if (reconnectAttempt == 0) "session_started" else "reconnect_succeeded"
+                voiceSession.dispatchEventJson(JSONObject().put("type", eventType).put("started", startedJson).toString())
+                if (reconnectAttempt == 0) voiceSession.dispatchEventJson(JSONObject().put("type", "media_connected").toString())
             }
             _state.update {
                 it.copy(

@@ -315,10 +315,7 @@ class TerminalViewModel(
 
     fun toggleCtrlModifier() = _uiState.update { it.copy(ctrlModifierActive = !it.ctrlModifierActive) }
     fun toggleSoftWrap() = _uiState.update { it.copy(softWrapEnabled = !it.softWrapEnabled) }
-    fun toggleBrowseMode() = _uiState.update {
-        val nextBrowse = !it.browseMode
-        it.copy(browseMode = nextBrowse, ctrlModifierActive = if (nextBrowse) false else it.ctrlModifierActive)
-    }
+    fun toggleBrowseMode() = _uiState.update { val next = !it.browseMode; it.copy(browseMode = next, ctrlModifierActive = if (next) false else it.ctrlModifierActive) }
     fun exitBrowseMode() = _uiState.update { it.copy(browseMode = false) }
     fun consumeScrollToBottom() = _uiState.update { it.copy(pendingScrollToBottomSessionId = null) }
     fun dismissBanner() = _uiState.update { it.copy(bannerMessage = null, bannerIsError = false) }
@@ -328,9 +325,9 @@ class TerminalViewModel(
         val session = state.activeSession ?: return
         val client = activeClient as? LiveTerminalStreamClient ?: return
         val dims = TerminalDimensions(cols.coerceIn(20, 500), rows.coerceIn(5, 200))
-        val nowMs = System.currentTimeMillis()
         terminalStore.upsertItem(session)
-        val outcome = terminalStore.requestResize(session.sessionId, dims, nowMs)
+        val outcome = terminalStore.requestResize(session.sessionId, dims, System.currentTimeMillis())
+        if (outcome is RustTerminalResizeOutcome.Cancelled) { resizeJob?.cancel(); resizeJob = null; return }
         if (outcome !is RustTerminalResizeOutcome.Debounced) return
         val debounceMs = state.snapshot?.resizeDebounceMs?.coerceAtLeast(0L) ?: 0L
         val epoch = clientEpoch
@@ -340,17 +337,12 @@ class TerminalViewModel(
         resizeJob = activeScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             if (epoch != clientEpoch || sessionId in closedSessionIds) return@launch
-            val commits = terminalStore.flushDueResizes(outcome.flushAtMs)
-            val commitDims = commits.firstOrNull { it.sessionId == sessionId }?.dimensions ?: dims
-            val res = executeSafeOp {
-                client.resizeTerminalSession(sessionId, commitDims.cols, commitDims.rows, resolvedThreadId)
-            }
+            val commitDims = terminalStore.flushDueResizes(outcome.flushAtMs).firstOrNull { it.sessionId == sessionId }?.dimensions ?: dims
+            val res = executeSafeOp { client.resizeTerminalSession(sessionId, commitDims.cols, commitDims.rows, resolvedThreadId) }
             if (epoch != clientEpoch || sessionId in closedSessionIds) return@launch
             if (res is CoreValueResult.Success) {
-                val updated = _uiState.value.sessions.firstOrNull { it.sessionId == sessionId }
-                if (updated != null && updated.dimensions != res.value) {
-                    replaceSession(updated.copy(dimensions = res.value))
-                }
+                _uiState.value.sessions.firstOrNull { it.sessionId == sessionId }?.takeIf { it.dimensions != res.value }
+                    ?.let { replaceSession(it.copy(dimensions = res.value)) }
             }
         }
     }

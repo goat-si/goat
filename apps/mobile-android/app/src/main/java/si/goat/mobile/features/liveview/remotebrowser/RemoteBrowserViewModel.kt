@@ -130,12 +130,22 @@ class RemoteBrowserViewModel(
 
     private fun toRustLease(state: RemoteBrowserControlState): RustControlLease {
         val holder = when {
-            state.controller == RemoteBrowserController.YOU && state.canOperate -> RustControlLeaseHolder.REMOTE_VIEWER
+            state.controller == RemoteBrowserController.YOU && state.canOperate -> RustControlLeaseHolder.LOCAL_OPERATOR
             state.controller == RemoteBrowserController.AGENT -> RustControlLeaseHolder.AGENT
-            state.controller == RemoteBrowserController.ANOTHER_VIEWER -> RustControlLeaseHolder.LOCAL_OPERATOR
+            state.controller == RemoteBrowserController.ANOTHER_VIEWER -> RustControlLeaseHolder.REMOTE_VIEWER
             else -> RustControlLeaseHolder.NONE
         }
-        return RustControlLease(holder = holder, leaseId = state.tabId, grantedAtMs = nowMs())
+        val granted = nowMs()
+        return RustControlLease(
+            holder = holder,
+            leaseId = state.tabId ?: state.threadId,
+            grantedAtMs = granted,
+            expiresAtMs = if (holder == RustControlLeaseHolder.LOCAL_OPERATOR) granted + 60_000L else 0L,
+        )
+    }
+
+    private inline fun withLiveStoreSession(block: () -> Unit) {
+        if (liveViewStore.session(storeSessionId) != null) block()
     }
 
     private var controlEpoch = 0
@@ -182,7 +192,7 @@ class RemoteBrowserViewModel(
             is RemoteBrowserFrame.Unavailable -> {
                 disconnected = frame.reason == "disconnected"
                 if (_uiState.value.liveAccess == RemoteBrowserLiveAccess.OFF) return
-                liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.PAUSED)
+                withLiveStoreSession { liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.PAUSED) }
                 _uiState.update { it.copy(frame = null, streamUnavailableReason = frame.reason) }
             }
             is RemoteBrowserFrame.Image -> {
@@ -190,11 +200,13 @@ class RemoteBrowserViewModel(
                 val state = _uiState.value
                 if (state.liveAccess == RemoteBrowserLiveAccess.OFF) return
                 if (state.desktopStopped && !isFrameAfterStop(frame, state.stopAckAtMs)) return
-                liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
-                liveViewStore.ingestFrameTelemetry(
-                    storeSessionId,
-                    RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
-                )
+                withLiveStoreSession {
+                    liveViewStore.setSessionStatus(storeSessionId, RustLiveViewSessionStatus.STREAMING)
+                    liveViewStore.ingestFrameTelemetry(
+                        storeSessionId,
+                        RustLiveViewFrameTelemetryInput(frame.width, frame.height, frame.width, frame.height, ++frameSeq, nowMs(), false),
+                    )
+                }
                 _uiState.update { it.copy(frame = frame, streamUnavailableReason = null, desktopStopped = false) }
             }
         }
@@ -212,7 +224,7 @@ class RemoteBrowserViewModel(
             activeLeaseToken = null
             controlQueue.clearUnresolved(target, tabId)
         }
-        liveViewStore.applyControlLease(storeSessionId, toRustLease(state))
+        withLiveStoreSession { liveViewStore.applyControlLease(storeSessionId, toRustLease(state)) }
         _uiState.update { it.copy(control = state) }
     }
 
@@ -283,7 +295,7 @@ class RemoteBrowserViewModel(
         val losingControl = snap.liveAccess == RemoteBrowserLiveAccess.CONTROL && access != RemoteBrowserLiveAccess.CONTROL
         if (losingControl) invalidateControlEpoch(releasePendingOpened = true)
         val release = losingControl && snap.hasControlLease
-        liveViewStore.setAccessMode(storeSessionId, toRustAccess(access))
+        withLiveStoreSession { liveViewStore.setAccessMode(storeSessionId, toRustAccess(access)) }
         _uiState.update { state ->
             when {
                 access == RemoteBrowserLiveAccess.OFF -> state.copy(liveAccess = access, frame = null, streamUnavailableReason = null)

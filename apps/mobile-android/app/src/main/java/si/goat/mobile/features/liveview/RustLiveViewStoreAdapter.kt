@@ -81,9 +81,16 @@ private class LocalLiveViewStoreAdapter(private val environmentId: String) : Rus
     override fun openSession(sessionId: String, targetKind: RustLiveViewTargetKind, targetId: String, accessMode: RustLiveViewAccessMode): RustLiveViewSession =
         synchronized(lock) {
             val id = sessionId.trim().also { require(it.isNotEmpty()) { "sessionId must not be empty" } }
-            val curtain = if (accessMode == RustLiveViewAccessMode.OFF) RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF) else RustPrivacyCurtainState.Clear
-            RustLiveViewSession(id, environmentId, targetKind, targetId, RustLiveViewSessionStatus.CONNECTING, accessMode, curtain, RustControlLease(RustControlLeaseHolder.NONE), RustLiveViewTelemetry())
-                .also { sessions[id] = it }
+            val curtain = if (accessMode == RustLiveViewAccessMode.OFF) {
+                RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF)
+            } else {
+                RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.AWAITING_VERIFICATION)
+            }
+            RustLiveViewSession(
+                id, environmentId, targetKind, targetId, RustLiveViewSessionStatus.CONNECTING,
+                accessMode, curtain, RustControlLease(RustControlLeaseHolder.NONE),
+                RustLiveViewTelemetry(frameRedacted = true),
+            ).also { sessions[id] = it }
         }
 
     override fun session(sessionId: String): RustLiveViewSession? = synchronized(lock) { sessions[sessionId] }
@@ -95,12 +102,13 @@ private class LocalLiveViewStoreAdapter(private val environmentId: String) : Rus
 
     override fun setAccessMode(sessionId: String, mode: RustLiveViewAccessMode) = synchronized(lock) {
         val cur = req(sessionId)
-        val curtain = when {
-            mode == RustLiveViewAccessMode.OFF -> RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF)
-            cur.privacyCurtain == RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF) -> RustPrivacyCurtainState.Clear
-            else -> cur.privacyCurtain
+        val curtain = if (mode == RustLiveViewAccessMode.OFF) RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF) else cur.privacyCurtain
+        val lease = if (mode != RustLiveViewAccessMode.CONTROL && cur.controlLease.holder == RustControlLeaseHolder.LOCAL_OPERATOR) {
+            RustControlLease(RustControlLeaseHolder.NONE)
+        } else {
+            cur.controlLease
         }
-        sessions[sessionId] = cur.copy(accessMode = mode, privacyCurtain = curtain)
+        sessions[sessionId] = cur.copy(accessMode = mode, privacyCurtain = curtain, controlLease = lease)
     }
 
     override fun ingestFrameTelemetry(sessionId: String, frame: RustLiveViewFrameTelemetryInput): RustLiveViewTelemetry = synchronized(lock) {
@@ -117,11 +125,18 @@ private class LocalLiveViewStoreAdapter(private val environmentId: String) : Rus
 
     override fun prepareInputAction(sessionId: String, action: RustLiveViewInputAction, nowMs: Long): RustValidatedLiveViewInput = synchronized(lock) {
         val cur = req(sessionId)
+        check(cur.status == RustLiveViewSessionStatus.STREAMING) { "Input denied: session status is ${cur.status}" }
         check(cur.accessMode == RustLiveViewAccessMode.CONTROL) { "Input denied: access mode is ${cur.accessMode}" }
         check(cur.privacyCurtain == RustPrivacyCurtainState.Clear) { "Input denied: privacy curtain engaged" }
         val lease = cur.controlLease
-        check(lease.holder == RustControlLeaseHolder.REMOTE_VIEWER || lease.holder == RustControlLeaseHolder.LOCAL_OPERATOR) { "Input denied: control lease held by ${lease.holder}" }
-        if (lease.expiresAtMs > 0L) check(nowMs <= lease.expiresAtMs) { "Input denied: control lease expired" }
+        check(lease.holder == RustControlLeaseHolder.LOCAL_OPERATOR) { "Input denied: control lease held by ${lease.holder}" }
+        check(!lease.leaseId.isNullOrBlank()) { "Input denied: missing control leaseId" }
+        check(lease.expiresAtMs > lease.grantedAtMs) { "Input denied: invalid control lease window" }
+        if (nowMs >= lease.expiresAtMs) {
+            sessions[sessionId] = cur.copy(controlLease = RustControlLease(RustControlLeaseHolder.NONE))
+            error("Input denied: control lease expired")
+        }
+        check(nowMs >= lease.grantedAtMs) { "Input denied: clock before control lease grant" }
         val unit = { v: Double -> if (v.isFinite()) v.coerceIn(0.0, 1.0) else 0.0 }
         val (clamped, changed) = when (action) {
             is RustLiveViewInputAction.Tap -> unit(action.x).let { nx -> unit(action.y).let { ny -> RustLiveViewInputAction.Tap(nx, ny) to (nx != action.x || ny != action.y) } }

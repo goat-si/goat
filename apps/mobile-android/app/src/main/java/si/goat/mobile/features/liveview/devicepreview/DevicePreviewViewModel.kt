@@ -279,16 +279,13 @@ class DevicePreviewViewModel(
     fun onFrame(bytes: ByteArray, width: Int, height: Int) = onFrame(_uiState.value.selectedKey, _uiState.value.streamGeneration, bytes, width, height)
 
     fun onFrame(key: DevicePreviewKey?, generation: Long, bytes: ByteArray, width: Int, height: Int) {
+        var acceptedAccess: DeviceLiveAccess? = null
         _uiState.update { state ->
-            if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) return@update state
-            syncStoreSession(key, state.liveAccess)
-            key?.toString()?.let { sid ->
-                liveViewStore.setSessionStatus(sid, RustLiveViewSessionStatus.STREAMING)
-                liveViewStore.ingestFrameTelemetry(
-                    sid,
-                    RustLiveViewFrameTelemetryInput(width, height, width, height, ++frameSeq, System.currentTimeMillis(), false),
-                )
+            if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) {
+                acceptedAccess = null
+                return@update state
             }
+            acceptedAccess = state.liveAccess
             state.copy(
                 frame = bytes.copyOf(),
                 frameWidth = width,
@@ -296,6 +293,15 @@ class DevicePreviewViewModel(
                 inputConnected = true,
                 consecutiveErrors = 0,
                 errorMessage = null,
+            )
+        }
+        val access = acceptedAccess ?: return
+        syncStoreSession(key, access)
+        key?.toString()?.let { sid ->
+            liveViewStore.setSessionStatus(sid, RustLiveViewSessionStatus.STREAMING)
+            liveViewStore.ingestFrameTelemetry(
+                sid,
+                RustLiveViewFrameTelemetryInput(width, height, width, height, ++frameSeq, System.currentTimeMillis(), false),
             )
         }
     }

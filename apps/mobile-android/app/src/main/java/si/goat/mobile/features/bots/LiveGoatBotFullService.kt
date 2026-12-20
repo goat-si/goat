@@ -502,14 +502,15 @@ internal class LiveGoatBotFullService(
         val route = resolveRoute()
         val rawTid = activeRawThreadId(route, resolveProfile(route, refreshRemote = false)) ?: requestId
         val decision = if (optionId in STANDARD_APPROVAL_OUTCOMES) optionId else "decided"
+        val cid = freshCid()
         val spec = sessionAdapter.buildClientFrameJson(
             JSONObject().put("schemaVersion", sessionAdapter.schemaVersion()).put("kind", "respond_approval")
-                .put("threadId", rawTid).put("requestId", requestId).put("decision", decision).toString(),
+                .put("reqId", cid).put("clientRequestId", cid)
+                .put("threadId", rawTid).put("requestId", requestId).put("decision", decision)
+                .apply { if (decision == "decided") put("optionId", optionId) }.toString(),
         )
-        val params = JSONObject(JSONObject(spec.payloadJson).getString("frameJson")).apply {
-            remove("type")
-            if (decision == "decided") put("optionId", optionId)
-        }.withRoute(route, runtime, includeExpectedPoolOwner = false)
+        val params = JSONObject(JSONObject(spec.payloadJson).getString("paramsJson"))
+            .withRoute(route, runtime, includeExpectedPoolOwner = false)
         return rpcThenSnapshot(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
     }
 
@@ -583,6 +584,7 @@ internal class LiveGoatBotFullService(
                 JSONObject()
                     .put("schemaVersion", sessionAdapter.schemaVersion())
                     .put("kind", "bot_chat_tab")
+                    .put("reqId", cid)
                     .put("clientRequestId", cid)
                     .put("botId", resolvedBotId(route, profile))
                     .put("action", actionObj)
@@ -592,8 +594,7 @@ internal class LiveGoatBotFullService(
         val frameJson = envResult.getOrElse { err ->
             return M4CResult.Failure(M4CServiceError.ValidationFailed(err.message ?: "Invalid chat tab operation."))
         }
-        val frame = JSONObject(JSONObject(frameJson.payloadJson).getString("frameJson"))
-        val params = JSONObject().put("botId", frame.getString("botId")).put("action", frame.getJSONObject("action"))
+        val params = JSONObject(JSONObject(frameJson.payloadJson).getString("paramsJson"))
         return when (val res = runtime.performCanonicalRpc(route.transportEnvId, "bot_chat_tab", params, cid)) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
@@ -621,12 +622,13 @@ internal class LiveGoatBotFullService(
             JSONObject()
                 .put("schemaVersion", sessionAdapter.schemaVersion())
                 .put("kind", "reset_bot_memory")
+                .put("reqId", cid)
                 .put("clientRequestId", cid)
                 .put("botId", resolvedBotId(route, profile))
                 .toString(),
         )
-        val frame = JSONObject(JSONObject(spec.payloadJson).getString("frameJson"))
-        return rpcThenSnapshot(route.transportEnvId, "reset_bot_memory", JSONObject().put("botId", frame.getString("botId")))
+        val params = JSONObject(JSONObject(spec.payloadJson).getString("paramsJson"))
+        return rpcThenSnapshot(route.transportEnvId, "reset_bot_memory", params)
     }
 
     // ---- Proactive Bot (`proactive_action`; S3-08) ----
@@ -686,12 +688,11 @@ internal class LiveGoatBotFullService(
         val trimmed = prompt.trim()
         val cid = freshCid()
         val req = JSONObject().put("schemaVersion", sessionAdapter.schemaVersion()).put("kind", "create_scheduled_task")
-            .put("clientRequestId", cid).put("prompt", trimmed.ifEmpty { "Scheduled check-in" })
+            .put("reqId", cid).put("clientRequestId", cid).put("prompt", trimmed.ifEmpty { "Scheduled check-in" })
             .put("schedule", JSONObject().put("type", "fixed_time").put("timeOfDay", "09:00"))
             .apply { trimmed.take(48).takeIf { it.isNotEmpty() }?.let { put("title", it) } }
-        val frame = JSONObject(JSONObject(sessionAdapter.buildClientFrameJson(req.toString()).payloadJson).getString("frameJson"))
-        frame.remove("type"); frame.remove("clientRequestId")
-        return rpcThenSnapshot(route.transportEnvId, "create_scheduled_task", frame)
+        val params = JSONObject(JSONObject(sessionAdapter.buildClientFrameJson(req.toString()).payloadJson).getString("paramsJson"))
+        return rpcThenSnapshot(route.transportEnvId, "create_scheduled_task", params)
     }
 
     override suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> {

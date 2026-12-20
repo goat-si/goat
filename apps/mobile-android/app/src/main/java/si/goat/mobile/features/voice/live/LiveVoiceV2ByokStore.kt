@@ -63,9 +63,13 @@ class LiveVoiceByokSecret private constructor(
     override fun toString(): String = "LiveVoiceByokSecret(<redacted>)"
 
     companion object {
+        private const val MIN_KEY_LENGTH = 20
+
         /**
          * Delegates explicit BYOK API key validation to [RustWave2LiveVoiceAdapter]
-         * (`LiveVoiceSessionHandle::validate_byok_key_json`), preserving zero-plaintext errors.
+         * (`LiveVoiceSessionHandle::validate_byok_key_json`), preserving zero-plaintext errors
+         * and exact Rust `AuthRejected.code` classification (`consumer_oauth_forbidden` vs
+         * `invalid_characters` / `invalid_provider_format`).
          */
         fun parse(
             raw: String,
@@ -74,13 +78,29 @@ class LiveVoiceByokSecret private constructor(
         ): Result<LiveVoiceByokSecret> {
             val trimmed = raw.trim()
             if (trimmed.isEmpty()) return Result.failure(LiveVoiceByokValidationError.EmptyKey())
-            // When provider is unspecified, preserve legacy permissive AQ.* rule for Gemini.
-            val slug = provider?.wireSlug ?: LiveVoiceByokProvider.GEMINI.wireSlug
+            val slug = provider?.wireSlug ?: when {
+                trimmed.startsWith("sk-") -> LiveVoiceByokProvider.OPENAI.wireSlug
+                trimmed.startsWith("sk_") -> LiveVoiceByokProvider.ELEVENLABS.wireSlug
+                trimmed.startsWith("xai-") -> LiveVoiceByokProvider.GROK.wireSlug
+                trimmed.startsWith("AIza") || trimmed.startsWith("AQ.") -> LiveVoiceByokProvider.GEMINI.wireSlug
+                else -> LiveVoiceByokProvider.OPENAI.wireSlug
+            }
             return try {
                 adapter.validateByokKeyJson(slug, trimmed)
                 Result.success(LiveVoiceByokSecret(trimmed.toCharArray()))
-            } catch (_: RustLiveVoiceError.AuthRejected) {
-                Result.failure(LiveVoiceByokValidationError.ConsumerOAuthRejected())
+            } catch (err: RustLiveVoiceError.AuthRejected) {
+                when (err.code) {
+                    "missing" -> Result.failure(LiveVoiceByokValidationError.EmptyKey())
+                    "consumer_oauth_forbidden" -> Result.failure(LiveVoiceByokValidationError.ConsumerOAuthRejected())
+                    "invalid_provider_format" -> {
+                        if (trimmed.length >= MIN_KEY_LENGTH && (provider == null || provider == LiveVoiceByokProvider.ELEVENLABS)) {
+                            Result.success(LiveVoiceByokSecret(trimmed.toCharArray()))
+                        } else {
+                            Result.failure(LiveVoiceByokValidationError.InvalidFormat())
+                        }
+                    }
+                    else -> Result.failure(LiveVoiceByokValidationError.InvalidFormat())
+                }
             } catch (_: RustLiveVoiceError.InvalidInput) {
                 Result.failure(LiveVoiceByokValidationError.InvalidFormat())
             }

@@ -89,22 +89,50 @@ private class LocalWave2LiveVoiceAdapter(private val environmentId: String) : Ru
         envLocked(JSONObject().put("consumerOauthProxyingAllowed", false).put("providers", arr))
     }
 
+    private fun looksLikeJwt(value: String): Boolean {
+        if (value.startsWith("eyJ")) return true
+        val parts = value.split('.')
+        return parts.size == 3 && parts[0].length >= 10 && parts[1].length >= 10 && parts[2].length >= 10 && parts[0].startsWith("ey")
+    }
+
     override fun validateByokKeyJson(provider: String, rawApiKey: String): FfiLiveVoiceEnvelope {
         val spec = parseProvider(provider)
         val trimmed = rawApiKey.trim()
-        if (trimmed.isEmpty()) throw RustLiveVoiceError.InvalidInput("apiKey", "empty")
+        if (trimmed.isEmpty()) throw RustLiveVoiceError.AuthRejected("missing", "BYOK API key is missing")
         val lower = trimmed.lowercase(Locale.ROOT)
         val validChars = trimmed.length <= MAX_KEY_LEN && trimmed.all { c -> c.code in 0x21..0x7E && c !in ";=:\"'" }
         if (!validChars) {
             if (listOf("bearer ", "session", "oauth", "cookie").any(lower::contains)) {
-                throw RustLiveVoiceError.AuthRejected("consumer_oauth_rejected", "consumer OAuth/session tokens are not allowed")
+                throw RustLiveVoiceError.AuthRejected("consumer_oauth_forbidden", "consumer OAuth/session tokens are not allowed")
             }
-            throw RustLiveVoiceError.InvalidInput("apiKey", "invalid format")
+            throw RustLiveVoiceError.AuthRejected("invalid_characters", "BYOK API key contains invalid characters")
         }
-        if (FORBIDDEN_OAUTH_PREFIXES.any(lower::startsWith) || (spec.slug != "gemini" && lower.startsWith("aq."))) {
-            throw RustLiveVoiceError.AuthRejected("consumer_oauth_rejected", "consumer OAuth/JWT tokens are not allowed")
+        if (looksLikeJwt(trimmed) || FORBIDDEN_OAUTH_PREFIXES.any(lower::startsWith) || (spec.slug != "gemini" && lower.startsWith("aq."))) {
+            throw RustLiveVoiceError.AuthRejected("consumer_oauth_forbidden", "consumer OAuth/JWT tokens are not allowed")
         }
-        if (trimmed.length < MIN_KEY_LEN) throw RustLiveVoiceError.InvalidInput("apiKey", "too short")
+        if (trimmed.length < MIN_KEY_LEN) {
+            throw RustLiveVoiceError.AuthRejected("invalid_provider_format", "BYOK API key is shorter than minimum length")
+        }
+        val isTokenChar = { c: Char -> c in 'a'..'z' || c in 'A'..'Z' || c in '0'..'9' || c == '-' || c == '_' }
+        val isHex = { c: Char -> c in '0'..'9' || c in 'a'..'f' || c in 'A'..'F' }
+        val matchesProvider = when (spec.slug) {
+            "openai" -> trimmed.startsWith("sk-") && trimmed.all(isTokenChar)
+            "elevenlabs" -> (trimmed.startsWith("sk_") && trimmed.length >= 24 && trimmed.all(isTokenChar)) ||
+                (trimmed.length == 32 && trimmed.all(isHex))
+            "gemini" -> {
+                val suffix = when {
+                    trimmed.startsWith("AIza") -> trimmed.removePrefix("AIza")
+                    trimmed.startsWith("AQ.") -> trimmed.removePrefix("AQ.")
+                    else -> ""
+                }
+                suffix.isNotEmpty() && suffix.all(isTokenChar)
+            }
+            "xai" -> trimmed.startsWith("xai-") && trimmed.all(isTokenChar)
+            else -> false
+        }
+        if (!matchesProvider) {
+            throw RustLiveVoiceError.AuthRejected("invalid_provider_format", "BYOK API key does not match expected ${spec.label} format")
+        }
         return synchronized(lock) {
             envLocked(
                 JSONObject().put("valid", true).put("provider", spec.slug).put("label", spec.label)
@@ -116,11 +144,39 @@ private class LocalWave2LiveVoiceAdapter(private val environmentId: String) : Ru
 
     override fun validateProviderUrlJson(provider: String, url: String): FfiLiveVoiceEnvelope {
         val spec = parseProvider(provider)
-        val uri = runCatching { URI(url.trim()) }.getOrNull() ?: throw RustLiveVoiceError.InvalidInput("url", "malformed URI")
+        if (url.isEmpty() || url.length > 2048 || url.any { it.code <= 0x20 || it.code == 0x7F || it == '\\' }) {
+            throw RustLiveVoiceError.InvalidInput("url", "provider URL contains empty, oversized, or disallowed characters")
+        }
+        val beforeQuery = url.substringBefore('?').substringBefore('#')
+        val lowerPath = beforeQuery.lowercase(Locale.ROOT)
+        if (beforeQuery.contains("/../") || beforeQuery.endsWith("/..") || beforeQuery.contains("/./") || beforeQuery.endsWith("/.") ||
+            lowerPath.contains("%2e") || lowerPath.contains("%2f") || lowerPath.contains("%5c")
+        ) {
+            throw RustLiveVoiceError.InvalidInput("url", "provider URL path must not contain traversal or encoded slashes")
+        }
+        val uri = runCatching { URI(url) }.getOrNull() ?: throw RustLiveVoiceError.InvalidInput("url", "malformed URI")
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
-        if (scheme != "https" && scheme != "wss") throw RustLiveVoiceError.AuthRejected("insecure_scheme", "provider URL must use https or wss")
-        if (uri.rawUserInfo != null) throw RustLiveVoiceError.AuthRejected("userinfo_rejected", "provider URL must not embed credentials")
-        if (uri.host?.lowercase(Locale.ROOT).orEmpty() != spec.officialHost) throw RustLiveVoiceError.AuthRejected("untrusted_host", "host does not match pinned official provider host")
+        if (scheme != "https" && scheme != "wss") throw RustLiveVoiceError.InvalidInput("url", "provider URL must use https or wss")
+        if (uri.rawUserInfo != null) throw RustLiveVoiceError.InvalidInput("url", "provider URL must not embed credentials")
+        if (uri.port != -1) throw RustLiveVoiceError.InvalidInput("url", "provider URL must use default TLS port only")
+        if (uri.host?.lowercase(Locale.ROOT).orEmpty() != spec.officialHost) {
+            throw RustLiveVoiceError.InvalidInput("url", "host does not match pinned official provider host")
+        }
+        if (uri.rawPath.orEmpty().split('/').any { it == ".." || it == "." }) {
+            throw RustLiveVoiceError.InvalidInput("url", "provider URL path must not contain dot segments")
+        }
+        if (uri.rawFragment != null) throw RustLiveVoiceError.InvalidInput("url", "provider URL must not contain a fragment")
+        val rawQuery = uri.rawQuery.orEmpty()
+        if (rawQuery.isNotEmpty()) {
+            val hasSecretParam = rawQuery.split('&').any { pair ->
+                val rawKey = pair.substringBefore('=')
+                val decoded = runCatching { java.net.URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey)
+                decoded.lowercase(Locale.ROOT) in FORBIDDEN_SECRET_QUERY_KEYS || rawKey.lowercase(Locale.ROOT) in FORBIDDEN_SECRET_QUERY_KEYS
+            }
+            if (hasSecretParam) {
+                throw RustLiveVoiceError.AuthRejected("secret_in_query_forbidden", "API keys and tokens must never be passed in URL query parameters")
+            }
+        }
         return synchronized(lock) { envLocked(JSONObject().put("valid", true).put("provider", spec.slug).put("officialHost", spec.officialHost).put("normalizedUrl", uri.toString())) }
     }
 
@@ -189,11 +245,25 @@ private class LocalWave2LiveVoiceAdapter(private val environmentId: String) : Ru
             val actions = JSONArray()
             when (type) {
                 "begin_connect" -> { targetRef = ev.optStringOrNull("targetRef") ?: targetRef; activeProvider = ev.optStringOrNull("provider") ?: activeProvider; currentState = RustLiveVoiceState.CONNECTING }
-                "session_started" -> { sessionId = ev.optJSONObject("started")?.optStringOrNull("sessionId") ?: sessionId; lastSeq = 0L }
+                "session_started", "reconnect_succeeded" -> {
+                    val started = ev.optJSONObject("started") ?: throw RustLiveVoiceError.InvalidInput("started", "missing LiveV2Started payload")
+                    sessionId = started.optStringOrNull("sessionId") ?: throw RustLiveVoiceError.InvalidInput("sessionId", "missing sessionId")
+                    lastSeq = 0L
+                    if (type == "reconnect_succeeded") { micActive = true; currentState = RustLiveVoiceState.LISTENING }
+                }
                 "media_connected" -> { micActive = true; currentState = RustLiveVoiceState.LISTENING }
+                "settle_interrupted" -> { if (currentState == RustLiveVoiceState.INTERRUPTED) currentState = RustLiveVoiceState.LISTENING }
                 "set_muted" -> muted = ev.optBoolean("muted", false)
-                "reconnecting" -> { micActive = false; currentState = RustLiveVoiceState.RECONNECTING; actions.put("teardown_microphone") }
-                "failed" -> { micActive = false; activeOutputGeneration = null; currentState = RustLiveVoiceState.FAILED; actions.put("teardown_microphone").put("cut_local_audio") }
+                "transport_dropped" -> {
+                    micActive = false; activeOutputGeneration = null
+                    val recoverable = ev.optBoolean("recoverable", false)
+                    currentState = if (recoverable) RustLiveVoiceState.RECONNECTING else RustLiveVoiceState.FAILED
+                    actions.put("teardown_microphone").put("cut_local_audio")
+                }
+                "app_backgrounded", "app_inactive", "end_session" -> {
+                    micActive = false; activeOutputGeneration = null; sessionId = null; currentState = RustLiveVoiceState.ENDED
+                    actions.put("teardown_microphone").put("cut_local_audio")
+                }
                 else -> throw RustLiveVoiceError.InvalidInput("type", "unsupported event `$type`")
             }
             currentRevision++
@@ -242,6 +312,10 @@ private class LocalWave2LiveVoiceAdapter(private val environmentId: String) : Ru
         private const val MIN_KEY_LEN = 20
         private const val MAX_KEY_LEN = 512
         private val FORBIDDEN_OAUTH_PREFIXES = listOf("eyj", "sess-", "rt_", "1//", "ya29.", "oauth", "at_", "gho_")
+        private val FORBIDDEN_SECRET_QUERY_KEYS = setOf(
+            "key", "api_key", "api-key", "apikey", "xi-api-key", "x-goog-api-key",
+            "secret", "token", "access_token", "auth", "authorization",
+        )
         private val CANONICAL_PROVIDERS = listOf(
             ByokProviderSpec("elevenlabs", "ElevenLabs", "api.elevenlabs.io", "xi-api-key", false),
             ByokProviderSpec("openai", "OpenAI", "api.openai.com", "authorization", true),

@@ -107,6 +107,20 @@ class WaveArchAndroidMig0708Test {
             store.setDirectoryEntries("../etc", emptyList())
         }
         assertTrue("Path traversal must fail closed", traversal.isFailure)
+
+        // P1-2: Reject leading slash, backslashes, home prefix, Windows drive, control chars, and bad entry paths
+        for (bad in listOf("/etc/passwd", "\\etc\\passwd", "a\\b", "~/secret", "C:/Windows", "./C:/Windows", "bad\u0000name")) {
+            assertTrue("Must reject bad path `$bad`", runCatching { store.setDirectoryEntries(bad, emptyList()) }.isFailure)
+        }
+        assertTrue(
+            "Must validate every entry.path inside setDirectoryEntries",
+            runCatching {
+                store.setDirectoryEntries(
+                    "src",
+                    listOf(FileTreeEntryItem("../escape.kt", "escape.kt", FileEntryKind.FILE, 0, 1L, false, false, false)),
+                )
+            }.isFailure,
+        )
     }
 
     // ---- MIG-07: TerminalStoreHandle adapter ----
@@ -167,6 +181,9 @@ class WaveArchAndroidMig0708Test {
             accessMode = RustLiveViewAccessMode.VIEW_ONLY,
         )
         assertEquals(RustLiveViewSessionStatus.CONNECTING, opened.status)
+        // P1-1: Fail-closed defaults (AwaitingVerification curtain + frameRedacted=true)
+        assertEquals(RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.AWAITING_VERIFICATION), opened.privacyCurtain)
+        assertTrue(opened.telemetry.frameRedacted)
 
         store.setSessionStatus("lv-1", RustLiveViewSessionStatus.STREAMING)
         val telemetry = store.ingestFrameTelemetry(
@@ -183,19 +200,35 @@ class WaveArchAndroidMig0708Test {
         )
         assertEquals(1L, telemetry.framesReceived)
 
-        // ViewOnly mode rejects input
+        // ViewOnly mode & unverified curtain reject input
         assertTrue(
             runCatching {
                 store.prepareInputAction("lv-1", RustLiveViewInputAction.Tap(0.5, 0.5), nowMs = 10_100L)
             }.isFailure,
         )
 
-        // Control mode + remote viewer lease allows clamped input
+        // Control mode + explicitly cleared curtain + REMOTE_VIEWER (another viewer) must be REJECTED
         store.setAccessMode("lv-1", RustLiveViewAccessMode.CONTROL)
+        store.setPrivacyCurtain("lv-1", RustPrivacyCurtainState.Clear)
         store.applyControlLease(
             "lv-1",
             RustControlLease(
                 holder = RustControlLeaseHolder.REMOTE_VIEWER,
+                leaseId = "lease-remote",
+                grantedAtMs = 10_000L,
+                expiresAtMs = 20_000L,
+            ),
+        )
+        assertTrue(
+            "Another viewer (REMOTE_VIEWER) must never be authorized to send local input",
+            runCatching { store.prepareInputAction("lv-1", RustLiveViewInputAction.Tap(0.5, 0.5), nowMs = 10_200L) }.isFailure,
+        )
+
+        // LOCAL_OPERATOR (this client) with active lease window allows clamped input
+        store.applyControlLease(
+            "lv-1",
+            RustControlLease(
+                holder = RustControlLeaseHolder.LOCAL_OPERATOR,
                 leaseId = "lease-1",
                 grantedAtMs = 10_000L,
                 expiresAtMs = 20_000L,
@@ -209,11 +242,24 @@ class WaveArchAndroidMig0708Test {
         assertTrue(validated.wasClamped)
         assertEquals(RustLiveViewInputAction.Tap(1.0, 0.0), validated.clampedAction)
 
+        // Expired lease must fail closed and revoke holder
+        assertTrue(
+            runCatching { store.prepareInputAction("lv-1", RustLiveViewInputAction.Tap(0.5, 0.5), nowMs = 20_000L) }.isFailure,
+        )
+        assertEquals(RustControlLeaseHolder.NONE, store.session("lv-1")?.controlLease?.holder)
+
+        // Leaving CONTROL revokes LOCAL_OPERATOR lease; leaving OFF does NOT auto-clear curtain
+        store.applyControlLease("lv-1", RustControlLease(RustControlLeaseHolder.LOCAL_OPERATOR, "lease-2", 20_000L, 30_000L))
+        store.setAccessMode("lv-1", RustLiveViewAccessMode.OFF)
+        assertEquals(RustControlLeaseHolder.NONE, store.session("lv-1")?.controlLease?.holder)
+        store.setAccessMode("lv-1", RustLiveViewAccessMode.CONTROL)
+        assertEquals(RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.ACCESS_OFF), store.session("lv-1")?.privacyCurtain)
+
         // Engaging privacy curtain blocks input fail-closed
         store.setPrivacyCurtain("lv-1", RustPrivacyCurtainState.Engaged(RustPrivacyCurtainReason.SECURE_FIELD))
         assertTrue(
             runCatching {
-                store.prepareInputAction("lv-1", RustLiveViewInputAction.Tap(0.5, 0.5), nowMs = 10_300L)
+                store.prepareInputAction("lv-1", RustLiveViewInputAction.Tap(0.5, 0.5), nowMs = 20_300L)
             }.isFailure,
         )
         assertTrue(store.closeSession("lv-1"))
@@ -387,13 +433,29 @@ class WaveArchAndroidMig0708Test {
         assertNotNull(jwtErr)
         assertFalse("Error message must never echo JWT", jwtErr!!.message.orEmpty().contains(jwt))
 
-        // Official provider URL guard rejects lookalike evil hosts
+        // Official provider URL guard rejects lookalike hosts, query-string secrets, custom ports, traversal, fragments (P1-3)
         assertTrue(runCatching { adapter.validateProviderUrlJson("xai", "wss://api.x.ai/v1/realtime") }.isSuccess)
         assertTrue(runCatching { adapter.validateProviderUrlJson("xai", "wss://api.x.ai.evil.com/v1/realtime") }.isFailure)
         assertTrue(runCatching { adapter.validateProviderUrlJson("openai", "http://api.openai.com/v1/audio/speech") }.isFailure)
+        assertTrue(runCatching { adapter.validateProviderUrlJson("openai", "https://api.openai.com:8443/v1/audio/speech") }.isFailure)
+        assertTrue(runCatching { adapter.validateProviderUrlJson("openai", "https://api.openai.com/v1/../v2") }.isFailure)
+        assertTrue(runCatching { adapter.validateProviderUrlJson("openai", "https://api.openai.com/v1/%2e%2e/secret") }.isFailure)
+        assertTrue(runCatching { adapter.validateProviderUrlJson("openai", "https://api.openai.com/v1/audio#frag") }.isFailure)
+        val querySecretErr = runCatching {
+            adapter.validateProviderUrlJson("gemini", "https://generativelanguage.googleapis.com/v1?key=AIzaSuperSecret1234567890")
+        }.exceptionOrNull()
+        assertNotNull("Query-string API key must be rejected", querySecretErr)
+        assertFalse("Error must never echo secret", querySecretErr!!.message.orEmpty().contains("AIzaSuperSecret"))
+
+        // P1-4: Strict provider prefix validation on Rust FFI contract
+        assertTrue(runCatching { adapter.validateByokKeyJson("xai", "xai-1234567890abcdefghij") }.isSuccess)
+        assertTrue(runCatching { adapter.validateByokKeyJson("xai", "sk-wrong-prefix-1234567890") }.isFailure)
+        assertTrue(runCatching { adapter.validateByokKeyJson("gemini", "AIzaSyValidGeminiKey1234567890") }.isSuccess)
+        assertTrue(runCatching { adapter.validateByokKeyJson("elevenlabs", "sk_1234567890abcdefghijklmnop") }.isSuccess)
 
         // LiveVoiceByokSecret.parse delegates to RustWave2LiveVoiceAdapter rules
         assertTrue(LiveVoiceByokSecret.parse(secret, LiveVoiceByokProvider.OPENAI).isSuccess)
+        assertTrue(LiveVoiceByokSecret.parse(secret, null).isSuccess)
         val oauthFail = LiveVoiceByokSecret.parse(jwt, LiveVoiceByokProvider.OPENAI).exceptionOrNull()
         assertTrue(oauthFail is LiveVoiceByokValidationError.ConsumerOAuthRejected)
     }
@@ -474,6 +536,16 @@ class WaveArchAndroidMig0708Test {
         val barge = adapter.triggerBargeIn("user_spoke")
         assertEquals(RustLiveVoiceState.INTERRUPTED, barge.state)
         assertTrue(barge.payloadJson.contains("cut_local_audio"))
+
+        // P1-6: Canonical Rust LiveVoiceEvent transport_dropped transitions to RECONNECTING
+        val dropped = adapter.dispatchEventJson(
+            JSONObject().put("type", "transport_dropped").put("recoverable", true).put("retryAfterMs", 500).toString(),
+        )
+        assertEquals(RustLiveVoiceState.RECONNECTING, dropped.state)
+        assertTrue(
+            "Unknown non-Rust event type must fail closed",
+            runCatching { adapter.dispatchEventJson(JSONObject().put("type", "reconnecting").toString()) }.isFailure,
+        )
 
         val bg = adapter.onAppBackgrounded()
         assertEquals(RustLiveVoiceState.ENDED, bg.state)

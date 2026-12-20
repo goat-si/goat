@@ -50,18 +50,37 @@ private class LocalFilesStoreAdapter(
     private val previews = LinkedHashMap<String, CachedPreview>(16, 0.75f, true)
     private var revision = 1L
 
+    private fun hasWindowsDrivePrefix(s: String): Boolean =
+        s.length >= 2 && s[0].isLetter() && s[0].code < 0x80 && s[1] == ':'
+
     private fun validatePath(raw: String, allowEmpty: Boolean): String {
-        val normalized = raw.trim().replace('\\', '/').trim('/')
+        if (raw.any { it.code < 0x20 || it.code == 0x7F }) throw IllegalArgumentException("Path contains control characters")
+        if (raw.contains('\\') || raw.startsWith('/') || raw.startsWith('~') || hasWindowsDrivePrefix(raw)) {
+            throw IllegalArgumentException("Path outside workspace: $raw")
+        }
+        val segments = ArrayList<String>()
+        for (seg in raw.split('/')) {
+            if (seg.isEmpty() || seg == ".") continue
+            if (seg == "..") throw IllegalArgumentException("Path traversal rejected: $raw")
+            segments.add(seg)
+        }
+        val first = segments.firstOrNull()
+        if (first != null && (hasWindowsDrivePrefix(first) || first.startsWith('~'))) {
+            throw IllegalArgumentException("Path outside workspace: $raw")
+        }
+        if (segments.isEmpty() && !allowEmpty) throw IllegalArgumentException("Workspace path must not be empty")
+        val normalized = segments.joinToString("/")
         WorkspacePathValidator.validateRelativePath(normalized, allowEmpty)?.let { throw IllegalArgumentException(it) }
         return normalized
     }
 
     override fun setDirectoryEntries(dirPath: String, entries: List<FileTreeEntryItem>): List<FileTreeEntryItem> {
         val dir = validatePath(dirPath, allowEmpty = true)
+        val validated = entries.map { e -> e.copy(path = validatePath(e.path, allowEmpty = false)) }
         return synchronized(lock) {
-            entriesByDir[dir] = entries
+            entriesByDir[dir] = validated
             revision++
-            entries.map { e ->
+            validated.map { e ->
                 if (e.kind == FileEntryKind.DIRECTORY) e.copy(expanded = e.path in expandedDirs, loaded = e.path in entriesByDir) else e
             }
         }
