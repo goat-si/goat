@@ -75,6 +75,10 @@ pub const MESH_CAP_REMOTE_SET_MODEL: &str = "remote_dispatch.set_model/1";
 /// Peer serves `PeerRpcBody::SurfaceRead` for `repo.map` with `host` ([crate::remote_surface]):
 /// the repository map of one of its threads' workspaces, for the thread's launcher or a full peer.
 pub const MESH_CAP_REMOTE_REPO_MAP: &str = "remote_dispatch.repo_map/1";
+/// Peer serves `PeerRpcBody::SurfaceRead` for `repo.map` with `host` + `projectId` or `host` +
+/// absolute `path` (outside a specific thread's workspace) to a full peer with `RemoteThreads`
+/// and `ControlThreads` permissions, under the owning machine's secret/system path denylist.
+pub const MESH_CAP_REMOTE_REPO_MAP_EXTERNAL: &str = "remote_dispatch.repo_map_external/1";
 /// Peer accepts `repoUrl` / `githubRepo` on `WorkspaceStrategy::Worktree` in
 /// `PeerRpcBody::LaunchThread` and auto-bootstraps a managed bare repository under
 /// `<data_dir>/repos/<host>/<owner>/<repo>.git` when `projectId` and `cwd` are absent. Older peers
@@ -427,6 +431,7 @@ pub const MESH_CAPABILITIES: &[&str] = &[
     MESH_CAP_REMOTE_SCHEDULES,
     MESH_CAP_REMOTE_SET_MODEL,
     MESH_CAP_REMOTE_REPO_MAP,
+    MESH_CAP_REMOTE_REPO_MAP_EXTERNAL,
     MESH_CAP_REMOTE_REPO_BOOTSTRAP,
     MESH_CAP_UI_START_THREAD,
     MESH_CAP_UI_START_INTERACTION,

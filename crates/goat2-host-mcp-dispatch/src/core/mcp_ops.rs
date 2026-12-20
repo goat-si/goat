@@ -2215,6 +2215,18 @@ impl McpHost for McpSurface {
         crate::mcp::extra_dispatch::handle_host(self, caller, path, args).await
     }
 
+    async fn peer_repo_map(&self, peer_id: &str, args: serde_json::Value) -> SurfaceResult {
+        self.mcp_peer_repo_map(peer_id, args).await
+    }
+
+    async fn authorize_remote_repo_map(
+        &self,
+        caller: &Caller,
+        target: &goat2_host_ports::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        self.mcp_authorize_remote_repo_map(caller, target).await
+    }
+
     async fn authorize_device_open(&self, caller: &Caller) -> Result<(), SurfaceResult> {
         crate::mcp::device_dispatch::authorize_device_access(self, caller).await
     }

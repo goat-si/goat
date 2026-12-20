@@ -388,15 +388,15 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     if listed("pull_request.create") {
         parts.push(
-            "Open PRs via `pull_request.create` (host forge, auto-link), no connectors/CLI."
+            "Prefer `pull_request.create` (host forge, auto-link); if `forge_unavailable`/slow/missing op, use `gh` CLI (never block)."
                 .to_owned(),
         );
     }
     if listed("pull_request.link") {
-        parts.push("`pull_request.link` unlinked PRs you create/take over/push (full URL/layer); report failures; skip read-only.".to_owned());
+        parts.push("`pull_request.link` unlinked/`gh` PRs (URL/layer) if forge works; report errors, skip read-only.".to_owned());
     }
     if listed("pull_request.watch") && listed("pull_request.unwatch") {
-        parts.push("`pull_request.watch` to monitor/await CI/reviews, then end turn (no child watch; `pull_request.unwatch` on handback).".to_owned());
+        parts.push("`pull_request.watch` awaits CI/reviews, end turn (no children); `pull_request.unwatch` on handback.".to_owned());
     }
     let read_paths: Vec<&str> = [
         "pull_request.list",
@@ -413,7 +413,7 @@ pub fn pull_requests(listed: impl Fn(&str) -> bool) -> Option<String> {
     }
     if listed("pull_request.action") {
         // Which states it changes is in its catalog description (goat_describe).
-        parts.push("`pull_request.action` changes state via host forge, not CLI; pass read head SHA; reconcile unknowns first.".to_owned());
+        parts.push("`pull_request.action` or `gh` CLI (any auth'd id/bot ok until perm error): pass verified head SHA (`--match-head-commit`), obey repo rules, reconcile unknowns, no token logs.".to_owned());
     }
     if parts.is_empty() {
         return None;

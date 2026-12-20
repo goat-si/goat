@@ -32,6 +32,7 @@ pub mod remote_attachments;
 pub mod remote_dispatch;
 pub mod remote_dispatch_framing;
 pub mod repo_map;
+pub mod repo_map_policy;
 pub mod schedule;
 pub mod workspace_path;
 

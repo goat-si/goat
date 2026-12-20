@@ -848,7 +848,8 @@ fn compose_session_instructions_gates_capabilities_accurately() {
     let composed_with_code_mode = compose_session_instructions(&with_code_mode, crate::mcp::listed);
     assert!(composed_with_code_mode.contains("<code_mode>"));
     assert!(composed_with_code_mode.contains("Guide: [r0]/code-mode/SKILL.md (when needed)."));
-    assert!(composed_with_code_mode.contains("`code.run` (`goat_run`)"));
+    assert!(composed_with_code_mode.contains("`code.run` (`goat_run`) for >=2 calls/fan-out"));
+    assert!(composed_with_code_mode.contains("Default to `goat_run` for >=2 calls"));
     assert!(composed_with_code_mode.contains("`screen.run` (`goat_screen_run`)"));
     // Without a materialized path, <code_mode> omits the file pointer cleanly.
     let with_code_mode_no_path = SessionInstructionsContext {
@@ -917,6 +918,11 @@ fn mcp_catalog_instructions_have_full_parity_with_implemented_registry() {
         catalog_section.len()
     );
     assert!(catalog_section.starts_with("- Direct cells: "));
+    assert!(pr_section.contains("forge_unavailable"));
+    assert!(pr_section.contains("`gh` CLI"));
+    assert!(pr_section.contains("--match-head-commit"));
+    assert!(!pr_section.contains("never CLI"));
+    assert!(!pr_section.contains("No connectors or CLI"));
 
     for path in &catalog_paths {
         if path.starts_with("pull_request.") {

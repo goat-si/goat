@@ -9,7 +9,9 @@
 use super::remote_queue::{CallerOp, caller_op_remote};
 use super::*;
 use goat2_host_peer::remote_surface::{machine_arg, surface_path};
-use goat2_host_ports::remote_symmetry::{decode_surface_call, surface_args};
+use goat2_host_ports::remote_symmetry::{
+    decode_surface_call, surface_args, surface_capability_and_repo_target, surface_op_labels,
+};
 
 /// Calling machine: `path` whose machine argument (`host`; `machine` on `pull_request.list`) names
 /// a peer runs there. `None` runs it here: not a remote surface path, no machine named, or this one.
@@ -53,24 +55,17 @@ pub async fn surface_with_host(
             false,
         ));
     }
-    let (changes, reconcile) = if path == "thread.set_model" {
-        (
-            "another machine's thread model",
-            "read it with thread.status and host",
-        )
-    } else {
-        (
-            "another machine's scheduled tasks",
-            "read them with schedule.list and host",
-        )
-    };
+    let (changes, reconcile) = surface_op_labels(path);
+    let (capability, recheck_repo_map) =
+        surface_capability_and_repo_target(path, entry.capability, &sent);
     let op = CallerOp {
-        capability: entry.capability,
+        capability,
         changes,
         reaches: path,
         reconcile,
         redact: true,
         recheck_history: path == "thread.turn_diff",
+        recheck_repo_map,
     };
     let (created, path, args) = (path == "schedule.create", path.to_owned(), sent);
     let body = move |caller_thread_id, mode| match mode {
@@ -172,12 +167,25 @@ pub async fn handle_remote_surface(
             };
             thread_read_as(host, &as_thread, &path, args).await
         }
-        (None, _) if !full_peer => SurfaceResult::err(
-            ErrorCode::PermissionDenied,
-            "not_authorized",
-            "Peer caller is not authorized to reach this machine's scheduled tasks",
-            false,
-        ),
+        (None, None)
+            if path == "repo.map"
+                && full_peer
+                && access
+                    .is_some_and(|a| a.peer_may(&peer.node_id, PeerCapability::ControlThreads)) =>
+        {
+            match host.mcp_tools() {
+                Ok(t) => t.peer_repo_map(&peer.node_id, args).await,
+                Err(e) => e,
+            }
+        }
+        (None, _) if !full_peer || path == "repo.map" => {
+            let msg = if path == "repo.map" {
+                "Peer caller is not authorized to map this machine's projects or external paths"
+            } else {
+                "Peer caller is not authorized to reach this machine's scheduled tasks"
+            };
+            SurfaceResult::err(ErrorCode::PermissionDenied, "not_authorized", msg, false)
+        }
         (None, None) => host.peer_schedule_read(&path, args).await,
         (None, Some(mode)) => match crate::bot::pool_brain::call_deadline_refusal() {
             Some(refused) => refused,
@@ -193,44 +201,43 @@ pub async fn handle_remote_surface(
 /// The local read of `path` for `caller` (the thread being read).
 async fn thread_read_as(host: &Host, caller: &Caller, path: &str, args: Value) -> SurfaceResult {
     let tools = match host.mcp_tools() {
-        Ok(tools) => tools,
-        Err(refused) => return refused,
+        Ok(t) => t,
+        Err(e) => return e,
     };
-    fn typed<T: serde::de::DeserializeOwned>(args: Value) -> Result<T, Box<SurfaceResult>> {
-        serde_json::from_value(args).map_err(|e| {
-            let invalid = ErrorCode::InvalidRequest;
-            Box::new(SurfaceResult::err(
-                invalid,
-                "invalid_params",
-                e.to_string(),
-                false,
-            ))
-        })
-    }
-    let answer = match path {
+    let bad = |e: serde_json::Error| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            e.to_string(),
+            false,
+        )
+    };
+    match path {
         "thread.diff" | "worktree.status" => tools.dispatch_part5(caller, path, args).await,
-        "thread.turn_diff" => Some(match typed(args) {
-            Ok(a) => tools.thread_turn_diff(caller, a).await,
-            Err(e) => *e,
-        }),
-        "workspace.list" => Some(match typed(args) {
-            Ok(a) => tools.workspace_list(caller, a).await,
-            Err(e) => *e,
-        }),
-        "workspace.read" => Some(match typed(args) {
-            Ok(a) => tools.workspace_read(caller, a).await,
-            Err(e) => *e,
-        }),
-        "workspace.search" => Some(match typed(args) {
-            Ok(a) => tools.workspace_search(caller, a).await,
-            Err(e) => *e,
-        }),
-        // The rest are pull_request.* reads: dispatch_extra sends them to extra_dispatch (artifact.*,
-        // device.* and the control_extended paths are not served to another machine).
+        "thread.turn_diff" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.thread_turn_diff(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.list" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_list(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.read" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_read(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
+        "workspace.search" => match serde_json::from_value(args) {
+            Ok(a) => Some(tools.workspace_search(caller, a).await),
+            Err(e) => Some(bad(e)),
+        },
         _ => tools.dispatch_extra(caller, path, args).await,
-    };
-    answer.unwrap_or_else(|| {
-        let message = format!("{path} is not a thread read");
-        SurfaceResult::err(ErrorCode::InvalidRequest, "invalid_params", message, false)
+    }
+    .unwrap_or_else(|| {
+        SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "invalid_params",
+            format!("{path} is not a thread read"),
+            false,
+        )
     })
 }
