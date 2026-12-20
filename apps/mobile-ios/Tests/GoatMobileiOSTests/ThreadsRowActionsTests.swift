@@ -56,6 +56,24 @@ final class ThreadsRowActionsTests: XCTestCase {
         XCTAssertTrue(ThreadRowActionResolver.swipe(ctx(row(F.thread("u2", unread: 1), remote), calls: [])).isEmpty)
     }
 
+    /// RN `canMarkRemoteRead` is `isUnread || showsWoke`, and both hold only on a ready row
+    /// (`thread-list-v2-items.tsx:481-486,601`).
+    func testRemoteReadNeedsAReadyRow() {
+        let remote = ThreadListLifecycle(remoteMachineName: "mbp")
+        let failed = ThreadRowActionResolver.swipe(ctx(row(F.thread("f", runState: .failed, unread: 1), remote)))
+        XCTAssertNotEqual(failed.primary?.action, .markRead)
+        let waiting = ThreadListLifecycle(remoteMachineName: "mbp", isWaiting: true)
+        XCTAssertNotEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("w", unread: 1), waiting))).primary?.action, .markRead)
+        let wokeFailed = ThreadListLifecycle(remoteMachineName: "mbp", isWoke: true)
+        // An unseen failure: a seen one reads as ready (P14B-09, `threadListPriority.ts:86-94`).
+        XCTAssertNotEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("k", runState: .failed, unread: 1), wokeFailed)))
+            .primary?.action, .markRead)
+        let woke = ThreadListLifecycle(remoteMachineName: "mbp", isWoke: true)
+        XCTAssertEqual(ThreadRowActionResolver.swipe(ctx(row(F.thread("o"), woke))).primary?.action, .markRead)
+        XCTAssertFalse(titles(ThreadRowActionResolver.menu(ctx(row(F.thread("m", runState: .failed, unread: 1), remote))))
+            .contains("Mark as read"))
+    }
+
     func testSnoozableCardMenuOrder() {
         let menu = ThreadRowActionResolver.menu(ctx(row(F.thread("a"), ThreadListLifecycle(branch: "main")), working: false))
         XCTAssertEqual(titles(menu), [
@@ -103,7 +121,8 @@ final class ThreadsRowActionsTests: XCTestCase {
     func testRemoteMenuForwardsOnlyWithTheHostCapability() {
         let remote = ThreadListLifecycle(remoteMachineName: "mbp")
         let plain = ThreadRowActionResolver.menu(ctx(row(F.thread("r", runState: .running, unread: 1), remote)))
-        XCTAssertEqual(titles(plain), ["Copy thread", "Stop", "Mark as read", "Copy thread ID"])
+        // A running row is not unread in RN (`isUnread` needs status ready, `thread-list-v2-items.tsx:481-482`).
+        XCTAssertEqual(titles(plain), ["Copy thread", "Stop", "Copy thread ID"])
         let forwarded = ThreadRowActionResolver.menu(ctx(row(F.thread("r", unread: 1), remote),
                                                          caps: F.fullCapabilities.union(.remoteThreadCommands)))
         XCTAssertEqual(titles(forwarded), ["Copy thread", "Mark as read", "Pin", "Settle", "Snooze", "Rename",

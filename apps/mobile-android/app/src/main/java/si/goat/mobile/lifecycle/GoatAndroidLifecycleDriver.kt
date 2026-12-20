@@ -6,6 +6,13 @@ import android.content.res.Configuration
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import si.goat.mobile.features.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.livehtml.clearWidgetWebViewMemoryWarning
+import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryWarning
+import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
+import si.goat.mobile.ui.features.thread.ThreadMarkdownBlockCache
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -70,6 +77,58 @@ interface GoatMemoryTrimParticipant {
 }
 
 /**
+ * Built-in JVM cache and WebView memory-trim participant wired to [GoatAndroidLifecycleDriver].
+ *
+ * - On `TRIM_MEMORY_UI_HIDDEN`: evicts pooled live-visual WebViews via
+ *   [evictWidgetWebViewsOnMemoryWarning] and clears [MermaidRenderCache] + [UnifiedMediaCache] L1 memory.
+ * - On `onTrimMemory(>= TRIM_MEMORY_RUNNING_LOW)` and `onLowMemory()`: evicts WebViews and clears
+ *   [MermaidRenderCache], [UnifiedMediaCache] L1 memory, [ThreadMarkdownBlockCache], and
+ *   [SyntaxHighlighter], plus [McpAppInlineHeightCache] on
+ *   [MemoryPressureLevel.MODERATE] and [MemoryPressureLevel.CRITICAL].
+ * - On foreground return (`ON_START` / `ON_RESUME`): clears the WebView memory-warning cap via
+ *   [clearWidgetWebViewMemoryWarning] so normal live-visual capacity recovers cleanly.
+ */
+class GoatJvmCacheMemoryTrimParticipant(
+    private val onEvictWidgetWebViews: () -> Int = ::evictWidgetWebViewsOnMemoryWarning,
+    private val onClearWidgetWebViewWarning: () -> Int = ::clearWidgetWebViewMemoryWarning,
+    private val onClearMermaidCache: () -> Unit = MermaidRenderCache::clear,
+    private val onClearMarkdownCache: () -> Unit = ThreadMarkdownBlockCache::clearForTests,
+    private val onClearMcpHeightCache: () -> Unit = McpAppInlineHeightCache::clear,
+    private val onClearMediaMemoryCache: () -> Unit = UnifiedMediaCache::clearMemory,
+    private val onClearSyntaxHighlightCache: () -> Unit = SyntaxHighlighter::clearCache,
+) : GoatMemoryTrimParticipant, GoatLifecycleParticipant {
+
+    override fun onUiHidden() {
+        onEvictWidgetWebViews()
+        onClearMermaidCache()
+        onClearMediaMemoryCache()
+    }
+
+    override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
+        onEvictWidgetWebViews()
+        onClearMermaidCache()
+        onClearMediaMemoryCache()
+        onClearMarkdownCache()
+        onClearSyntaxHighlightCache()
+        if (severity == MemoryPressureLevel.MODERATE || severity == MemoryPressureLevel.CRITICAL) {
+            onClearMcpHeightCache()
+        }
+    }
+
+    override fun willResignActive() = Unit
+
+    override fun didEnterBackground() = Unit
+
+    override fun willEnterForeground() {
+        onClearWidgetWebViewWarning()
+    }
+
+    override fun didBecomeActive() {
+        onClearWidgetWebViewWarning()
+    }
+}
+
+/**
  * Bridges Android `ProcessLifecycleOwner` and `ComponentCallbacks2` to Rust `ConversationCache`
  * SQLite WAL quiescence, `trimMemory()`, and WebView UI-cache eviction.
  *
@@ -99,7 +158,10 @@ class GoatAndroidLifecycleDriver(
     private val lock = Any()
     private val lifecycleParticipants = ArrayList<RegisteredLifecycle>()
     private val memoryParticipants = ArrayList<RegisteredMemory>()
+    private val pendingDispatches = ArrayDeque<() -> Unit>()
+    private var drainScheduled: Boolean = false
     private var nextRegistrationToken: Long = 1L
+    private var stateEpoch: Long = 0L
     private var state: ProcessAppState = ProcessAppState.BACKGROUND
     private var attachedContext: Context? = null
     private var attachedOwner: LifecycleOwner? = null
@@ -143,29 +205,33 @@ class GoatAndroidLifecycleDriver(
 
     /**
      * Registers [participant] and schedules an executor catch-up transition to [currentState]
-     * outside [lock], ensuring no blocking SQLite/IO runs on the caller thread or under monitor lock.
+     * strictly ordered under [lock] with lifecycle transitions, while running callbacks outside
+     * [lock] on [executor] so no blocking SQLite/IO runs on the caller thread or under monitor lock
+     * and an out-of-order background catch-up can never quiesce an active foreground app.
      */
     fun registerLifecycleParticipant(participant: GoatLifecycleParticipant): Boolean {
-        val (catchUpState, token) = synchronized(lock) {
+        val shouldSchedule = synchronized(lock) {
             if (lifecycleParticipants.any { it.participant === participant }) return false
             val assignedToken = nextRegistrationToken++
             lifecycleParticipants.add(RegisteredLifecycle(participant, assignedToken))
-            state to assignedToken
-        }
-        when (catchUpState) {
-            ProcessAppState.ACTIVE -> Unit
-            ProcessAppState.INACTIVE -> executor.execute {
-                if (isLifecycleRegistrationActive(participant, token)) {
-                    guarded("catchUp.willResignActive") { participant.willResignActive() }
+            val catchUpState = state
+            val capturedEpoch = stateEpoch
+            when (catchUpState) {
+                ProcessAppState.ACTIVE -> false
+                ProcessAppState.INACTIVE -> enqueueOnLock {
+                    if (isLifecycleRegistrationActiveAtEpoch(participant, assignedToken, capturedEpoch)) {
+                        guarded("catchUp.willResignActive") { participant.willResignActive() }
+                    }
                 }
-            }
 
-            ProcessAppState.BACKGROUND -> executor.execute {
-                if (isLifecycleRegistrationActive(participant, token)) {
-                    guarded("catchUp.didEnterBackground") { participant.didEnterBackground() }
+                ProcessAppState.BACKGROUND -> enqueueOnLock {
+                    if (isLifecycleRegistrationActiveAtEpoch(participant, assignedToken, capturedEpoch)) {
+                        guarded("catchUp.didEnterBackground") { participant.didEnterBackground() }
+                    }
                 }
             }
         }
+        scheduleDrainIfNeeded(shouldSchedule)
         return true
     }
 
@@ -218,46 +284,65 @@ class GoatAndroidLifecycleDriver(
     // ComponentCallbacks2
 
     override fun onTrimMemory(level: Int) {
-        val snapshot = synchronized(lock) { memoryParticipants.toList() }
-        if (snapshot.isEmpty()) return
-
         if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
-            executor.execute {
-                snapshot.forEach { entry ->
-                    if (isMemoryRegistrationActive(entry.participant, entry.token)) {
-                        guarded("onUiHidden") { entry.participant.onUiHidden() }
+            val shouldSchedule = synchronized(lock) {
+                val snapshot = memoryParticipants.toList()
+                if (snapshot.isEmpty()) {
+                    false
+                } else {
+                    enqueueOnLock {
+                        snapshot.forEach { entry ->
+                            if (isMemoryRegistrationActive(entry.participant, entry.token)) {
+                                guarded("onUiHidden") { entry.participant.onUiHidden() }
+                            }
+                        }
                     }
                 }
             }
+            scheduleDrainIfNeeded(shouldSchedule)
             return
         }
 
         val severity = classifyMemoryPressure(level) ?: return
-        executor.execute {
-            snapshot.forEach { entry ->
-                if (isMemoryRegistrationActive(entry.participant, entry.token)) {
-                    guarded("onTrimMemory($level)") { entry.participant.onTrimMemory(level, severity) }
-                }
-            }
-        }
-    }
-
-    @Deprecated("Deprecated in Android API 34; retained for minSdk 24 compatibility.")
-    override fun onLowMemory() {
-        val snapshot = synchronized(lock) { memoryParticipants.toList() }
-        if (snapshot.isEmpty()) return
-        executor.execute {
-            snapshot.forEach { entry ->
-                if (isMemoryRegistrationActive(entry.participant, entry.token)) {
-                    guarded("onLowMemory") {
-                        entry.participant.onTrimMemory(
-                            ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
-                            MemoryPressureLevel.CRITICAL,
-                        )
+        val shouldSchedule = synchronized(lock) {
+            val snapshot = memoryParticipants.toList()
+            if (snapshot.isEmpty()) {
+                false
+            } else {
+                enqueueOnLock {
+                    snapshot.forEach { entry ->
+                        if (isMemoryRegistrationActive(entry.participant, entry.token)) {
+                            guarded("onTrimMemory($level)") { entry.participant.onTrimMemory(level, severity) }
+                        }
                     }
                 }
             }
         }
+        scheduleDrainIfNeeded(shouldSchedule)
+    }
+
+    @Deprecated("Deprecated in Android API 34; retained for minSdk 24 compatibility.")
+    override fun onLowMemory() {
+        val shouldSchedule = synchronized(lock) {
+            val snapshot = memoryParticipants.toList()
+            if (snapshot.isEmpty()) {
+                false
+            } else {
+                enqueueOnLock {
+                    snapshot.forEach { entry ->
+                        if (isMemoryRegistrationActive(entry.participant, entry.token)) {
+                            guarded("onLowMemory") {
+                                entry.participant.onTrimMemory(
+                                    ComponentCallbacks2.TRIM_MEMORY_COMPLETE,
+                                    MemoryPressureLevel.CRITICAL,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        scheduleDrainIfNeeded(shouldSchedule)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) = Unit
@@ -269,6 +354,70 @@ class GoatAndroidLifecycleDriver(
         lifecycleParticipants.any { it.participant === participant && it.token == token }
     }
 
+    private fun isLifecycleRegistrationActiveAtEpoch(
+        participant: GoatLifecycleParticipant,
+        token: Long,
+        expectedEpoch: Long,
+    ): Boolean = synchronized(lock) {
+        stateEpoch == expectedEpoch &&
+            lifecycleParticipants.any { it.participant === participant && it.token == token }
+    }
+
+    private fun isBackgroundTransitionSupersededByForeground(capturedEpoch: Long): Boolean =
+        synchronized(lock) {
+            stateEpoch != capturedEpoch && state != ProcessAppState.BACKGROUND
+        }
+
+    /** Must be called only while holding [lock]. */
+    private fun enqueueOnLock(task: () -> Unit): Boolean {
+        pendingDispatches.addLast(task)
+        if (!drainScheduled) {
+            drainScheduled = true
+            return true
+        }
+        return false
+    }
+
+    private fun scheduleDrainIfNeeded(shouldSchedule: Boolean) {
+        if (!shouldSchedule) return
+        try {
+            executor.execute(::drainPendingDispatches)
+        } catch (error: Throwable) {
+            synchronized(lock) { drainScheduled = false }
+            errorReporter("executor.execute", error)
+        }
+    }
+
+    private fun drainPendingDispatches() {
+        var finishedCleanly = false
+        try {
+            while (true) {
+                val next = synchronized(lock) {
+                    if (pendingDispatches.isEmpty()) {
+                        drainScheduled = false
+                        finishedCleanly = true
+                        return
+                    }
+                    pendingDispatches.removeFirst()
+                }
+                guarded("drainPendingDispatches", next)
+            }
+        } finally {
+            if (!finishedCleanly) {
+                val shouldReschedule = synchronized(lock) {
+                    drainScheduled = false
+                    if (pendingDispatches.isNotEmpty()) {
+                        drainScheduled = true
+                        true
+                    } else {
+                        false
+                    }
+                }
+                scheduleDrainIfNeeded(shouldReschedule)
+            }
+        }
+    }
+
     private fun isMemoryRegistrationActive(
         participant: GoatMemoryTrimParticipant,
         token: Long,
@@ -276,23 +425,61 @@ class GoatAndroidLifecycleDriver(
         memoryParticipants.any { it.participant === participant && it.token == token }
     }
 
+    private val hasNativeSuspensionClass: Boolean by lazy {
+        runCatching {
+            Class.forName(
+                NATIVE_SUSPENSION_CLASS,
+                false,
+                GoatAndroidLifecycleDriver::class.java.classLoader,
+            )
+        }.isSuccess
+    }
+
+    private val sharedNativeSuspension: Any? by lazy {
+        if (!hasNativeSuspensionClass) return@lazy null
+        val clazz = runCatching {
+            Class.forName(NATIVE_SUSPENSION_CLASS)
+        }.getOrNull() ?: return@lazy null
+        val companion = runCatching { clazz.getField("Companion").get(null) }.getOrNull() ?: return@lazy null
+        runCatching { companion.javaClass.getMethod("getShared").invoke(companion) }.getOrNull()
+    }
+
     private fun dispatchLifecycle(
         what: String,
         nextState: (ProcessAppState) -> ProcessAppState,
         invoke: (GoatLifecycleParticipant) -> Unit,
     ) {
-        val snapshot = synchronized(lock) {
+        val nativePresent = hasNativeSuspensionClass
+        val shouldSchedule = synchronized(lock) {
             state = nextState(state)
-            lifecycleParticipants.toList()
-        }
-        if (snapshot.isEmpty()) return
-        executor.execute {
-            snapshot.forEach { entry ->
-                if (isLifecycleRegistrationActive(entry.participant, entry.token)) {
-                    guarded(what) { invoke(entry.participant) }
+            stateEpoch++
+            val capturedEpoch = stateEpoch
+            val capturedState = state
+            val snapshot = lifecycleParticipants.toList()
+            if (snapshot.isEmpty() && !nativePresent) {
+                false
+            } else {
+                enqueueOnLock {
+                    if (capturedState == ProcessAppState.BACKGROUND &&
+                        isBackgroundTransitionSupersededByForeground(capturedEpoch)
+                    ) {
+                        return@enqueueOnLock
+                    }
+                    val shared = if (nativePresent) sharedNativeSuspension else null
+                    if (shared != null) {
+                        guarded("nativeSuspension.$what") {
+                            runCatching { shared.javaClass.getMethod(what).invoke(shared) }
+                        }
+                    }
+                    snapshot.forEach { entry ->
+                        if (isLifecycleRegistrationActive(entry.participant, entry.token)) {
+                            guarded(what) { invoke(entry.participant) }
+                        }
+                    }
                 }
             }
         }
+        scheduleDrainIfNeeded(shouldSchedule)
     }
 
     private fun guarded(what: String, block: () -> Unit): Boolean =
@@ -305,6 +492,8 @@ class GoatAndroidLifecycleDriver(
         }
 
     companion object {
+        private const val NATIVE_SUSPENSION_CLASS = "si.goat.mobile.platform.NativeSuspension"
+
         /**
          * Classifies Android `ComponentCallbacks2` trim levels into [MemoryPressureLevel], or
          * `null` for non-pressure hints (`TRIM_MEMORY_UI_HIDDEN` or `< TRIM_MEMORY_RUNNING_LOW`).

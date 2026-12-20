@@ -1,0 +1,304 @@
+import SwiftUI
+
+/// Native Settings > Project overview page (RN `SettingsProjectOverviewRouteScreen.tsx:57-509`, `Stack.tsx:405`).
+public struct SettingsProjectOverviewPage: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable var model: SettingsProjectOverviewModel
+    let scopeMenu: SettingsPageScopeSource
+    @State private var confirmRemovalInFlight = false
+
+    init(model: SettingsProjectOverviewModel, scopeMenu: SettingsPageScopeSource) {
+        self.model = model
+        self.scopeMenu = scopeMenu
+    }
+
+    public var body: some View {
+        SettingsInsetList(title: SettingsRouteName.settingsProjectOverview.title) {
+            if model.snapshot == nil && model.isLoading {
+                Section {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading project overview…")
+                            .font(.body)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .listRowBackground(palette.groupedCard.color)
+                }
+            } else if model.snapshot == nil, let loadError = model.loadError {
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Could not load project overview.")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                        SettingsSectionErrorBanner(text: loadError)
+                        Button("Try again") {
+                            Task { await model.refresh() }
+                        }
+                        .buttonStyle(.settingsRowAction)
+                    }
+                    .padding(.vertical, 4)
+                    .listRowBackground(palette.groupedCard.color)
+                }
+            } else if model.selectedProjectKey == nil {
+                Section {
+                    Text("Choose a project with the filter above to manage its name, checkouts and removal.")
+                        .font(.body)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.groupedCard.color)
+                }
+            } else if let group = model.selectedGroup, !model.selectedMembers.isEmpty {
+                populatedSections(group: group, members: model.selectedMembers)
+            } else {
+                Section {
+                    Text("This project has no checkout on the selected connected environments. Change the filter above.")
+                        .font(.body)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .listRowBackground(palette.groupedCard.color)
+                }
+            }
+        }
+        .tint(palette.primary.color)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                SettingsScopeMenu(model: scopeMenu)
+            }
+        }
+        .task {
+            if model.snapshot == nil && model.loadError == nil {
+                await model.refresh()
+            }
+        }
+        .onChange(of: model.scopeIdentity) { _, _ in
+            model.syncScopeIdentity()
+            Task { await model.loadActionsFilesForSelectedMembers() }
+        }
+        .onAppear { model.setPageFocused(true) }
+        .onDisappear { model.setPageFocused(false) }
+        .alert(alertTitle, isPresented: alertPresented) {
+            alertActions
+        } message: {
+            Text(alertMessage)
+        }
+    }
+
+    @ViewBuilder
+    private func populatedSections(
+        group: SettingsProjectOverviewGroup,
+        members: [SettingsProjectOverviewMember]
+    ) -> some View {
+        headerSection(displayName: model.displayName, checkoutCount: members.count)
+        projectSection(displayName: model.displayName)
+        if model.canOrganize {
+            organizeSection(group: group)
+        }
+        checkoutsSection(members: members)
+        SettingsProjectOverviewActionsSection(model: model)
+        dangerSection(checkoutCount: members.count)
+    }
+
+    // RN: SettingsProjectOverviewRouteScreen.tsx:329-348.
+    private func headerSection(displayName: String, checkoutCount: Int) -> some View {
+        Section {
+            HStack(spacing: 14) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(palette.recessedTray.color)
+                    Image(systemName: "folder")
+                        .font(.title3)
+                        .foregroundStyle(palette.icon.color)
+                }
+                .frame(width: 48, height: 48)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(displayName)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(2)
+                    Text(checkoutCount == 1 ? "1 checkout" : "\(checkoutCount) checkouts")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .goatTabularDigits()
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 4)
+            .listRowBackground(palette.groupedCard.color)
+        }
+    }
+
+    // RN: SettingsProjectOverviewRouteScreen.tsx:350-373.
+    private func projectSection(displayName: String) -> some View {
+        Section("Project") {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Name")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                HStack(spacing: 12) {
+                    TextField("Project name", text: Binding(
+                        get: { model.draftName ?? displayName },
+                        set: { model.draftName = $0 }
+                    ))
+                    .font(.body)
+                    .foregroundStyle(palette.foreground.color)
+                    .accessibilityLabel("Project name")
+                    .submitLabel(.done)
+                    .disabled(model.isSavingName)
+                    .onSubmit {
+                        Task { await model.saveName() }
+                    }
+                    if model.canSaveName {
+                        GoatSecondaryButton("Save") {
+                            Task { await model.saveName() }
+                        }
+                        .accessibilityHint("Save project name")
+                    }
+                }
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            }
+            .listRowBackground(palette.groupedCard.color)
+        }
+    }
+
+    // RN: SettingsProjectOverviewRouteScreen.tsx:375-401.
+    private func organizeSection(group: SettingsProjectOverviewGroup) -> some View {
+        let disabled = model.isOrganizing || model.isOrganizeOffline
+        return Section("Organize") {
+            SettingsSymbolToggle(
+                symbol: "pin",
+                label: "Pin",
+                subtitle: projectPinSubtitle(offline: model.isOrganizeOffline),
+                isOn: Binding(
+                    get: { group.pinned },
+                    set: { pinned in Task { await model.setPinned(pinned) } }
+                )
+            )
+            .disabled(disabled)
+
+            Button {
+                let nextArchived = !group.archived
+                Task { await model.setArchived(nextArchived) }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Image(systemName: "archivebox")
+                        .font(.body)
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(projectArchiveLabel(isArchived: group.archived))
+                            .font(.body)
+                            .foregroundStyle(palette.foreground.color)
+                        Text(projectArchiveDescription(isArchived: group.archived))
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .listRowBackground(palette.groupedCard.color)
+        }
+    }
+
+    // RN: SettingsProjectOverviewRouteScreen.tsx:403-440. Reuses ProjectCheckoutRow from CloudAndProjects.
+    private func checkoutsSection(members: [SettingsProjectOverviewMember]) -> some View {
+        Section("Checkouts") {
+            ForEach(members) { member in
+                let env = model.environment(for: member.environmentID)
+                ProjectCheckoutRow(
+                    environmentLabel: env?.label ?? "Environment",
+                    displayURL: env?.displayURL,
+                    workspaceRoot: member.workspaceRoot,
+                    showsRemove: members.count > 1 || model.hasOtherMembers,
+                    removeDisabled: model.isRemoving || !model.canOperate(environmentID: member.environmentID)
+                ) {
+                    model.requestCheckoutRemoval(member)
+                }
+                .listRowBackground(palette.groupedCard.color)
+            }
+        }
+    }
+
+    // RN: SettingsProjectOverviewRouteScreen.tsx:457-484.
+    private func dangerSection(checkoutCount: Int) -> some View {
+        Section("Danger") {
+            Button {
+                model.requestRemovalForSelectedMembers()
+            } label: {
+                HStack(alignment: .center, spacing: 12) {
+                    Image(systemName: "trash")
+                        .font(.body)
+                        .foregroundStyle(palette.danger.color)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(projectDangerRowLabel(hasOtherMembers: model.hasOtherMembers, checkoutCount: checkoutCount))
+                            .font(.body)
+                            .foregroundStyle(palette.danger.color)
+                        Text(projectDangerRowDescription(hasOtherMembers: model.hasOtherMembers, checkoutCount: checkoutCount))
+                            .font(.subheadline)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    Spacer(minLength: 8)
+                    if model.isRemoving {
+                        ProgressView()
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!model.canRemoveSelectedMembers || model.isRemoving)
+            .listRowBackground(palette.groupedCard.color)
+        }
+    }
+
+    // MARK: - Alerts & Confirmation
+
+    private var alertTitle: String {
+        model.removalConfirmation?.title ?? model.alert?.title ?? ""
+    }
+
+    private var alertMessage: String {
+        model.removalConfirmation?.message ?? model.alert?.message ?? ""
+    }
+
+    private var alertPresented: Binding<Bool> {
+        Binding(
+            get: { model.removalConfirmation != nil || model.alert != nil },
+            set: { presented in
+                guard !presented, !confirmRemovalInFlight else { return }
+                if model.removalConfirmation != nil {
+                    model.cancelRemoval()
+                } else {
+                    model.dismissAlert()
+                }
+            }
+        )
+    }
+
+    @ViewBuilder
+    private var alertActions: some View {
+        if let confirmation = model.removalConfirmation {
+            Button(confirmation.confirmText, role: .destructive) {
+                confirmRemovalInFlight = true
+                Task {
+                    await model.confirmRemoval()
+                    confirmRemovalInFlight = false
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                model.cancelRemoval()
+            }
+        } else {
+            Button("OK", role: .cancel) {
+                model.dismissAlert()
+            }
+        }
+    }
+}

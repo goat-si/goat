@@ -139,6 +139,12 @@ function normalizeDeviceServiceState(raw: unknown): DeviceServiceState {
     ...(Array.isArray(rec.bootedBy) ? { bootedBy: rec.bootedBy } : {}),
     onboardingCompleted: rec.onboardingCompleted === true,
     agentAccessEnabled: rec.agentAccessEnabled === true,
+    ...(typeof rec.blockSensitiveApps === "boolean"
+      ? { blockSensitiveApps: rec.blockSensitiveApps }
+      : {}),
+    ...(typeof rec.phoneSecureScreenCurtain === "boolean"
+      ? { phoneSecureScreenCurtain: rec.phoneSecureScreenCurtain }
+      : {}),
     hubBasePath:
       typeof rec.hubBasePath === "string" && rec.hubBasePath.length > 0
         ? rec.hubBasePath
@@ -275,7 +281,10 @@ export function listGoat2Devices(
 
 export function configureGoat2Devices(
   wire: Wire,
-  input: DeviceConfigureInput & { readonly blockSensitiveApps?: boolean } = {},
+  input: DeviceConfigureInput & {
+    readonly blockSensitiveApps?: boolean;
+    readonly phoneSecureScreenCurtain?: boolean;
+  } = {},
 ): Effect.Effect<DeviceServiceState, DeviceError> {
   return requestDeviceJson(wire, {
     operation: "configure",
@@ -291,6 +300,9 @@ export function configureGoat2Devices(
         : {}),
       ...(input.blockSensitiveApps !== undefined
         ? { blockSensitiveApps: input.blockSensitiveApps }
+        : {}),
+      ...(input.phoneSecureScreenCurtain !== undefined
+        ? { phoneSecureScreenCurtain: input.phoneSecureScreenCurtain }
         : {}),
     },
     decode: normalizeDeviceServiceState,

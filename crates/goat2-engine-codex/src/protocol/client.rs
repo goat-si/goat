@@ -73,6 +73,8 @@ pub struct InitializeResponse {
 #[serde(rename_all = "camelCase")]
 pub struct ThreadStartParams {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
@@ -97,6 +99,8 @@ pub struct ThreadStartParams {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ThreadResumeParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub thread_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -126,6 +130,18 @@ pub struct ThreadForkParams {
     pub cwd: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runtime_workspace_roots: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub developer_instructions: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ephemeral: Option<bool>,
     /// Always true: GOAT reads only the new thread's id.
     pub exclude_turns: bool,
 }
@@ -476,6 +492,7 @@ pub fn goat_mcp_config(url: &str, token: &str) -> Map<String, Value> {
 /// `thread/resume` params, so recorded frames and driver frames are built the same way.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ThreadOptions {
+    pub runtime_workspace_roots: Option<Vec<String>>,
     pub model: Option<String>,
     pub cwd: String,
     pub approval_policy: Option<String>,
@@ -497,13 +514,35 @@ pub struct ThreadOptions {
     /// shell/plugin/hook/app features, `goat-direct`, and restricts `mcp_servers.goat` strictly
     /// to these tool names.
     pub strict_mcp_only_tools: Option<Vec<String>>,
+    /// Bot API confinement: zero built-in tools, zero MCP servers (no GOAT server entry), and a
+    /// resumable thread. Unlike [Self::strict_mcp_only_tools], this is not ephemeral and does not
+    /// keep an allow-listed GOAT server.
+    pub bot_api_confined: bool,
     /// User-configured MCP server names read from `config/read` to explicitly disable under
     /// strict MCP-only sandbox mode (`mcp_servers.<name>.enabled = false`).
     pub disabled_user_mcp_servers: Vec<String>,
 }
 
+/// Feature switches a confined thread turns off. `web_search` is also set to the config mode
+/// `disabled` ([ThreadOptions::bot_api_confined_config]). The pinned app-server config has no
+/// `view_image` or `apply_patch` feature switch; file and command tools are the shell and
+/// unified-exec switches.
+const BOT_API_CONFINED_FEATURES_OFF: [&str; 8] = [
+    "features.connectors",
+    "features.plugins",
+    "features.apps",
+    "features.hooks",
+    "features.codex_hooks",
+    "features.shell_tool",
+    "features.unified_exec",
+    "features.web_search",
+];
+
 impl ThreadOptions {
     fn config(&self) -> Option<Map<String, Value>> {
+        if self.bot_api_confined {
+            return Some(self.bot_api_confined_config());
+        }
         let mut config = Map::new();
         let mut injected_external = false;
         for server in &self.external_mcp {
@@ -622,13 +661,44 @@ impl ThreadOptions {
         ThreadStartParams {
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
-            ephemeral: self.strict_mcp_only_tools.is_some().then_some(true),
+            ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
+                .then_some(true),
             service_name: None,
         }
+    }
+
+    /// Config for a bot API confined thread: every named user MCP server off (including one
+    /// named `goat` or `goat-direct`), no GOAT server object, tool features off, native
+    /// subagents off. Shell environment and external servers are omitted.
+    fn bot_api_confined_config(&self) -> Map<String, Value> {
+        let mut config = Map::new();
+        for user_server in &self.disabled_user_mcp_servers {
+            if user_server.is_empty()
+                || user_server.contains('.')
+                || user_server.chars().any(char::is_whitespace)
+            {
+                continue;
+            }
+            config.insert(
+                format!("mcp_servers.{user_server}.enabled"),
+                Value::Bool(false),
+            );
+        }
+        for key in BOT_API_CONFINED_FEATURES_OFF {
+            config.insert(key.to_string(), Value::Bool(false));
+        }
+        // WebSearchMode in the pinned config schema. `disabled` is the off value.
+        config.insert("web_search".to_string(), Value::String("disabled".into()));
+        config.extend(
+            crate::subagent_config::native_subagent_config(Some(0), self.codex_version.as_deref())
+                .config,
+        );
+        config
     }
 
     pub fn resume_params(&self, thread_id: &str) -> ThreadResumeParams {
@@ -636,10 +706,30 @@ impl ThreadOptions {
             thread_id: thread_id.into(),
             model: self.model.clone(),
             cwd: Some(self.cwd.clone()),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
             approval_policy: self.approval_policy.clone().map(Value::String),
             sandbox: self.sandbox.clone(),
             config: self.config(),
             developer_instructions: self.developer_instructions.clone(),
+            exclude_turns: true,
+        }
+    }
+
+    /// `thread/fork` params preserving every workspace, sandbox, approval, MCP, and confinement
+    /// override from [ThreadOptions] when falling back from a `modelProviderMismatch` on resume.
+    pub fn fork_params(&self, thread_id: &str) -> ThreadForkParams {
+        ThreadForkParams {
+            thread_id: thread_id.into(),
+            last_turn_id: None,
+            cwd: Some(self.cwd.clone()),
+            model: self.model.clone(),
+            runtime_workspace_roots: self.runtime_workspace_roots.clone(),
+            approval_policy: self.approval_policy.clone().map(Value::String),
+            sandbox: self.sandbox.clone(),
+            config: self.config(),
+            developer_instructions: self.developer_instructions.clone(),
+            ephemeral: (self.strict_mcp_only_tools.is_some() && !self.bot_api_confined)
+                .then_some(true),
             exclude_turns: true,
         }
     }

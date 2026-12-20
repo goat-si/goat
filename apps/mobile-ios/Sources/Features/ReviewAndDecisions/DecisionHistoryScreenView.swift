@@ -20,7 +20,7 @@ public struct DecisionHistoryScreenView: View {
         ScrollView {
             DecisionHistoryContent(viewModel: viewModel, onPairMachine: onPairMachine)
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle(DecisionHistoryRules.title)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -43,33 +43,32 @@ public struct DecisionHistoryContent: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+        VStack(alignment: .leading, spacing: 20) {
             switch viewModel.screenState {
             case .loadingTargets:
                 loadingBlock
             case .unpaired:
-                VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+                VStack(alignment: .leading, spacing: 12) {
                     Text(DecisionHistoryRules.unpairedMessage)
-                        .font(GoatTokens.Typography.body)
+                        .font(.system(size: 16))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                     if let onPairMachine {
-                        GoatPrimaryButton(DecisionHistoryRules.pairMachineTitle, isFullWidth: true, action: onPairMachine)
+                        compactPillButton(DecisionHistoryRules.pairMachineTitle, action: onPairMachine)
                     }
                 }
             case .disconnected:
                 Text(DecisionHistoryRules.disconnectedMessage)
-                    .font(GoatTokens.Typography.body)
+                    .font(.system(size: 16))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
             case .environments(let environments):
                 Text(DecisionHistoryRules.intro)
-                    .font(GoatTokens.Typography.caption)
+                    .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
-                GoatSecondaryButton(
-                    DecisionHistoryRules.toggleTitle(includeClosed: viewModel.includeClosed),
-                    isFullWidth: true
+                compactPillButton(
+                    DecisionHistoryRules.toggleTitle(includeClosed: viewModel.includeClosed)
                 ) {
                     Task { await viewModel.toggleIncludeClosed() }
                 }
@@ -78,9 +77,35 @@ public struct DecisionHistoryContent: View {
                 }
             }
         }
-        .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-        .padding(.vertical, GoatTokens.Layout.sectionSpacing)
+        .padding(.horizontal, 20)
+        .padding(.top, 16)
+        .padding(.bottom, 36)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func compactPillButton(
+        _ title: String,
+        isDisabled: Bool = false,
+        onCard: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        let fill: Color = if onCard {
+            RNWorkspaceSurfaces.isDark(palette) ? palette.recessedTray.color : palette.groupedCard.color
+        } else {
+            RNWorkspaceSurfaces.isDark(palette) ? palette.groupedCard.color : palette.card.color.opacity(0.55)
+        }
+        return Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(palette.foreground.color)
+                .padding(.horizontal, 16)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(fill, in: Capsule(style: .continuous))
+                .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.5 : 1)
     }
 
     private var loadingBlock: some View {
@@ -102,87 +127,93 @@ public struct DecisionHistoryContent: View {
 
     private func environmentCard(_ environment: DecisionHistoryEnvironment) -> some View {
         let section = viewModel.section(for: environment.id)
-        return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
+        return VStack(alignment: .leading, spacing: 8) {
             Text(environment.label)
-                .font(GoatTokens.Typography.sectionTitle)
-                .foregroundStyle(palette.foreground.color)
+                .font(.system(size: 14, weight: .medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .padding(.horizontal, 4)
                 .accessibilityAddTraits(.isHeader)
-            GoatSecondaryButton(
-                DecisionHistoryRules.refreshTitle,
-                isFullWidth: true,
-                isDisabled: section.isPending
-            ) {
-                Task { await viewModel.refresh(environmentID: environment.id) }
-            }
-            if let error = section.errorMessage {
-                dangerLine(error)
-            }
-            if section.page == nil, let error = section.errorMessage, error != DecisionHistoryRules.loadErrorFallback {
-                dangerLine(DecisionHistoryRules.loadErrorFallback)
-            }
-            if let page = section.page {
-                ForEach(Array(page.unavailableHosts.enumerated()), id: \.offset) { _, failure in
-                    dangerLine(DecisionHistoryRules.unavailableHostLine(failure))
+
+            VStack(alignment: .leading, spacing: 12) {
+                compactPillButton(
+                    DecisionHistoryRules.refreshTitle,
+                    isDisabled: section.isPending,
+                    onCard: true
+                ) {
+                    Task { await viewModel.refresh(environmentID: environment.id) }
                 }
-                if page.items.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(DecisionHistoryRules.emptyTitle(includeClosed: viewModel.includeClosed))
-                            .font(GoatTokens.Typography.rowTitle)
-                            .foregroundStyle(palette.foreground.color)
-                        Text(DecisionHistoryRules.emptyDetail(includeClosed: viewModel.includeClosed))
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foregroundMuted.color)
-                            .fixedSize(horizontal: false, vertical: true)
+                if let error = section.errorMessage {
+                    dangerLine(error)
+                }
+                if section.page == nil, let error = section.errorMessage, error != DecisionHistoryRules.loadErrorFallback {
+                    dangerLine(DecisionHistoryRules.loadErrorFallback)
+                }
+                if let page = section.page {
+                    ForEach(Array(page.unavailableHosts.enumerated()), id: \.offset) { _, failure in
+                        dangerLine(DecisionHistoryRules.unavailableHostLine(failure))
                     }
-                } else {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(page.items.enumerated()), id: \.offset) { index, item in
-                            if index > 0 {
+                    if page.items.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(DecisionHistoryRules.emptyTitle(includeClosed: viewModel.includeClosed))
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundStyle(palette.foreground.color)
+                            Text(DecisionHistoryRules.emptyDetail(includeClosed: viewModel.includeClosed))
+                                .font(.system(size: 14))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.vertical, 4)
+                    } else {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(Array(page.items.enumerated()), id: \.offset) { _, item in
                                 Rectangle()
-                                    .fill(palette.hairlineColor)
+                                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
                                     .frame(height: GoatTokens.Layout.hairlineWidth)
+                                decisionRow(item)
                             }
-                            decisionRow(item)
                         }
                     }
+                    if page.truncated {
+                        Text(DecisionHistoryRules.truncatedMessage)
+                            .font(.system(size: 14))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                } else if section.errorMessage == nil {
+                    loadingBlock
                 }
-                if page.truncated {
-                    Text(DecisionHistoryRules.truncatedMessage)
-                        .font(GoatTokens.Typography.caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                }
-            } else if section.errorMessage == nil {
-                loadingBlock
             }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RNWorkspaceSurfaces.cardAlt(for: palette),
+                in: RoundedRectangle(cornerRadius: 24, style: .continuous)
+            )
         }
-        .padding(GoatTokens.Layout.cardPadding)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .goatCardStyle(palette)
     }
 
     private func decisionRow(_ item: DecisionHistoryItem) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(item.title)
-                .font(GoatTokens.Typography.rowTitle)
+                .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
                 .fixedSize(horizontal: false, vertical: true)
             Text(item.context)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
             Text(DecisionHistoryRules.statusLine(item))
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 14))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .fixedSize(horizontal: false, vertical: true)
             ForEach(item.pendingQuestions) { question in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(question.question)
-                        .font(GoatTokens.Typography.body)
+                        .font(.system(size: 16))
                         .foregroundStyle(palette.foreground.color)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(Array(question.options.enumerated()), id: \.offset) { _, option in
                         Text(DecisionHistoryRules.questionOptionLine(option))
-                            .font(GoatTokens.Typography.caption)
+                            .font(.system(size: 14))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -192,24 +223,23 @@ public struct DecisionHistoryContent: View {
             if DecisionHistoryRules.showsOptions(item) {
                 ForEach(item.options) { option in
                     Text(DecisionHistoryRules.optionLine(option, recommendedOptionID: item.recommendedOptionID))
-                        .font(GoatTokens.Typography.caption)
+                        .font(.system(size: 14))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             if let answered = DecisionHistoryRules.answeredLine(item) {
                 Text(answered)
-                    .font(GoatTokens.Typography.body)
+                    .font(.system(size: 16))
                     .foregroundStyle(palette.foreground.color)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let expires = DecisionHistoryRules.expiresLine(item) {
                 Text(expires)
-                    .font(GoatTokens.Typography.caption)
+                    .font(.system(size: 14))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         }
-        .padding(.vertical, GoatTokens.Layout.sectionSpacing)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 

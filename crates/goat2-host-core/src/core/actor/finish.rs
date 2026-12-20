@@ -239,7 +239,7 @@ impl Actor {
         // would have set it.
         if let Some(text) = cut.iter().rev().find_map(|c| match &c.item.body {
             TurnItemBody::AssistantMessage { text, .. } if !text.trim().is_empty() => {
-                Some(text.clone())
+                Some(goat2_host_kit::genui_sanitize::sanitize_owned(text))
             }
             _ => None,
         }) {

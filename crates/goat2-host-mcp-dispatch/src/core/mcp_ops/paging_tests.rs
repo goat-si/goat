@@ -11,6 +11,8 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         queue_held: false,
         queue_revision: None,
         pre_compaction_recommended: false,
+        execution_fence: Default::default(),
+        bot_api_origin: None,
         cache_keep_warm: None,
         interaction_mode: Default::default(),
         id: ThreadId::from(id),
@@ -22,6 +24,7 @@ fn card(id: &str, updated_at: &str) -> ThreadCard {
         launched_by: None,
         side_chat_of: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: ModelSelection {

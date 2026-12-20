@@ -23,7 +23,7 @@
 //   cache. Capped at 60 s. No window, tray or host starts.
 import * as nodeModule from "node:module";
 import { constants as fsConstants, copyFileSync, existsSync, linkSync, lstatSync, readFileSync, realpathSync, symlinkSync } from "node:fs";
-import { chmod, copyFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, copyFile, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import * as nodePath from "node:path";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -33,6 +33,33 @@ import { crc32 } from "node:zlib";
 export const COMPILE_CACHE_DIR_NAME = "node-compile-cache";
 export const COMPILE_CACHE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const COMPILE_CACHE_WARM_CAP_MS = 60_000;
+export const BOOT_CHUNKS_FILE = "boot-chunks.json";
+
+/** Parses dist/boot-chunks.json (entry + static sibling chunks loaded before main.ts runs). */
+export function parseBootChunks(text: string): readonly string[] | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed)) return null;
+  const out: string[] = [];
+  for (const item of parsed) {
+    if (
+      typeof item !== "string" ||
+      !item.endsWith(".js") ||
+      item.includes("/") ||
+      item.includes("\\") ||
+      item === "." ||
+      item === ".."
+    ) {
+      return null;
+    }
+    out.push(item);
+  }
+  return out;
+}
 export const COMPILE_CACHE_READY_FILE = ".ready";
 /** In <resources>/node-compile-cache: the prepared cache's description. */
 export const PREPARED_MANIFEST_FILE = "manifest.json";
@@ -441,6 +468,7 @@ export async function warmCompileCache(input: {
   readonly api: CompileCacheApi;
   readonly distDir: string;
   readonly entryFile: string;
+  readonly bootFiles?: readonly string[];
   readonly listDir: (dir: string) => Promise<readonly string[]>;
   readonly importChunk: (path: string) => Promise<unknown>;
   readonly writeFile: (path: string, text: string) => Promise<void>;
@@ -461,7 +489,8 @@ export async function warmCompileCache(input: {
     capTimer = input.clock.setTimer(() => resolve("cap"), input.capMs);
   });
   const work = (async (): Promise<"done"> => {
-    const names = (await input.listDir(input.distDir)).filter((name) => name.endsWith(".js") && name !== input.entryFile);
+    const skip = new Set([input.entryFile, ...(input.bootFiles ?? [])]);
+    const names = (await input.listDir(input.distDir)).filter((name) => name.endsWith(".js") && !skip.has(name));
     for (const name of [...names].sort()) {
       try {
         await input.importChunk(join(input.distDir, name));
@@ -625,10 +654,17 @@ export function startMainCompileCache(input: {
       );
     },
     async warm(distDir, log) {
+      const bootText = await readFile(join(distDir, BOOT_CHUNKS_FILE), "utf8").catch(() => null);
+      const bootFiles = bootText === null ? [] : parseBootChunks(bootText);
+      if (bootFiles === null) {
+        log("compile cache not prepared: invalid " + BOOT_CHUNKS_FILE);
+        return 1;
+      }
       const result = await warmCompileCache({
         api: nodeModule,
         distDir,
         entryFile: "main.js",
+        bootFiles,
         listDir: (dir) => readdir(dir),
         importChunk: (path) => import(pathToFileURL(path).href),
         writeFile: (path, text) => writeFile(path, text),

@@ -87,10 +87,13 @@ public final class GoatClientArchivedThreadsSource: SettingsArchivedThreadsSourc
                 query: query, machineID: machineID, includeArchived: true, cursor: cursor, limit: pageSize
             ))
             archived += page.items.filter(\.isArchived).map { summary in
+                // RN titles the group with the project record and sorts by archivedAt ?? updatedAt
+                // (archivedThreadList.ts:24-27, 60-63). The client has no archive time, so updatedAt stands in.
+                // projectLabel is the Threads lane's label: the record's title or folder, never a project id.
                 SettingsArchivedThread(
-                    id: summary.id, title: summary.title, projectTitle: summary.projectName,
+                    id: summary.id, title: summary.title, projectTitle: summary.projectLabel ?? "",
                     machineID: summary.machineID, machineLabel: summary.machineName, branch: nil,
-                    archivedAt: nil, remoteMachineName: nil
+                    archivedAt: summary.updatedAt, remoteMachineName: nil
                 )
             }
             guard page.hasMore, let next = page.nextCursor else { break }

@@ -3,6 +3,7 @@ import Observation
 
 /// Navigation the GOAT Bot screens hand to their host (artifact viewer, thread, URL, bot Home, Settings › Channels).
 public struct GoatBotFullNavigation {
+    var fileOpener: @MainActor (GoatThreadRef) -> (@MainActor @Sendable (String, Int?) -> Void)? = { _ in nil }
     public var openArtifact: @MainActor (GoatBotArtifactRef) -> Void
     public var openThread: @MainActor (String) -> Void
     public var openURL: @MainActor (URL) -> Void
@@ -10,6 +11,11 @@ public struct GoatBotFullNavigation {
     public var openChannels: @MainActor () -> Void
     /// Whether Settings › Channels can open; the Home sheet's Channels action shows only then (P7T1a-05).
     public var channelsAvailable: @MainActor () -> Bool
+    /// R16-15: closes Home and pushes Settings › Scheduled tasks over the chat, so Back returns to the bot
+    /// (GoatBotScreen.tsx:709-720,1042-1049).
+    public var openScheduledTasks: @MainActor () -> Void
+    /// Whether Settings › Scheduled tasks can open. A routine's Edit shows only then.
+    public var scheduledTasksAvailable: @MainActor () -> Bool
 
     public init(
         openArtifact: @escaping @MainActor (GoatBotArtifactRef) -> Void = { _ in },
@@ -17,7 +23,9 @@ public struct GoatBotFullNavigation {
         openURL: @escaping @MainActor (URL) -> Void = { _ in },
         openHome: @escaping @MainActor () -> Void = {},
         openChannels: @escaping @MainActor () -> Void = {},
-        channelsAvailable: @escaping @MainActor () -> Bool = { true }
+        channelsAvailable: @escaping @MainActor () -> Bool = { true },
+        openScheduledTasks: @escaping @MainActor () -> Void = {},
+        scheduledTasksAvailable: @escaping @MainActor () -> Bool = { false }
     ) {
         self.openArtifact = openArtifact
         self.openThread = openThread
@@ -25,6 +33,8 @@ public struct GoatBotFullNavigation {
         self.openHome = openHome
         self.openChannels = openChannels
         self.channelsAvailable = channelsAvailable
+        self.openScheduledTasks = openScheduledTasks
+        self.scheduledTasksAvailable = scheduledTasksAvailable
     }
 }
 
@@ -55,7 +65,9 @@ public final class GoatBotFullViewModel {
     public internal(set) var loadPhase: LoadPhase = .idle
     public internal(set) var rows: [GoatBotChatRow] = []
     public internal(set) var feedItems: [GoatBotFeedItem] = []
-    /// Parsed markdown of rows that finished streaming; streaming rows render plain text until then.
+    /// Only replies containing cards need a segmented presentation during streaming.
+    var cardReplies: [String: [GoatBotReplyPart]] = [:]
+    /// Ordinary replies use the existing block cache once streaming finishes.
     public internal(set) var markdownByRowID: [String: [MarkdownBlock]] = [:]
     /// A recoverable failure while rows stay on screen.
     public internal(set) var banner: String?
@@ -72,6 +84,11 @@ public final class GoatBotFullViewModel {
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
     public internal(set) var resetBusy = false
+    /// Active provider/model/effort configuration for the bot's composer model picker.
+    public internal(set) var activeModelState: GoatBotModelState?
+    public var isModelPickerPresented = false
+    /// Optional Pen HTTP loader for host-managed custom bot avatar images (`/api/bots/avatars/...`).
+    public var loadAvatar: BotAvatarImageLoader?
 
     // MARK: Approvals
 
@@ -103,9 +120,22 @@ public final class GoatBotFullViewModel {
     public var routinesShowAll = false
     public internal(set) var expandedRoutineIDs: Set<String> = []
     public internal(set) var openRunByRoutineID: [String: String] = [:]
+    /// R16-10, R16-11: routine create, edit and delete (access, the check-in draft, delete confirmation and errors).
+    public internal(set) var routineEdit = GoatBotRoutineEditState()
+
+    /// Bumped on every row mutation so `GoatBotChatView` can sync Find without diffing `[GoatBotChatRow]`.
+    public internal(set) var rowsRevision = 0
+    /// Pagination state from the latest snapshot.
+    public internal(set) var hasMoreHistory = false
+    public internal(set) var oldestSeq: UInt64?
+    /// When `true` (production `GoatBotRouteScreen`), `open(bot:)` defers `reloadHome()` until the Home sheet opens.
+    public var deferHomeLoad = false
+    /// Set by `cancelAllTasks()` when the view disappears so returning triggers a catch-up refresh.
+    var needsResumeRefresh = false
 
     // MARK: Internals
 
+    @ObservationIgnored let taskBox = GoatBotViewModelTaskBox()
     /// Bumped on every bot or chat switch; async work started under an older value never writes.
     var generation = 0
     /// Bumped on every subscribe, so events from a replaced stream are dropped.
@@ -115,12 +145,18 @@ public final class GoatBotFullViewModel {
     var heldUTF16: [String: Int] = [:]
     var rowIndexByID: [String: Int] = [:]
     var feedIndexByRowID: [String: Int] = [:]
-    var loadTask: Task<Void, Never>?
-    var streamTask: Task<Void, Never>?
-    var homeTask: Task<Void, Never>?
+    var startTask: Task<Void, Never>? { didSet { taskBox.set("start", startTask) } }
+    var loadTask: Task<Void, Never>? { didSet { taskBox.set("load", loadTask) } }
+    var streamTask: Task<Void, Never>? { didSet { taskBox.set("stream", streamTask) } }
+    var homeTask: Task<Void, Never>? { didSet { taskBox.set("home", homeTask) } }
     var nextClientKey = 0
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
+    var optimisticBaselineUserCountByKey: [String: Int] = [:]
     let attachmentStagingDirectory: URL
+
+    deinit {
+        taskBox.cancelAll()
+    }
 
     public let service: any GoatBotFullServicing
     public let clock: GoatBotClock
@@ -152,19 +188,21 @@ public final class GoatBotFullViewModel {
     var dismissedTriggerMinLength = 0
     /// The bot the route asked for (RN `botId`); nil opens the main bot, the first listed.
     public var requestedBotID: String?
-    /// The machine the roster named for that bot (RN `rosterEnvironmentId`, as its machine name).
-    public var requestedMachineName: String?
+    /// The machine id the roster named for that bot (RN `rosterEnvironmentId`). It is matched by id only: machines can
+    /// share or change names (useMobileBotRoster.ts:534,555-577).
+    public var requestedMachineID: String?
 
     /// P6G3-05: the route named a bot the loaded list does not have (RN "This bot isn't available.").
     public var botUnavailable: Bool {
         guard let requestedBotID, bot == nil, loadPhase == .loaded else { return false }
         // The named machine decides: the same id on another machine is a different bot.
-        return !bots.contains { $0.id == requestedBotID && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+        return !bots.contains { isRequested($0, id: requestedBotID) }
     }
 
-    /// P6G3-03: the header, chat tabs and composer belong to an open bot; the roster retry and the unavailable notice
-    /// stand alone (GoatBotRouteScreen.tsx:266-286).
-    public var showsChatChrome: Bool { !showsRosterRetry && !botUnavailable }
+    /// P6G3-03, P8A1-08: the header, chat tabs and composer belong to an open bot. While the roster loads, when it lists
+    /// no bot, and for the roster retry and the unavailable notice, the screen shows no chrome
+    /// (GoatBotRouteScreen.tsx:266-286).
+    public var showsChatChrome: Bool { bot != nil && !showsRosterRetry && !botUnavailable }
 
     /// The bot list could not be read, so no bot is open: RN's syncing line with Try again.
     public var showsRosterRetry: Bool {
@@ -172,26 +210,68 @@ public final class GoatBotFullViewModel {
         return false
     }
 
+        // Move lifecycle helpers to GoatBotFullViewModel+Home.swift to stay under the 600-line file cap.
     // MARK: - Loading and switching
 
     /// Lists the bots and opens the first one. Runs once.
     public func start() async {
         guard loadPhase == .idle else { return }
         loadPhase = .loading
+        let seededBotID = bot?.id
+        let seededChatID = chatID
+        if seededBotID != nil, seededChatID != nil {
+            let captured = generation
+            loadTask?.cancel()
+            loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
+        }
         do {
             let listed = try await service.listBots()
+            guard !Task.isCancelled else {
+                if rows.isEmpty && loadPhase == .loading { loadPhase = .idle }
+                return
+            }
             bots = listed
             // A named bot never falls back to another one (GoatBotRouteScreen.tsx:266-274).
             let target = requestedBotID.map { id in
-                listed.first { $0.id == id && (requestedMachineName == nil || $0.machineName == requestedMachineName) }
+                listed.first { isRequested($0, id: id) }
             } ?? listed.first
             guard let first = target else {
+                bot = nil
+                chats = []
+                chatID = nil
+                loadTask?.cancel()
+                streamTask?.cancel()
                 loadPhase = .loaded
+                return
+            }
+            // If seeded bot and primary chat already match, reconcile metadata in place without clearing rows or double-loading.
+            if let seededBotID, let seededChatID,
+               first.id == seededBotID,
+               first.chats.first?.id == seededChatID {
+                bot = first
+                chats = first.chats
+                if activeModelState == nil {
+                    activeModelState = first.modelState
+                }
+                machineLabel = first.machineName
+                if !deferHomeLoad && homePhase == .idle {
+                    reloadHome()
+                }
                 return
             }
             open(bot: first)
         } catch {
-            loadPhase = .failed(Self.message(for: error))
+            if error is CancellationError || Task.isCancelled {
+                if rows.isEmpty && loadPhase == .loading {
+                    loadPhase = .idle
+                }
+                return
+            }
+            if seededBotID == nil || rows.isEmpty {
+                loadPhase = .failed(Self.message(for: error))
+            } else {
+                banner = Self.message(for: error)
+            }
         }
     }
 
@@ -201,10 +281,21 @@ public final class GoatBotFullViewModel {
         open(bot: target)
     }
 
+    /// The named bot on the named machine; a bot whose machine is unknown never stands in for a named machine.
+    func isRequested(_ candidate: GoatBotFullBot, id: String) -> Bool {
+        guard requestedMachineID == nil || candidate.machineID == requestedMachineID else { return false }
+        if candidate.id == id { return true }
+        guard let machine = requestedMachineID,
+              let scoped = HostScopedThreadID.parse(candidate.id), scoped.environmentID == machine else { return false }
+        return scoped.threadID == id
+    }
+
     /// Opens this bot (two machines can list the same id; the roster's machine picks between them).
     func open(bot target: GoatBotFullBot) {
         bot = target
         chats = target.chats
+        activeModelState = target.modelState
+        isModelPickerPresented = false
         homeGeneration += 1
         machineLabel = target.machineName
         routines = []
@@ -218,8 +309,11 @@ public final class GoatBotFullViewModel {
         openRunByRoutineID = [:]
         expandedRoutineIDs = []
         routinesShowAll = false
+        routineEdit = GoatBotRoutineEditState()
         switchChat(to: target.chats.first?.id, clearRows: true)
-        reloadHome()
+        if !deferHomeLoad {
+            reloadHome()
+        }
     }
 
     /// RN MobileBotChatSwitcher tab select.
@@ -257,9 +351,11 @@ public final class GoatBotFullViewModel {
         composerText = ""
         discardStagedAttachments()
         sentAttachmentsByKey = [:]
+        optimisticBaselineUserCountByKey = [:]
         attachmentAlert = nil
         alert = nil
         pendingMemoryReset = false
+        isModelPickerPresented = false
         guard id != nil else {
             loadPhase = .loaded
             return
@@ -308,7 +404,17 @@ public final class GoatBotFullViewModel {
     }
 
     func apply(snapshot: GoatBotChatSnapshot) {
-        replaceRows(snapshot.rows)
+        let reconciled = Self.reconcileOptimisticRows(
+            existing: rows,
+            incoming: snapshot.rows,
+            baselineCounts: optimisticBaselineUserCountByKey
+        )
+        replaceRows(reconciled)
+        if let snapModel = snapshot.modelState {
+            activeModelState = snapModel
+        }
+        hasMoreHistory = snapshot.hasMoreHistory
+        oldestSeq = snapshot.oldestSeq
         approvals = snapshot.approvals
         approvalsInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }
         closedApprovalIDs = closedApprovalIDs.filter { id in snapshot.approvals.contains { $0.requestID == id } }
@@ -354,12 +460,16 @@ public final class GoatBotFullViewModel {
     /// Applies one host feed operation (goatBotNativeRowMapper.ts:538-548 / feed reducer exact-end rule).
     func apply(_ event: GoatBotStreamEvent) {
         switch event {
+        case .snapshot(let snapshot): apply(snapshot: snapshot)
         case .insertRow(let row):
             if rowIndexByID[row.id] != nil {
                 resync()
                 return
             }
             var next = rows
+            if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
+                next.removeAll { $0.id == "streaming-tail" }
+            }
             next.append(row)
             replaceRows(next)
         case .appendText(let rowID, let offset, let text):
@@ -369,6 +479,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text += text
             heldUTF16[rowID, default: 0] += text.utf16.count
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .replaceText(let rowID, let text):
             guard let index = rowIndexByID[rowID] else {
@@ -377,7 +488,7 @@ public final class GoatBotFullViewModel {
             }
             rows[index].text = text
             heldUTF16[rowID] = text.utf16.count
-            if !rows[index].isStreaming { parseMarkdown(rows[index]) }
+            parseMarkdown(rows[index])
             refreshFeedRow(at: index)
         case .finishRow(let rowID):
             guard let index = rowIndexByID[rowID] else {
@@ -416,14 +527,24 @@ public final class GoatBotFullViewModel {
     }
 
     func replaceRows(_ next: [GoatBotChatRow]) {
-        rows = next
-        rowIndexByID = Dictionary(uniqueKeysWithValues: next.enumerated().map { ($1.id, $0) })
-        heldUTF16 = Dictionary(uniqueKeysWithValues: next.map { ($0.id, $0.text.utf16.count) })
-        var parsed: [String: [MarkdownBlock]] = [:]
-        for row in next where row.kind == .bot && !row.isStreaming {
-            parsed[row.id] = markdownByRowID[row.id] ?? MarkdownBlockParser.parse(row.text)
+        let capped: [GoatBotChatRow]
+        if next.count > GoatBotChatSnapshot.maxCachedRows {
+            capped = Array(next.suffix(GoatBotChatSnapshot.maxCachedRows))
+        } else {
+            capped = next
         }
-        markdownByRowID = parsed
+        let previous = rows
+        let previousIndices = rowIndexByID
+        rows = capped
+        rowsRevision &+= 1
+        rowIndexByID = Dictionary(capped.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        heldUTF16 = Dictionary(capped.map { ($0.id, $0.text.utf16.count) }, uniquingKeysWith: { _, latest in latest })
+        markdownByRowID = markdownByRowID.filter { rowIndexByID[$0.key] != nil }
+        cardReplies = cardReplies.filter { rowIndexByID[$0.key] != nil }
+        for row in capped {
+            if let old = previousIndices[row.id], previous[old] == row { continue }
+            parseMarkdown(row)
+        }
         rebuildFeed()
     }
 
@@ -439,6 +560,7 @@ public final class GoatBotFullViewModel {
     /// Text and delivery changes keep the feed's structure, so only the one item is rewritten (no regrouping per delta).
     func refreshFeedRow(at rowIndex: Int) {
         let row = rows[rowIndex]
+        rowsRevision &+= 1
         guard let position = feedIndexByRowID[row.id], case .row(_, let group) = feedItems[position] else {
             rebuildFeed()
             return
@@ -447,99 +569,15 @@ public final class GoatBotFullViewModel {
     }
 
     func parseMarkdown(_ row: GoatBotChatRow) {
-        guard row.kind == .bot else { return }
-        markdownByRowID[row.id] = MarkdownBlockParser.parse(row.text)
-    }
-
-    // MARK: - Approvals
-
-    public func canRespond(to approval: GoatBotApproval) -> Bool {
-        approval.responseCapability == .live
-            && approval.canOperate
-            && !approvalsInFlight.contains(approval.requestID)
-            && !closedApprovalIDs.contains(approval.requestID)
-    }
-
-    /// RN ChildApproval onRespond (ChildThreadApprovals.tsx:45-86): one decision at a time; success holds the lock until
-    /// the approval leaves the projection; failure and a closed request release it.
-    public func respond(to approval: GoatBotApproval, decision: GoatBotApprovalDecision) async {
-        guard canRespond(to: approval), let bot, let chatID else { return }
-        let requestID = approval.requestID
-        approvalsInFlight.insert(requestID)
-        approvalErrors[requestID] = nil
-        let captured = generation
-        do {
-            try await service.respondToApproval(botID: bot.id, chatID: chatID, requestID: requestID, decision: decision)
-        } catch GoatBotServiceError.requestNoLongerOpen {
-            guard captured == generation else { return }
-            approvalsInFlight.remove(requestID)
-            closedApprovalIDs.insert(requestID)
-        } catch is CancellationError {
-            guard captured == generation else { return }
-            approvalsInFlight.remove(requestID)
-        } catch {
-            guard captured == generation else { return }
-            approvalsInFlight.remove(requestID)
-            let message = Self.message(for: error)
-            approvalErrors[requestID] = message.isEmpty ? GoatBotApprovalCopy.failedFallback : message
+        let parts: [GoatBotReplyPart]?
+        if row.isStreaming && !row.text.contains("`") && !row.text.contains("~") {
+            parts = nil
+        } else {
+            parts = GoatBotReplyPart.split(row)
         }
-    }
-
-    // MARK: - Artifacts and chats
-
-    public func openArtifact(_ artifact: GoatBotArtifactRef) {
-        // An artifact without its own machine is the open chat's (RN passes the chat's environmentId,
-        // GoatBotNativeFeed.tsx:690-697).
-        let owned = artifact.machineID != nil ? artifact : GoatBotArtifactRef(
-            artifactID: artifact.artifactID, title: artifact.title, version: artifact.version,
-            machineLabel: artifact.machineLabel, machineID: bot?.machineID
-        )
-        presentedArtifact = owned
-        navigation.openArtifact(owned)
-    }
-
-    public func dismissArtifact() { presentedArtifact = nil }
-
-    /// RN shows the tab strip only with two or more open chats on a supporting host.
-    public var showsChatSwitcher: Bool { bot?.chatTabsSupported == true && chats.count > 1 }
-
-    public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
-
-    public func newChat() async {
-        guard canOpenNewChat, let bot else { return }
-        let captured = generation
-        do {
-            let chat = try await service.openChat(botID: bot.id)
-            guard captured == generation else { return }
-            chats.append(chat)
-            selectChat(chat.id)
-        } catch {
-            guard captured == generation, !(error is CancellationError) else { return }
-            banner = Self.message(for: error)
-        }
-    }
-
-    /// Long press on any tab but the first asks first (MobileBotChatSwitcher.tsx:176-181).
-    public func requestCloseChat(_ id: String) {
-        guard let first = chats.first, first.id != id, chats.contains(where: { $0.id == id }) else { return }
-        pendingCloseChatID = id
-    }
-
-    public func cancelCloseChat() { pendingCloseChatID = nil }
-
-    public func confirmCloseChat() async {
-        guard let id = pendingCloseChatID, let bot else { return }
-        pendingCloseChatID = nil
-        let captured = generation
-        do {
-            try await service.closeChat(botID: bot.id, chatID: id)
-            guard captured == generation else { return }
-            chats.removeAll { $0.id == id }
-            if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
-        } catch {
-            guard captured == generation, !(error is CancellationError) else { return }
-            banner = Self.message(for: error)
-        }
+        cardReplies[row.id] = parts
+        markdownByRowID[row.id] = row.kind == .bot && parts == nil && !row.isStreaming
+            ? MarkdownBlockParser.parseCached(row.text) : nil
     }
 
     // MARK: - Helpers

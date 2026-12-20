@@ -7,6 +7,8 @@ struct InboxFocusView: View {
     let item: InboxDecisionItem
     let position: Int
     let total: Int
+    /// RN `thread?.title ?? current.routing.threadTitle ?? "GOAT"` (InboxTabScreen.tsx:1082).
+    let threadLabel: String
     let machineLabel: String
     let queue: [InboxDecisionItem]
     /// Ids of the requests the filters show; Next skips the rest.
@@ -27,13 +29,13 @@ struct InboxFocusView: View {
                 // RN WorkspaceBotGlyph shape="goat" size 18 (InboxTabScreen.tsx:1077).
                 GoatBotGlyphView(size: 18, inkColor: palette.icon.color, eyeColor: palette.screen.color)
                     .accessibilityHidden(true)
-                Text("\(item.threadTitle ?? "GOAT") · \(machineLabel)")
-                    .font(.system(size: 12, weight: .medium))
+                Text("\(threadLabel) · \(machineLabel)")
+                    .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(inboxFocusStatusLabel(position: position, total: total))
-                    .font(.system(size: 12))
+                    .font(.system(size: 13))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
             }
@@ -63,16 +65,23 @@ struct InboxFocusView: View {
                     .foregroundStyle(palette.danger.color)
             }
             HStack(spacing: 8) {
+                let secondaryPill = RNWorkspaceSurfaces.rnSecondaryPill(for: palette)
                 if showsNext {
-                    // RN secondary Buttons (InboxTabScreen.tsx:1208-1222).
-                    GoatCardActionButton("Next", isDisabled: viewModel.inFlightItemIDs.contains(item.id)) {
+                    // RN secondary Buttons (`Button.tsx`: min-h-12 px-6 bg-secondary borderless capsule).
+                    GoatCardActionButton(
+                        "Next",
+                        isDisabled: viewModel.inFlightItemIDs.contains(item.id),
+                        horizontalPadding: 20,
+                        minHeight: 48,
+                        background: secondaryPill
+                    ) {
                         viewModel.advanceFocus(in: queue, matching: { shownIDs.isEmpty || shownIDs.contains($0.id) })
                     }
                 }
-                GoatCardActionButton("Open thread", action: onOpenThread)
+                GoatCardActionButton("Open thread", horizontalPadding: 20, minHeight: 48, background: secondaryPill, action: onOpenThread)
             }
             Text("To answer with attachments, open the thread.")
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .padding(.horizontal, 4)
         }

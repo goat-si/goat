@@ -72,6 +72,8 @@ func buildNetConstants() netConstantsFile {
 		netCount("relay.DirectFirstMessage", relay.DirectFirstMessage),
 		netDuration("relay.DirectPingInterval", relay.DirectPingInterval),
 		netDuration("relay.DirectPongTimeout", relay.DirectPongTimeout),
+		netDuration("relay.DirectLivenessTick", relay.DirectLivenessTick),
+		netDuration("relay.DirectLivenessStallThreshold", relay.DirectLivenessStallThreshold),
 		netCount("relay.DirectHandshakeBurst", relay.DirectHandshakeBurst),
 		netCount("relay.DirectHandshakeRate", relay.DirectHandshakeRate),
 		netCount("relay.DirectGlobalHandshakeBurst", relay.DirectGlobalHandshakeBurst),

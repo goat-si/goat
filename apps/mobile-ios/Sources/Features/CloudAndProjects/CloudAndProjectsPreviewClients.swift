@@ -288,11 +288,13 @@ public actor PreviewProjectsManagerClient: ProjectsManagerClient {
     }
 
     public func addLocalProject(environmentID: String, path: String) async throws -> ManagedProjectGroup {
+        // One id for the group and its member, so waitForProject and the draft hand-off find the same project.
+        let id = "grp-" + String(projects.count + 1)
         let group = ManagedProjectGroup(
-            id: "grp-" + String(projects.count + 1),
+            id: id,
             displayName: path.split(separator: "/").last.map(String.init) ?? path,
             members: [
-                ManagedProjectMember(projectId: "p-new", environmentId: environmentID, title: path, workspaceRoot: path, isOnline: true),
+                ManagedProjectMember(projectId: id, environmentId: environmentID, title: path, workspaceRoot: path, isOnline: true),
             ],
             groupMemberCount: 1,
             hasOtherMembers: false,

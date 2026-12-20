@@ -1,10 +1,13 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -12,13 +15,22 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Book
+import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.LaptopMac
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AlertDialog
@@ -29,21 +41,30 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -90,19 +111,22 @@ internal fun SettingsEnvironmentDetailContent(
             .imePadding(),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(end = 16.dp),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.HeaderRowHeight)
+                .padding(end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = actions.back) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
             }
             Text(state.title, style = MaterialTheme.typography.titleLarge, color = colors.foreground)
         }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
             when {
                 state.loading && !state.loaded -> item {
@@ -135,21 +159,19 @@ internal fun SettingsEnvironmentDetailContent(
                     if (hubCandidate != null) {
                         item { EnvironmentHubRoleSection(hubCandidate, state, viewModel) }
                     }
-                    if (actions.canOpen(SettingsTarget.PairMachine)) {
+                    item { EnvironmentDirectConnectionSection(detail, state, viewModel) }
+                    item { EnvironmentDirectModeSection(detail) }
+                    item { EnvironmentDirectAddressesSection(detail, viewModel) }
+                    if (actions.canOpen(SettingsTarget.PairMachine(routeFor = detail.environmentId))) {
                         item {
-                            DetailSectionCard("Connection routes") {
-                                DetailActionRow(
-                                    label = "Add connection route",
-                                    onClick = { actions.open(SettingsTarget.PairMachine) },
-                                )
-                            }
+                            EnvironmentRoutesCard(detail = detail, actions = actions)
                         }
                     }
                     EnvironmentStatusCopy(state, detail)?.let { statusCopy ->
                         item {
                             Text(
                                 statusCopy,
-                                modifier = Modifier.padding(horizontal = 4.dp),
+                                modifier = Modifier.padding(horizontal = 8.dp),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.foregroundMuted,
                             )
@@ -157,12 +179,14 @@ internal fun SettingsEnvironmentDetailContent(
                     }
                     state.error?.let { err ->
                         item {
-                            Text(err, modifier = Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                            SelectionContainer {
+                                Text(err, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.danger)
+                            }
                         }
                     }
                     state.notice?.let { note ->
                         item {
-                            Text(note, modifier = Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                            Text(note, modifier = Modifier.padding(horizontal = 8.dp), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         }
                     }
                     if (detail.hasConfig && !detail.outdated) {
@@ -173,13 +197,25 @@ internal fun SettingsEnvironmentDetailContent(
                                     Row(
                                         Modifier
                                             .fillMaxWidth()
-                                            .heightIn(min = GoatTokens.MinTouchTarget)
+                                            .heightIn(min = 56.dp)
                                             .clickable(role = Role.Button) { actions.open(memoryTarget) }
                                             .padding(horizontal = 16.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     ) {
-                                        Text("Memory", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
+                                        Icon(
+                                            imageVector = Icons.Outlined.Book,
+                                            contentDescription = null,
+                                            tint = colors.foreground,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Text(
+                                            SettingsHub.memoryLabel(detail.label),
+                                            Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = colors.foreground,
+                                        )
+                                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundTertiary)
                                     }
                                 }
                             }
@@ -240,29 +276,70 @@ private fun EnvironmentConnectionSection(
     val colors = GoatTheme.colors
     val showHubBadge = detail.localEnvironmentCount >= 2 && state.hubCandidate?.isCurrentHub == true
     val statusText = when {
-        !detail.enabled -> "Disabled"
+        !detail.enabled -> "Off"
         detail.connected -> "Connected"
         else -> "Offline"
     }
+    val dotColor = when {
+        !detail.enabled -> colors.foregroundTertiary
+        detail.connected -> colors.statusOnline
+        else -> colors.danger
+    }
+    val machineIcon = when (classifyMachineFormFactor(detail.label, detail.machineKind)) {
+        MachineFormFactor.LAPTOP -> Icons.Outlined.LaptopMac
+        MachineFormFactor.SERVER -> Icons.Outlined.Dns
+        else -> Icons.Outlined.Computer
+    }
+    var draftLabel by remember(detail.environmentId, detail.label) { mutableStateOf(detail.label) }
+    var draftUrl by remember(detail.environmentId, detail.displayUrl) { mutableStateOf(detail.displayUrl.orEmpty()) }
+
     DetailSectionCard("Connection") {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = GoatTokens.MinTouchTarget)
+                .heightIn(min = 60.dp)
                 .clickable(role = Role.Button, onClick = viewModel::toggleConnectionExpanded)
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(Modifier.weight(1f)) {
-                Text(detail.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(dotColor))
+                    Icon(
+                        imageVector = machineIcon,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        detail.label,
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                    )
+                    if (showHubBadge) HubPillBadge()
+                }
                 Text(
-                    listOfNotNull(statusText, detail.displayUrl).joinToString(" \u00b7 "),
-                    style = MaterialTheme.typography.bodySmall,
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                     color = colors.foregroundMuted,
                 )
+                detail.displayUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    Text(
+                        text = url,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundTertiary,
+                    )
+                }
             }
-            if (showHubBadge) HubPillBadge()
+            Switch(
+                checked = detail.enabled,
+                enabled = state.pendingAction != "enable",
+                onCheckedChange = { viewModel.setEnabled(it) },
+            )
             Icon(
                 if (state.connectionExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
                 contentDescription = if (state.connectionExpanded) "Collapse connection actions" else "Expand connection actions",
@@ -270,26 +347,143 @@ private fun EnvironmentConnectionSection(
             )
         }
         if (state.connectionExpanded) {
-            HorizontalDivider(color = colors.divider)
-            DetailActionRow(
-                label = "Reconnect",
-                loading = state.pendingAction == "reconnect",
-                onClick = viewModel::reconnect,
+            HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedTextField(
+                    value = draftLabel,
+                    onValueChange = { draftLabel = it },
+                    label = { Text("Label") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!detail.isRelayManaged) {
+                    OutlinedTextField(
+                        value = draftUrl,
+                        onValueChange = { draftUrl = it },
+                        label = { Text("URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    Text(
+                        text = "Managed over GOAT relay.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.foregroundMuted,
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AutomationPillButton(
+                        label = "Save",
+                        primary = true,
+                        enabled = state.pendingAction == null && draftLabel.trim().isNotEmpty(),
+                        onClick = { viewModel.updateConnectionDetails(draftLabel, if (detail.isRelayManaged) detail.displayUrl else draftUrl) },
+                        modifier = Modifier.weight(1f),
+                    )
+                    AutomationPillButton(
+                        label = "Reconnect",
+                        enabled = state.pendingAction == null,
+                        onClick = viewModel::reconnect,
+                    )
+                    AutomationPillButton(
+                        label = "Remove",
+                        destructive = true,
+                        enabled = state.pendingAction == null,
+                        onClick = viewModel::requestRemove,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EnvironmentRoutesCard(
+    detail: EnvironmentDetailData,
+    actions: SettingsActions,
+) {
+    val colors = GoatTheme.colors
+    var permissionsOpen by remember(detail.environmentId) { mutableStateOf(false) }
+    DetailSectionCard("Routes") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clickable(role = Role.Button) { permissionsOpen = !permissionsOpen }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Your permissions",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.foreground,
+                modifier = Modifier.weight(1f),
             )
-            HorizontalDivider(color = colors.divider)
-            DetailActionRow(
-                label = if (detail.enabled) "Disable connection" else "Enable connection",
-                loading = state.pendingAction == "enable",
-                onClick = { viewModel.setEnabled(!detail.enabled) },
-            )
-            HorizontalDivider(color = colors.divider)
-            DetailActionRow(
-                label = "Remove",
-                destructive = true,
-                loading = state.pendingAction == "remove",
-                onClick = viewModel::requestRemove,
+            Icon(
+                imageVector = if (permissionsOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = colors.foregroundMuted,
             )
         }
+        if (permissionsOpen) {
+            HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PermissionScopeRow("Read threads & workspace", detail.canRead)
+                PermissionScopeRow("Update host settings", detail.canUpdateSettings)
+                PermissionScopeRow("Manage providers", detail.canManageProviders)
+                PermissionScopeRow("Host maintenance", detail.canMaintain)
+            }
+        }
+        HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clickable(role = Role.Button) {
+                    actions.open(SettingsTarget.PairMachine(routeFor = detail.environmentId))
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Add,
+                contentDescription = null,
+                tint = colors.foreground,
+                modifier = Modifier.size(20.dp),
+            )
+            Text(
+                text = "Add route",
+                style = MaterialTheme.typography.bodyLarge,
+                color = colors.foreground,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionScopeRow(label: String, granted: Boolean) {
+    val colors = GoatTheme.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = colors.foreground)
+        Text(
+            text = if (granted) "Allowed" else "Not granted",
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.foregroundMuted,
+        )
     }
 }
 
@@ -301,7 +495,7 @@ private fun EnvironmentHubRoleSection(
 ) {
     val colors = GoatTheme.colors
     DetailSectionCard("Hub role") {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -309,7 +503,7 @@ private fun EnvironmentHubRoleSection(
             ) {
                 Text(
                     if (candidate.isCurrentHub) "Current Hub" else "Secondary machine",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
                 if (candidate.isCurrentHub) HubPillBadge()
@@ -334,8 +528,17 @@ private fun EnvironmentHubRoleSection(
                     onClick = viewModel::requestSetAsHub,
                     enabled = candidate.canSetAsHub && state.pendingAction == null,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.fillMaxWidth().heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
+                    if (state.pendingAction == "hub") {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.onPrimary,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text("Set as Hub")
                 }
             }
@@ -346,12 +549,12 @@ private fun EnvironmentHubRoleSection(
 @Composable
 private fun HubPillBadge() {
     val colors = GoatTheme.colors
-    Surface(color = colors.foreground, shape = RoundedCornerShape(999.dp)) {
+    Surface(color = colors.primary, shape = RoundedCornerShape(999.dp)) {
         Text(
             "Hub",
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.screen,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = colors.onPrimary,
         )
     }
 }

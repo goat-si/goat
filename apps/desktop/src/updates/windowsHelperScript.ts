@@ -61,6 +61,7 @@ function Get-RegisteredDir {
 }
 
 function Start-App([string]$Path) {
+  if ($Activation -eq 'none') { return }
   try {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $Path
@@ -296,7 +297,7 @@ function Test-OwnedPath([string[]]$Paths, [string]$Path) {
 
 function Stop-OwnedInstallSidecars([string]$Dir) {
   $root = $Dir.TrimEnd('\')
-  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
+  $owned = @('resources\bin\goat2-host.exe', 'resources\bin\goat2-screen-cell.exe', 'resources\bin\goat2-acp-mcp-bridge.exe', 'resources\bin\goat2-pen.exe', 'resources\bin\goat2-pen-rust.exe', 'resources\bin\cua-driver.exe', 'resources\bin\cua-driver-uia.exe', 'resources\bin\cua-cursor-theme.exe', 'resources\bin\hc.exe', 'resources\bin\conpty\x64\OpenConsole.exe')
   $paths = @($owned | ForEach-Object { [IO.Path]::Combine($root, $_) })
   foreach ($p in (Get-Process)) {
     $path = $null
@@ -378,6 +379,19 @@ function Write-Result([int]$HelperExitCode, [string]$Reason, [string]$Dir = '', 
 
 try { [IO.File]::Delete($ResultPath) } catch { }
 
+# A busy host may refuse the atomic idle-stop after this helper signaled ready.
+# The unique ready name binds cancellation to just this install attempt.
+function Exit-IfCancelled {
+  $cancel = $ReadyPath + '.cancel'
+  if ([IO.File]::Exists($cancel)) {
+    Dispose-Watched
+    Release-Lock
+    try { [IO.File]::Delete($cancel) } catch { }
+    Write-Log 'cancelled before install; keeping the running version'
+    exit 0
+  }
+}
+
 $installDir = ''
 try {
   $installDir = Get-InstallDir
@@ -389,7 +403,14 @@ try {
     if ($null -ne $w.Proc) {
       $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
       if ($remainingMs -gt 0) {
-        try { [void]$w.Proc.WaitForExit($remainingMs) } catch { }
+        try {
+          while (-not $w.Proc.WaitForExit([Math]::Min(250, $remainingMs))) {
+            Exit-IfCancelled
+            $remainingMs = [int][Math]::Max(0, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+            if ($remainingMs -eq 0) { break }
+          }
+        } catch { }
+        Exit-IfCancelled
       }
     }
   }
@@ -397,6 +418,7 @@ try {
   $sidecarGraceDone = $false
   $blocker = Get-Blocker $installDir
   while ($null -ne $blocker -and [DateTime]::UtcNow -lt $deadline) {
+    Exit-IfCancelled
     if (-not $sidecarGraceDone -and -not (Test-Watched $appPid)) {
       Start-Sleep -Milliseconds 1500
       Stop-OwnedInstallSidecars $installDir
@@ -459,6 +481,8 @@ try {
   [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, $ExeName)))
   [void](Wait-FileShareProbe ([IO.Path]::Combine($installDir, 'resources\bin\goat2-host.exe')))
 
+  Exit-IfCancelled
+
   # Recheck the prepared installer after the app exits, through one handle that denies writes, deletes and renames
   # and stays open until the installer process exists, so the file that runs is the file that was hashed.
   $setupHash = ''
@@ -476,7 +500,6 @@ try {
     Start-Previous
     exit 8
   }
-
   Write-Log 'running the installer silently'
   $info = New-Object System.Diagnostics.ProcessStartInfo
   $info.FileName = $SetupPath

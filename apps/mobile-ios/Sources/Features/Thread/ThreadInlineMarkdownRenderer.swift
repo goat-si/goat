@@ -5,10 +5,95 @@ import UIKit
 import AppKit
 #endif
 
+/// Bounded thread-safe LRU cache for styled `AttributedString` values built from inline markdown
+/// so 120Hz scrolling never rebuilds identical styled prose on the main thread.
+private final class AttributedMarkdownLRUCache: @unchecked Sendable {
+    struct Key: Hashable {
+        let source: String
+        let foreground: GoatHexColor
+        let foregroundMuted: GoatHexColor
+        let focus: GoatHexColor
+        let groupedCard: GoatHexColor
+        let mdCodeBg: GoatHexColor
+        let fontKey: String
+        let baseColorKey: String
+        let codeBgKey: String
+        let canOpenFeedFile: Bool
+        let canOpenFeedMedia: Bool
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var storage: [Key: (value: AttributedString, stamp: UInt64)] = [:]
+    private var accessClock: UInt64 = 0
+    private var hits = 0
+    private var misses = 0
+
+    init(capacity: Int = 256) {
+        self.capacity = max(32, capacity)
+    }
+
+    func get(_ key: Key) -> AttributedString? {
+        lock.withLock {
+            guard let entry = storage[key] else {
+                misses += 1
+                return nil
+            }
+            hits += 1
+            accessClock &+= 1
+            storage[key] = (value: entry.value, stamp: accessClock)
+            return entry.value
+        }
+    }
+
+    func set(_ key: Key, value: AttributedString) {
+        lock.withLock {
+            accessClock &+= 1
+            storage[key] = (value: value, stamp: accessClock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func stats() -> (hits: Int, misses: Int, count: Int) {
+        lock.withLock { (hits, misses, storage.count) }
+    }
+
+    func reset() {
+        lock.withLock {
+            storage.removeAll()
+            accessClock = 0
+            hits = 0
+            misses = 0
+        }
+    }
+
+    func trimMemory() {
+        lock.withLock {
+            storage.removeAll()
+        }
+    }
+}
+
 /// Builds styled SwiftUI `AttributedString` values from deterministic `InlineMarkdownParser` spans
 /// with clickable links, `singleTilde: false` strikethrough, inline code wells, and neutral
 /// monochrome `goat-thread://` chips (`INLINE-THREAD-REF-01`, `DESIGN.md §9`).
 public enum ThreadInlineMarkdownRenderer {
+    private static let attributedCache = AttributedMarkdownLRUCache(capacity: 256)
+
+    internal static func attributedCacheStats() -> (hits: Int, misses: Int, count: Int) {
+        attributedCache.stats()
+    }
+
+    internal static func resetAttributedCacheForTesting() {
+        attributedCache.reset()
+    }
+
+    public static func trimMemory() {
+        attributedCache.trimMemory()
+    }
+
     /// Posted when a `goat-thread://` reference is tapped without an explicit SwiftUI closure,
     /// allowing host shells to observe internal navigation while also falling back to system URL handling.
     public static let didRequestOpenThreadReferenceNotification = Notification.Name(
@@ -20,16 +105,38 @@ public enum ThreadInlineMarkdownRenderer {
         palette: GoatColorPalette,
         baseFont: Font = ThreadRNFeedStyle.bodyFont,
         baseColor: Color? = nil,
-        inlineCodeBackground: Color? = nil
+        inlineCodeBackground: Color? = nil,
+        canOpenFeedFile: Bool = true,
+        canOpenFeedMedia: Bool = false
     ) -> AttributedString {
+        let key = AttributedMarkdownLRUCache.Key(
+            source: source,
+            foreground: palette.foreground,
+            foregroundMuted: palette.foregroundMuted,
+            focus: palette.focus,
+            groupedCard: palette.groupedCard,
+            mdCodeBg: ThreadRNFeedStyle.mdCodeBg(for: palette),
+            fontKey: baseFont == ThreadRNFeedStyle.bodyFont ? "body" : String(describing: baseFont),
+            baseColorKey: baseColor.map { String(describing: $0) } ?? "default",
+            codeBgKey: inlineCodeBackground.map { String(describing: $0) } ?? "default",
+            canOpenFeedFile: canOpenFeedFile,
+            canOpenFeedMedia: canOpenFeedMedia
+        )
+        if let cached = attributedCache.get(key) {
+            return cached
+        }
         let spans = InlineMarkdownParser.parseCached(source)
-        return attributedString(
+        let built = attributedString(
             from: spans,
             palette: palette,
             baseFont: baseFont,
             baseColor: baseColor,
-            inlineCodeBackground: inlineCodeBackground
+            inlineCodeBackground: inlineCodeBackground,
+            canOpenFeedFile: canOpenFeedFile,
+            canOpenFeedMedia: canOpenFeedMedia
         )
+        attributedCache.set(key, value: built)
+        return built
     }
 
     /// Builds `AttributedString` directly from already-parsed spans so views never parse a block more than once.
@@ -86,9 +193,17 @@ public enum ThreadInlineMarkdownRenderer {
                 part.backgroundColor = resolvedCodeBg
                 result.append(part)
 
-            case .link(let label, let urlString):
+            case .inlineMath(let value):
+                var part = AttributedString("\u{00A0}\(value)\u{00A0}")
+                part.font = ThreadRNFeedStyle.inlineCodeFont
+                part.foregroundColor = palette.foreground.color
+                part.backgroundColor = resolvedCodeBg
+                result.append(part)
+
+            case .link(let label, let urlString), .boldLink(let label, let urlString):
+                let isBoldLink: Bool = if case .boldLink = span { true } else { false }
                 var part = AttributedString(label)
-                part.font = baseFont
+                part.font = isBoldLink ? baseFont.weight(.semibold) : baseFont
                 // A file link needs its screen; a media link needs its preview and never falls back to the file screen or the
                 // browser.
                 let inertFile: Bool = switch ThreadFeedLink.classify(urlString) {
@@ -129,7 +244,7 @@ public enum ThreadInlineMarkdownRenderer {
             return last
         }
         if let host = url.host, !host.isEmpty, host != "v1" {
-            return host
+            return host.removingPercentEncoding ?? host
         }
         return nil
     }
@@ -304,7 +419,7 @@ struct ThreadInlineProseView: View {
         } else {
             Text(
                 ThreadInlineMarkdownRenderer.attributedString(
-                    from: spans,
+                    for: source,
                     palette: palette,
                     baseFont: baseFont,
                     baseColor: baseColor,
@@ -326,21 +441,29 @@ struct ThreadInlineProseView: View {
         ThreadFeedLinkMenu.menus(in: spans, workspaceRoot: workspaceRoot, canOpenFile: openFeedFile != nil, canLoadMedia: workspaceMediaLoader != nil)
     }
 
-    /// A body paragraph with link menus draws in a text view that keeps selection and gives each link its own menu, as RN's
-    /// `SelectableMarkdownText` does (P8A2-03). Other paragraphs, static renders and macOS keep SwiftUI text.
+    /// A body paragraph or heading with link menus draws in a text view that keeps selection and gives each link its own
+    /// menu, as RN's `SelectableMarkdownText` does (P8A2-03, P9O2-06). Other fonts, static renders and macOS keep SwiftUI text.
     private func selectableProse(_ spans: [MarkdownInlineSpan]) -> AnyView? {
         #if canImport(UIKit)
-        guard !staticRendering, baseFont == ThreadRNFeedStyle.bodyFont else { return nil }
+        guard !staticRendering, let font = ThreadInlineMarkdownRenderer.selectableFontSpec(for: baseFont) else { return nil }
         let menus = linkMenus(spans)
         guard !menus.isEmpty else { return nil }
+        let menuLinks = Set(menus.map { ThreadFeedLinkMenu.lookupKey($0.id) })
         let text = ThreadInlineMarkdownRenderer.uiAttributedString(
-            from: spans, palette: palette, baseColor: baseColor, inlineCodeBackground: resolvedInlineCodeBackground,
+            from: spans, font: font, menuLinks: menuLinks, palette: palette, baseColor: baseColor,
+            inlineCodeBackground: resolvedInlineCodeBackground,
             chipBackground: insideBorderedSurface ? palette.card.color : palette.groupedCard.color, lineSpacing: lineSpacing,
             canOpenFeedFile: openFeedFile != nil, canOpenFeedMedia: workspaceMediaLoader != nil
         )
+        let menuOnlyLinks = Set(menus.filter {
+            ThreadInlineMarkdownRenderer.selectableLinkStyle(
+                href: $0.id, hasMenu: true, canOpenFeedFile: openFeedFile != nil, canOpenFeedMedia: workspaceMediaLoader != nil
+            ) == .menuOnly
+        }.map { ThreadFeedLinkMenu.lookupKey($0.id) })
         return AnyView(ThreadSelectableProseText(
             text: text,
             menus: Dictionary(menus.map { (ThreadFeedLinkMenu.lookupKey($0.id), $0) }, uniquingKeysWith: { first, _ in first }),
+            menuOnlyLinks: menuOnlyLinks,
             open: { url in openFromTextView(url) },
             perform: performLinkAction
         ))

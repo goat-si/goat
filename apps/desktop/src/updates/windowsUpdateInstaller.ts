@@ -53,9 +53,11 @@ export interface WindowsInstallRequest {
   readonly readyTimeoutMs?: number;
   /** Automatic installs: start the new version with BACKGROUND_RELAUNCH_FLAG so it does not take focus. */
   readonly relaunchInBackground?: boolean;
+  readonly stayClosed?: boolean;
 }
 
 export interface WindowsInstallStarted {
+  readonly cancelPath: string;
   readonly logPath: string;
   readonly helperPid: number | undefined;
 }
@@ -307,7 +309,7 @@ export interface WindowsHelperArgsInput {
   readonly waitSeconds: number;
   readonly relaunchDataDir?: string;
   /** "background": the relaunched app does not take focus. */
-  readonly activation?: "foreground" | "background";
+  readonly activation?: "foreground" | "background" | "none";
 }
 
 /** powershell.exe argv: one array element per value, so Node quotes each path on its own. */
@@ -499,7 +501,7 @@ export async function startWindowsUpdateInstall(
     lockPath,
     resultPath,
     waitSeconds: clampWindowsWaitSeconds(request.waitSeconds),
-    activation: request.relaunchInBackground === true ? "background" : "foreground",
+    activation: request.stayClosed ? "none" : request.relaunchInBackground === true ? "background" : "foreground",
     ...(request.relaunchDataDir !== undefined ? { relaunchDataDir: request.relaunchDataDir } : {}),
   });
   let helperPid: number | undefined;
@@ -546,7 +548,7 @@ export async function startWindowsUpdateInstall(
     await rm(goPath, { force: true }).catch(() => undefined);
     await rm(scriptPath, { force: true }).catch(() => undefined);
   }
-  return { logPath, helperPid };
+  return { logPath, helperPid, cancelPath: readyPath + ".cancel" };
 }
 
 /**

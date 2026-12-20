@@ -12,15 +12,14 @@ import si.goat.mobile.core.GoatCoreClient
  * appearance on the device and applies it at once (AppearancePreferencesProvider.tsx:137-151); the Settings
  * Appearance page reads and writes these instead of the host snapshot (pass-5 N6-302).
  *
- * AppPreferences holds one theme id for both appearances, so Themes (Light) and Themes (Dark) both write it and
- * show it; separate light and dark ids need the AppPreferences fields named in N6-105 (lane A13 hook).
+ * Themes (Light) and Themes (Dark) read AppPreferences.activeThemeId(false/true) and write each appearance's id
+ * with setThemeIdForAppearance, so picking one never overwrites the other (pass-7 N8-507, lane A13's #6646).
  */
 interface SettingsAppThemeStore {
     val preferences: StateFlow<AppPreferences>
     val dynamicColorAvailable: Boolean
     suspend fun setThemeMode(mode: AppThemeMode): CoreActionResult
-    suspend fun setThemeId(themeId: String): CoreActionResult
-    suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult
+    suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult
 }
 
 /** The theme store of a core client; Material You needs Android 12 (AppPreferences.isMaterialYouActive). */
@@ -30,8 +29,8 @@ fun GoatCoreClient.settingsAppThemeStore(sdkInt: Int = Build.VERSION.SDK_INT): S
         override val preferences: StateFlow<AppPreferences> = client.preferences
         override val dynamicColorAvailable: Boolean = sdkInt >= 31
         override suspend fun setThemeMode(mode: AppThemeMode) = client.updateAppTheme(mode)
-        override suspend fun setThemeId(themeId: String) = client.setThemeId(themeId)
-        override suspend fun setDynamicColorEnabled(enabled: Boolean) = client.setDynamicColorEnabled(enabled)
+        override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String) =
+            client.setThemeIdForAppearance(darkTheme, themeId)
     }
 }
 
@@ -41,7 +40,8 @@ data class SettingsAppTheme(val preferences: AppPreferences, val dynamicColorAva
 /** One write to the app's theme preferences. */
 sealed interface SettingsAppThemeWrite {
     data class Mode(val mode: AppThemeMode) : SettingsAppThemeWrite
-    data class Theme(val themeId: String) : SettingsAppThemeWrite
+    data class Theme(val darkTheme: Boolean, val themeId: String) : SettingsAppThemeWrite
+    data class BothThemes(val themeId: String) : SettingsAppThemeWrite
 }
 
 /** The app theme write a Settings mutation stands for, or null when the mutation is not a theme control. */
@@ -59,7 +59,14 @@ internal fun appThemeWriteFor(mutation: SettingsMutation, dynamicColorAvailable:
         }
         SettingsControlIds.APPEARANCE_LIGHT_THEME, SettingsControlIds.APPEARANCE_DARK_THEME ->
             SettingsAppearanceModel.availableThemeOptions(dynamicColorAvailable).getOrNull(mutation.index)?.let {
-                SettingsAppThemeWrite.Theme(AppPreferences.normalizeThemeId(it.id))
+                SettingsAppThemeWrite.Theme(
+                    darkTheme = mutation.id == SettingsControlIds.APPEARANCE_DARK_THEME,
+                    themeId = AppPreferences.normalizeThemeId(it.id),
+                )
+            }
+        SettingsControlIds.APPEARANCE_BOTH_THEMES ->
+            SettingsAppearanceModel.availableThemeOptions(dynamicColorAvailable).getOrNull(mutation.index)?.let {
+                SettingsAppThemeWrite.BothThemes(themeId = AppPreferences.normalizeThemeId(it.id))
             }
         else -> null
     }
@@ -69,13 +76,12 @@ internal fun appThemeWriteFor(mutation: SettingsMutation, dynamicColorAvailable:
 internal suspend fun runAppThemeWrite(store: SettingsAppThemeStore, write: SettingsAppThemeWrite): String? {
     val results = when (write) {
         is SettingsAppThemeWrite.Mode -> listOf(store.setThemeMode(write.mode))
-        is SettingsAppThemeWrite.Theme -> buildList {
-            add(store.setThemeId(write.themeId))
-            // The older Material You switch also turns system colors on; another theme turns it off.
-            if (write.themeId != AppPreferences.MATERIAL_YOU_THEME_ID && store.preferences.value.dynamicColorEnabled) {
-                add(store.setDynamicColorEnabled(false))
-            }
-        }
+        // AppPreferences.withThemeIdForAppearance keeps the other appearance and settles Material You itself.
+        is SettingsAppThemeWrite.Theme -> listOf(store.setThemeIdForAppearance(write.darkTheme, write.themeId))
+        is SettingsAppThemeWrite.BothThemes -> listOf(
+            store.setThemeIdForAppearance(false, write.themeId),
+            store.setThemeIdForAppearance(true, write.themeId),
+        )
     }
     return results.firstNotNullOfOrNull {
         when (it) {
@@ -90,13 +96,15 @@ internal suspend fun runAppThemeWrite(store: SettingsAppThemeStore, write: Setti
 internal fun SettingsSuiteSnapshot.withAppTheme(app: SettingsAppTheme?): SettingsSuiteSnapshot {
     if (app == null) return this
     val prefs = app.preferences
-    val materialYou = app.dynamicColorAvailable &&
-        (prefs.themeId == AppPreferences.MATERIAL_YOU_THEME_ID || prefs.dynamicColorEnabled)
-    val themeId = when {
-        materialYou -> SettingsAppearanceModel.MATERIAL_YOU_ID
-        prefs.themeId == AppPreferences.DEFAULT_THEME_ID -> SettingsThemePalette.GOAT.id
-        else -> SettingsThemePalette.entries.firstOrNull { it.id == prefs.themeId }?.id ?: SettingsThemePalette.GOAT.id
+    val sdk = if (app.dynamicColorAvailable) 31 else 0
+    fun shown(darkTheme: Boolean): String {
+        if (prefs.isMaterialYouActive(darkTheme, sdk)) return SettingsAppearanceModel.MATERIAL_YOU_ID
+        val id = prefs.activeThemeId(darkTheme)
+        if (id == AppPreferences.DEFAULT_THEME_ID) return SettingsThemePalette.GOAT.id
+        return SettingsThemePalette.entries.firstOrNull { it.id == id }?.id ?: SettingsThemePalette.GOAT.id
     }
+    val lightThemeId = shown(darkTheme = false)
+    val darkThemeId = shown(darkTheme = true)
     val scheme = when (prefs.themeMode) {
         AppThemeMode.SYSTEM -> SettingsColorScheme.SYSTEM
         AppThemeMode.LIGHT -> SettingsColorScheme.LIGHT
@@ -106,10 +114,11 @@ internal fun SettingsSuiteSnapshot.withAppTheme(app: SettingsAppTheme?): Setting
         dynamicColorAvailable = app.dynamicColorAvailable,
         appearance = appearance.copy(
             colorScheme = scheme,
-            lightThemeId = themeId,
-            darkThemeId = themeId,
-            palette = SettingsThemePalette.entries.firstOrNull { it.id == themeId } ?: appearance.palette,
-            useMaterialYou = materialYou,
+            lightThemeId = lightThemeId,
+            darkThemeId = darkThemeId,
+            palette = SettingsThemePalette.entries.firstOrNull { it.id == lightThemeId } ?: appearance.palette,
+            useMaterialYou = lightThemeId == SettingsAppearanceModel.MATERIAL_YOU_ID ||
+                darkThemeId == SettingsAppearanceModel.MATERIAL_YOU_ID,
         ),
     )
 }

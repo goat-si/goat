@@ -8,7 +8,7 @@ private final class PullRequestCompletionState {
     var activeToken: PullRequestMentionDetector.ActiveToken?; var items: [PullRequestFilterOptionItem] = []
     var isLoading = false; var errorMessage: String?; private var generation: UInt64 = 0
 
-    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: any GoatCoreClientProtocol) {
+    func update(text: String, target: GoatPullRequestTarget, capabilities: PullRequestCapabilities?, client: PullRequestRoutingClient) {
         let allowMentions = capabilities?.mentions ?? true; let sigils = capabilities?.referenceSigils ?? ["#"]
         guard let token = PullRequestMentionDetector.detect(in: text, allowMentions: allowMentions, referenceSigils: sigils) else {
             activeToken = nil; items = []; isLoading = false; errorMessage = nil; return
@@ -57,13 +57,15 @@ private func inlineParams(target: GoatPullRequestTarget, draft: PendingReviewCom
     )
 }
 
+@MainActor
 @ViewBuilder
 private func formattedCommentBody(_ markdown: String, palette: GoatColorPalette) -> some View {
-    if let attributed = try? AttributedString(markdown: markdown, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-        Text(attributed).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).frame(maxWidth: .infinity, alignment: .leading)
-    } else {
-        Text(markdown).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).frame(maxWidth: .infinity, alignment: .leading)
-    }
+    ThreadMarkdownRendererView(
+        markdown: markdown,
+        isMutedProse: false,
+        insideBorderedSurface: true
+    )
+    .frame(maxWidth: .infinity, alignment: .leading)
 }
 
 private struct PRCompletionTray: View {
@@ -173,7 +175,7 @@ public struct PullRequestReviewSheetContentView: View {
     private var isReviewing: Bool { mode == .review }
 
     public var body: some View {
-        let subtitle = isReviewing ? PRReviewRules.reviewSubtitle(number: number, headSHA: headSha) : "#\(number) \u{00B7} \(repository)"
+        let subtitle = isReviewing ? PRReviewRules.reviewSubtitle(number: number, headSHA: headSha, repository: repository) : PullRequestNumberFormatting.targetSubtitle(number: number, repository: repository)
         let cta = isBusy ? "Submitting\u{2026}" : (isReviewing ? PRReviewRules.submitTitle(verdict: selectedVerdict, isBusy: false) : "Post comment")
         let placeholder = isReviewing ? PRReviewRules.summaryPlaceholder(summaryRequired: summaryRequired) : "Write a comment\u{2026}"
         return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
@@ -235,7 +237,7 @@ public struct PullRequestReviewRouteScreenView: View {
         VStack(alignment: .leading, spacing: 0) {
             PRSheetTitleHeader(
                 title: isReviewing ? PRReviewRules.submitSheetTitle : "Add comment",
-                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha) : "#\(params.target.number) \u{00B7} \(params.target.repository)"
+                subtitle: isReviewing ? PRReviewRules.reviewSubtitle(number: params.target.number, headSHA: detail?.entry.headSha, repository: params.target.repository) : PullRequestNumberFormatting.targetSubtitle(number: params.target.number, repository: params.target.repository)
             )
             ScrollView {
                 VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
@@ -562,9 +564,27 @@ public struct PullRequestDiscussionRouteScreenView: View {
         isBusy = true; errorMessage = nil; noticeMessage = nil; defer { isBusy = false }
         do {
             let updated = try await coordinator.client.setPullRequestThreadResolution(target: params.target, threadID: record.id, resolved: !record.thread.isResolved)
-            threadRecord = PullRequestActivityThread(id: record.id, thread: updated, starter: record.starter, createdAtMs: record.createdAtMs, nextCommentsCursor: nextCursor, commentMetadataByID: record.commentMetadataByID)
+            let merged = Self.mergeResolvedThread(existing: record.thread, updated: updated)
+            threadRecord = PullRequestActivityThread(id: record.id, thread: merged, starter: record.starter, createdAtMs: record.createdAtMs, nextCommentsCursor: nextCursor, commentMetadataByID: record.commentMetadataByID)
             coordinator.bumpRefresh(for: params.target)
         } catch { errorMessage = ReviewAndDecisionsFormatting.actionErrorMessage(error, fallback: ReviewDiscussionRules.actionFailureFallback) }
+    }
+
+    /// Merges a thread-resolution mutation response into the currently displayed `ReviewThread`
+    /// so sparse/empty host responses never wipe open comments or file location (`P1-21`).
+    static func mergeResolvedThread(existing: ReviewThread, updated: ReviewThread) -> ReviewThread {
+        let preservedComments = updated.comments.isEmpty && !existing.comments.isEmpty ? existing.comments : updated.comments
+        let preservedCount = max(updated.commentCount ?? 0, max(existing.commentCount ?? 0, preservedComments.count))
+        return ReviewThread(
+            id: updated.id.isEmpty ? existing.id : updated.id,
+            path: updated.path ?? existing.path,
+            line: updated.line ?? existing.line,
+            side: updated.path != nil ? updated.side : existing.side,
+            isResolved: updated.isResolved,
+            isOutdated: updated.isOutdated || existing.isOutdated,
+            comments: preservedComments,
+            commentCount: preservedCount
+        )
     }
 
     private func loadMoreReplies() async {

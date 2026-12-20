@@ -287,6 +287,33 @@ carries the GitHub signature matching its GitHub endpoint, and the tests about U
 `an_export_refuses_a_routine_switched_to_a_url_token_whose_endpoint_is_still_signed` failed on `e588e1df52` (the
 bundle carried the GitHub scheme for a URL-token routine) and passes with the fix.
 
+## Final alignment merge with goat2 64ab4253c5 (v7, 2026-12-20)
+
+One `--no-ff` merge of `origin/goat2` `64ab4253c5` (including #6374 B-15 and #6812) into `f53877c6e3`, no
+rebase. Conflicts were all additive and were resolved by keeping both sides:
+- `goat2-host-gateway/src/lib.rs` keeps `bot_api` (goat2) and `edge` and `isolated_webhook_listener` (B-02).
+- `auto_hub.rs` keeps the `voters` module (goat2) and `webhook_transfer` (B-02).
+- `scheduled_tasks/mod.rs` keeps `ws_app_events` (goat2) and `webhook_transfer` (B-02).
+- The `gateway.sqlite` schema keeps the transfer staging and fence tables and goat2's `webhook_signature_proofs`.
+- The `scheduled-tasks.sqlite` schema keeps `webhook_transfer_locks` and goat2's `webhook_secret_rotations`.
+- `outbox.rs` keeps `claim_webhook` and `claimed_webhook_rows` (B-02) and `delivery_signature_verified` (goat2).
+- `service.rs` keeps goat2's new fields (`data_dir`, app event wake and catalog) and the shared
+  `owner_webhook_writes` lock.
+- `Cargo.lock` keeps `hkdf` (B-02) and `jiff 1.1.1` (goat2), and the client-runtime test file keeps both tests.
+
+Integration changes in the merge commit:
+- goat2's guarded enqueue gained a `signature_verified` argument. `enqueue_webhook` (owner tests, replays, the
+  CLI) passes `false`, as goat2's own version stored no proof.
+- Retirement also deletes the signature proofs of the outbox rows it removes. Transferred rows reach the target
+  without a proof, which reads as unverified. Only app event routines read proofs, and they never listen on a
+  routine's endpoint.
+- The signing-secret rotation last applied to a routine (`webhook_secret_rotations`, W2-B09) travels in the
+  snapshot (`applied_secret_rotation`), is written in the import transaction and must match on a retry, so a retry
+  of that rotation request on the target is answered as already applied.
+  `the_applied_secret_rotation_survives_the_transfer` failed before the change and passes after it.
+- goat2's secret rotation already takes the owner-write lock an export holds, refuses at the gateway fence on the
+  source, and is refused by the transfer lock on the target. It needed no change.
+
 ## Open Gaps
 
 1. Stage 2 (after P3-D): serve `webhook_ingress` from the relay listener, implement `HubUplink` over the Pen framing

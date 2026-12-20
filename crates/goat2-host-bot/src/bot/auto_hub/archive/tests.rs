@@ -964,7 +964,7 @@ async fn auto_hub_orphan_imports_preserve_one_live_route_and_leave_dangling_refs
     a.shutdown().await;
     b.shutdown().await;
 }
-/// #6215: a gate-script or webhook routine never travels in an archive. The computer that
+/// #6215: a gate-script, webhook or app event routine never travels in an archive. The computer that
 /// installs its own archive (late-solo adoption) rebinds it to the installed chat instead.
 #[tokio::test]
 async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
@@ -1000,14 +1000,31 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
     };
     hook.next_run_at_ms = None;
     hook.webhook_token = Some("local-webhook-canary".into());
+    let mut event = hook.clone();
+    event.id = "event".into();
+    event.title = "Event".into();
+    event.webhook_token = None;
+    event.prompt = "local-app-event-canary".into();
+    event.schedule = StoredSchedule::AppEvent {
+        provider: goat2_contracts::AppEventProvider::Slack,
+        connection_id: "slack-local".into(),
+        account_id: None,
+        event_type: "message".into(),
+        config: goat2_contracts::AppEventSourceConfig::default(),
+        filters: None,
+        coalesce_window_seconds: None,
+        same_conversation: false,
+    };
     {
         let mut store = tasks.store().lock().unwrap();
         store.insert_task(&gate).unwrap();
         store.insert_task(&hook).unwrap();
+        store.insert_task(&event).unwrap();
     }
     let bytes = export(&a, &roster()).await.unwrap();
     let wire = std::str::from_utf8(&bytes).unwrap();
     assert!(!wire.contains("local-gate-canary") && !wire.contains("local-webhook-canary"));
+    assert!(!wire.contains("local-app-event-canary"));
 
     // Another computer installs only the portable routine, and a local routine of its own
     // whose chat id happens to match a moved chat stays where it is.
@@ -1042,13 +1059,73 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
         .unwrap()
         .session_thread_id;
     assert_ne!(installed, thread);
-    for id in ["gate", "hook"] {
+    for id in ["gate", "hook", "event"] {
         let task = tasks.get_task(id).unwrap().unwrap();
         assert_eq!(task.bound_thread_id.as_deref(), Some(installed.as_str()));
-        assert!(task.gate_script.is_some() || task.webhook_token.is_some());
+        assert!(
+            task.gate_script.is_some()
+                || task.webhook_token.is_some()
+                || task.schedule.is_app_event()
+        );
     }
     let original = tasks.get_task(&plain.scheduled_task_id).unwrap().unwrap();
     assert_eq!(original.bound_thread_id.as_deref(), Some(thread.as_str()));
+    a.shutdown().await;
+    b.shutdown().await;
+}
+
+#[tokio::test]
+async fn hub_archive_exports_and_restores_more_than_32_bot_chat_tabs() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let main_id = BotId::new("goat");
+    let mut tab_ids = Vec::new();
+    for i in 0..40 {
+        let id = bot_chat_tab(
+            &a,
+            &main_id,
+            BotChatTabAction::Open {
+                title: Some(format!("Chat {i}")),
+                model_selection: None,
+            },
+        )
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+        tab_ids.push(id);
+    }
+    // Close 15 tabs so the archive exercises both open and closed tabs past the old 32 cap.
+    for id in tab_ids.iter().take(15) {
+        bot_chat_tab(
+            &a,
+            &main_id,
+            BotChatTabAction::Close {
+                thread_id: id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let bytes = export(&a, &roster()).await.unwrap();
+    let map = stage(&b, "move-many-tabs", &bytes).await.unwrap();
+    activate(&b, "move-many-tabs").await.unwrap();
+
+    let restored = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    assert_eq!(restored.chat_tabs.len(), 40);
+    assert_eq!(restored.open_chats().len(), 26); // session + 25 open tabs
+    assert_eq!(
+        restored
+            .chat_tabs
+            .iter()
+            .filter(|t| t.closed_at.is_some())
+            .count(),
+        15
+    );
+    assert_eq!(
+        restored.last_closed_chat(),
+        Some(&restored.chat_tabs[14].thread_id)
+    );
     a.shutdown().await;
     b.shutdown().await;
 }

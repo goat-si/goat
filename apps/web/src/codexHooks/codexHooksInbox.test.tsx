@@ -4,7 +4,7 @@
 // never through a generic Approve on the notice.
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { loadDeferredSurfaces } from "../surfaces.ts";
 import { blankCard, FakeHost, item as turnItem } from "../host/fakeHost.ts";
 import { demoWorld } from "../host/demoWorld.ts";
@@ -93,6 +93,18 @@ function liveThread(threadId: string, requestId: string, requestKind: string) {
   };
 }
 
+async function waitForOpen(fake: FakeHost): Promise<void> {
+  if (fake.state === "open") return;
+  await new Promise<void>((resolve) => {
+    const off = fake.onState((state) => {
+      if (state === "open") {
+        off();
+        resolve();
+      }
+    });
+  });
+}
+
 async function setup(source: Source) {
   setGoat2InboxSource(source);
   const fake = new FakeHost(demoWorld(), { latency: 0, connect: "open", now: () => AT });
@@ -103,8 +115,11 @@ async function setup(source: Source) {
   const root = createRoot(container);
   const render = (children: ReturnType<typeof createElement> | null) =>
     act(() => root.render(createElement(HostProvider, { value: { client, desktop: false, build: null, now: FIXED_NOW }, children })));
-  // The Inbox opens on a connected host (as in the app): connect first, then show it.
+  // The Inbox opens on a connected host (as in the app): wait for the transport to open, then show it.
   render(null);
+  await act(async () => {
+    await waitForOpen(fake);
+  });
   await settle();
   render(createElement(InboxScreen, { onOpenThread: () => {} }));
   return { fake, client, container, root };
@@ -122,6 +137,18 @@ type CodexHooksFrame = Extract<ClientFrame, { readonly type: "codex_hooks" }>;
 
 function codexHookFrames(fake: FakeHost, op: "list" | "update"): CodexHooksFrame[] {
   return fake.received.filter((f): f is CodexHooksFrame => f.type === "codex_hooks" && f.request.op === op);
+}
+
+async function waitForCodexHookFrame(fake: FakeHost, op: "list" | "update", minCount = 1): Promise<CodexHooksFrame> {
+  return vi.waitFor(async () => {
+    await settle(4);
+    const frames = codexHookFrames(fake, op);
+    const last = frames.at(-1);
+    if (frames.length < minCount || !last) {
+      throw new Error(`Waiting for codex_hooks ${op} frame (${frames.length}/${minCount})`);
+    }
+    return last;
+  });
 }
 
 describe("Codex hook approvals in the Decision Inbox", () => {
@@ -147,6 +174,7 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       inbox: { loaded: true, items: [item], unavailable: null },
     } as unknown as Source);
     try {
+      const listFrame = await waitForCodexHookFrame(fake, "list");
       await settle();
       const panel = container.querySelector("[data-codex-hooks-inbox]");
       expect(panel).not.toBeNull();
@@ -154,18 +182,18 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       expect(container.querySelector("[data-inbox-item]")?.textContent).toContain("Codex hooks");
       // No generic Approve / Always allow on the notice: trust goes through codex_hooks update only.
       expect(container.querySelector("[data-inbox-approval-action]")).toBeNull();
-      expect(codexHookFrames(fake, "list").at(-1)).toMatchObject({ request: { op: "list", threadId: "t-hooks" } });
+      expect(listFrame).toMatchObject({ request: { op: "list", threadId: "t-hooks" } });
       const rows = container.querySelectorAll("[data-codex-hooks-inbox-hook]");
       expect(rows.length).toBe(3);
 
       await act(async () => {
         (container.querySelector("[data-codex-hooks-inbox-approve-all]") as HTMLButtonElement).click();
       });
+      const update = await waitForCodexHookFrame(fake, "update");
       await settle();
-      const update = codexHookFrames(fake, "update").at(-1);
       expect(update).toMatchObject({ request: { op: "update", threadId: "t-hooks" } });
-      expect(update && "machine" in update ? update.machine : undefined).toBeUndefined();
-      const updates = update?.request.op === "update" ? update.request.updates : [];
+      expect("machine" in update ? update.machine : undefined).toBeUndefined();
+      const updates = update.request.op === "update" ? update.request.updates : [];
       expect(updates.map((u) => u.hookId).sort()).toEqual(
         ["codex_hook_demo_project_pre_tool_use_01", "codex_hook_demo_project_stop_02", "codex_hook_demo_user_modified_03"].sort(),
       );
@@ -202,6 +230,7 @@ describe("Codex hook approvals in the Decision Inbox", () => {
       inbox: { loaded: true, items: [item], unavailable: null },
     } as unknown as Source);
     try {
+      const listFrame = await waitForCodexHookFrame(fake, "list");
       await settle();
       expect(container.querySelector("[data-codex-hooks-inbox]")).not.toBeNull();
       expect(container.querySelector("[data-inbox-approval-action]")).toBeNull();
@@ -210,15 +239,16 @@ describe("Codex hook approvals in the Decision Inbox", () => {
         (container.querySelector("[data-codex-hooks-inbox-not-now]") as HTMLButtonElement).click();
       });
       expect(resolved).toEqual([{ threadId: key, requestId: "codex:7:hooks:2", outcome: "decline" }]);
-      expect(codexHookFrames(fake, "list").at(-1)).toMatchObject({
+      expect(listFrame).toMatchObject({
         machine: MACHINE,
         request: { op: "list", threadId: "t-remote", instanceId: "codex" },
       });
       await act(async () => {
         (container.querySelector("[data-codex-hooks-inbox-approve-all]") as HTMLButtonElement).click();
       });
+      const updateFrame = await waitForCodexHookFrame(fake, "update");
       await settle();
-      expect(codexHookFrames(fake, "update").at(-1)).toMatchObject({
+      expect(updateFrame).toMatchObject({
         machine: MACHINE,
         request: { op: "update", threadId: "t-remote" },
       });

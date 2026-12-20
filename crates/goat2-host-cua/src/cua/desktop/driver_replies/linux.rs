@@ -1,5 +1,27 @@
 use super::*;
 
+/// Normalized host refusal detail for Hyprland `>= 0.57` plugin ABI mismatches
+/// (upstream emits `"linux-hyprland-plugin-abi"`, which contains hyphens disallowed by
+/// `SafeRefusalCode::parse`).
+pub(super) const HYPRLAND_PLUGIN_ABI_CODE: &str = "linux_hyprland_plugin_abi";
+
+pub(super) fn is_hyprland_plugin_abi_code(code: &str) -> bool {
+    matches!(
+        code.trim(),
+        "linux-hyprland-plugin-abi" | "linux_hyprland_plugin_abi"
+    )
+}
+
+pub(super) fn is_hyprland_plugin_abi_text(text: &str) -> bool {
+    text.contains("linux-hyprland-plugin-abi")
+        || text.contains("linux_hyprland_plugin_abi")
+        || text.contains("CWindow::getPID")
+}
+
+pub(super) fn is_hyprland_plugin_abi_prose(said: Option<&str>) -> bool {
+    said.is_some_and(is_hyprland_plugin_abi_text)
+}
+
 pub(super) const LINUX_WRAPPED_REASONS: &[&str] = &[
     // The compositor waits for the person to approve agent input (driver tier: security).
     "permission_required",
@@ -26,7 +48,10 @@ pub(super) const LINUX_WRAPPED_REASONS: &[&str] = &[
 /// (wayland/hyprland_input.rs `explain_session_unavailable`), a `/dev/uinput` it cannot open
 /// (`cause`, tools/impl_.rs `input_error_result`), or a compositor code in `reason`.
 pub(super) fn linux_lifted_code(structured: Option<&Map<String, Value>>) -> Option<&'static str> {
-    let code = string(get(structured, "code"))?;
+    let code = refusal_code(structured)?;
+    if is_hyprland_plugin_abi_code(code) {
+        return Some(HYPRLAND_PLUGIN_ABI_CODE);
+    }
     if !matches!(code, "background_unavailable" | "foreground_unavailable") {
         return None;
     }
@@ -43,6 +68,12 @@ pub(super) fn linux_lifted_code(structured: Option<&Map<String, Value>>) -> Opti
     }
     if string(get(structured, "cause")) == Some("uinput_unavailable") {
         return Some("uinput_unavailable");
+    }
+    if string(get(structured, "cause")).is_some_and(is_hyprland_plugin_abi_code)
+        || string(get(structured, "reason")).is_some_and(is_hyprland_plugin_abi_text)
+        || string(get(structured, "detail")).is_some_and(is_hyprland_plugin_abi_text)
+    {
+        return Some(HYPRLAND_PLUGIN_ABI_CODE);
     }
     let reason = string(get(structured, "reason"))?;
     LINUX_WRAPPED_REASONS.iter().copied().find(|r| *r == reason)
@@ -95,6 +126,12 @@ pub(super) fn classify_linux_lifted_refusal(
             "unavailable",
             "The compositor's agent input plugin is off or restarting; nothing was sent. Use element numbers (accessibility actions) or request foreground control.",
             "helperUnavailable",
+            RecoveryAction::UseDifferentTool,
+        ),
+        "linux_hyprland_plugin_abi" => (
+            "unsupported",
+            "The Hyprland agent input plugin is incompatible with Hyprland >= 0.57 (linux-hyprland-plugin-abi: legacy CWindow::getPID vs window->backend().pid()); nothing was sent. Rebuild the Hyprland plugin against Hyprland >= 0.57 (window->backend().pid()), or use AT-SPI element actions (app.observe()) or app.bringToFront().",
+            "backgroundUnavailable",
             RecoveryAction::UseDifferentTool,
         ),
         _ => (

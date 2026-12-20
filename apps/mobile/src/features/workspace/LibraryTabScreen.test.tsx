@@ -110,6 +110,9 @@ vi.mock("../../components/ui/Chip", () => ({
   ),
 }));
 
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   Modal: (props: { visible?: boolean; children?: ReactNode }) =>

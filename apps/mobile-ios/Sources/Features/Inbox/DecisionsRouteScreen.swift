@@ -79,7 +79,7 @@ public struct DecisionsRouteScreen: View {
                 }
             }
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle("Decisions")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -91,7 +91,7 @@ public struct DecisionsRouteScreen: View {
     private var intro: some View {
         muted("Pending questions, approvals and decisions from threads.", size: 14)
         if Self.showsHistoryButton(workspace.navigator) {
-            GoatCardActionButton("Decision inbox and history", isFullWidth: true) { routes.openDecisionInbox?() }
+            GoatCardActionButton("Decision inbox and history") { routes.openDecisionInbox?() }
         }
     }
 
@@ -195,8 +195,6 @@ public struct DecisionsRouteScreen: View {
         switch viewModel.resolveThreadOpen(for: item, in: workspace.snapshot) {
         case .resolved(let threadID, let machineID):
             routes.openThread(threadID, machineID)
-        case .ambiguous(let message):
-            viewModel.reportActionError(message)
         }
     }
 }

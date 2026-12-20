@@ -6,6 +6,7 @@
 
 /// External gateway primitives: read-only guest share links and authenticated inbound webhooks.
 pub mod gateway {
+    pub mod bot_api;
     pub mod edge;
     pub mod isolated_webhook_listener;
     pub mod outbound_webhooks;

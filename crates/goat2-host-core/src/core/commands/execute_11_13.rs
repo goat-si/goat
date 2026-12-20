@@ -4,7 +4,8 @@ use super::*;
 use crate::mcp::remote_dispatch::resolve_outside_client_model_selection as outside_model;
 pub(super) use goat2_host_ports::scheduled_tasks::edit::{
     is_team_routine_prompt, prepare_ws_update_authority, resolve_ws_create_authority,
-    schedule_command_error, validate_ws_create_fields, validate_ws_update_fields,
+    rotate_ws_command, schedule_command_error, validate_ws_create_fields, validate_ws_task_id,
+    validate_ws_update_fields, ws_project_filter,
 };
 
 pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
@@ -12,17 +13,9 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
     let svc = host.inner.bot.scheduled_tasks();
     match frame {
         Command::ListScheduledTasks { project_id, .. } => {
-            if let Some(pid) = project_id.as_deref()
-                && let Err(msg) = validate_nonblank_bounded("projectId", pid, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
-            let filter = project_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
+            let filter = ws_project_filter(project_id.as_deref()).map_err(Refused::from)?;
             let tasks = svc
-                .list_tasks(filter)
+                .list_app_tasks(filter)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
             Ok(CommandValue {
                 scheduled_tasks: Some(tasks.into_iter().map(Into::into).collect()),
@@ -217,11 +210,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         Command::DeleteScheduledTask {
             scheduled_task_id, ..
         } => {
-            if let Err(msg) =
-                validate_nonblank_bounded("scheduledTaskId", &scheduled_task_id, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
+            validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
             let wakes = svc
                 .delete_task_with_wakes(&scheduled_task_id, None)
                 .map_err(|e| Refused::from(schedule_command_error(e)))?;
@@ -242,11 +231,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         Command::RunScheduledTask {
             scheduled_task_id, ..
         } => {
-            if let Err(msg) =
-                validate_nonblank_bounded("scheduledTaskId", &scheduled_task_id, MAX_ID_UTF16)
-            {
-                return Err(command_error(Reason::InvalidRequest, msg).into());
-            }
+            validate_ws_task_id(&scheduled_task_id).map_err(Refused::from)?;
             let outcome = host
                 .run_scheduled_task_now(&scheduled_task_id, None)
                 .await
@@ -259,7 +244,10 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
         frame @ (Command::ListWebhookDeliveries { .. }
         | Command::TestWebhookTask { .. }
         | Command::ReplayWebhookDelivery { .. }
-        | Command::RotateWebhookToken { .. }) => {
+        | Command::RotateWebhookToken { .. }
+        | Command::ListAppEventCatalog { .. }
+        | Command::TestAppEventTask { .. }
+        | Command::ListAppEventAttempts { .. }) => {
             crate::scheduled_tasks::ws_webhooks::execute(svc, frame)
                 .map_err(|e| Refused::from(schedule_command_error(e)))
         }
@@ -295,7 +283,7 @@ pub(super) async fn execute_12(host: &Host, frame: Command) -> Executed {
                 ..CommandValue::default()
             })
         }
-        _ => Err(command_error(Reason::InvalidRequest, "unexpected scheduled task command").into()),
+        other => rotate_ws_command(&host.inner.opts.data_dir, svc, &other).map_err(Refused::from),
     }
 }
 
@@ -765,4 +753,98 @@ pub(super) async fn execute_11(host: &Host, frame: Command) -> Executed {
         )),
     };
     res.map_err(Into::into)
+}
+
+#[cfg(test)]
+mod mcp_event_tests {
+    use super::*;
+    use crate::core::test_hosts::make_host;
+
+    #[tokio::test]
+    async fn ws_creates_mcp_event_routines_but_lists_only_kinds_app_clients_show() {
+        let (host, _dir) = make_host().await;
+        let create = |key: &str, schedule: goat2_contracts::ScheduledTaskSchedule| {
+            Command::CreateScheduledTask {
+                req_id: key.to_owned(),
+                client_request_id: key.to_owned(),
+                project_id: None,
+                title: None,
+                prompt: "Look at the change".into(),
+                schedule,
+                notification_policy: None,
+                enabled: Some(false),
+                bound_thread_id: None,
+                fresh_session: None,
+                gate_script: None,
+                gate_timeout_ms: None,
+            }
+        };
+        let event = host
+            .command(create(
+                "event",
+                goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                    server: " github ".into(),
+                    event_kind: goat2_contracts::ScheduledTaskMcpEventKind::ResourcesUpdated,
+                    filter: None,
+                },
+            ))
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        assert_eq!(
+            event.schedule,
+            goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                server: "github".into(),
+                event_kind: goat2_contracts::ScheduledTaskMcpEventKind::ResourcesUpdated,
+                filter: None,
+            }
+        );
+        assert_eq!(event.next_run_at, None);
+        let bad = host
+            .command(create(
+                "bad",
+                goat2_contracts::ScheduledTaskSchedule::McpEvent {
+                    server: "a..b".into(),
+                    event_kind: goat2_contracts::ScheduledTaskMcpEventKind::Notification,
+                    filter: None,
+                },
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.reason, "invalid_request");
+        let interval = host
+            .command(create(
+                "interval",
+                goat2_contracts::ScheduledTaskSchedule::Interval { every_ms: 600_000 },
+            ))
+            .await
+            .unwrap()
+            .scheduled_task
+            .unwrap();
+        let listed = host
+            .command(Command::ListScheduledTasks {
+                req_id: "list".into(),
+                client_request_id: "list".into(),
+                project_id: None,
+            })
+            .await
+            .unwrap()
+            .scheduled_tasks
+            .unwrap();
+        let ids: Vec<_> = listed
+            .iter()
+            .map(|t| t.scheduled_task_id.as_str())
+            .collect();
+        assert_eq!(ids, vec![interval.scheduled_task_id.as_str()]);
+        // Agents still see it through the service (MCP schedule.list).
+        assert!(
+            host.scheduled_tasks()
+                .list_tasks(None)
+                .unwrap()
+                .iter()
+                .any(|t| t.scheduled_task_id == event.scheduled_task_id)
+        );
+        host.shutdown().await;
+    }
 }

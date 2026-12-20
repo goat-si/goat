@@ -36,7 +36,7 @@ extension ThreadDetailViewModel {
             isStopping: isStoppingRun,
             run: runState,
             followUp: effectiveFollowUp,
-            isEditingQueuedMessage: false,
+            isEditingQueuedMessage: editingQueuedEntry != nil,
             isLocalCommand: ComposerLocalCommand.isLocal(draftText),
             deliveryDeferred: ComposerSendPresentation.deliveryDeferred(
                 phase: connection.phase,

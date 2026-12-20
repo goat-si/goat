@@ -313,7 +313,7 @@ public enum GoatThemePaletteID: String, CaseIterable, Identifiable, Sendable, Eq
             prOpen: GoatHexColor(hex: 0x6EE7B7),
             prMerged: GoatHexColor(hex: 0xC1AFFF),
             prClosed: GoatHexColor(hex: 0xFF7B86),
-            prDraft: GoatHexColor(hex: 0x9BA3B3),
+            prDraft: GoatHexColor(hex: 0xBCC2CF),
             diffAddForeground: GoatHexColor(hex: 0x6EE7B7),
             diffAddSurface: GoatHexColor(hex: 0x132A22),
             diffRemoveForeground: GoatHexColor(hex: 0xFF7B86),
@@ -613,6 +613,7 @@ public struct GoatScaledTypographyModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
+        let effectiveLocale = GoatTypography.isKoreanLocale(locale) ? locale : GoatL10n.activeLocale
         let clamped = GoatTypography.clampedPointSize(
             scaledSize,
             minimum: GoatTypography.minimumPointSize,
@@ -620,10 +621,10 @@ public struct GoatScaledTypographyModifier: ViewModifier {
         )
         let weight = GoatTypography.resolvedWeight(
             for: role,
-            locale: locale,
+            locale: effectiveLocale,
             isEmphasized: isEmphasized
         )
-        let tracking = GoatTypography.tracking(for: role, locale: locale)
+        let tracking = GoatTypography.tracking(for: role, locale: effectiveLocale)
         let font = Font.system(size: clamped, weight: weight, design: role.fontDesign)
         if tabularDigits {
             content

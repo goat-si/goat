@@ -11,9 +11,13 @@ struct TerminalGhosttySurface: UIViewRepresentable {
     let readOnly: Bool
     let focusRequest: Double
     let theme: TerminalThemeSpec
+    /// A new positive value reads the visible output (RN captureRequest, ThreadTerminalRouteScreen.tsx:214-220).
+    var captureRequest: Double = 0
+    var onCapture: (String) -> Void = { _ in }
     let onInput: (String) -> Void
     let onResize: (TerminalDimensions) -> Void
     let onError: (String) -> Void
+    var onLifecycleEvent: (@MainActor (LiveTerminalLifecycleEvent) -> Void)? = nil
     let onCompositionHandler: ((() -> String)?) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -23,9 +27,12 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         view.terminalKey = sessionID
         context.coordinator.onCompositionHandler = onCompositionHandler
         onCompositionHandler { [weak view] in view?.flushInputComposition(emit: false) ?? "" }
-        context.coordinator.subscription.start(
-            makeStream: { try await client.subscribeTerminalOutput(sessionID: sessionID) },
-            receive: { [weak view] data in view?.writeOutput(data, reset: false) },
+        let lifecycleHandler = onLifecycleEvent
+        context.coordinator.subscription.startResilient(
+            sessionID: sessionID,
+            client: client,
+            receive: { [weak view] data, reset in view?.writeOutput(data, reset: reset) },
+            onLifecycleEvent: { event in lifecycleHandler?(event) },
             fail: { message in onError(message) }
         )
         return view
@@ -46,6 +53,13 @@ struct TerminalGhosttySurface: UIViewRepresentable {
             guard let cols = payload["cols"] as? Int, let rows = payload["rows"] as? Int else { return }
             onResize(TerminalDimensions(cols: cols, rows: rows))
         }
+        // The view answers inside this update; hand the text over on the next main-queue turn so no state changes
+        // during the update. The handler is set before the request that fires it.
+        view.onCapture = { payload in
+            let text = payload["text"] as? String ?? ""
+            DispatchQueue.main.async { onCapture(text) }
+        }
+        view.captureRequest = captureRequest
     }
 
     static func dismantleUIView(_ view: GoatTerminalCoreView, coordinator: Coordinator) {
@@ -53,6 +67,7 @@ struct TerminalGhosttySurface: UIViewRepresentable {
         coordinator.onCompositionHandler?(nil)
         view.onInput = nil
         view.onResize = nil
+        view.onCapture = nil
     }
 
     final class Coordinator {

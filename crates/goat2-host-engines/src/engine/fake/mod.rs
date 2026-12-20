@@ -333,6 +333,23 @@ struct Shared {
     live_capabilities: Option<goat2_contracts::ProviderCapabilities>,
     /// Override for `EngineFactory::screen_approval_identity()`. `None` defaults to `true`.
     screen_approval_identity: Option<bool>,
+    /// B-08: what `supports_bot_api_confinement` answers (default false, as the trait).
+    bot_api_confinement: bool,
+    /// B-08: every confined start, as the driver received it.
+    confined_starts: Vec<FakeConfinedStart>,
+}
+
+/// B-08: one `start_bot_api_confined` call, for assertions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FakeConfinedStart {
+    pub thread_id: ThreadId,
+    pub runtime_mode: goat2_contracts::RuntimeMode,
+    pub cwd: String,
+    pub external_mcp_servers: usize,
+    pub skills_empty: bool,
+    pub native_subagent_limit: Option<u32>,
+    pub instructions: Option<String>,
+    pub resume: bool,
 }
 
 /// The fake engine factory. Clone it to keep a control handle.

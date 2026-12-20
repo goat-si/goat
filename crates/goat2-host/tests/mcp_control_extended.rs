@@ -48,66 +48,25 @@ const EXTENDED_PATHS: [&str; 12] = [
     "channel.status",
 ];
 
-const AGENT_WRITABLE_SETTINGS: [&str; 21] = [
+// Security-critical keys pinned explicitly; full expected lists & counts are derived from
+// goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA so adding a new HostSettings field
+// cannot leave a second hardcoded count drifting in this test binary (#6675).
+const CRITICAL_AGENT_WRITABLE_SETTINGS: &[&str] = &[
     "computerUseEnabled",
     "promptSuggestions",
-    "newWorktreesStartFromOrigin",
-    "textGenerationModelSelection",
-    "threadTitleInstructions",
-    "disabledGlobalSkills",
-    "disabledBuiltInSkills",
-    "agentToolListing",
     "mcpLazyStartServers",
     "mcpEagerServers",
-    "storageCleanup",
-    "worktreeCleanup",
-    "snoozePresets",
-    "snoozeLimitedThreads",
-    "autoResumeLimitedThreads",
-    "sidebarAutoSettleOnMerge",
-    "sidebarAutoSettleKeepPullRequests",
-    "sourceControlWritingStyle",
-    "sourceControlCustomInstructions",
-    "followChangeRequestTemplates",
     "automaticGitFetchInterval",
 ];
 
-const PERSON_ONLY_SETTINGS: [&str; 37] = [
-    "defaultExecutionMachine",
-    "enableComputerScreenCapture",
-    "githubAccountChoices",
-    "pullRequestWatchPolicy",
+const CRITICAL_PERSON_ONLY_SETTINGS: &[&str] = &[
     "mcpServers",
-    "goatBotAlerts",
-    "notifications",
-    "proactiveBot",
-    "allowedModelProviders",
-    "keepAwakeWhileAgentsWork",
-    "lanConnections",
-    "directMode",
-    "automaticRuntimeUpdates",
-    "automaticServerUpdates",
-    "enableAgentThemeWrites",
     "cuaStrictInputGuards",
     "finalConfirm",
     "enableAgentBrowserAccess",
     "blockedBrowserHosts",
-    "showAgentCursor",
-    "cursorNameLabel",
-    "cursorWindowBorder",
     "memoryEnabled",
     "memorySyncEnabled",
-    "memoryEpisodicRetention",
-    "memoryDreamEnabled",
-    "memoryDreamRequireL1Approval",
-    "memoryDreamModel",
-    "memoryDreamAuthorizedProviders",
-    "memorySemanticEnabled",
-    "tailscaleProxyRouting",
-    "cliProxyEnabled",
-    "cliProxyEndpoint",
-    "providerOrder",
-    "modelFavorites",
     "penImpl",
     "remoteLiveAccess",
 ];
@@ -270,6 +229,7 @@ impl TestEnv {
         let resp = self
             .host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -676,20 +636,41 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(all["status"], "ok", "{all}");
-    // 33 + proxy routing (3) + lanConnections (#4155) + DF-411 cuaStrictInputGuards (1)
-    // + githubAccountChoices (#4224) + providerOrder (#4257) + mcpLazyStartServers (PERF-P0-09)
-    // + enableAgentBrowserAccess (Part 6A-4) + directMode (TS-1) + remoteLiveAccess (2026-12-09)
-    // + blockedBrowserHosts (Track 6A-2) + notifications (#4885)
-    // + mcpEagerServers (Perf-R5) + finalConfirm (person only) + proactiveBot (person only)
-    // + promptSuggestions (agent writable) + memoryDreamAuthorizedProviders (#5494, person only)
-    // + memoryDreamModel (#5506, person only) + allowedModelProviders (PRD Part 2, person only)
-    // = 54 total (21 agent-writable, 33 person-only, including pullRequestWatchPolicy).
-    // + enableComputerScreenCapture (Part 90 G-01, person only) + defaultExecutionMachine (#6216) = 56 (35 person-only).
-    // + modelFavorites (#6330, person only) = 57 (36 person-only).
-    // + penImpl (Phase 4a-1, #6514, person only) = 58 (37 person-only).
-    assert_eq!(all["value"]["total"], 58);
-    assert_eq!(all["value"]["agentWritableCount"], 21);
-    assert_eq!(all["value"]["personOnlyCount"], 37);
+    let schema = &goat2_host_ports::mcp::control_extended::SETTINGS_SCHEMA;
+    let agent_writable_keys: Vec<&str> = schema
+        .iter()
+        .filter(|spec| spec.writable_by == "agent")
+        .map(|spec| spec.key)
+        .collect();
+    let person_only_keys: Vec<&str> = schema
+        .iter()
+        .filter(|spec| spec.writable_by == "person_only")
+        .map(|spec| spec.key)
+        .collect();
+    assert_eq!(
+        agent_writable_keys.len() + person_only_keys.len(),
+        schema.len(),
+        "every SETTINGS_SCHEMA entry must be either agent or person_only"
+    );
+    for key in CRITICAL_AGENT_WRITABLE_SETTINGS {
+        assert!(
+            agent_writable_keys.contains(key),
+            "critical agent-writable key '{key}' missing from SETTINGS_SCHEMA"
+        );
+    }
+    for key in CRITICAL_PERSON_ONLY_SETTINGS {
+        assert!(
+            person_only_keys.contains(key),
+            "critical person-only key '{key}' missing from SETTINGS_SCHEMA"
+        );
+    }
+
+    assert_eq!(all["value"]["total"], schema.len());
+    assert_eq!(
+        all["value"]["agentWritableCount"],
+        agent_writable_keys.len()
+    );
+    assert_eq!(all["value"]["personOnlyCount"], person_only_keys.len());
 
     let entries = all["value"]["settings"].as_array().unwrap();
     let by_key: BTreeMap<&str, &Value> = entries
@@ -697,7 +678,7 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
         .map(|entry| (entry["key"].as_str().unwrap(), entry))
         .collect();
 
-    for key in AGENT_WRITABLE_SETTINGS {
+    for key in &agent_writable_keys {
         let entry = by_key
             .get(key)
             .unwrap_or_else(|| panic!("missing agent-writable setting '{key}'"));
@@ -707,7 +688,7 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
         assert!(entry["description"].as_str().is_some_and(|s| !s.is_empty()));
     }
 
-    for key in PERSON_ONLY_SETTINGS {
+    for key in &person_only_keys {
         let entry = by_key
             .get(key)
             .unwrap_or_else(|| panic!("missing person-only setting '{key}'"));
@@ -728,8 +709,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(agent_only["status"], "ok");
-    assert_eq!(agent_only["value"]["total"], 21);
-    assert_eq!(agent_only["value"]["agentWritableCount"], 21);
+    assert_eq!(agent_only["value"]["total"], agent_writable_keys.len());
+    assert_eq!(
+        agent_only["value"]["agentWritableCount"],
+        agent_writable_keys.len()
+    );
     assert_eq!(agent_only["value"]["personOnlyCount"], 0);
 
     // Filter by writableBy: "person_only"
@@ -741,13 +725,11 @@ async fn environment_settings_schema_covers_all_host_settings_and_filters() {
     )
     .await;
     assert_eq!(person_only["status"], "ok");
-    // Every person-only key above (finalConfirm made 29, #5290; proactiveBot made 30, #5428;
-    // memoryDreamAuthorizedProviders made 31, #5494; memoryDreamModel made 32, #5506), and nothing else.
-    assert_eq!(person_only["value"]["total"], PERSON_ONLY_SETTINGS.len());
+    assert_eq!(person_only["value"]["total"], person_only_keys.len());
     assert_eq!(person_only["value"]["agentWritableCount"], 0);
     assert_eq!(
         person_only["value"]["personOnlyCount"],
-        PERSON_ONLY_SETTINGS.len()
+        person_only_keys.len()
     );
 
     // Filter by explicit keys
@@ -2386,4 +2368,45 @@ async fn native_channel_tools_follow_the_host_switch_and_reject_other_scopes_ove
         );
         env.shutdown().await;
     }
+}
+
+/// Regression guard for the #6416 stack overflow: `bot.create` over MCP is the deepest command
+/// chain in this file (MCP handler, command admission, bot roster edit, the bot's first thread).
+/// It runs on a thread with an explicit 1.5 MiB stack, below the 2 MiB default test-thread
+/// size, so a frame on that chain that grows back toward the default fails here first, even
+/// where `RUST_MIN_STACK` raises the default. Linux debug needs about 1.24 MiB today.
+#[test]
+fn bot_create_over_mcp_fits_a_one_and_a_half_mib_stack() {
+    std::thread::Builder::new()
+        .name("bot-create-1536k".into())
+        .stack_size(1536 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let env = TestEnv::start().await;
+                    let (tid, token) = env
+                        .start_thread("stack-guard", RuntimeMode::FullAccess)
+                        .await;
+                    let (_, created) = goat_call_with_bot_write_approval(
+                        &env,
+                        &tid,
+                        &token,
+                        "bot.create",
+                        json!({
+                            "name": "Stack Guard Bot",
+                            "purpose": "Stack guard",
+                            "clientRequestId": "stack-guard-bot"
+                        }),
+                    )
+                    .await;
+                    assert_eq!(created["status"], "ok", "{created}");
+                    env.shutdown().await;
+                });
+        })
+        .expect("spawn the 1.5 MiB thread")
+        .join()
+        .expect("bot.create over MCP failed on a 1.5 MiB stack");
 }

@@ -163,7 +163,8 @@ public struct PullRequestGuideTabContentView: View {
             }
 
             if let intro = guide.stops.first?.summary, !intro.isEmpty {
-                Text(intro).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
+                ThreadMarkdownRendererView(markdown: intro, isMutedProse: false, insideBorderedSurface: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
 
             VStack(alignment: .leading, spacing: 0) {
@@ -273,7 +274,8 @@ public struct PullRequestGuideStopContentView: View {
                 PullRequestGuideNoticeCard(notice: notice, onRefresh: onRefreshGuide, onGenerate: onGenerateGuide)
                 Text(stop.title).font(.system(size: 22, weight: .semibold)).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
                 if !stop.summary.isEmpty {
-                    Text(stop.summary).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
+                    ThreadMarkdownRendererView(markdown: stop.summary, isMutedProse: false, insideBorderedSurface: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let attention = stop.attention { attentionCard(attention) }
                 if isStale {
@@ -323,7 +325,7 @@ public struct PullRequestGuideStopContentView: View {
                     HStack(spacing: 8) {
                         Text(excerpt.path).font(GoatTokens.Typography.mono).foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1).truncationMode(.middle).frame(maxWidth: .infinity, alignment: .leading)
-                        Text("\(excerpt.start)\u{2013}\(excerpt.end)").font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
+                        Text(PullRequestNumberFormatting.lineRange(start: excerpt.start, end: excerpt.end)).font(GoatTokens.Typography.badge).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
                         Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(palette.iconMuted.color)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
@@ -338,7 +340,10 @@ public struct PullRequestGuideStopContentView: View {
                     }
                     .buttonStyle(.plain)
                 } else {
-                    Text(isLoadingDiff ? "Loading \(excerpt.path)\u{2026}" : "\(excerpt.path):\(excerpt.start)\u{2013}\(excerpt.end) is not in the loaded diff.")
+                    let fallbackMessage = isLoadingDiff
+                        ? "Loading \(excerpt.path)\u{2026}"
+                        : "\(excerpt.path):\(PullRequestNumberFormatting.lineRange(start: excerpt.start, end: excerpt.end)) is not in the loaded diff."
+                    Text(fallbackMessage)
                         .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).padding(12)
                 }
             }
@@ -389,7 +394,7 @@ public struct PullRequestGuideStopContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                     VStack(alignment: .leading, spacing: 4) {
                         Text(note.title).font(GoatTokens.Typography.rowTitle).foregroundStyle(palette.foreground.color)
-                        Text("\(PullRequestFilterRules.fileBasename(for: note.path)):\(note.line)")
+                        Text(PullRequestNumberFormatting.lineLocation(path: note.path, line: note.line))
                             .font(GoatTokens.Typography.caption).foregroundStyle(palette.foregroundMuted.color).goatTabularDigits()
                         Text(note.body).font(GoatTokens.Typography.body).foregroundStyle(palette.foreground.color).fixedSize(horizontal: false, vertical: true)
                     }

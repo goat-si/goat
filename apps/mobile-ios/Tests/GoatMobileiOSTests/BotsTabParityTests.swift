@@ -277,7 +277,7 @@ final class BotsTabParityTests: XCTestCase {
     }
 
     func testStatusLineStrings() {
-        let attention = BotStatusLine.resolve(
+        let attention = rosterStatusLine(
             bot("bot-main", activity: .needsAttention, unread: 3, machine: "Studio"),
             isMain: true
         )
@@ -285,34 +285,34 @@ final class BotsTabParityTests: XCTestCase {
         XCTAssertTrue(attention.needsYou)
         XCTAssertFalse(attention.working)
 
-        let counted = BotStatusLine.resolve(bot("m", needsYou: true, unread: 2, machine: "Studio"), isMain: false)
+        let counted = rosterStatusLine(bot("m", needsYou: true, unread: 2, machine: "Studio"), isMain: false)
         // Unread messages are not owned asks (rosterStatus.ts:115-117): the waiting line, never a count.
         XCTAssertEqual(counted.subtitle, "Needs you · Studio")
         XCTAssertTrue(counted.needsYou)
         XCTAssertFalse(counted.working)
 
-        let one = BotStatusLine.resolve(bot("m", needsYou: true, unread: 1, machine: "Mini"), isMain: false)
+        let one = rosterStatusLine(bot("m", needsYou: true, unread: 1, machine: "Mini"), isMain: false)
         XCTAssertEqual(one.subtitle, "Needs you · Mini")
 
-        let flagOnly = BotStatusLine.resolve(bot("m", needsYou: true, unread: 0, machine: "Mini"), isMain: false)
+        let flagOnly = rosterStatusLine(bot("m", needsYou: true, unread: 0, machine: "Mini"), isMain: false)
         XCTAssertEqual(flagOnly.subtitle, "Needs you · Mini")
 
-        let working = BotStatusLine.resolve(bot("m", activity: .working, machine: "Mini"), isMain: false)
+        let working = rosterStatusLine(bot("m", activity: .working, machine: "Mini"), isMain: false)
         XCTAssertEqual(working.subtitle, "Working · Mini")
         XCTAssertTrue(working.working)
         XCTAssertFalse(working.needsYou)
 
-        let needsYouWins = BotStatusLine.resolve(bot("m", activity: .working, needsYou: true, unread: 0, machine: "Mini"), isMain: false)
+        let needsYouWins = rosterStatusLine(bot("m", activity: .working, needsYou: true, unread: 0, machine: "Mini"), isMain: false)
         XCTAssertEqual(needsYouWins.subtitle, "Needs you · Mini")
         XCTAssertFalse(needsYouWins.working)
 
-        let main = BotStatusLine.resolve(bot("bot-main", role: "Coordinator", machine: "Studio"), isMain: true)
+        let main = rosterStatusLine(bot("bot-main", role: "Coordinator", machine: "Studio"), isMain: true)
         XCTAssertEqual(main.subtitle, "Main assistant")
 
-        let purpose = BotStatusLine.resolve(bot("m", role: "Reviews pull requests"), isMain: false)
+        let purpose = rosterStatusLine(bot("m", role: "Reviews pull requests"), isMain: false)
         XCTAssertEqual(purpose.subtitle, "Reviews pull requests")
 
-        let blank = BotStatusLine.resolve(bot("m", role: "   "), isMain: false)
+        let blank = rosterStatusLine(bot("m", role: "   "), isMain: false)
         XCTAssertEqual(blank.subtitle, "Member bot")
     }
 
@@ -407,7 +407,7 @@ final class BotsTabParityTests: XCTestCase {
             id: id,
             name: id,
             roleSummary: role,
-            machineName: machine,
+            machineID: machine,
             activityState: activity,
             needsYou: needsYou,
             unreadCount: unread,
@@ -426,4 +426,12 @@ final class BotsTabParityTests: XCTestCase {
     private func isolatedStore() -> UserDefaultsBotPinStore {
         UserDefaultsBotPinStore(defaults: isolatedDefaults())
     }
+}
+
+/// The status line at a fixed minute, with machines named after their ids.
+func rosterStatusLine(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
+    let machines = ["Studio", "Mini"].map {
+        MachineSummary(id: $0, name: $0, transportLabel: "LAN", status: .online, activeThreadCount: 0)
+    }
+    return BotStatusLine.resolve(bot, isMain: isMain, now: Date(timeIntervalSince1970: 0), machines: machines)
 }

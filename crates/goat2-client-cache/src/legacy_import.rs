@@ -5,6 +5,7 @@
 pub mod importer;
 mod snapshot;
 pub mod sources;
+mod sources_legacy_dbs;
 pub mod store;
 mod validate;
 

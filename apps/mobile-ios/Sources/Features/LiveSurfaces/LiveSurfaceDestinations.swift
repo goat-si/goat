@@ -16,19 +16,42 @@ public struct LiveSurfaceClients: Sendable {
         self.browser = browser
     }
 
-    /// The clients this build has. Release: none yet (core bridge pending). DEBUG preview-demo launch: the preview
-    /// clients, so the simulator can open and record both screens.
+    /// The clients this build has when no explicit `GoatCoreClientProtocol` is supplied.
     @MainActor public static var current: LiveSurfaceClients {
         #if DEBUG
-        if GoatPreviewDemoLaunch.isRequested() {
-            return LiveSurfaceClients(
-                device: PreviewDevicePreviewClient(followsRequestedThread: true, demoStreams: true),
-                browser: PreviewRemoteBrowserService()
-            )
-        }
+        if GoatPreviewDemoLaunch.isRequested() { return previewDemo }
         #endif
         return LiveSurfaceClients()
     }
+
+    /// Resolves live preview clients for `client` without synchronously touching SQLite/Keychain
+    /// pre-cutover. Preview-demo builds continue to use the deterministic demo fixtures.
+    @MainActor public static func resolve(for client: any GoatCoreClientProtocol) -> LiveSurfaceClients {
+        #if DEBUG
+        if GoatPreviewDemoLaunch.isRequested() { return previewDemo }
+        #endif
+        if let provider = client as? any GoatCoreLivePreviewProviding {
+            return provider.makeLiveSurfaceClients()
+        }
+        return LiveSurfaceClients()
+    }
+
+    /// Returns a view of these clients pinned to `environmentID` for strict multi-host isolation.
+    public func scoped(to environmentID: String) -> LiveSurfaceClients {
+        let trimmed = environmentID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return self }
+        let scopedDevice = (device as? any EnvironmentScopingDevicePreviewClient)?.scoped(to: trimmed) ?? device
+        let scopedBrowser = (browser as? any EnvironmentScopingRemoteBrowserService)?.scoped(to: trimmed) ?? browser
+        return LiveSurfaceClients(device: scopedDevice, browser: scopedBrowser)
+    }
+
+    #if DEBUG
+    /// The preview-demo clients, made once.
+    @MainActor static let previewDemo = LiveSurfaceClients(
+        device: PreviewDevicePreviewClient(followsRequestedThread: true, demoStreams: true),
+        browser: PreviewRemoteBrowserService()
+    )
+    #endif
 }
 
 /// What a launch asks the opened screen to show first. Deep links carry none and get the default.

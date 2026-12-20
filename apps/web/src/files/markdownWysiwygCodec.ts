@@ -3,6 +3,18 @@
 // reference definitions, inline images, and original line endings byte-for-byte verbatim while
 // letting headings, prose, formatting, links, lists, task checklists, quotes, and code blocks edit live.
 import type { JSONContent } from "@tiptap/core";
+import { parseFenceOpenerLine } from "@goat2/client/fence-opener";
+import {
+  isTableSeparatorLine,
+  matchHeadingLine,
+  matchListItemLine,
+  matchTaskItemLine,
+  replaceFootnotes,
+  replaceImages,
+  replaceLinkedImages,
+  replaceMarkdownLinks,
+  replaceRawInlineHtml,
+} from "./markdownWysiwygLinear";
 
 export type RawMarkdownBlockKind = "table" | "mermaid" | "html" | "math" | "callout" | "raw";
 
@@ -14,12 +26,9 @@ export interface MarkdownEnvelope {
 }
 
 const FRONTMATTER_RE = /^---\r?\n[\s\S]*?\r?\n---(?:\r?\n(?:[ \t]*\r?\n)*|$)/;
-const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?\s*$/;
 const HTML_BLOCK_START_RE = /^\s*<(?:!--|!DOCTYPE|[a-zA-Z][\w-]*(?:\s|>|\/|$))/;
 const REF_DEF_RE = /^\s*\[(?:\^)?[^\]]+\]:\s+/;
 const ALERT_START_RE = /^\s*>\s*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
-const TASK_ITEM_RE = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/;
-const LIST_ITEM_RE = /^(\s*)(?:([-*+])|(\d+)\.)\s+(.*)$/;
 
 export function splitMarkdownFrontmatter(markdown: string): MarkdownEnvelope {
   const eol: "\n" | "\r\n" = markdown.includes("\r\n") ? "\r\n" : "\n";
@@ -86,9 +95,7 @@ function renderInlineMarkdownToHtml(raw: string): string {
   };
 
   // 1. Preserve linked images/badges ([![alt](img)](href)) verbatim before standalone images or links.
-  let text = raw.replace(/\[!\[[^\]]*\]\([^)\n]+\)\]\([^)\s\n]+\)/g, (match) =>
-    stash(renderRawInlineSpan(match), match),
-  );
+  let text = replaceLinkedImages(raw, ({ full }) => stash(renderRawInlineSpan(full), full));
 
   // 2. Preserve inline code spans so inner syntax stays literal.
   text = text.replace(/`([^`\n]+)`/g, (match, code: string) =>
@@ -96,24 +103,22 @@ function renderInlineMarkdownToHtml(raw: string): string {
   );
 
   // 3. Preserve inline markdown images verbatim as lossless inline atoms.
-  text = text.replace(/!\[[^\]]*\]\([^)\n]+\)/g, (match) =>
-    stash(renderRawInlineSpan(match), match),
-  );
+  text = replaceImages(text, ({ full }) => stash(renderRawInlineSpan(full), full));
 
   // 4. Preserve inline footnotes [^id] and inline math $...$ verbatim.
-  text = text.replace(/\[\^[^\]\s]+\]/g, (match) => stash(renderRawInlineSpan(match), match));
+  text = replaceFootnotes(text, ({ full }) => stash(renderRawInlineSpan(full), full));
   text = text.replace(/(^|[^\\$])\$([^$\n]+?)\$/g, (_m, prefix: string, expr: string) => {
     const mathRaw = `$${expr}$`;
     return `${prefix}${stash(renderRawInlineSpan(mathRaw), mathRaw)}`;
   });
 
   // 5. Preserve raw inline HTML tags (e.g. <kbd>⌘K</kbd>, <sup>1</sup>, <br/>) verbatim.
-  text = text.replace(/<[a-zA-Z][\w-]*(?:\s[^>\n]*)?>[^<\n]*<\/[a-zA-Z][\w-]*>|<[a-zA-Z][\w-]*(?:\s[^>\n]*)?\s*\/>/g, (match) => {
-    return stash(renderRawInlineSpan(match), match);
-  });
+  text = replaceRawInlineHtml(text, ({ full }) => stash(renderRawInlineSpan(full), full));
 
   // 6. Markdown links [label](href) -> TipTap Link mark (or lossless raw inline if unsafe or wrapping code/atoms).
-  text = text.replace(/\[([^\]\n]+)\]\(([^)\s\n]+)\)/g, (full, label: string, href: string) => {
+  text = replaceMarkdownLinks(text, ({ full, captures }) => {
+    const label = captures[0] ?? "";
+    const href = captures[1] ?? "";
     const rawLink = expandTokens(full, "raw");
     const renderedLabel = expandTokens(formatInlineMarks(escapeHtml(label)), "html");
     if (!isSafeLinkHref(href) || /<(?:code|span\s+data-raw-inline-markdown)/.test(renderedLabel)) {
@@ -147,7 +152,7 @@ function isTableStart(lines: readonly string[], index: number): boolean {
   const separator = lines[index + 1] ?? "";
   if (!header.includes("|") || !separator.includes("-")) return false;
   if (!separator.includes("|")) return false;
-  return TABLE_SEPARATOR_RE.test(separator);
+  return isTableSeparatorLine(separator);
 }
 
 interface ListFrame {
@@ -173,12 +178,12 @@ export function markdownBodyToWysiwygHtml(body: string): string {
     }
 
     // Fenced code block (``` or ~~~), including info strings with metadata (e.g. ```ts title="app.ts").
-    const fenceMatch = /^(`{3,}|~{3,})([^\n]*)$/.exec(line.trimStart());
-    if (fenceMatch && !(fenceMatch[1]?.startsWith("`") && (fenceMatch[2] ?? "").includes("`"))) {
-      const fence = fenceMatch[1] ?? "```";
+    const fenceMatch = parseFenceOpenerLine(line.trimStart(), { indent: "none", forbiddenInInfo: "\n" });
+    if (fenceMatch && !(fenceMatch.marker === "`" && fenceMatch.info.includes("`"))) {
+      const fence = fenceMatch.fence;
       const fenceChar = fence[0] ?? "`";
       const fenceLen = fence.length;
-      const infoString = (fenceMatch[2] ?? "").trim();
+      const infoString = fenceMatch.info.trim();
       const lang = infoString.split(/\s+/)[0] ?? "";
       const hasMetadata = infoString.length > lang.length;
       const rawLines = [line];
@@ -266,10 +271,10 @@ export function markdownBodyToWysiwygHtml(body: string): string {
     }
 
     // ATX heading
-    const headingMatch = /^(#{1,6})\s+(.*)$/.exec(line);
+    const headingMatch = matchHeadingLine(line);
     if (headingMatch) {
-      const level = headingMatch[1]?.length ?? 1;
-      const bodyText = headingMatch[2] ?? "";
+      const level = headingMatch.captures[0]?.length ?? 1;
+      const bodyText = headingMatch.captures[1] ?? "";
       html.push(`<h${level}>${renderInlineMarkdownToHtml(bodyText)}</h${level}>`);
       i += 1;
       continue;
@@ -305,15 +310,15 @@ export function markdownBodyToWysiwygHtml(body: string): string {
     }
 
     // Task checklist (- [ ] / - [x]), supporting nested indented task lists.
-    if (TASK_ITEM_RE.test(line)) {
+    if (matchTaskItemLine(line)) {
       const taskStack: number[] = [];
       const out: string[] = [];
       while (i < lines.length) {
-        const m = TASK_ITEM_RE.exec(lines[i] ?? "");
+        const m = matchTaskItemLine(lines[i] ?? "");
         if (!m) break;
-        const indent = m[1]?.length ?? 0;
-        const checked = (m[2] ?? " ").toLowerCase() === "x";
-        const content = m[3] ?? "";
+        const indent = m.captures[0]?.length ?? 0;
+        const checked = (m.captures[1] ?? " ").toLowerCase() === "x";
+        const content = m.captures[2] ?? "";
 
         while (true) {
           const top = taskStack.at(-1);
@@ -341,19 +346,19 @@ export function markdownBodyToWysiwygHtml(body: string): string {
     }
 
     // Unordered / Ordered list (supports nested lists via indentation and custom ol start)
-    if (LIST_ITEM_RE.test(line)) {
+    if (matchListItemLine(line)) {
       const stack: ListFrame[] = [];
       const out: string[] = [];
       while (i < lines.length) {
         const current = lines[i] ?? "";
-        if (TASK_ITEM_RE.test(current)) break;
-        const m = LIST_ITEM_RE.exec(current);
+        if (matchTaskItemLine(current)) break;
+        const m = matchListItemLine(current);
         if (!m) break;
-        const indent = m[1]?.length ?? 0;
-        const kind: "ul" | "ol" = m[2] ? "ul" : "ol";
-        const startNum = m[3] ? Number.parseInt(m[3], 10) : 1;
+        const indent = m.captures[0]?.length ?? 0;
+        const kind: "ul" | "ol" = m.captures[1] ? "ul" : "ol";
+        const startNum = m.captures[2] ? Number.parseInt(m.captures[2], 10) : 1;
         const openTag = kind === "ol" && Number.isFinite(startNum) && startNum !== 1 ? `<ol start="${startNum}">` : `<${kind}>`;
-        const content = m[4] ?? "";
+        const content = m.captures[3] ?? "";
 
         while (true) {
           const top = stack.at(-1);
@@ -399,11 +404,11 @@ export function markdownBodyToWysiwygHtml(body: string): string {
           isTableStart(lines, i) ||
           HTML_BLOCK_START_RE.test(current) ||
           REF_DEF_RE.test(current) ||
-          /^(#{1,6})\s+/.test(current) ||
+          matchHeadingLine(current) ||
           /^\s*(?:---+|\*\*\*+|___+)\s*$/.test(current) ||
           /^\s*>\s?/.test(current) ||
-          TASK_ITEM_RE.test(current) ||
-          LIST_ITEM_RE.test(current))
+          matchTaskItemLine(current) ||
+          matchListItemLine(current))
       ) {
         break;
       }

@@ -44,6 +44,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -292,15 +293,25 @@ class GoatWorkspaceNavigationView(
     val overlay = expanded || progress != 0f
     LaunchedEffect(overlay) { onOverlayChange(mapOf("overlay" to overlay)) }
     // The activity handles Back before React Native, so an open rail closes first.
-    val backDispatcher = (appContext.currentActivity as? ComponentActivity)?.onBackPressedDispatcher
-    DisposableEffect(backDispatcher, expanded) {
-      val callback = object : OnBackPressedCallback(expanded) {
+    // Keep one registered callback and toggle isEnabled instead of removing/re-adding on every
+    // expanded flip (which would reorder it above newer overlays on OnBackPressedDispatcher),
+    // and disable it synchronously inside handleOnBackPressed before Compose recomposes.
+    val activity = appContext.currentActivity as? ComponentActivity
+    val backDispatcher = activity?.onBackPressedDispatcher
+    val backCallback = remember {
+      object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
+          isEnabled = false
           expanded = false
         }
       }
-      backDispatcher?.addCallback(callback)
-      onDispose { callback.remove() }
+    }
+    SideEffect { backCallback.isEnabled = expanded }
+    DisposableEffect(activity, backDispatcher, backCallback) {
+      if (activity != null && backDispatcher != null) {
+        backDispatcher.addCallback(activity, backCallback)
+      }
+      onDispose { backCallback.remove() }
     }
     val railWidth = if (compactRail) COMPACT_RAIL_WIDTH else RAIL_WIDTH
     val expandedWidth = if (compactRail) COMPACT_EXPANDED_RAIL_WIDTH else EXPANDED_RAIL_WIDTH

@@ -20,6 +20,10 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot
     func goatBotSetRoutineEnabled(botID: String, routineID: String, enabled: Bool) async throws -> GoatBotRoutine
     func goatBotRunRoutineNow(botID: String, routineID: String) async throws
+    func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws
+    func goatBotDeleteRoutine(botID: String, routineID: String) async throws
+    func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
+    func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -51,6 +55,16 @@ public extension GoatBotClientCalls {
         throw unattached("setRoutineEnabled")
     }
     func goatBotRunRoutineNow(botID: String, routineID: String) async throws { throw unattached("runRoutineNow") }
+    func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
+        throw unattached("upsertScheduledTask")
+    }
+    func goatBotDeleteRoutine(botID: String, routineID: String) async throws { throw unattached("deleteScheduledTask") }
+    func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        throw unattached("updateModel")
+    }
+    func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
+        throw unattached("loadBotAvatar")
+    }
 }
 
 /// Stands in for a client that has no bot calls: every call takes the failing default.
@@ -100,5 +114,14 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func runRoutineNow(botID: String, routineID: String) async throws {
         try await calls.goatBotRunRoutineNow(botID: botID, routineID: routineID)
+    }
+    public func upsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
+        try await calls.goatBotUpsertCheckIn(botID: botID, botThreadID: botThreadID, timeOfDay: timeOfDay, weekdays: weekdays)
+    }
+    public func deleteRoutine(botID: String, routineID: String) async throws {
+        try await calls.goatBotDeleteRoutine(botID: botID, routineID: routineID)
+    }
+    public func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        try await calls.goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
     }
 }

@@ -304,7 +304,13 @@ fn wake_policy_table() {
     e.to.push(owner.clone());
     assert!(BoardEffectiveWakePolicy::Always.wakes_owner(&e, &owner));
     assert!(BoardEffectiveWakePolicy::EscalationOnly.wakes_owner(&e, &owner));
+    // Direct owner-addressed Ask is a doorbell even on BoardOnly; routine Progress stays silent.
+    assert!(BoardEffectiveWakePolicy::BoardOnly.wakes_owner(&e, &owner));
+    e.kind = BoardEventKind::Progress;
     assert!(!BoardEffectiveWakePolicy::BoardOnly.wakes_owner(&e, &owner));
+    e.kind = BoardEventKind::Blocked;
+    e.to.clear();
+    assert!(BoardEffectiveWakePolicy::BoardOnly.wakes_owner(&e, &owner));
     e.kind = BoardEventKind::Emergency;
     assert!(BoardEffectiveWakePolicy::BoardOnly.wakes_owner(&e, &owner));
 }

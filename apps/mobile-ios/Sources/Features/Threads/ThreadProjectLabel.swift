@@ -37,11 +37,27 @@ public enum ThreadProjectLabel {
 
 /// A project the filter offers: keyed by project id, shown by its folder label.
 public struct ThreadProjectOption: Hashable, Sendable {
+    /// Sentinel filter key for scratch / no-project threads (RN `No project` filter menu option).
+    public static let noProjectKey = "__goat_no_project__"
+
     public let key: String
     public let label: String
+
+    public init(key: String, label: String) {
+        self.key = key
+        self.label = label
+    }
 }
 
 extension ThreadSummary {
+    /// True when the thread belongs to RN's scratch ("No project") bucket rather than a named project.
+    public var isScratchProject: Bool {
+        if projectID == newTaskNoProjectStartLocationID { return true }
+        if projectTitle?.trimmingCharacters(in: .whitespacesAndNewlines) == "No project" { return true }
+        let hasWorkspaceRoot = projectWorkspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+        return projectID.isEmpty && projectName.isEmpty && !hasWorkspaceRoot
+    }
+
     /// The filter key: environment and project id as RN keys a project (`threadListV2.ts:476-500`), or the older
     /// project name when a client sends no id.
     public var projectKey: String { projectID.isEmpty ? projectName : "\(machineID):\(projectID)" }
@@ -54,13 +70,42 @@ extension ThreadSummary {
         }
         return ThreadProjectLabel.folderLabel(nil, projectName)
     }
+
+    /// RN's row origin (`thread-list-v2-row-meta.tsx:119`): the workspace folder first, the project title only without
+    /// one; never an id. The filter keeps `projectLabel` (the title first, `homeThreadList.ts:170-180`).
+    public var rowProjectLabel: String? {
+        if projectTitle != nil || projectWorkspaceRoot != nil {
+            if let folder = ThreadProjectLabel.folderLabel(projectWorkspaceRoot, nil) { return folder }
+            return ThreadProjectLabel.folderLabel(nil, projectTitle)
+        }
+        return ThreadProjectLabel.folderLabel(nil, projectName)
+    }
 }
 
 /// The row's second line: the project folder, then the machine (RN `ThreadListV2RowOrigin`, environment label).
 enum ThreadRowOrigin {
     static func text(for thread: ThreadSummary, remoteMachineName: String?) -> String {
-        var parts = [thread.projectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
+        var parts = [thread.rowProjectLabel ?? "", thread.machineName].filter { !$0.isEmpty }
         if let remote = remoteMachineName, !parts.contains(remote) { parts.append(remote) }
         return parts.joined(separator: " · ")
     }
+
+    /// RN's meta line split (`thread-list-v2-items.tsx:987-1262`): the project origin takes the flexible leading space,
+    /// and the machine label follows the pull request badge at the trailing edge. The label is RN `threadMachineLabel`
+    /// (`threadMachine.ts:32-37`, `HomeScreen.tsx:701-706`): the remote machine, else this machine only when more than
+    /// one machine is connected.
+    static func meta(for thread: ThreadSummary, remoteMachineName: String?, showsMachine: Bool = true) -> ThreadRowMeta {
+        let environment: String
+        if let remote = remoteMachineName, !remote.isEmpty {
+            environment = remote
+        } else {
+            environment = showsMachine ? thread.machineName : ""
+        }
+        return ThreadRowMeta(origin: thread.rowProjectLabel ?? "", environment: environment)
+    }
+}
+
+struct ThreadRowMeta: Equatable {
+    let origin: String
+    let environment: String
 }

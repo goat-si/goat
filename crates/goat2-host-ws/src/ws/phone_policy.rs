@@ -11,9 +11,17 @@ pub enum PhoneFramePolicy {
     Scope(&'static str),
     /// Requires every listed scope.
     Scopes(&'static [&'static str]),
+    /// Requires an owner-lineage pairing (`PhoneTrustLevel::Owner`: a phone on this host's phone
+    /// list or verified against the mesh's bound account) holding every listed scope. A temporary
+    /// web session never passes, whatever scopes it holds.
+    OwnerScopes(&'static [&'static str]),
     /// Strictly local-UI-only by explicit product or security decision (never allowed over Pen).
     LocalUiOnly,
 }
+
+#[path = "phone_policy_routines.rs"]
+mod routines;
+pub use routines::ROUTINE_WRITE_SCOPES;
 
 /// Exhaustive frame -> required scope / policy mapping for every [ClientFrame] variant.
 ///
@@ -371,37 +379,13 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         // The person at this machine pauses or cuts remote viewers here; a phone is a remote viewer.
         ClientFrame::LiveViewRemoteGuard { .. } => PhoneFramePolicy::LocalUiOnly,
 
-        // Verdict 49: allowed on phone socket ONLY when toggling `enabled` and leaving every other
-        // mutable field omitted. Destructure every field explicitly (no `..`) so any newly added
-        // field requires an explicit security decision before compiling.
-        ClientFrame::UpdateScheduledTask {
-            req_id: _,
-            client_request_id: _,
-            scheduled_task_id: _,
-            title,
-            prompt,
-            schedule,
-            notification_policy,
-            enabled,
-            bound_thread_id,
-            fresh_session,
-            gate_script,
-            gate_timeout_ms,
-        } => {
-            if enabled.is_some()
-                && title.is_none()
-                && prompt.is_none()
-                && schedule.is_none()
-                && notification_policy.is_none()
-                && bound_thread_id.is_none()
-                && fresh_session.is_none()
-                && gate_script.is_none()
-                && gate_timeout_ms.is_none()
-            {
-                PhoneFramePolicy::Scope("orchestration:operate")
-            } else {
-                PhoneFramePolicy::LocalUiOnly
-            }
+        // Routine create, edit, delete and signing-secret rotation (W2-B09): owner scopes, with gate
+        // scripts, team-routine prompts, thread bindings and webhook schedules local-UI only.
+        ClientFrame::UpdateScheduledTask { .. }
+        | ClientFrame::CreateScheduledTask { .. }
+        | ClientFrame::DeleteScheduledTask { .. }
+        | ClientFrame::RotateScheduledTaskWebhookToken { .. } => {
+            routines::routine_write_policy(frame)
         }
 
         // diagnostics:read
@@ -800,14 +784,19 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
         | ClientFrame::RevertCheckpoint { .. }
         | ClientFrame::CheckpointRestore { .. }
         | ClientFrame::CheckpointRedo { .. }
-        // - Verdict 49: scheduled task creation, permanent deletion, bot waits, and team routine catalog stay desktop-only
-        | ClientFrame::CreateScheduledTask { .. }
-        | ClientFrame::DeleteScheduledTask { .. }
-        // - Webhook routine request history (payloads), test, replay and URL token rotation
+        // - Verdict 49: bot waits and the team routine catalog stay desktop-only (routine create and
+        //   delete moved to owner phones with ROUTINE_WRITE_SCOPES, W2-B09)
+        // - Webhook routine request history (payloads), test, replay and URL token rotation (W1-A);
+        //   an owner phone rotates only a signed routine's signing secret
+        //   (rotate_scheduled_task_webhook_token, W2-B09)
         | ClientFrame::ListWebhookDeliveries { .. }
         | ClientFrame::TestWebhookTask { .. }
         | ClientFrame::ReplayWebhookDelivery { .. }
         | ClientFrame::RotateWebhookToken { .. }
+        // - App event routine catalog (connections), test events and attempt history
+        | ClientFrame::ListAppEventCatalog { .. }
+        | ClientFrame::TestAppEventTask { .. }
+        | ClientFrame::ListAppEventAttempts { .. }
         | ClientFrame::ListBotWaits { .. }
         | ClientFrame::CancelBotWait { .. }
         | ClientFrame::ListTeamRoutines { .. }
@@ -851,6 +840,23 @@ pub fn phone_frame_policy(frame: &ClientFrame) -> PhoneFramePolicy {
 
         ClientFrame::SlackChannel { request, .. } => slack_channel_policy(request),
         ClientFrame::BotChannel { request, .. } => bot_channel_policy(request),
+        ClientFrame::BotApi { request, .. } => bot_api_policy(request),
+    }
+}
+
+/// B-08: a paired phone may read a bot's API status and call audit; turning the API on or off,
+/// minting or replacing a key and the owner grant stay on this computer (a key is shown once, and
+/// the owner grant widens what an outside caller can do). No wildcard arm.
+pub fn bot_api_policy(op: &goat2_contracts::bot_api::BotApiOp) -> PhoneFramePolicy {
+    use goat2_contracts::bot_api::BotApiOp as Op;
+    match op {
+        Op::Status { .. } | Op::ListAttempts { .. } => {
+            PhoneFramePolicy::Scope("orchestration:read")
+        }
+        Op::Enable { .. }
+        | Op::RotateKey { .. }
+        | Op::Disable { .. }
+        | Op::SetActsAsOwner { .. } => PhoneFramePolicy::LocalUiOnly,
     }
 }
 
@@ -905,14 +911,30 @@ pub fn bot_channel_policy(op: &goat2_contracts::BotChannelOp) -> PhoneFramePolic
     }
 }
 
-/// Checks whether `frame` is authorized for a paired Pen session holding `scopes`.
+/// Checks whether `frame` is authorized for an owner-paired Pen session holding `scopes`.
 pub fn phone_frame_allowed_for_scopes<S: AsRef<str>>(frame: &ClientFrame, scopes: &[S]) -> bool {
+    phone_frame_allowed_for_grant(frame, goat2_contracts::PhoneTrustLevel::Owner, scopes)
+}
+
+/// Checks whether `frame` is authorized for a paired Pen session with this live trust level and
+/// `scopes` (the pairing's current grant).
+pub fn phone_frame_allowed_for_grant<S: AsRef<str>>(
+    frame: &ClientFrame,
+    trust: goat2_contracts::PhoneTrustLevel,
+    scopes: &[S],
+) -> bool {
+    let holds_all = |required: &[&str]| {
+        required
+            .iter()
+            .all(|scope| scopes.iter().any(|s| s.as_ref() == *scope))
+    };
     match phone_frame_policy(frame) {
         PhoneFramePolicy::SessionControl => true,
         PhoneFramePolicy::Scope(required) => scopes.iter().any(|s| s.as_ref() == required),
-        PhoneFramePolicy::Scopes(required) => required
-            .iter()
-            .all(|scope| scopes.iter().any(|s| s.as_ref() == *scope)),
+        PhoneFramePolicy::Scopes(required) => holds_all(required),
+        PhoneFramePolicy::OwnerScopes(required) => {
+            trust == goat2_contracts::PhoneTrustLevel::Owner && holds_all(required)
+        }
         PhoneFramePolicy::LocalUiOnly => false,
     }
 }
@@ -941,7 +963,11 @@ pub fn temporary_web_frame_allowed(frame: &ClientFrame) -> bool {
     ) {
         return false;
     }
-    phone_frame_allowed_for_scopes(frame, goat2_contracts::TEMPORARY_WEB_SESSION_SCOPES)
+    phone_frame_allowed_for_grant(
+        frame,
+        goat2_contracts::PhoneTrustLevel::TemporaryWeb,
+        goat2_contracts::TEMPORARY_WEB_SESSION_SCOPES,
+    )
 }
 
 #[cfg(test)]

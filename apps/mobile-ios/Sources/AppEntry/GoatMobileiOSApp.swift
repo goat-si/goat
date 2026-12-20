@@ -12,7 +12,10 @@ struct GoatMobileiOSApp: App {
             #if canImport(UIKit)
             #if DEBUG
             if GoatPreviewDemoLaunch.isRequested() {
-                GoatAppRootView(client: PreviewGoatCoreClient(), identity: .preview)
+                let _ = GoatCoreLog.info(
+                    "Active core client: PreviewGoatCoreClient (penChannel=\(GoatPreviewDemoLaunch.identity().penChannel.rawValue), reason=debug_preview_launch_flag)"
+                )
+                GoatAppRootView(client: PreviewGoatCoreClient(), identity: GoatPreviewDemoLaunch.identity())
             } else {
                 liveRootView
             }
@@ -31,7 +34,7 @@ struct GoatMobileiOSApp: App {
     #if canImport(UIKit)
     private var liveRootView: GoatAppRootView {
         GoatAppRootView(
-            client: UnconfiguredGoatCoreClient(),
+            client: appDelegate.bootstrap.coreClient,
             identity: appDelegate.bootstrap.identity,
             protectedDataGate: appDelegate.bootstrap.protectedDataGate,
             cutoverGate: appDelegate.bootstrap.cutoverGate

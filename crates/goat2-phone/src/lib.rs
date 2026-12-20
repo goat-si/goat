@@ -20,6 +20,8 @@ mod engine;
 mod frontier_regression_tests;
 #[cfg(test)]
 mod frontier_tests;
+#[cfg(all(test, unix))]
+mod guard_defaults_tests;
 mod guards;
 #[cfg(all(test, unix))]
 mod home_escape_tests;
@@ -63,18 +65,19 @@ pub use adb_addr::{resolve_adb_server_addr, resolve_adb_server_addr_from};
 pub use cover::CoverRecheck;
 pub use engine::{CommandEngine, MockPhoneDriver, default_sidecar_capabilities};
 pub use guards::{
-    ControlLockDenied, ControlLockLease, ControlLockState, ControlLockTable, CurtainSnapshot,
-    DEFAULT_ALLOWED_URL_SCHEMES, DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES,
-    DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard, EmergencyStopDeviceError,
-    EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES, IMMUTABLE_PROTECTED_PHONE_BUNDLES,
-    InMemorySecretProvider, InMemoryVault, LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN,
-    MAX_CUSTOM_PROTECTED_APP_ENTRIES, MAX_OPEN_URL_BYTES, NeutralPolicyGuard,
-    PROTECTED_APPS_SCHEMA_VERSION, PixelGuard, PixelGuardConfig, PrivacyCurtainGate,
-    PrivacyCurtainHold, ProtectedAppsConfig, ProtectedAppsMigrationResult, ResumeToken,
-    SecretScopePolicy, SensitiveSurfaceLeak, TaintState, TaintTracker, UrlOpenPolicy,
-    UrlValidationError, ValidatedOpenUrl, WaitAuthChallenge, WaitAuthController, WaitAuthIssue,
-    WaitAuthRejection, WaitAuthResumed, detect_sensitive_surface_leak, is_hard_blocked_scheme,
-    is_immutable_protected, migrate_protected_apps_once, normalize_bundle_id, validate_open_url,
+    ALLOW_FLAG_SECURE_ARG, ALLOW_SENSITIVE_APPS_ARG, ControlLockDenied, ControlLockLease,
+    ControlLockState, ControlLockTable, CurtainSnapshot, DEFAULT_ALLOWED_URL_SCHEMES,
+    DEFAULT_SENSITIVE_PHONE_BUNDLE_PREFIXES, DEFAULT_SENSITIVE_PHONE_BUNDLES, DenylistPolicyGuard,
+    EmergencyStopDeviceError, EmergencyStopReport, HARD_BLOCKED_URL_SCHEMES,
+    IMMUTABLE_PROTECTED_PHONE_BUNDLES, InMemorySecretProvider, InMemoryVault,
+    LegacyProtectedAppsV1, MAX_BUNDLE_ID_LEN, MAX_CUSTOM_PROTECTED_APP_ENTRIES, MAX_OPEN_URL_BYTES,
+    NeutralPolicyGuard, PROTECTED_APPS_SCHEMA_VERSION, PhoneGuardToggles, PixelGuard,
+    PixelGuardConfig, PrivacyCurtainGate, PrivacyCurtainHold, ProtectedAppsConfig,
+    ProtectedAppsMigrationResult, ResumeToken, SecretScopePolicy, SensitiveSurfaceLeak, TaintState,
+    TaintTracker, UrlOpenPolicy, UrlValidationError, ValidatedOpenUrl, WaitAuthChallenge,
+    WaitAuthController, WaitAuthIssue, WaitAuthRejection, WaitAuthResumed,
+    detect_sensitive_surface_leak, is_hard_blocked_scheme, is_immutable_protected,
+    migrate_protected_apps_once, normalize_bundle_id, relax_flag_secure, validate_open_url,
 };
 pub use input_budget::{InputBudget, scope_input_budget};
 pub use ios_diagnostics::{
@@ -105,8 +108,9 @@ pub use provision::{
     is_packaged_host, provision_sidecar, provision_sidecar_with_ops,
 };
 pub use refusal::{
-    is_transient_busy_code, recovery_next_step, secure_fill_refusal_code,
-    sensitive_surface_refusal_code, transient_busy_code,
+    extract_driver_not_sent_code, extract_embedded_policy_subcode, is_transient_busy_code,
+    recovery_next_step, secure_fill_refusal_code, sensitive_surface_refusal_code,
+    transient_busy_code,
 };
 pub use sidecar::{
     GRACEFUL_SHUTDOWN_GRACE, MAX_UDS_LINE_BYTES, PhysicalIosSidecarHandle,

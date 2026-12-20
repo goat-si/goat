@@ -74,6 +74,10 @@ pub struct WebhookTaskSnapshot {
     /// the model turns its owner turned off once it lands on the target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<StoredWebhookRouting>,
+    /// The request id of the signing-secret rotation last applied to the routine (`webhook_secret_rotations`,
+    /// W2-B09), so a retry of that request on the target is answered as already applied instead of rotating again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_secret_rotation: Option<String>,
 }
 
 impl WebhookTaskSnapshot {
@@ -110,6 +114,13 @@ impl WebhookTaskSnapshot {
                     "invalid portable webhook routing".into(),
                 ));
             }
+        }
+        if self.applied_secret_rotation.as_deref().is_some_and(|id| {
+            id.is_empty() || id.len() > 256 || !id.bytes().all(|b| (0x21..=0x7e).contains(&b))
+        }) {
+            return Err(ScheduleError::InvalidRequest(
+                "invalid portable webhook rotation record".into(),
+            ));
         }
         let mut admission_ids = BTreeSet::new();
         for row in &self.admissions {
@@ -207,6 +218,7 @@ pub fn snapshot_webhook_task(
         .optional()
         .map_err(db_err)?;
     let routing = read_routing(&tx, task_id)?;
+    let applied_secret_rotation = read_applied_rotation(&tx, task_id)?;
     tx.commit().map_err(db_err)?;
     let snapshot = WebhookTaskSnapshot {
         task,
@@ -214,6 +226,7 @@ pub fn snapshot_webhook_task(
         deliveries,
         capture_armed_at_ms,
         routing,
+        applied_secret_rotation,
     };
     snapshot.validate()?;
     Ok(Some(snapshot))
@@ -243,7 +256,10 @@ pub fn import_webhook_task(
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(db_err)?;
     if let Some(existing) = read_task(&tx, &snapshot.task.id)? {
-        if existing != imported_task || read_routing(&tx, &snapshot.task.id)? != snapshot.routing {
+        if existing != imported_task
+            || read_routing(&tx, &snapshot.task.id)? != snapshot.routing
+            || read_applied_rotation(&tx, &snapshot.task.id)? != snapshot.applied_secret_rotation
+        {
             return Err(ScheduleError::Conflict(
                 "webhook task id already exists on the target".into(),
             ));
@@ -262,6 +278,13 @@ pub fn import_webhook_task(
             params![snapshot.task.id, routing_json],
         )
         .map_err(db_err)?;
+        if let Some(request_id) = &snapshot.applied_secret_rotation {
+            tx.execute(
+                "INSERT INTO webhook_secret_rotations (task_id, request_id) VALUES (?1, ?2)",
+                params![snapshot.task.id, request_id],
+            )
+            .map_err(db_err)?;
+        }
     }
     take_transfer_lock(&tx, &snapshot.task.id, transfer_id, LOCK_TARGET)?;
     for row in &snapshot.deliveries {
@@ -432,6 +455,20 @@ fn delete_task_generation(
     )
     .map_err(db_err)?;
     tx.commit().map_err(db_err)
+}
+
+/// The request id of the signing-secret rotation last applied to a task (`webhook_secret_rotations`).
+fn read_applied_rotation(
+    conn: &Connection,
+    task_id: &str,
+) -> Result<Option<String>, ScheduleError> {
+    conn.query_row(
+        "SELECT request_id FROM webhook_secret_rotations WHERE task_id = ?1",
+        params![task_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_err)
 }
 
 /// A task's stored routing (`webhook_routing_json`); unreadable JSON fails closed.

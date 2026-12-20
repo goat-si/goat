@@ -180,8 +180,8 @@
           "type": "boolean"
         },
         "cuaStrictInputGuards": {
-          "default": true,
-          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (default true; persisted in settings.json) (`DF-411`).",
+          "default": false,
+          "description": "Whether strict computer-use input guards (paste block, chat send confirmation, table-cell\nedit guard) are enforced on this host (opt-in, default false; persisted in settings.json).",
           "type": "boolean"
         },
         "cursorNameLabel": {

@@ -199,6 +199,7 @@ async fn hub_on(a: &Desktop, b: &Desktop, expected: &str) -> PoolOwner {
 /// A plain thread on `host` (the member on the other machine).
 async fn member_thread(host: &Host) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

@@ -41,10 +41,10 @@ final class BotsPinStoreRoundTripTests: XCTestCase {
     /// A pin change must invalidate views that read the sections (RN notifies subscribers, mobileBotPinned.ts:57).
     func testPinAndUnpinNotifyObservers() {
         let bots = [
-            BotRosterItem(id: "bot-main", name: "GOAT", roleSummary: "", machineName: "m", activityState: .idle,
+            BotRosterItem(id: "bot-main", name: "GOAT", roleSummary: "", machineID: "m", activityState: .idle,
                           needsYou: false, unreadCount: 0, activeThreadID: nil),
         ] + (1...4).map {
-            BotRosterItem(id: "b\($0)", name: "Bot \($0)", roleSummary: "", machineName: "m", activityState: .idle,
+            BotRosterItem(id: "b\($0)", name: "Bot \($0)", roleSummary: "", machineID: "m", activityState: .idle,
                           needsYou: false, unreadCount: 0, activeThreadID: nil)
         }
         let model = BotsViewModel(pinStore: UserDefaultsBotPinStore(defaults: isolatedDefaults()), computerID: "m")

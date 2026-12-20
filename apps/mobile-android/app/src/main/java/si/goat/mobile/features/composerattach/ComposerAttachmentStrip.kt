@@ -1,0 +1,282 @@
+package si.goat.mobile.features.composerattach
+
+import android.net.Uri
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import si.goat.mobile.R
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.ui.features.thread.DEFAULT_THUMBNAIL_MAX_DIMENSION_PX
+import si.goat.mobile.ui.features.thread.ImageScalingHelper
+import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
+
+/** True when a composer attachment should display as a visual image thumbnail tile (PNG/JPEG/HEIC/WebP/GIF). */
+internal fun isComposerImageAttachment(attachment: ComposerAttachment): Boolean =
+    attachment.kind == AttachmentKind.IMAGE || isImageMimeOrExtension(attachment.name, attachment.mimeType)
+
+/**
+ * Horizontal attachment strip shown above the composer text input once photos or files are picked,
+ * mirroring RN `apps/mobile/src/components/ComposerAttachmentStrip.tsx`.
+ */
+@Composable
+fun ComposerAttachmentStrip(
+    attachments: List<ComposerAttachment>,
+    onRemove: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    decodeDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    if (attachments.isEmpty()) return
+
+    LazyRow(
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items(
+            items = attachments,
+            key = { it.id },
+        ) { attachment ->
+            if (isComposerImageAttachment(attachment)) {
+                ComposerPhotoAttachmentTile(
+                    attachment = attachment,
+                    onRemove = { onRemove(attachment.id) },
+                    decodeDispatcher = decodeDispatcher,
+                )
+            } else {
+                ComposerFileAttachmentTile(
+                    attachment = attachment,
+                    onRemove = { onRemove(attachment.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerPhotoAttachmentTile(
+    attachment: ComposerAttachment,
+    onRemove: () -> Unit,
+    decodeDispatcher: CoroutineDispatcher,
+) {
+    val context = LocalContext.current
+    val colors = GoatTheme.colors
+    var thumbnail by remember(attachment.uriString) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(attachment.uriString) {
+        val rawUri = attachment.uriString ?: return@LaunchedEffect
+        val parsed = runCatching { Uri.parse(rawUri) }.getOrNull() ?: return@LaunchedEffect
+        val decoded = ImageScalingHelper.decodeAndScaleFromUri(
+            context = context,
+            uri = parsed,
+            maxDimensionPx = DEFAULT_THUMBNAIL_MAX_DIMENSION_PX,
+            dispatcher = decodeDispatcher,
+        )
+        thumbnail = decoded?.bitmap?.asImageBitmap()
+    }
+
+    val tileShape = RoundedCornerShape(GoatTokens.CardRadius)
+    Box(
+        modifier = Modifier
+            .size(72.dp)
+            .clip(tileShape)
+            .background(colors.groupedCard),
+    ) {
+        Surface(
+            shape = tileShape,
+            color = colors.groupedCard,
+            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            if (thumbnail != null) {
+                Image(
+                    bitmap = thumbnail!!,
+                    contentDescription = attachment.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 6.dp, vertical = 8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Image,
+                        contentDescription = null,
+                        tint = colors.foregroundMuted,
+                        modifier = Modifier.size(22.dp),
+                    )
+                    Text(
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        AttachmentRemoveBadge(
+            attachmentName = attachment.name,
+            onRemove = onRemove,
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+    }
+}
+
+@Composable
+private fun ComposerFileAttachmentTile(
+    attachment: ComposerAttachment,
+    onRemove: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val icon = when {
+        isVideoMimeOrExtension(attachment.name, attachment.mimeType) -> Icons.Outlined.Movie
+        attachment.kind == AttachmentKind.DIFF || attachment.kind == AttachmentKind.CODE_SNIPPET -> Icons.Outlined.Code
+        else -> Icons.Outlined.Description
+    }
+    val tileShape = RoundedCornerShape(GoatTokens.CardRadius)
+    Box(
+        modifier = Modifier
+            .height(72.dp)
+            .widthIn(min = 132.dp, max = 196.dp),
+    ) {
+        Surface(
+            shape = tileShape,
+            color = colors.groupedCard,
+            border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 30.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.card),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = colors.foreground,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = attachment.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = attachment.sizeLabel,
+                        style = GoatTokens.TabularNumericStyle,
+                        color = colors.foregroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        AttachmentRemoveBadge(
+            attachmentName = attachment.name,
+            onRemove = onRemove,
+            modifier = Modifier.align(Alignment.TopEnd),
+        )
+    }
+}
+
+@Composable
+private fun AttachmentRemoveBadge(
+    attachmentName: String,
+    onRemove: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val removeLabel = stringResource(R.string.a8_composer_remove_attachment_a11y, attachmentName)
+    Box(
+        modifier = modifier
+            .size(36.dp)
+            .clickable(role = Role.Button, onClick = onRemove)
+            .semantics { contentDescription = removeLabel },
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(top = 4.dp, end = 4.dp)
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(Color(0x99000000)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Close,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(12.dp),
+            )
+        }
+    }
+}

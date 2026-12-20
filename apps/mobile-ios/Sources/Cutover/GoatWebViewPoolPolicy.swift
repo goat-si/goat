@@ -53,6 +53,11 @@ public struct GoatWebViewLRUPolicy<Key: Hashable & Sendable>: Sendable {
         return trimToCapacity()
     }
 
+    /// Forgets `key`: its view has gone (RN `unregisterSlot`, `widgetWebViewLru.ts`).
+    public mutating func remove(_ key: Key) {
+        lruOrder.removeAll { $0 == key }
+    }
+
     private mutating func trimToCapacity() -> [Key] {
         let cap = capacity
         guard lruOrder.count > cap else { return [] }

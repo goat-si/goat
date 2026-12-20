@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -31,9 +32,9 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.WarningAmber
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -80,10 +84,15 @@ fun SettingsLegalScreen(
         )
     }
     val colors = GoatTheme.colors
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var canGoBack by remember { mutableStateOf(false) }
     val openExternal: (String) -> Unit = { url ->
         if (LegalDocumentUrl.isAllowedExternalScheme(url)) {
             runCatching { actions.open(SettingsTarget.Url(url)) }
         }
+    }
+    BackHandler(enabled = canGoBack) {
+        webViewRef?.goBack()
     }
 
     Column(
@@ -101,10 +110,19 @@ fun SettingsLegalScreen(
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            IconButton(onClick = actions.back) {
+            IconButton(
+                onClick = {
+                    val view = webViewRef
+                    if (view != null && view.canGoBack()) {
+                        view.goBack()
+                    } else {
+                        actions.back()
+                    }
+                },
+            ) {
                 Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = SettingsLegalCopy.CLOSE_A11Y,
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
                     tint = colors.foreground,
                 )
             }
@@ -136,6 +154,8 @@ fun SettingsLegalScreen(
                 LegalIncognitoWebView(
                     documentUrl = uiState.documentUrl,
                     reloadKey = uiState.reloadKey,
+                    onWebViewBound = { webViewRef = it },
+                    onHistoryChanged = { canGoBack = it },
                     onLoadStart = { uiState = uiState.onLoadStart() },
                     onLoadProgress = { progress -> uiState = uiState.onLoadProgress(progress) },
                     onLoadEnd = { url -> uiState = uiState.onLoadEnd(url) },
@@ -154,7 +174,7 @@ fun SettingsLegalScreen(
                             .align(Alignment.TopCenter),
                     )
                 }
-                if (uiState.isInitialLoading) {
+                if (uiState.isInitialLoading && uiState.loadProgress < 0.1f) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -191,7 +211,7 @@ private fun LegalDocumentErrorBody(
         Icon(
             imageVector = Icons.Outlined.WarningAmber,
             contentDescription = null,
-            tint = colors.foregroundMuted,
+            tint = colors.foreground,
             modifier = Modifier.size(32.dp),
         )
         Column(
@@ -244,7 +264,7 @@ private fun LegalDocumentErrorBody(
             ) {
                 Text(
                     text = SettingsLegalCopy.OPEN_IN_BROWSER,
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.bodyLarge,
                     color = colors.foregroundMuted,
                 )
             }
@@ -257,6 +277,8 @@ private fun LegalDocumentErrorBody(
 private fun LegalIncognitoWebView(
     documentUrl: String,
     reloadKey: Int,
+    onWebViewBound: (WebView?) -> Unit,
+    onHistoryChanged: (Boolean) -> Unit,
     onLoadStart: () -> Unit,
     onLoadProgress: (Float) -> Unit,
     onLoadEnd: (String?) -> Unit,
@@ -265,13 +287,30 @@ private fun LegalIncognitoWebView(
     onOpenExternal: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
     var lastLoadedKey by remember { mutableStateOf(-1) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val current = webViewHolder[0] ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> runCatching { current.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { current.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            activeWebView?.let { view ->
+            onWebViewBound(null)
+            onHistoryChanged(false)
+            webViewHolder[0]?.let { view ->
                 runCatching {
+                    view.onPause()
                     view.stopLoading()
                     view.clearCache(true)
                     view.clearHistory()
@@ -279,7 +318,7 @@ private fun LegalIncognitoWebView(
                     view.destroy()
                 }
             }
-            activeWebView = null
+            webViewHolder[0] = null
         }
     }
 
@@ -292,6 +331,7 @@ private fun LegalIncognitoWebView(
                 webChromeClient = object : WebChromeClient() {
                     override fun onProgressChanged(view: WebView?, newProgress: Int) {
                         onLoadProgress(newProgress / 100f)
+                        onHistoryChanged(view?.canGoBack() == true)
                     }
                 }
                 webViewClient = object : WebViewClient() {
@@ -307,10 +347,12 @@ private fun LegalIncognitoWebView(
 
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         onLoadStart()
+                        onHistoryChanged(view?.canGoBack() == true)
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         onLoadEnd(url)
+                        onHistoryChanged(view?.canGoBack() == true)
                     }
 
                     override fun onReceivedError(
@@ -333,7 +375,11 @@ private fun LegalIncognitoWebView(
                         }
                     }
                 }
-                activeWebView = this
+                webViewHolder[0] = this
+                onWebViewBound(this)
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    runCatching { onPause() }
+                }
                 lastLoadedKey = reloadKey
                 loadUrl(documentUrl)
             }

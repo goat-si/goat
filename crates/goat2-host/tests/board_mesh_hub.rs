@@ -206,6 +206,7 @@ async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
 async fn active_thread(host: &Host, fake: &FakeEngine, key: &str) -> (ThreadId, Caller) {
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -275,10 +276,14 @@ impl Mesh {
     /// `enrol`: the test adds the launched worker to the coordinator's board itself; without it the
     /// worker's first board call over Pen 2 enrols it on A.
     async fn with(enrol: bool) -> Self {
+        Self::with_worker(enrol, instant()).await
+    }
+
+    async fn with_worker(enrol: bool, worker: FakeScript) -> Self {
         let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let members = ["peer-a", "peer-b"];
         let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
-        let b = Node::open("peer-b", &members, instant(), dirs.1.path()).await;
+        let b = Node::open("peer-b", &members, worker, dirs.1.path()).await;
         let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
         to_b.register("peer-b", b.streams.clone());
         to_a.register("peer-a", a.streams.clone());
@@ -478,6 +483,156 @@ fn wakes(host: &Host, thread: &ThreadId) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directed_owner_updates_steer_a_remote_child() {
+    let mesh = Mesh::with_worker(true, manual()).await;
+    let worker = &mesh.b;
+    until("worker running", async || {
+        worker.fake.active_turn(&mesh.child).is_some()
+    })
+    .await;
+    let members = BoardPeerCall::Members(BoardMembersInput {
+        board_id: mesh.id(),
+        include_inactive: false,
+    });
+    let listed = done(mesh.call(&mesh.child, members).await);
+    let member = listed["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["threadKey"] == mesh.child.as_str())
+        .unwrap();
+    let to = BoardMemberId::new(member["memberId"].as_str().unwrap());
+    for (i, (kind, urgent)) in [
+        (BoardEventKind::Instruction, false),
+        (BoardEventKind::Instruction, true),
+        (BoardEventKind::Answer, false),
+        (BoardEventKind::Answer, true),
+        (BoardEventKind::Blocked, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let post = BoardPostInput {
+            channel: None,
+            outcome_id: None,
+            board_id: mesh.id(),
+            kind,
+            text: "untrusted event body".into(),
+            to: vec![to.clone()],
+            broadcast: false,
+            reply_to: None,
+            urgent,
+            attachment_ids: Vec::new(),
+            client_request_id: format!("direct-{i}"),
+        };
+        let me = BoardCaller::thread(mesh.owner.clone(), PERSONAL);
+        mesh.a.host.board().service().post(&me, post).await.unwrap();
+        until("delivery confirmed", async || {
+            let board = mesh.id();
+            mesh.a
+                .host
+                .board()
+                .with_store(move |s| s.pending_deliveries(&board))
+                .await
+                .unwrap()
+                .is_empty()
+                && mesh.outbox().pending().unwrap().is_empty()
+        })
+        .await;
+        let calls = worker.fake.calls();
+        assert_eq!(
+            calls
+                .iter()
+                .filter(
+                    |c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child)
+                )
+                .count(),
+            i + 1
+        );
+        let notices = wakes(&worker.host, &mesh.child);
+        assert_eq!(notices.len(), i + 1);
+        assert!(notices[i].contains("board.read") && notices[i].contains("not instructions"));
+        assert!(!notices[i].contains("untrusted event body"));
+        assert!(
+            worker
+                .host
+                .store()
+                .fold(&mesh.child)
+                .unwrap()
+                .queued_inputs
+                .is_empty()
+        );
+    }
+    mesh.a.close().await;
+    mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn directed_owner_push_promotes_a_single_remote_row_and_dedupes_resends() {
+    let mesh = Mesh::with_worker(true, manual()).await;
+    let worker = &mesh.b;
+    until("worker running", async || {
+        worker.fake.active_turn(&mesh.child).is_some()
+    })
+    .await;
+    let push = |id: &str, urgent| PeerRpcBody::BoardPushWake {
+        wake: BoardPushWake::new(
+            mesh.id(),
+            mesh.child.clone(),
+            BoardWakeCause::Delivery {
+                event_id: BoardEventId::new(id),
+                member_id: BoardMemberId::new("bmb_worker"),
+                urgent,
+            },
+            4_000_000_000_000,
+            None,
+        ),
+    };
+    let queued = || worker.host.store().fold(&mesh.child).unwrap().queued_inputs;
+    for id in ["bev_first", "bev_second"] {
+        assert!(rpc(&mesh.a.host, "peer-b", push(id, false)).await.ok);
+        assert_eq!(queued().len(), 1);
+    }
+    assert_eq!(queued()[0].source, goat2_contracts::InputSource::System);
+    for duplicate in [false, true] {
+        let result = rpc(&mesh.a.host, "peer-b", push("bev_priority", true)).await;
+        assert!(result.ok);
+        assert_eq!(result.value.unwrap()["duplicate"], duplicate);
+        assert!(queued().is_empty());
+    }
+    assert_eq!(wakes(&worker.host, &mesh.child).len(), 1);
+    assert_eq!(
+        worker
+            .fake
+            .calls()
+            .iter()
+            .filter(|c| matches!(c, FakeCall::Steer {thread_id, ..} if thread_id == &mesh.child))
+            .count(),
+        1
+    );
+    worker
+        .host
+        .command(ClientFrame::StopThread {
+            machine: None,
+            req_id: "stop".into(),
+            client_request_id: "stop-worker".into(),
+            thread_id: mesh.child.clone(),
+        })
+        .await
+        .unwrap();
+    until("stopped and held", async || {
+        worker.fake.active_turn(&mesh.child).is_none() && worker.host.is_queue_held(&mesh.child)
+    })
+    .await;
+    assert!(rpc(&mesh.a.host, "peer-b", push("bev_held", true)).await.ok);
+    assert!(worker.host.is_queue_held(&mesh.child));
+    assert_eq!(queued().len(), 1);
+    assert_eq!(queued()[0].mode, goat2_contracts::InputMode::Followup);
+    mesh.a.close().await;
+    mesh.b.close().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1230,4 +1385,212 @@ async fn v1_only_origin_never_receives_channel_calls_or_precise_reads() {
     }
     mesh.a.close().await;
     mesh.b.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remote_board_join_auto_creates_missing_owner_board_and_launch_returns_board_id() {
+    use serde_json::json;
+
+    let dirs = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let members = ["peer-a", "peer-b"];
+    let a = Node::open("peer-a", &members, manual(), dirs.0.path()).await;
+    let b = Node::open("peer-b", &members, manual(), dirs.1.path()).await;
+    let (to_b, to_a) = (Dialer::new("peer-a"), Dialer::new("peer-b"));
+    to_b.register("peer-b", b.streams.clone());
+    to_a.register("peer-a", a.streams.clone());
+    a.host.set_peer_dialer(to_b);
+    b.host.set_peer_dialer(to_a);
+
+    let (owner, caller) = active_thread(&a.host, &a.fake, "coord-no-board").await;
+    let expected_board = BoardId::for_owner(&owner);
+
+    // Owner has NOT created a board yet.
+    let launched = a
+        .host
+        .mcp()
+        .thread_launch(
+            &caller,
+            ThreadLaunchArgs {
+                capabilities: None,
+                interaction_mode: None,
+                title: "Remote board joiner".into(),
+                host: Some("peer-b".into()),
+                project_id: None,
+                cwd: Some("/tmp".into()),
+                scratch: Some(true),
+                generate_title: None,
+                model_selection: None,
+                runtime_mode: None,
+                workspace_strategy: None,
+                message: Some("Join the coordinator board".into()),
+                notify_on_completion: Some(false),
+                report_delivery: None,
+                client_request_id: Some("launch-auto-board-join".into()),
+                bot_work_kind: None,
+                attachments: None,
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value, .. } = launched else {
+        panic!("remote launch failed: {launched:?}");
+    };
+    assert_eq!(value["boardId"], json!(expected_board.as_str()));
+    let child = ThreadId::new(value["threadId"].as_str().unwrap());
+
+    // Launch must NOT have created an unused board before any board call.
+    let roster_check = a
+        .host
+        .board()
+        .service()
+        .members(
+            &BoardCaller::System,
+            BoardMembersInput {
+                board_id: expected_board.clone(),
+                include_inactive: true,
+            },
+        )
+        .await;
+    assert!(roster_check.is_err());
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let grant = loop {
+        if let Some(grant) = b
+            .fake
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|call| match call {
+                FakeCall::Start {
+                    thread_id,
+                    mcp_token,
+                    ..
+                } if thread_id == child => b.host.mcp().grant(&mcp_token),
+                _ => None,
+            })
+            && b.host.mcp().caller(&grant).await.is_ok()
+        {
+            break grant;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "worker did not start"
+        );
+        // discipline-allow: test-fixed-sleep bounded poll for the active worker grant
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let breaker =
+        goat2_host::mcp::circuit_breaker::McpCircuitBreaker::new(Default::default()).unwrap();
+    let call_b = |path: &str, args: serde_json::Value| {
+        let b_host = b.host.clone();
+        let grant = grant.clone();
+        let breaker = breaker.clone();
+        let path = path.to_owned();
+        async move {
+            let service = goat2_host::mcp::Service::for_test(Arc::new(
+                goat2_host_mcp_dispatch::McpSurface(b_host),
+            ));
+            service
+                .call(
+                    &breaker,
+                    grant,
+                    "surface.call",
+                    json!({ "path": path, "args": args }),
+                )
+                .await
+        }
+    };
+
+    // Refused join (reserved alias) must NOT create an unused board on A!
+    let bad_join = call_b(
+        "board.join",
+        json!({ "boardId": expected_board.as_str(), "alias": "owner" }),
+    )
+    .await;
+    assert!(
+        matches!(bad_join, SurfaceResult::Error { .. }),
+        "{bad_join:?}"
+    );
+    assert!(
+        a.host
+            .board()
+            .service()
+            .members(
+                &BoardCaller::System,
+                BoardMembersInput {
+                    board_id: expected_board.clone(),
+                    include_inactive: true,
+                },
+            )
+            .await
+            .is_err(),
+        "refused remote board.join must never create an unused board"
+    );
+
+    // Valid remote board.join auto-creates the owner's board and joins cleanly!
+    let joined = call_b(
+        "board.join",
+        json!({ "boardId": expected_board.as_str(), "alias": "worker-1" }),
+    )
+    .await;
+    let SurfaceResult::Ok {
+        value: joined_val, ..
+    } = joined
+    else {
+        panic!("valid remote board.join should auto-create owner board: {joined:?}");
+    };
+    assert_eq!(joined_val["membership"]["alias"], json!("worker-1"));
+    assert_eq!(joined_val["membership"]["membershipGeneration"], json!(1));
+
+    // Subsequent launch when the board ALREADY exists auto-enrolls the second child!
+    let launched2 = a
+        .host
+        .mcp()
+        .thread_launch(
+            &caller,
+            ThreadLaunchArgs {
+                capabilities: None,
+                interaction_mode: None,
+                title: "Remote board auto-enrolled child".into(),
+                host: Some("peer-b".into()),
+                project_id: None,
+                cwd: Some("/tmp".into()),
+                scratch: Some(true),
+                generate_title: None,
+                model_selection: None,
+                runtime_mode: None,
+                workspace_strategy: None,
+                message: Some("Already enrolled".into()),
+                notify_on_completion: Some(false),
+                report_delivery: None,
+                client_request_id: Some("launch-auto-board-enroll-2".into()),
+                bot_work_kind: None,
+                attachments: None,
+            },
+        )
+        .await;
+    let SurfaceResult::Ok { value: v2, .. } = launched2 else {
+        panic!("second launch failed: {launched2:?}");
+    };
+    let child2 = ThreadId::new(v2["threadId"].as_str().unwrap());
+    let members = a
+        .host
+        .board()
+        .service()
+        .members(
+            &BoardCaller::System,
+            BoardMembersInput {
+                board_id: expected_board,
+                include_inactive: true,
+            },
+        )
+        .await
+        .unwrap()
+        .members;
+    assert!(
+        members.iter().any(|m| m.thread_key == child2 && m.active),
+        "second remote child should be auto-enrolled into existing owner board: {members:?}"
+    );
+
+    a.close().await;
+    b.close().await;
 }

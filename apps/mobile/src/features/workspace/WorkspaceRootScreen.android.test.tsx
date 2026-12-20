@@ -108,6 +108,8 @@ vi.mock("../home/deferredHomeRouteScreen", () => ({
 }));
 
 vi.mock("./deferred-workspace-parts.android", () => ({
+  DeferredSplitBotsEmptyDetail: () =>
+    createElement("div", { "data-testid": "workspace-empty-detail", "data-tab": "bots" }),
   DeferredWorkspaceExtraTab: () => null,
   DeferredNewTerminalSheet: () => createElement("div", { "data-testid": "new-terminal-sheet" }),
 }));
@@ -231,5 +233,18 @@ it("keeps the native split list free of the phone toggle even after Terminals", 
   } finally {
     mocks.split = false;
     resetThreadsTabFilterForTests();
+  }
+});
+
+it("renders WorkspaceEmptyDetail for the bots tab in split view instead of a duplicate BotsTabScreen", async () => {
+  mocks.split = true;
+  try {
+    using root = await renderRoot(selected("bots"));
+    expect(root.container.querySelector('[data-testid="bot-list"]')).toBeNull();
+    const empty = root.container.querySelector('[data-testid="workspace-empty-detail"]');
+    expect(empty).not.toBeNull();
+    expect(empty?.getAttribute("data-tab")).toBe("bots");
+  } finally {
+    mocks.split = false;
   }
 });

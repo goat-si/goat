@@ -90,12 +90,20 @@ struct ComposerOptionsMenu<Label: View>: View {
                     Text(state.config.interactionMode.label)
                 }
             }
-            if includesRuntime, !state.runtimeChoices.isEmpty {
-                Menu {
-                    ComposerRuntimeMenuRows(state: $state)
-                } label: {
-                    Text("Runtime")
-                    Text(state.runtimeLabel)
+            if includesRuntime {
+                if state.isRuntimeEditable {
+                    Menu {
+                        ComposerRuntimeMenuRows(state: $state)
+                    } label: {
+                        Text("Runtime")
+                        Text(state.runtimeLabel)
+                    }
+                } else if state.showsReadOnlyRuntime {
+                    Button {} label: {
+                        Text("Runtime")
+                        Text(state.runtimeLabel)
+                    }
+                    .disabled(true)
                 }
             }
         } label: {
@@ -176,7 +184,7 @@ struct ComposerPickerFooter: View {
                     }
                 }
             }
-            if !state.extraDescriptors.isEmpty {
+            if state.showsFooterOptionsMenu {
                 ComposerOptionsMenu(state: $state) {
                     trigger(label: state.optionsFooterLabel, accessibility: "Options, \(state.optionsFooterLabel)", showsIcon: false) {
                         EmptyView()
@@ -184,13 +192,23 @@ struct ComposerPickerFooter: View {
                 }
             }
             Spacer(minLength: 0)
-            if !state.runtimeChoices.isEmpty {
+            if state.isRuntimeEditable {
                 ComposerRuntimeMenu(state: $state) {
                     trigger(label: state.runtimeLabel, accessibility: "Runtime, \(state.runtimeLabel)") {
                         Image(systemName: "checkmark.shield")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(palette.iconMuted.color)
                     }
+                }
+            } else if state.showsReadOnlyRuntime {
+                trigger(
+                    label: state.runtimeLabel,
+                    accessibility: "Runtime, \(state.runtimeLabel)",
+                    interactive: false
+                ) {
+                    Image(systemName: "checkmark.shield")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(palette.iconMuted.color)
                 }
             }
         }
@@ -205,6 +223,7 @@ struct ComposerPickerFooter: View {
         label: String,
         accessibility: String,
         showsIcon: Bool = true,
+        interactive: Bool = true,
         @ViewBuilder icon: () -> Icon
     ) -> some View {
         HStack(spacing: 6) {
@@ -215,15 +234,17 @@ struct ComposerPickerFooter: View {
                 .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
                 .lineLimit(1)
-            Image(systemName: "chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(palette.iconMuted.color)
+            if interactive {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+            }
         }
         .padding(.horizontal, 8)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibility)
-        .accessibilityAddTraits(.isButton)
+        .accessibilityAddTraits(interactive ? .isButton : [])
     }
 }

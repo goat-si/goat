@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">決定の受信箱</string>
+    <string name="review_decisions_history_a11y">決定履歴</string>
+    <string name="review_decisions_back">戻る</string>
+    <string name="review_decisions_intro">エージェントが求めた決定です。未回答の決定は Inbox タブで回答します。</string>
+    <string name="review_decisions_show_open_only">未回答のみ表示</string>
+    <string name="review_decisions_show_answered_expired">回答済みと期限切れも表示</string>
+    <string name="review_decisions_pair_prompt">マシンをペアリングすると、そのエージェントが求める決定を確認できます。</string>
+    <string name="review_decisions_pair_action">マシンをペアリング</string>
+    <string name="review_decisions_connect_prompt">ペアリング済みのマシンが接続されると、ここに決定が表示されます。</string>
+    <string name="review_decisions_filter_a11y">設定の環境とプロジェクトを絞り込む</string>
+    <string name="review_decisions_all_connected">接続済みのすべての環境</string>
+    <string name="review_decisions_refresh">更新</string>
+    <string name="review_decisions_loading">決定を読み込み中…</string>
+    <string name="review_decisions_some_hidden">表示されていない決定があります。</string>
+    <string name="review_decisions_empty_all_title">決定はまだありません。</string>
+    <string name="review_decisions_empty_open_title">未回答の決定はありません。</string>
+    <string name="review_decisions_empty_all_body">このマシンのエージェントがリクエストした決定事項がここに表示されます。</string>
+    <string name="review_decisions_empty_open_body">エージェントが選択や承認を求めると、ここと受信トレイタブに表示されます。</string>
+    <string name="review_decisions_status_open">未回答</string>
+    <string name="review_decisions_status_answered">回答済み</string>
+    <string name="review_decisions_status_expired">期限切れ</string>
+    <string name="review_decisions_status_withdrawn">取り下げ済み</string>
+    <string name="review_inline_ok">OK</string>
+    <string name="review_inline_close">閉じる</string>
+    <string name="review_inline_add_comment">コメントを追加</string>
+    <string name="review_inline_select_range_end">範囲の終了位置を選択</string>
+    <string name="review_inline_no_selection">未選択</string>
+    <string name="review_inline_select_line_first">先に差分の行または範囲を選択してください。</string>
+    <string name="review_inline_comment">コメントする</string>
+    <string name="review_inline_comment_placeholder">コメントを入力…</string>
+</resources>

@@ -256,7 +256,7 @@ private fun GoatDockTabStrip(
                             .clip(CircleShape)
                             .semantics {
                                 contentDescription = item.accessibilityLabel
-                                if (item.showsAttentionDot) stateDescription = item.attentionLabel
+                                if (item.showsAttentionDot && item.attentionLabel.isNotEmpty()) stateDescription = item.attentionLabel
                             }
                             .selectable(
                                 selected = isSelected,

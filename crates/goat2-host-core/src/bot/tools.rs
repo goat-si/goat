@@ -20,6 +20,9 @@ pub(crate) fn owner(host: &Host, card: &ThreadCard) -> Option<BotProfile> {
 
 pub(crate) fn refusal(host: &Host, card: &ThreadCard) -> Option<String> {
     use goat2_host_ports::connectors::scope::BotScopeEvaluator;
+    if let Some(why) = crate::gateway::bot_api::run_refusal(&host.inner.opts.data_dir, card) {
+        return Some(why);
+    }
     let b = owner(host, card)?;
     let mcp = &host.inner.mcp;
     let bad = mcp.connectors().map(|s| s.registry.has_corrupt_manifests());

@@ -111,6 +111,9 @@ impl ClientFrame {
             | Self::BotChannel {
                 client_request_id, ..
             }
+            | Self::BotApi {
+                client_request_id, ..
+            }
             | Self::ProactiveAction {
                 client_request_id, ..
             }
@@ -744,6 +747,9 @@ impl ClientFrame {
             | Self::RunScheduledTask {
                 client_request_id, ..
             }
+            | Self::RotateScheduledTaskWebhookToken {
+                client_request_id, ..
+            }
             | Self::ListWebhookDeliveries {
                 client_request_id, ..
             }
@@ -754,6 +760,15 @@ impl ClientFrame {
                 client_request_id, ..
             }
             | Self::RotateWebhookToken {
+                client_request_id, ..
+            }
+            | Self::ListAppEventCatalog {
+                client_request_id, ..
+            }
+            | Self::TestAppEventTask {
+                client_request_id, ..
+            }
+            | Self::ListAppEventAttempts {
                 client_request_id, ..
             }
             | Self::ListBotWaits {

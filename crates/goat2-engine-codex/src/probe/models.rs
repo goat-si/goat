@@ -297,7 +297,7 @@ pub(super) fn cache_fetched_at_ms(path: &Path) -> Option<i64> {
     parse_rfc3339_ms(value.get("fetched_at")?.as_str()?)
 }
 
-pub(super) const REASONING_LABELS: [(&str, &str); 8] = [
+pub(super) const REASONING_LABELS: [(&str, &str); 9] = [
     ("none", "None"),
     ("minimal", "Minimal"),
     ("low", "Low"),
@@ -306,6 +306,7 @@ pub(super) const REASONING_LABELS: [(&str, &str); 8] = [
     ("xhigh", "Extra High"),
     ("max", "Max"),
     ("ultra", "Ultra"),
+    ("persistent", "Persistent"),
 ];
 pub(super) const DEFAULT_SERVICE_TIER: &str = "default";
 
@@ -567,7 +568,7 @@ pub fn model_from_codex(model: &Value) -> Option<ServerProviderModel> {
         .get("multiAgentVersion")
         .and_then(Value::as_str)
         .map(|v| !v.eq_ignore_ascii_case("disabled"));
-    let supports_reasoning = (!efforts.is_empty()).then_some(true);
+    let supports_reasoning = (!efforts.is_empty() || persistent).then_some(true);
     let supports_fast_mode = tiers
         .iter()
         .any(|(id, _, _)| id.eq_ignore_ascii_case("fast") || id.eq_ignore_ascii_case("ultrafast"))

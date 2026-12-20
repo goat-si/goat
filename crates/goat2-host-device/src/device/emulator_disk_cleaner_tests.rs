@@ -1182,7 +1182,7 @@ async fn simulator_threshold_compares_fractions_of_a_second_exactly() {
 
 #[test]
 fn rfc3339_parser_keeps_sub_second_precision_and_rejects_malformed_fractions() {
-    let base = || parse_rfc3339("2027-01-01T12:00:00Z").unwrap();
+    let base_exact = parse_rfc3339_exact("2027-01-01T12:00:00Z").unwrap();
     for (text, nanos) in [
         ("2027-01-01T12:00:00.5Z", 500_000_000),
         ("2027-01-01T12:00:00.900Z", 900_000_000),
@@ -1194,13 +1194,33 @@ fn rfc3339_parser_keeps_sub_second_precision_and_rejects_malformed_fractions() {
         ("2027-01-01T12:00:00.9999999999Z", 1_000_000_000),
         ("2027-01-01T12:00:00.1000000000Z", 100_000_000),
     ] {
+        let exact = parse_rfc3339_exact(text).unwrap_or_else(|| panic!("expected Some for {text}"));
         assert_eq!(
-            parse_rfc3339(text),
-            Some(base() + Duration::from_nanos(nanos)),
+            exact,
+            ExactTimestamp::from_nanos(base_exact.as_nanos() + i128::from(nanos)),
             "{text}"
+        );
+        // SystemTime projection rounds up on coarser platform clocks (100 ns on Windows) so a
+        // timestamp never appears older than parsed.
+        let sys = parse_rfc3339(text).unwrap_or_else(|| panic!("expected SystemTime for {text}"));
+        let sys_exact = ExactTimestamp::from_system_time(sys);
+        assert!(
+            sys_exact >= exact,
+            "SystemTime rounded earlier for {text}: {sys_exact:?} < {exact:?}"
+        );
+        #[cfg(not(windows))]
+        assert_eq!(sys_exact, exact, "{text}");
+        #[cfg(windows)]
+        assert!(
+            sys_exact.as_nanos() - exact.as_nanos() < 100,
+            "Windows SystemTime rounded up by more than one 100 ns tick for {text}"
         );
     }
     // A leap second counts as the start of the next minute: never earlier than the real moment.
+    assert_eq!(
+        parse_rfc3339_exact("2016-12-31T23:59:60.5Z"),
+        parse_rfc3339_exact("2017-01-01T00:00:00Z")
+    );
     assert_eq!(
         parse_rfc3339("2016-12-31T23:59:60.5Z"),
         parse_rfc3339("2017-01-01T00:00:00Z")
@@ -1215,6 +1235,7 @@ fn rfc3339_parser_keeps_sub_second_precision_and_rejects_malformed_fractions() {
         "2027-01-01T12:00:00.5 Z",
         "2027-01-01T12:00:00.５Z",
     ] {
+        assert_eq!(parse_rfc3339_exact(bad), None, "{bad}");
         assert_eq!(parse_rfc3339(bad), None, "{bad}");
     }
 }

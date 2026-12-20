@@ -29,6 +29,7 @@ data class GoatBotRoutine(
     val lastRunLabel: String?,
     val lastFailed: Boolean,
     val lastError: String?,
+    val workTrigger: Boolean = false,
 )
 
 data class GoatBotRunConfirmation(

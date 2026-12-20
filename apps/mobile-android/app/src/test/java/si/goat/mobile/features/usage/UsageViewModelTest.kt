@@ -23,6 +23,7 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.ScopedLedgerResultStatus
 import si.goat.mobile.core.ScopedUsageLedgerData
 import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageChartKind
@@ -313,8 +314,11 @@ class UsageViewModelTest {
 
     @Test
     fun remainingPullRefreshUsesRefreshUsageLimitsAndRangeSwitchDoesNotFlashPullSpinner() = runTest(testDispatcher) {
+        val studioEnv = UsageEnvironmentSummary("e1", "Studio", localNodeId = "node-studio", connected = true)
         val client = RecordingUsageCoreClient(
-            onLoadSummary = { window, _ -> CoreValueResult.Success(UsageSnapshotData(window = window)) },
+            onLoadSummary = { window, _ ->
+                CoreValueResult.Success(UsageSnapshotData(window = window, environments = listOf(studioEnv)))
+            },
         )
         val vm = UsageViewModel(
             coreClient = client,
@@ -324,6 +328,7 @@ class UsageViewModelTest {
             autoLoad = true,
         )
         assertEquals(UsageTab.LIMITS, vm.uiState.value.tab)
+        assertTrue(vm.uiState.value.canPullToRefresh)
         assertEquals(0, client.limitsRefreshCallCount)
 
         vm.refresh()
@@ -334,9 +339,203 @@ class UsageViewModelTest {
         assertFalse(vm.uiState.value.isRefreshing)
     }
 
+    @Test
+    fun scopedUsagePullRefreshCallsOnlyScopedLedgerAndBindsIsRefreshing() = runTest(testDispatcher) {
+        val fleetRefreshGate = CompletableDeferred<CoreValueResult<ScopedUsageLedgerData>>()
+        val machineRefreshGate = CompletableDeferred<CoreValueResult<ScopedUsageLedgerData>>()
+        var scopedRefreshCount = 0
+        val studioEnv = UsageEnvironmentSummary("e1", "Studio", localNodeId = "node-studio", connected = true)
+        val peer = UsagePeerMachine("node-lidge", "lidge", "e1", online = true)
+        val client = RecordingUsageCoreClient(
+            onLoadSummary = { window, _ ->
+                CoreValueResult.Success(
+                    UsageSnapshotData(
+                        window = window,
+                        environments = listOf(studioEnv),
+                        peers = listOf(peer),
+                    ),
+                )
+            },
+            onLoadScoped = { target, refresh ->
+                if (!refresh) {
+                    CoreValueResult.Success(
+                        ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio"),
+                    )
+                } else {
+                    scopedRefreshCount += 1
+                    when (target) {
+                        si.goat.mobile.core.UsageScopedTarget.Fleet -> fleetRefreshGate.await()
+                        is si.goat.mobile.core.UsageScopedTarget.Machine -> machineRefreshGate.await()
+                    }
+                }
+            },
+        )
+        val vm = UsageViewModel(
+            coreClient = client,
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertEquals(1, client.summaryCallCount)
+
+        // Fleet scope refresh: must NOT call loadUsageSummary, must hold isRefreshing until scoped completes.
+        vm.selectAllMachines()
+        assertFalse(vm.uiState.value.isRefreshing)
+        vm.refresh()
+        assertEquals(1, client.summaryCallCount)
+        assertEquals(1, scopedRefreshCount)
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        // Duplicate pull while scoped refresh is in-flight is ignored.
+        vm.refresh()
+        assertEquals(1, scopedRefreshCount)
+
+        fleetRefreshGate.complete(
+            CoreValueResult.Success(
+                ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio"),
+            ),
+        )
+        assertFalse(vm.uiState.value.isRefreshing)
+        assertEquals(1, client.summaryCallCount)
+
+        // Machine scope refresh: must also only call loadScopedUsageLedger and clear isRefreshing on cancel.
+        vm.selectPeerMachine("node-lidge", "lidge")
+        vm.refresh()
+        assertEquals(1, client.summaryCallCount)
+        assertEquals(2, scopedRefreshCount)
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        machineRefreshGate.completeExceptionally(CancellationException("cancelled"))
+        assertFalse(vm.uiState.value.isRefreshing)
+        assertNull(vm.uiState.value.scopedErrorMessage)
+    }
+
+    @Test
+    fun limitsPullRefreshDisabledWhenNoDirectEnvironmentVisible() = runTest(testDispatcher) {
+        val studioEnv = UsageEnvironmentSummary("e1", "Studio", localNodeId = "node-studio", connected = true)
+        val peer = UsagePeerMachine("node-lidge", "lidge", "e1", online = true)
+        val client = RecordingUsageCoreClient(
+            onLoadSummary = { window, _ ->
+                CoreValueResult.Success(
+                    UsageSnapshotData(
+                        window = window,
+                        environments = listOf(studioEnv),
+                        peers = listOf(peer),
+                    ),
+                )
+            },
+        )
+        val vm = UsageViewModel(
+            coreClient = client,
+            initialTabParam = "limits",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertTrue(vm.uiState.value.canPullToRefresh)
+
+        // Selecting a remote peer machine (no matching direct localNodeId) disables LIMITS pull-to-refresh.
+        vm.selectPeerMachine("node-lidge", "lidge")
+        assertFalse(vm.uiState.value.canPullToRefresh)
+        vm.refresh()
+        assertEquals(0, client.limitsRefreshCallCount)
+
+        // Switching back to Connected and deselecting all environments also disables LIMITS pull-to-refresh.
+        vm.selectAllEnvironments()
+        assertTrue(vm.uiState.value.canPullToRefresh)
+        vm.toggleEnvironment("e1")
+        assertEquals(emptySet<String>(), vm.uiState.value.selectedEnvironmentIds)
+        assertFalse(vm.uiState.value.canPullToRefresh)
+        vm.refresh()
+        assertEquals(0, client.limitsRefreshCallCount)
+
+        // Fleet tab never enables pull-to-refresh.
+        vm.selectTab(UsageTab.FLEET)
+        assertFalse(vm.uiState.value.canPullToRefresh)
+    }
+
+    @Test
+    fun scopedRefreshAndSummaryLoadDoNotCrossTalkIsRefreshingAcrossTabsAndRanges() = runTest(testDispatcher) {
+        val scopedGate = CompletableDeferred<CoreValueResult<ScopedUsageLedgerData>>()
+        val studioEnv = UsageEnvironmentSummary("e1", "Studio", localNodeId = "node-studio", connected = true)
+        val peer = UsagePeerMachine("node-lidge", "lidge", "e1", online = true)
+        val client = RecordingUsageCoreClient(
+            onLoadSummary = { window, _ ->
+                CoreValueResult.Success(
+                    UsageSnapshotData(window = window, environments = listOf(studioEnv), peers = listOf(peer)),
+                )
+            },
+            onLoadScoped = { _, refresh ->
+                if (refresh) scopedGate.await()
+                else CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio"))
+            },
+        )
+        val vm = UsageViewModel(
+            coreClient = client,
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+
+        vm.selectAllMachines()
+        vm.refresh()
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        // Non-refresh range load completing must NOT clear the in-flight scoped refresh spinner.
+        vm.selectRange(UsageRange.DAYS_30)
+        assertTrue(vm.uiState.value.isRefreshing)
+
+        // Switching to LIMITS while scoped USAGE is still refreshing must NOT spin LIMITS or block LIMITS refresh.
+        vm.selectTab(UsageTab.LIMITS)
+        assertFalse(vm.uiState.value.isRefreshing)
+        vm.refresh()
+        assertEquals(1, client.limitsRefreshCallCount)
+
+        // Returning to scoped USAGE still reflects the in-flight scoped refresh until it finishes.
+        vm.selectTab(UsageTab.USAGE)
+        assertTrue(vm.uiState.value.isRefreshing)
+        scopedGate.complete(CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.READY, viaHostLabel = "Studio")))
+        assertFalse(vm.uiState.value.isRefreshing)
+    }
+
+    @Test
+    fun notAttachedUsageConnectedDisablesPullToRefreshWhileTransientFailureAllowsRetry() = runTest(testDispatcher) {
+        val unboundVm = UsageViewModel(
+            coreClient = UnboundGoatCoreClient(),
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertEquals(UsageTab.USAGE, unboundVm.uiState.value.tab)
+        assertEquals(UsageScope.Connected, unboundVm.uiState.value.scope)
+        assertTrue(unboundVm.uiState.value.isNotAttached)
+        assertNull(unboundVm.uiState.value.snapshot)
+        assertFalse(unboundVm.uiState.value.canPullToRefresh)
+
+        unboundVm.selectTab(UsageTab.LIMITS)
+        assertFalse(unboundVm.uiState.value.canPullToRefresh)
+
+        val transientVm = UsageViewModel(
+            coreClient = RecordingUsageCoreClient(
+                onLoadSummary = { _, _ -> CoreValueResult.Failure("Temporary timeout", isUnavailable = false) },
+            ),
+            initialTabParam = "usage",
+            clock = { fixedMorningMs },
+            zoneId = utc,
+            autoLoad = true,
+        )
+        assertFalse(transientVm.uiState.value.isNotAttached)
+        assertNull(transientVm.uiState.value.snapshot)
+        assertTrue(transientVm.uiState.value.canPullToRefresh)
+    }
+
     private class RecordingUsageCoreClient(
         private val delegate: GoatCoreClient = PreviewGoatCoreClient(),
         private val onLoadSummary: suspend (UsageWindowRequest, Boolean) -> CoreValueResult<UsageSnapshotData>,
+        private val onLoadScoped: (suspend (si.goat.mobile.core.UsageScopedTarget, Boolean) -> CoreValueResult<ScopedUsageLedgerData>)? = null,
     ) : GoatCoreClient by delegate {
         var summaryCallCount: Int = 0
             private set
@@ -364,7 +563,8 @@ class UsageViewModelTest {
         override suspend fun loadScopedUsageLedger(
             target: si.goat.mobile.core.UsageScopedTarget,
             refresh: Boolean,
-        ): CoreValueResult<ScopedUsageLedgerData> = delegate.loadScopedUsageLedger(target, refresh)
+        ): CoreValueResult<ScopedUsageLedgerData> =
+            onLoadScoped?.invoke(target, refresh) ?: delegate.loadScopedUsageLedger(target, refresh)
 
         override suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
             delegate.enableCursorKeychainUsage(environmentId)

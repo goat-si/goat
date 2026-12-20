@@ -10,6 +10,16 @@ import si.goat.mobile.features.settings.M4CServiceError
  * - apps/mobile/src/features/settings/GoatBotLocalNotificationsSettings.tsx:19-112
  * - apps/mobile/src/features/settings/HostNotificationSettingsSection.tsx:24-232
  */
+enum class SettingsReturnKeyBehavior(val label: String, val description: String) {
+    SEND_MESSAGE("Send message", "Return sends the message. Shift-Return inserts a new line."),
+    INSERT_NEW_LINE("Insert new line", "Return inserts a new line. Command-Return sends the message."),
+}
+
+data class SettingsKeyboardPrefs(
+    val returnKey: SettingsReturnKeyBehavior = SettingsReturnKeyBehavior.SEND_MESSAGE,
+    val promptSuggestions: Boolean = true,
+)
+
 data class SettingsQuietWindowPreset(
     val start: String,
     val end: String,
@@ -65,4 +75,30 @@ internal fun applyNotificationsPreviewMutation(
         return M4CResult.Success(snapshot.copy(notifications = next))
     }
     return null
+}
+
+/**
+ * "Alerts from agents" (R12-01, RN GoatBotLocalNotificationsSettings.tsx AgentAlertScopeSection): two choices with
+ * their descriptions, shown once the computer reported its setting and while a computer is connected, disabled while
+ * it cannot be written or a save runs. The option being saved shows until the computer answers.
+ */
+internal fun agentAlertScopeSection(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi): SettingsPageSection? {
+    if (!SettingsNotificationsModel.isHostConnected(snapshot)) return null
+    val prefs = snapshot.notifications
+    val shown = ui.agentScopePending ?: prefs.agentScope ?: return null
+    val copy = ui.notificationsCopy
+    return SettingsPageSection(
+        title = copy.alertsFromAgents,
+        controls = listOf(
+            SettingsControl.Choice(
+                id = SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE,
+                label = "",
+                options = listOf(copy.agentScopeAll, copy.agentScopeOwned),
+                selectedIndex = SettingsAgentAlertScope.entries.indexOf(shown),
+                optionDescriptions = listOf(copy.agentScopeAllDetail, copy.agentScopeOwnedDetail),
+                enabled = prefs.canWriteNotifications && !ui.agentScopeSaving,
+            ),
+        ),
+        error = ui.agentScopeError?.let(copy::errorText),
+    )
 }

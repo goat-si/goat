@@ -5,8 +5,8 @@
 use serde_json::{Map, Value, json};
 
 use super::args::{
-    BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand, ScheduleCommand,
-    SecretCommand, SshCommand, StorageCommand,
+    BoardCommand, BotCommand, ChannelCommand, CliCommand, ConfigCommand, McpCommand,
+    ScheduleCommand, SecretCommand, SshCommand, StorageCommand,
 };
 use super::{CliOutcome, CliOutput, EXIT_ERROR, EXIT_NEEDS_APPROVAL, EXIT_OK};
 
@@ -204,6 +204,16 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
             return out;
         }
+        Some(CliCommand::Board(BoardCommand::Status { .. })) => {
+            if let Some(rendered) = super::domains::board_cmd::render_status_human_value(value) {
+                return rendered;
+            }
+        }
+        Some(CliCommand::Board(BoardCommand::Wake { .. })) => {
+            if let Some(rendered) = super::domains::board_cmd::render_wake_human_value(value) {
+                return rendered;
+            }
+        }
         Some(CliCommand::SettingsGet { key: Some(_) }) => {
             if let (Some(k), Some(v)) =
                 (value.get("key").and_then(Value::as_str), value.get("value"))
@@ -349,6 +359,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
         }
         Some(CliCommand::MachinesDecommission(_) | CliCommand::MachinesDecommissions { .. }) => {
             if let Some(text) = crate::cli::domains::decommission_cmd::format_record(value) {
+                return text;
+            }
+        }
+        Some(CliCommand::MachinesVoters(_)) => {
+            if let Some(text) = crate::cli::domains::voters_cmd::format_outcome(value) {
                 return text;
             }
         }
@@ -595,7 +610,11 @@ fn render_applied_human(value: &Value, command: Option<&CliCommand>) -> String {
             }
         }
         Some(
-            CliCommand::Help | CliCommand::Version | CliCommand::Auth(_) | CliCommand::Repl(_),
+            CliCommand::Help
+            | CliCommand::Version
+            | CliCommand::Auth(_)
+            | CliCommand::Repl(_)
+            | CliCommand::Board(BoardCommand::Watch { .. }),
         )
         | None => {}
     }

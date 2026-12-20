@@ -68,4 +68,19 @@ final class S8AttachmentMenuTests: XCTestCase {
         XCTAssertTrue(source.contains("UIImagePickerController"))
         XCTAssertFalse(source.contains("isFileImporterPresented = true\n        } label: {\n            Image(systemName: \"plus\")"))
     }
+
+    /// P8B1-10: at 100 staged attachments Photo Library alerts with RN copy and never passes maxSelectionCount 0.
+    @MainActor
+    func testPhotoLibraryRefusesPresentationAtAttachmentLimitAndNeverPassesZeroMaxSelectionCount() {
+        XCTAssertEqual(ComposerAttachmentMenuModel.photoLibraryPresentation(staged: 0), .present(maxSelectionCount: 100))
+        XCTAssertEqual(ComposerAttachmentMenuModel.photoLibraryPresentation(staged: 99), .present(maxSelectionCount: 1))
+        let expectedAlert = ComposerAlert(
+            title: "Could not attach photo or video",
+            message: "You can attach up to 100 attachments per message."
+        )
+        XCTAssertEqual(ComposerAttachmentMenuModel.photoLibraryPresentation(staged: 100), .atLimit(expectedAlert))
+        XCTAssertEqual(ComposerAttachmentMenuModel.photoLibraryPresentation(staged: 140), .atLimit(expectedAlert))
+        XCTAssertGreaterThanOrEqual(ComposerAttachmentPickers.photosPickerSelectionLimit(staged: 100), 1)
+        XCTAssertGreaterThanOrEqual(ComposerAttachmentPickers.photosPickerSelectionLimit(staged: 140), 1)
+    }
 }

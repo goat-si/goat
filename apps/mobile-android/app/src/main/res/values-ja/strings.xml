@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">確認依頼はサイレント時間をバイパス</string>
     <string name="notifications_delivery_quiet_hours">配信とサイレント時間</string>
     <string name="notifications_empty">通知はありません</string>
+    <string name="notifications_lock_screen_hide_title">ロック画面でメッセージ内容を隠す</string>
+    <string name="notifications_lock_screen_hide_detail">このデバイスの通知には GOAT と更新の種類だけが表示されます。オフにするとスレッド名とメッセージのプレビューが表示されます。</string>
+    <string name="notifications_agent_alerts_title">エージェントからの通知</string>
+    <string name="notifications_agent_scope_all">すべてのエージェント</string>
+    <string name="notifications_agent_scope_all_detail">自分のスレッド、自分のボット、他の人が共有したエージェント。</string>
+    <string name="notifications_agent_scope_owned">自分のエージェントのみ</string>
+    <string name="notifications_agent_scope_owned_detail">自分のスレッドと自分のボットだけ。</string>
+    <string name="notifications_agent_scope_update_host">通知するエージェントを選ぶには、このコンピューターを更新してください。</string>
+    <string name="notifications_generic_bot_reply">ボットから新しい返信</string>
+    <string name="notifications_generic_needs_attention">対応が必要です</string>
+    <string name="notifications_generic_turn_finished">ターンが完了しました</string>
+    <string name="notifications_generic_turn_failed">ターンが失敗しました</string>
+    <string name="settings_host_setting_not_saved">コンピュータが設定を保存しませんでした。</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">診断</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Webhook 署名シークレット</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">このシークレットは再表示されません。今すぐコピーしてください。</string>
+    <string name="scheduled_tasks_copy_secret">シークレットをコピー</string>
+    <string name="scheduled_tasks_rotate_signing_secret">署名シークレットをローテーション</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">署名シークレットをローテーションしますか？</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">現在のシークレットを使う送信元はすぐに拒否されます。</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">署名シークレットをローテーションできませんでした</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">このローテーションはすでに完了しています。新しいシークレットを取得するには再度ローテーションしてください。</string>
+    <string name="scheduled_tasks_fixed_context_note">紐づいたスレッドのモデルとフォルダ、またはこのコンピュータの既定モデルとプロジェクトフォルダで実行します。</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">このホストでは Webhook の URL ローテーションはできますが、スケジュールの編集はできません。</string>
+    <string name="goat_bot_routine_delete_title">ルーティンを削除しますか？</string>
+    <string name="goat_bot_routine_delete_failed">このルーティンを削除できませんでした: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">編集から署名シークレットをローテーションできます。</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">準備中</string>
+    <string name="genui_dismissed">閉じました</string>
+    <string name="genui_restore">復元</string>
+    <string name="genui_dismiss">閉じる</string>
+    <string name="genui_copied">コピー済み</string>
+    <string name="genui_copy">コピー</string>
+    <string name="genui_reset">リセット</string>
+    <string name="genui_show">表示</string>
+    <string name="genui_hide">非表示</string>
 </resources>

@@ -4,7 +4,7 @@ use crate::api::{
     SurfaceResult,
 };
 use crate::memory::context::session_memory_block_with_receipt;
-use crate::memory::dream::{DreamTurn, DreamTurnRole};
+use crate::memory::dream::{DreamModelPolicy, DreamTurn, DreamTurnRole};
 use crate::memory::mcp;
 use crate::memory::receipts::to_turn_memory_envelope;
 use goat2_contracts::{MemoryDreamStatus, MemoryScope, RunId, ThreadKind, TurnMemoryEntryKind};
@@ -1977,6 +1977,7 @@ async fn refresh_status_now_populates_all_v2_runtime_fields_and_stage_subscriber
             dry_run: false,
             require_l1_approval: true,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -2003,6 +2004,10 @@ async fn pending_l1_approval_lifecycle_surfaces_in_status_survives_restart_and_s
     let dir = tempfile::tempdir().expect("tempdir");
     let svc = MemoryService::open(dir.path().to_path_buf(), "home-mac", true, false)
         .expect("open service");
+    svc.update_dream_model(goat2_contracts::MemoryDreamModelConfig {
+        mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+        selection: None,
+    });
     assert!(svc.dream_require_l1_approval());
 
     // Seed an episodic shard with a src:user operating rule so default-ON require_l1_approval
@@ -2246,6 +2251,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             dry_run: true,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..Default::default()
         })
         .await
@@ -2265,6 +2271,7 @@ async fn stale_pending_l1_approval_auto_expires_on_startup_and_dream_start() {
         .run_transactional_dream_now(TransactionalDreamOptions {
             force: true,
             dry_run: false,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..Default::default()
         })
         .await

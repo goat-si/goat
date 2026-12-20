@@ -14,6 +14,16 @@ public struct ThreadUserInputDraftAnswer: Sendable, Equatable, Hashable {
 
 /// RN's answer rules for pending questions (`userInputDraft.ts:43-205`), ported rule for rule.
 public enum ThreadUserInputDraft {
+    /// RN `appendAnswerToDraft` (`userInputDraft.ts:20-32`): a trimmed answer joins the draft after a blank line.
+    static func appendingAnswer(_ answer: String?, to draft: String) -> String {
+        let appended = answer?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !appended.isEmpty else { return draft }
+        if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return appended }
+        var head = draft
+        while let last = head.last, last.isWhitespace { head.removeLast() }
+        return head + "\n\n" + appended
+    }
+
     private static func trimmed(_ value: String) -> String? {
         let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? nil : text

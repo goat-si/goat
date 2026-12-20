@@ -211,6 +211,7 @@ impl TunnelRoom for RoomTunnelCtx<'_> {
             budget,
             SocketJwt::default(),
             None,
+            None,
         ));
         let mut member = Member::new(sock, Arc::clone(&t_out));
         member.parent_tunnel = Some(t);

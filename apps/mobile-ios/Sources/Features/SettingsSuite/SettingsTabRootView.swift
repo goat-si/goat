@@ -10,6 +10,7 @@ public struct SettingsTabRootView: View {
     @State private var model: SettingsHubViewModel
     @State private var router: SettingsRouter
     private let isOpen: Bool
+    private let scopeStore: SettingsScopeStore
     private let embedsNavigationStack: Bool
 
     public init(
@@ -22,9 +23,11 @@ public struct SettingsTabRootView: View {
         embedsNavigationStack: Bool = true,
         canOpenRoute: (@MainActor (SettingsRouteName) -> Bool)? = nil,
         fleetSheet: SettingsFleetSheetBuilder? = nil,
+        scopeStore: SettingsScopeStore = .app,
         onRoute: @escaping @MainActor (SettingsRouteRequest) -> Void
     ) {
         self.isOpen = isOpen
+        self.scopeStore = scopeStore
         self.embedsNavigationStack = embedsNavigationStack
         let box = SettingsHubModelBox()
         let resolved = destinations ?? .live(SettingsPageContext(
@@ -32,16 +35,31 @@ public struct SettingsTabRootView: View {
             preferences: preferences,
             identity: identity,
             machines: { box.model?.machines.map(SettingsMachineRecord.init(hubMachine:)) ?? [] },
-            fleetSheet: fleetSheet
+            fleetSheet: fleetSheet,
+            scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
+        // Dynamic loader: evaluates `client.canLoadProjectOverview` (or awaits post-cutover live resolution)
+        // at async load/refresh time rather than capturing it synchronously pre-cutover.
+        let projectGroupsLoader: (@MainActor () async throws -> [SettingsProjectGroup]) = {
+            let snapshot = try await client.loadProjectOverviewSnapshot()
+            return snapshot.groups.map {
+                SettingsProjectGroup(key: $0.key, label: $0.label, archived: $0.archived)
+            }
+        }
         let model = SettingsHubViewModel(
             loadMachines: SettingsHubViewModel.machinesLoader(client: client),
             preferences: preferences,
             capabilities: capabilities,
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
+            loadProjectGroups: projectGroupsLoader,
+            probeMemoryReachability: { try await client.loadMemoryReachability() },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
+            scopeStore: scopeStore,
+            onReconnectMachine: { machineID in
+                _ = try? await client.reconnectMachine(id: machineID)
+            },
             onOpen: { router.open($0) }
         )
         box.model = model
@@ -50,6 +68,12 @@ public struct SettingsTabRootView: View {
     }
 
     public var body: some View {
+        let resolvedLocale = GoatL10n.resolveAppLocale(preference: model.preferences.document.resolvedLanguage)
+        let _ = {
+            if model.preferences === SettingsPreferences.app {
+                GoatL10n.syncActiveLocaleIfNeeded(resolvedLocale)
+            }
+        }()
         Group {
             if embedsNavigationStack {
                 NavigationStack(path: $router.path) {
@@ -76,6 +100,8 @@ public struct SettingsTabRootView: View {
                 SettingsHubView(model: model)
             }
         }
+        .environment(\.locale, resolvedLocale)
+        .settingsScopeSession(scopeStore)
         // The workspace keeps this tab mounted while hidden, so closing is a change of isOpen, not a disappear.
         .onChange(of: isOpen) { _, open in
             if !open { settingsClosed() }

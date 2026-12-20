@@ -170,9 +170,9 @@ private fun AccountHeaderRow(
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
-                    .background(colors.card)
+                    .background(colors.groupedCard)
                     .border(GoatTokens.BorderWidth, colors.border, CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
@@ -204,7 +204,7 @@ private fun AccountHeaderRow(
         Box(
             modifier = Modifier
                 .clip(RoomPillShape)
-                .background(colors.card)
+                .background(colors.groupedCard)
                 .border(GoatTokens.BorderWidth, colors.border, RoomPillShape)
                 .padding(horizontal = 10.dp, vertical = 4.dp),
         ) {
@@ -228,7 +228,7 @@ private fun PendingApprovalSection(
             .fillMaxWidth()
             .testTag("mobile-account-pending-approval")
             .clip(InnerCardShape)
-            .background(colors.card)
+            .background(colors.groupedCard)
             .border(GoatTokens.BorderWidth, colors.border, InnerCardShape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -269,7 +269,7 @@ private fun BrowserFlowSection(
             .fillMaxWidth()
             .testTag("mobile-account-device-code")
             .clip(InnerCardShape)
-            .background(colors.card)
+            .background(colors.groupedCard)
             .border(GoatTokens.BorderWidth, colors.border, InnerCardShape)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -328,7 +328,7 @@ private fun BrowserFlowSection(
                     .heightIn(min = GoatTokens.MinTouchTarget)
                     .alpha(if (disabled) 0.5f else 1f)
                     .clip(ActionButtonShape)
-                    .background(colors.groupedCard)
+                    .background(colors.card)
                     .border(GoatTokens.BorderWidth, colors.border, ActionButtonShape)
                     .clickable(enabled = !disabled, role = Role.Button, onClick = onTryAgain)
                     .padding(horizontal = 14.dp, vertical = 10.dp),
@@ -428,7 +428,7 @@ private fun AccountMachineRow(
             .fillMaxWidth()
             .testTag("mobile-account-machine-${machine.nodeId}")
             .clip(InnerCardShape)
-            .background(colors.card)
+            .background(colors.groupedCard)
             .border(GoatTokens.BorderWidth, colors.border, InnerCardShape)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),

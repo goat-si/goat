@@ -183,6 +183,10 @@ remoteBotRevision?: number,
  */
 remoteDeleteArchive?: boolean,
 /**
+ * Local chats can include additional workspace folders for Codex and Claude.
+ */
+multiFolderThreads?: boolean,
+/**
  * This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
  * `fork_thread` with `machine` to the machine that owns the thread, which creates the side
  * chat or fork there. A host before this field refuses both. Omitted when false.
@@ -464,6 +468,14 @@ codexHooks?: boolean,
  * false, which is also what a host before this field sends.
  */
 boardWs?: boolean,
+/**
+ * This host lets a paired owner phone create, edit and delete scheduled tasks and
+ * rotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`
+ * beyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`
+ * with `orchestration:operate` and `settings:write`). Phones offer those controls only
+ * when this is true. Omitted when false, which is also what a host before it sends.
+ */
+mobileRoutineCrud?: boolean,
 /**
  * This host accepts v2 board subscriptions with channel updates.
  */

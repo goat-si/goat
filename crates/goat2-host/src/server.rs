@@ -664,6 +664,7 @@ async fn start_inner(
         "pgid": own_pgid(),
         "instance": instance,
         "version": version(),
+        "desktopHostCompatibility": goat2_host_kit::build_info::desktop_host_compatibility(),
         "ownerId": owner_id,
         "startedAtMs": started_at_ms,
         "dataDir": cfg.data_dir.display().to_string(),
@@ -681,6 +682,7 @@ async fn start_inner(
     let wire = || axum::middleware::from_fn(goat2_host_ws::http_wire::snapshot);
     let app = Router::new()
         .merge(gateway_router)
+        .merge(goat2_host_ws::bot_api_http::router(&host))
         .merge(outbound_router)
         .route(
             "/health",

@@ -42,34 +42,27 @@ public final class InboxViewModel {
 
     public enum InboxThreadOpenResolution: Sendable, Equatable {
         case resolved(threadID: String, machineID: String?)
-        case ambiguous(message: String)
     }
 
+    /// The thread a request opens, on the request's own machine (RN opens `item.ref`).
     public func resolveThreadOpen(
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> InboxThreadOpenResolution {
-        let state = resolveHostState(for: item, in: snapshot)
-        if let exactMachineID = state.resolved {
-            return .resolved(threadID: item.threadID, machineID: exactMachineID)
-        }
-        if state.isAmbiguous {
-            return .ambiguous(
-                message: "Cannot open \"\(item.title)\" because multiple machines match thread \(item.threadID)."
-            )
-        }
-        return .resolved(threadID: item.threadID, machineID: snapshot?.activeMachine?.id)
+        .resolved(threadID: item.threadID, machineID: item.machineID)
     }
 
     public func reportActionError(_ message: String) {
         actionErrorMessage = message
     }
 
+    /// The machine a request belongs to: always its own machine id (L8-10). The snapshot is not consulted, so a thread
+    /// id shared by two hosts or two machines with one name never move a request.
     public func resolvedMachineID(
         for item: InboxDecisionItem,
         in snapshot: WorkspaceSnapshot?
     ) -> String? {
-        resolveHostState(for: item, in: snapshot).resolved
+        item.machineID
     }
 
     public func filteredItems(
@@ -155,7 +148,7 @@ public final class InboxViewModel {
 
     /// RN `normalizeCardDetails` (packages/contracts/src/secretRequest.ts:16-27): 12-19 digits once spaces and
     /// dashes are removed, month 1-12, a 2- or 4-digit year, a 3- or 4-digit CVC and a name.
-    public static func cardIsValid(_ card: [String: String]) -> Bool {
+    public nonisolated static func cardIsValid(_ card: [String: String]) -> Bool {
         func matches(_ value: String?, _ pattern: String) -> Bool {
             guard let value else { return false }
             return value.range(of: pattern, options: .regularExpression) != nil
@@ -187,6 +180,7 @@ public final class InboxViewModel {
         client: any GoatCoreClientProtocol,
         onCommitted: @escaping @MainActor () async -> Void = {}
     ) {
+        guard item.canOperate && !item.isPaused && item.approval?.isLive != false else { return }
         #if os(iOS)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         #endif
@@ -214,7 +208,8 @@ public final class InboxViewModel {
         action: InboxDecisionAction,
         client: any GoatCoreClientProtocol
     ) async -> Bool {
-        await perform(itemID: item.id) {
+        guard item.canOperate && !item.isPaused else { return false }
+        return await perform(itemID: item.id) {
             try await client.resolveDecision(decisionID: item.id, action: action)
         }
     }
@@ -227,6 +222,7 @@ public final class InboxViewModel {
         item: InboxDecisionItem,
         using client: any GoatCoreClientProtocol
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         let optionID = decisionOptionIDs[item.id] ?? item.decision?.recommendedOptionID
         guard let optionID, !optionID.isEmpty else {
             itemErrors[item.id] = "Choose an option before submitting."
@@ -241,6 +237,7 @@ public final class InboxViewModel {
         item: InboxDecisionItem,
         routes: InboxRoutes
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         guard let answers = inboxAnswerPayload(for: item, selections: questionSelections, customAnswers: customAnswers) else {
             itemErrors[item.id] = "Choose or type an answer before submitting."
             return false
@@ -264,6 +261,7 @@ public final class InboxViewModel {
         routes: InboxRoutes,
         declined: Bool
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         let submission = InboxSecretSubmission(
             value: secretValues[item.id],
             username: secretUsernames[item.id],
@@ -297,6 +295,7 @@ public final class InboxViewModel {
         response: InboxHandoffResponse,
         routes: InboxRoutes
     ) async -> Bool {
+        guard item.canOperate && !item.isPaused else { return false }
         guard let respondHandoff = routes.respondHandoff else { return false }
         return await perform(itemID: item.id) {
             try await respondHandoff(item.id, response)
@@ -317,69 +316,4 @@ public final class InboxViewModel {
             return false
         }
     }
-
-    private func resolveHostState(
-        for item: InboxDecisionItem,
-        in snapshot: WorkspaceSnapshot?
-    ) -> (resolved: String?, isAmbiguous: Bool) {
-        if let machineID = item.machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !machineID.isEmpty {
-            return (machineID, false)
-        }
-        let machines = snapshot?.machines ?? []
-        let threads = snapshot?.threads ?? []
-
-        func canonicalIDs(for raw: String) -> Set<String> {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { return [] }
-            let byID = machines.filter { $0.id == trimmed }.map(\.id)
-            if !byID.isEmpty { return Set(byID) }
-            let byName = machines.filter { $0.name == trimmed }.map(\.id)
-            if !byName.isEmpty { return Set(byName) }
-            return [trimmed]
-        }
-
-        let segments = item.sourceLabel
-            .components(separatedBy: "·")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-
-        var sourceMachineIDs = Set<String>()
-        for segment in segments {
-            let matched = machines
-                .filter { $0.id == segment || $0.name == segment }
-                .map(\.id)
-            sourceMachineIDs.formUnion(matched)
-        }
-
-        var linkedMachineIDs = Set<String>()
-        for thread in threads where thread.id == item.threadID && !thread.machineID.isEmpty {
-            linkedMachineIDs.formUnion(canonicalIDs(for: thread.machineID))
-        }
-
-        if !linkedMachineIDs.isEmpty {
-            if !sourceMachineIDs.isEmpty {
-                let intersection = sourceMachineIDs.intersection(linkedMachineIDs)
-                if intersection.count == 1, let exact = intersection.first {
-                    return (exact, false)
-                }
-                return (nil, true)
-            }
-            if linkedMachineIDs.count == 1, let uniqueLinked = linkedMachineIDs.first {
-                return (uniqueLinked, false)
-            }
-            return (nil, true)
-        }
-
-        if sourceMachineIDs.count == 1, let exactSource = sourceMachineIDs.first {
-            return (exactSource, false)
-        }
-        if sourceMachineIDs.count > 1 {
-            return (nil, true)
-        }
-        if machines.isEmpty {
-            return (segments.last, false)
-        }
-        return (nil, false)
-    }
 }
-

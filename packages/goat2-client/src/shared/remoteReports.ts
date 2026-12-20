@@ -2,7 +2,9 @@
 // (goat2-host-core mcp/remote_dispatch/framing.rs frame_remote_report_block, core/instructions.rs frame_remote_reports).
 // The frame is written for the agent: an XML-like wrapper, a preamble, a correlation id and a notice that the text is
 // quoted data. People see none of that; clients draw each report as a card from what this returns.
-// Pure: no imports, safe for Hermes and the web alike.
+// Pure text helpers only, safe for Hermes and the web alike.
+
+import { replaceRemoteReportLinks, trimRemoteReportBody } from "./remoteReportsLinear.ts";
 
 export type RemoteReportStatus = "completed" | "progress" | "needs_input" | "failed" | "unknown";
 
@@ -92,7 +94,7 @@ function finish(draft: Draft): RemoteReport {
     status: normalizeRemoteReportStatus(draft.statusText),
     statusText: draft.statusText,
     observedByGoat: draft.observedByGoat,
-    body: draft.lines.join("\n").replace(/^\n+|\s+$/g, ""),
+    body: trimRemoteReportBody(draft.lines.join("\n")),
   };
 }
 
@@ -205,13 +207,12 @@ function lineTagIndex(text: string, tag: string, from: number): number {
 export function remoteReportPreview(body: string, maxChars = 160): string {
   const plain = body
     .split("\n")
-    .map((line) =>
-      line
+    .map((line) => {
+      const withoutMarkers = line
         .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, "")
-        .replace(/\*\*|__|`/g, "")
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .trim(),
-    )
+        .replace(/\*\*|__|`/g, "");
+      return replaceRemoteReportLinks(withoutMarkers, (label) => label).trim();
+    })
     .filter((line) => line.length > 0)
     .join(" ");
   if (plain.length <= maxChars) return plain;

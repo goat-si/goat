@@ -637,6 +637,8 @@ async fn magicdns_dials_match_go() {
 async fn magicdns_tls_dial_matches_go() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     let v = load("discovery-tls.json");
+    #[allow(deprecated)]
+    // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let leaf = CertificateDer::from(unhex(s(&v["leaf_der"])));
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(unhex(s(&v["leaf_pkcs8"]))));

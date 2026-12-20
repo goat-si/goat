@@ -6,11 +6,13 @@ import SwiftUI
 /// - Flat opaque `16pt` raised card (`palette.card`, `1pt` `palette.border` rim), zero nested boxes.
 /// - Plain `.textFieldStyle(.plain)` query field, `3/12` tabular match counter,
 ///   previous/next/close controls all meeting the `>= 44x44pt` touch floor (RN has no clear button).
-/// - Refocuses on `openGeneration` changes and auto-reveals once per settled query.
+/// - Focuses the field when shown and on every `openGeneration` change; auto-reveals once per settled query.
 public struct ConversationFindBarView: View {
     @Environment(\.goatPalette) private var palette
     @Bindable public var viewModel: ConversationFindViewModel
     @FocusState private var isQueryFocused: Bool
+    /// The query's selection; the whole query is selected when the field takes focus (P18B-08).
+    @State private var querySelection: TextSelection?
 
     public let placeholder: String
     public let olderHistory: ConversationFindOlderHistory?
@@ -51,7 +53,7 @@ public struct ConversationFindBarView: View {
                     .padding(.leading, 10)
                     .padding(.trailing, 4)
 
-                TextField(placeholder, text: $viewModel.query)
+                TextField(placeholder, text: $viewModel.query, selection: $querySelection)
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foreground.color)
                     .textFieldStyle(.plain)
@@ -174,8 +176,16 @@ public struct ConversationFindBarView: View {
             }
         }
         .goatCardStyle(palette, radius: GoatTokens.Radius.card)
-        .onChange(of: viewModel.openGeneration) { _, _ in
+        // RN focuses the field when the bar mounts (`ConversationFindBar.tsx:161` autoFocus) and again on every open
+        // (`:120-123`), so the first open types at once and the field is in the accessibility tree (P17D-02).
+        .onChange(of: viewModel.openGeneration, initial: true) { _, _ in
             isQueryFocused = true
+        }
+        // RN `selectTextOnFocus` (`ConversationFindBar.tsx:162`): taking focus selects the query, so reopening Find over
+        // a previous query lets the next keystroke replace it.
+        .onChange(of: isQueryFocused) { _, focused in
+            guard focused, !viewModel.query.isEmpty else { return }
+            querySelection = TextSelection(range: viewModel.query.startIndex..<viewModel.query.endIndex)
         }
         .task(id: "\(viewModel.query)#\(viewModel.matches.count)") {
             guard viewModel.hasQuery else { return }

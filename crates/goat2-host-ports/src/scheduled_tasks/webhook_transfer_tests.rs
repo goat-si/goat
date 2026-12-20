@@ -130,6 +130,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         deliveries: vec![],
         capture_armed_at_ms: None,
         routing: None,
+        applied_secret_rotation: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
@@ -152,6 +153,7 @@ fn import_refuses_collision_and_gate_scripts_without_writing() {
         deliveries: vec![],
         capture_armed_at_ms: None,
         routing: None,
+        applied_secret_rotation: None,
     };
     assert!(matches!(
         import_webhook_task(&dir, &snapshot, "transfer-1"),
@@ -171,6 +173,7 @@ fn rollback_deletes_only_the_imported_generation() {
         deliveries: vec![],
         capture_armed_at_ms: None,
         routing: None,
+        applied_secret_rotation: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 999, "transfer-1").unwrap();
@@ -324,6 +327,7 @@ fn an_import_is_held_until_activation_hands_it_to_the_owner() {
         deliveries: vec![],
         capture_armed_at_ms: None,
         routing: None,
+        applied_secret_rotation: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     assert_eq!(
@@ -369,6 +373,7 @@ fn a_stale_rollback_never_deletes_a_newer_import() {
         deliveries: vec![delivery("delivery-1", "hook")],
         capture_armed_at_ms: None,
         routing: None,
+        applied_secret_rotation: None,
     };
     import_webhook_task(&dir, &snapshot, "transfer-1").unwrap();
     rollback_imported_webhook_task(&dir, "hook", 100, "transfer-1").unwrap();
@@ -497,9 +502,38 @@ fn an_invalid_webhook_routing_is_never_imported() {
             deliveries: vec![],
             capture_armed_at_ms: None,
             routing: Some(routing),
+            applied_secret_rotation: None,
         };
         assert!(snapshot.validate().is_err());
         assert!(import_webhook_task(&dir, &snapshot, "transfer-1").is_err());
         assert!(snapshot_webhook_task(&dir, "hook").unwrap().is_none());
     }
+}
+
+/// W2-B09 x B-02: the signing-secret rotation last applied to the routine (once-only rotation) travels with it, so
+/// a retry of that rotation request on the target is answered as already applied instead of rotating again.
+#[test]
+fn the_applied_secret_rotation_survives_the_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let source_dir = temp.path().join("source");
+    let target_dir = temp.path().join("target");
+    let mut source = store(&source_dir);
+    source.insert_task(&task("hook", 100)).unwrap();
+    source
+        .apply_webhook_secret_rotation("hook", "rotated-digest", 200, "request-1")
+        .unwrap();
+    let snapshot = snapshot_webhook_task(&source_dir, "hook").unwrap().unwrap();
+    let decoded: WebhookTaskSnapshot =
+        serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
+    let target = store(&target_dir);
+    import_webhook_task(&target_dir, &decoded, "transfer-1").unwrap();
+    assert_eq!(
+        target
+            .applied_webhook_secret_rotation("hook")
+            .unwrap()
+            .as_deref(),
+        Some("request-1")
+    );
+    import_webhook_task(&target_dir, &decoded, "transfer-1")
+        .expect("identical import is idempotent");
 }

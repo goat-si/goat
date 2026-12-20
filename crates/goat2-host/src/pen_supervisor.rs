@@ -371,6 +371,7 @@ async fn run_supervisor_loop(
     let probe_interval = config.health_probe_interval.max(Duration::from_millis(10));
 
     let publish = |snapshot: PenHealthSnapshot| {
+        goat2_mesh::pen::report_pen_running(snapshot.state == PenHealthState::Healthy); // host_status.penImpl.blocked
         let _ = health_tx.send(snapshot);
     };
     let stopped_snap =

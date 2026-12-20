@@ -1394,8 +1394,8 @@ describe("GOAT 2 mobile RPC methods", () => {
     expect(result.initialConfig.environment.capabilities.devDisciplineSkill).toBe(true);
     expect(result.initialConfig.environment.capabilities.inlineMessageContext).toBe(true);
     expect(result.initialConfig.settings.enableCua).toBe(true);
-    // Part 6A-4/6B-1: GOAT 2 host defaults, never the v1 decode defaults (strict guards false).
-    expect(result.initialConfig.settings.cuaStrictInputGuards).toBe(true);
+    // Part 6A-4/6B-1: GOAT 2 host defaults (strict input guards are opt-in, off by default).
+    expect(result.initialConfig.settings.cuaStrictInputGuards).toBe(false);
     expect(result.initialConfig.settings.enableAgentBrowserAccess).toBe(true);
     // Track 6A-2: GOAT 2 hosts enforce blocked hosts, so the capability is no longer denied.
     expect(result.initialConfig.environment.capabilities.blockedBrowserHosts).toBeUndefined();

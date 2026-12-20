@@ -1,4 +1,5 @@
 import { resolveHighlightLanguage } from "../lib/highlightLanguage";
+import { DOT_LINE_TERMINATORS, parseFenceOpenerLine } from "@goat2/client/fence-opener";
 
 // Fences enriched-markdown colours itself: cpp/highlight/CodeBlockLanguages.cpp entries with a default grammar.
 const NATIVE_HIGHLIGHT_FENCES = new Set([
@@ -43,21 +44,20 @@ export function fencedCodeMarkdown(code: string, language: string): string {
  */
 export const MAX_CHAT_HIGHLIGHT_CHARACTERS = 16_000;
 
-const FENCE_LINE = /^ {0,3}(?<marker>`{3,}|~{3,})(?<rest>.*)$/;
 
 /** The code of a fence the markdown leaves open at its end (a message still streaming), else null. */
 export function openFenceCode(markdown: string): string | null {
   let open: { readonly marker: string; readonly start: number } | null = null;
   const lines = markdown.split("\n");
   for (const [index, line] of lines.entries()) {
-    const fence = FENCE_LINE.exec(line)?.groups;
-    if (fence?.marker === undefined) continue;
-    const marker = fence.marker;
+    const fence = parseFenceOpenerLine(line, { forbiddenInInfo: DOT_LINE_TERMINATORS });
+    if (fence === null) continue;
+    const marker = fence.fence;
     if (open === null) open = { marker, start: index + 1 };
     else if (
       marker[0] === open.marker[0] &&
       marker.length >= open.marker.length &&
-      (fence.rest ?? "").trim() === ""
+      fence.info.trim() === ""
     )
       open = null;
   }

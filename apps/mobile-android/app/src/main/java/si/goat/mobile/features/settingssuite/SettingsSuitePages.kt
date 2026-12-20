@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import si.goat.mobile.core.NotificationPrivacyMode
 sealed interface SettingsActionEffect {
     data object Mutate : SettingsActionEffect
     data class Confirm(val confirmation: SettingsConfirmation) : SettingsActionEffect
@@ -26,6 +27,7 @@ sealed interface SettingsControl {
         val selectedIndex: Int,
         val subtitle: String? = null,
         val optionDescriptions: List<String?> = emptyList(),
+        val enabled: Boolean = true,
     ) : SettingsControl
 
     data class Action(
@@ -72,6 +74,8 @@ data class SettingsPageSection(
     val title: String?,
     val footer: String? = null,
     val controls: List<SettingsControl>,
+    /** A save that did not stick, shown above the section's rows as an alert. */
+    val error: String? = null,
 )
 
 data class SettingsPage(
@@ -99,6 +103,15 @@ data class SettingsPageUi(
     val interruptedMemoryUndo: MemoryInterruptedUndoNotice? = null,
     val channelPlatformFilter: SettingsChannelPlatform? = null,
     val archivedEnvironmentId: String? = null,
+    val lockScreenPreview: NotificationPrivacyMode = NotificationPrivacyMode.SAFE_GENERIC,
+    /** The "Alerts from agents" option being saved, shown until the computer answers. */
+    val agentScopePending: SettingsAgentAlertScope? = null,
+    val agentScopeSaving: Boolean = false,
+    val agentScopeError: SettingsAgentScopeError? = null,
+    val hostDeliveryError: SettingsAgentScopeError? = null,
+    val notificationsCopy: SettingsNotificationsCopy = SettingsNotificationsCopy.ENGLISH,
+    /** A write to the computer is in flight (SettingsSuiteUiState.isMutating). */
+    val mutating: Boolean = false,
 )
 
 sealed interface SettingsMutation {
@@ -112,7 +125,13 @@ sealed interface SettingsMutation {
     data class SelectBotModel(val model: String, val provider: String) : SettingsMutation
     data class AddBackupModel(val id: String, val model: String, val provider: String) : SettingsMutation
     data class RemoveBackupModel(val id: String) : SettingsMutation
-    data class SetConnectorAccess(val connectorId: String, val access: SettingsConnectorAccess) : SettingsMutation
+    data class SetConnectorAccess(
+        val connectorId: String,
+        val access: SettingsConnectorAccess,
+        val botId: String? = null,
+    ) : SettingsMutation
+    data class CompleteConnectorOAuth(val state: String, val code: String) : SettingsMutation
+    data class SaveConnectorSecret(val connectorId: String, val slotName: String, val value: String) : SettingsMutation
     data class RenameProject(val projectKey: String, val name: String) : SettingsMutation
     data class SetProjectPinned(val projectKey: String, val pinned: Boolean) : SettingsMutation
     data class SetProjectArchived(val projectKey: String, val archived: Boolean) : SettingsMutation
@@ -143,11 +162,17 @@ object SettingsControlIds {
     const val APPEARANCE_WORD_BREAK = "appearance.codeWordBreak"
     const val APPEARANCE_LIGHT_THEME = "appearance.lightTheme"
     const val APPEARANCE_DARK_THEME = "appearance.darkTheme"
+    const val APPEARANCE_BOTH_THEMES = "appearance.bothThemes"
+    const val APPEARANCE_TERMINAL_SIZE_HALF = "appearance.terminalFontHalf"
     const val APPEARANCE_AGENT_RESET = "appearance.agentReset"
+    const val KEYBOARD_RETURN_KEY = "keyboard.returnKey"
+    const val KEYBOARD_PROMPT_SUGGESTIONS = "keyboard.promptSuggestions"
     const val LANGUAGE_LOCALE = "language.locale"
     const val ABOUT_DIAGNOSTICS = "about.diagnostics"
     const val PAIR_MACHINE = "pair.machine"
     const val NOTIFICATIONS_BOT_ALERTS = "notifications.botAlerts"
+    const val NOTIFICATIONS_LOCK_SCREEN_HIDE = "notifications.lockScreenHide"
+    const val NOTIFICATIONS_AGENT_SCOPE = "notifications.agentScope"
     const val NOTIFICATIONS_QUIET = "notifications.quietHours"
     const val NOTIFICATIONS_NEEDS_YOU = "notifications.needsYouBypasses"
     const val NOTIFICATIONS_ONLY_AWAY = "notifications.onlyWhenAway"
@@ -157,6 +182,7 @@ object SettingsControlIds {
     const val NOTIFICATIONS_OPEN_SYSTEM = "notifications.openSystem"
     const val NOTIFICATIONS_SEND_TEST = "notifications.sendTest"
     const val NOTIFICATIONS_QUIET_PRESET = "notifications.quietPreset"
+    const val NOTIFICATIONS_HIDE_LOCK_SCREEN = "notifications.lockScreenHide"
     const val GOAT_BOT_SHOW_THREADS = "goatBot.showThreads"
     const val GOAT_BOT_SEPARATE_MEMORY = "goatBot.separateMemory"
     const val GOAT_BOT_AUTO_WORKER = "goatBot.autoWorker"
@@ -191,6 +217,8 @@ object SettingsControlIds {
     const val CONNECTOR_ACCESS_PREFIX = "connector.access."
     const val CONNECTOR_TOGGLE_PREFIX = "connector.toggle."
     const val CONNECTOR_RECONSENT_PREFIX = "connector.reconsent."
+    const val CONNECTOR_OAUTH_LOGIN_PREFIX = "connector.oauth.login."
+    const val CONNECTOR_BOT_SELECT_PREFIX = "connector.bot."
     const val ARCHIVED_REFRESH = "archived.refresh"
     const val ARCHIVED_UNARCHIVE_PREFIX = "archived.unarchive."
     const val PROJECT_PIN = "project.pin"
@@ -205,6 +233,7 @@ object SettingsPages {
         SettingsRoute.HUB_DEVICES -> hubDevices(snapshot)
         SettingsRoute.NOTIFICATIONS -> notifications(snapshot, ui)
         SettingsRoute.APPEARANCE -> appearance(snapshot)
+        SettingsRoute.KEYBOARD -> keyboard(snapshot)
         SettingsRoute.LANGUAGE -> language(snapshot)
         SettingsRoute.NAVIGATION_TABS -> navigation(snapshot)
         SettingsRoute.MICROPHONE -> microphone(snapshot, ui)

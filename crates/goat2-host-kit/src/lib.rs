@@ -19,6 +19,7 @@ pub mod data_dir;
 pub mod durable_fs;
 pub mod exec_concurrency;
 pub mod fleet_routing;
+pub mod genui_sanitize;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;

@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">Envoyer la décision</string>
+    <string name="inbox_decision_recommended">" (recommandé)"</string>
+    <string name="inbox_decision_waiting">En attente de la mise à jour de la décision…</string>
+    <string name="inbox_handoff_review">Examiner la demande</string>
+    <string name="inbox_handoff_completed">J’ai terminé cette étape</string>
+    <string name="inbox_handoff_cancel">Annuler la demande</string>
+    <string name="inbox_secret_username">Nom d’utilisateur</string>
+    <string name="inbox_secret_password">Mot de passe</string>
+    <string name="inbox_secret_setup_key">Clé de configuration de l’application d’authentification (facultatif)</string>
+    <string name="inbox_secret_card_number">Numéro de carte</string>
+    <string name="inbox_secret_expiry_month">Mois d’expiration</string>
+    <string name="inbox_secret_expiry_year">Année d’expiration</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Nom sur la carte</string>
+    <string name="inbox_secret_save">Enregistrer en toute sécurité</string>
+    <string name="inbox_decision_unavailable">Cette connexion ne peut pas répondre aux décisions.</string>
+    <string name="inbox_handoff_reconnect">Reconnectez-vous pour répondre.</string>
+    <string name="inbox_handoff_desktop">Terminez cette étape sur l\'ordinateur exécutant GOAT, puis confirmez ci-dessous.</string>
+    <string name="inbox_handoff_browser">Terminez cette étape dans l\'onglet du navigateur de l\'agent, puis confirmez ci-dessous.</string>
+    <string name="inbox_handoff_key">J’ai ajouté la clé</string>
+    <string name="inbox_handoff_update">Mettre à jour maintenant</string>
+    <string name="inbox_handoff_session">Autoriser pour cette conversation</string>
+    <string name="inbox_handoff_always">Toujours autoriser %1$s</string>
+    <string name="inbox_handoff_cancel_update">Annuler</string>
+    <string name="inbox_secret_direct">Saisir une valeur</string>
+    <string name="inbox_secret_placeholder">Coller le secret</string>
+</resources>

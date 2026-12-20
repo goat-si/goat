@@ -41,6 +41,8 @@ import { BotPanelSkeleton } from "../bot-home/BotTranscriptSkeleton.tsx";
 import { BOT_CHAT_MIN_WIDTH, BOT_PANEL_SHEET_SELECTOR, botPanelSheetQuery } from "../bot-home/botPanelLayout.ts";
 import { useNeedsYouCount } from "../requests/inboxCountFeed.ts";
 import { RAIL_WIDTH, TopBar, TopBarTitle, useTitlebarLeftLayout } from "../shell/TopBar.tsx";
+import { SortableWorkspaceRail } from "../shell/SortableWorkspaceRail.tsx";
+import { ACCOUNT_RAIL_ICON, RAIL_REORDER_KEYS, botRailIcon, MAIN_RAIL_ICON, MORE_RAIL_ICON, moveWorkspaceRailIcon, THREADS_RAIL_ICON, workspaceRailOrder } from "../ui-state/workspaceRailOrder.ts";
 import { RailThreadsButton } from "../shell/RailThreadsButton.tsx";
 import { RailDestinationTooltip } from "../shell/RailDestinationTooltip.tsx";
 import { SplitThreadLayout } from "../bot-home/SplitThreadLayout.tsx";
@@ -362,7 +364,11 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
   const resolvedRailDestinations = resolveGoat2RailDestinations(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable }).map((item) =>
     item.id === "scheduled" && !explicitlyHiddenScheduled ? { ...item, shown: true } : item,
   );
-  const railCustomized = isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
+  const railOrder = workspaceRailOrder(ui.railBots, ui.railPrefs?.order);
+  const defaultOrder = workspaceRailOrder(ui.railBots);
+  const knownIcons = new Set(defaultOrder);
+  const orderCustomized = railOrder.filter((id) => knownIcons.has(id)).some((id, index) => id !== defaultOrder[index]);
+  const railCustomized = railOrder.includes(ACCOUNT_RAIL_ICON) || orderCustomized || explicitlyHiddenScheduled || isGoat2RailCustomized(ui.railPrefs, { pullRequestsSupported: forgeEnabled, artifactsAvailable });
 
   const railMoreDestinations: RailMoreDestinationEntry[] = resolvedRailDestinations.map((entry) => {
     const meta = railDestinationMeta[entry.id];
@@ -377,87 +383,101 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
     };
   });
 
-  // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS) opens the rail's destinations top to bottom: main bot, rail bots, Threads,
-  // then the shown destinations (More and the account menu have no slot). Cmd+1..9 stays with the inner sidebar.
+  // Cmd+Option+1..9 (Ctrl+Alt+1..9 off macOS) opens the rail's destinations top to bottom in visual railOrder
+  // (More and the account menu have no slot). Cmd+1..9 stays with the inner sidebar.
   const railJumpLabels = useRailJumpShortcutLabels();
-  const railSlot = (index: number, name: string) => ({ index, name, shortcut: railJumpLabels[index] ?? null });
   const railExtraRows = ui.railBots.map((id) => rows.find((r) => r.botId === id)).filter((r): r is BotRowData => !!r && r.role !== "main");
-  const railFirstExtraSlot = main ? 1 : 0;
-  const railThreadsSlot = railFirstExtraSlot + railExtraRows.length;
-  const railExtra = railExtraRows.map((r, i) => (
-    <RailDestinationTooltip key={r.botId} label={r.name} slot={railSlot(railFirstExtraSlot + i, r.name)}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
-      button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>
-  ));
-  const rail = (
-    <PaperRail
-      main={main ? <RailDestinationTooltip label={main.name} slot={railSlot(0, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
-        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip> : null}
-      extra={railExtra}
-      home={<RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(railThreadsSlot, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={withPrewarm(trigger, railPrewarm.propsFor("threads", ui.mode !== "threads"), { "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) })} />}</RailDestinationTooltip>}
-      more={<div ref={railMoreRef} style={{ position: "relative" }}>
-        <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
-        {railSearch && (
-          <RailMorePopover
-            bots={rows.map((r) => ({
-              botId: r.botId,
-              name: r.name,
-              line: r.line,
-              role: r.role,
-              face: <Face bot={r} size={28} />,
-            }))}
-            railBots={ui.railBots}
-            onPinBot={(id) => setUi((s) => addToRail(s, id))}
-            onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
-            destinations={railMoreDestinations}
-            onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
-            onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
-            onResetDestinations={() => setUi(() => resetRailPrefs())}
-            isCustomized={railCustomized}
-            anchorRef={railMoreRef}
-            onClose={() => setRailSearch(false)}
-          />
-        )}
-      </div>}
-      nav={
-        <div
-          {...railPrewarm.containerProps}
-          data-rail-nav-scroll=""
-          style={{
-            alignItems: "center",
-            display: "flex",
-            flexDirection: "column",
-            flexGrow: 0,
-            flexShrink: 1,
-            gap: 4,
-            marginTop: -4,
-            minHeight: 0,
-            overflowY: "auto",
-            paddingTop: 4,
-            scrollbarWidth: "none",
-            width: "100%",
-          }}
-        >
-          {resolvedRailDestinations.filter((item) => item.shown).map((item, i) => (
-            <div key={item.id} data-rail-dest={item.id} style={{ display: "contents" }}>
-              <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label} slot={railSlot(railThreadsSlot + 1 + i, railDestinationMeta[item.id].label)}>{(trigger) => railDestinationMeta[item.id].renderRailItem(withPrewarm(trigger, railPrewarm.propsFor(item.id)))}</RailDestinationTooltip>
-            </div>
-          ))}
-        </div>
-      }
-      bottom={
-        <div data-rail-footer="" style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, flexShrink: 0 }}>
-        <V1Boundary><RailHostPressureWarning /></V1Boundary>
-        <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
-        <RailAccountMenu
-          active={ui.mode === "settings"}
-          build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
-          settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
-          onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-          onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
-          onOpenHelp={() => openHelpDocs()}
-          onOpenReportProblem={() => openReportProblem()}
+  const shownRailDestinations = resolvedRailDestinations.filter((item) => item.shown);
+  const jumpableIds = new Set<string>([
+    ...(main ? [MAIN_RAIL_ICON] : []),
+    ...railExtraRows.map((r) => botRailIcon(r.botId)),
+    THREADS_RAIL_ICON,
+    ...shownRailDestinations.map((item) => item.id),
+  ]);
+  const railSlotIndex = new Map<string, number>();
+  for (const id of railOrder) {
+    if (jumpableIds.has(id)) railSlotIndex.set(id, railSlotIndex.size);
+  }
+  const railSlot = (id: string, name: string) => {
+    const index = railSlotIndex.get(id) ?? 0;
+    return { index, name, shortcut: railJumpLabels[index] ?? null };
+  };
+  const railIcons = new Map<string, ReactNode>();
+  if (main) {
+    railIcons.set(
+      MAIN_RAIL_ICON,
+      <RailDestinationTooltip label={main.name} slot={railSlot(MAIN_RAIL_ICON, main.name)}>{(trigger) => <P.RailMainBot face={<Face bot={main} size={17} place="rail" />} badge={needsCount > 0 ? <P.RailBadge count={needsCount} /> : null}
+        button={railTrigger(btn(main.name, () => setUi({ mode: "bots", botId: main.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === main.botId }), withPrewarm(trigger, railPrewarm.propsFor("bots", ui.mode !== "bots")))} />}</RailDestinationTooltip>,
+    );
+  }
+  for (const r of railExtraRows) {
+    const iconId = botRailIcon(r.botId);
+    railIcons.set(
+      iconId,
+      <RailDestinationTooltip label={r.name} slot={railSlot(iconId, r.name)}>{(trigger) => <P.RailMainBot face={<Face bot={r} size={17} place="rail" />} badge={railCount(r) > 0 ? <P.RailBadge count={railCount(r)} /> : null}
+        button={railTrigger(btn(r.name, () => setUi({ mode: "bots", botId: r.botId, panelThreadId: null }), { "data-active": ui.mode === "bots" && ui.botId === r.botId }), trigger)} />}</RailDestinationTooltip>,
+    );
+  }
+  railIcons.set(
+    THREADS_RAIL_ICON,
+    <RailDestinationTooltip label={webT("nav.threads")} slot={railSlot(THREADS_RAIL_ICON, webT("nav.threads"))}>{(trigger) => <RailThreadsButton active={ui.mode === "threads"} button={withPrewarm(trigger, railPrewarm.propsFor("threads", ui.mode !== "threads"), { "aria-keyshortcuts": RAIL_REORDER_KEYS, "aria-label": webT("nav.threads"), onClick: () => setUi({ mode: "threads" }) })} />}</RailDestinationTooltip>,
+  );
+  railIcons.set(
+    MORE_RAIL_ICON,
+    <div ref={railMoreRef} style={{ position: "relative" }}>
+      <RailDestinationTooltip label={webT("nav.moreCustomizeRail")}>{(trigger) => <P.RailMore button={railTrigger(btn(webT("nav.moreCustomizeRail"), () => setRailSearch((v) => !v), { "data-active": railSearch }), trigger)} />}</RailDestinationTooltip>
+      {railSearch && (
+        <RailMorePopover
+          bots={rows.map((r) => ({
+            botId: r.botId,
+            name: r.name,
+            line: r.line,
+            role: r.role,
+            face: <Face bot={r} size={28} />,
+          }))}
+          railBots={ui.railBots}
+          onPinBot={(id) => setUi((s) => addToRail(s, id))}
+          onUnpinBot={(id) => setUi((s) => removeFromRail(s, id))}
+          destinations={railMoreDestinations}
+          onToggleDestination={(id, shown) => setUi((s) => setRailItemShown(s, id, shown))}
+          onMoveDestination={(id, delta) => setUi((s) => moveRailItem(s, id, delta))}
+          onResetDestinations={() => setUi(() => resetRailPrefs())}
+          isCustomized={railCustomized}
+          anchorRef={railMoreRef}
+          onClose={() => setRailSearch(false)}
         />
-        </div>
+      )}
+    </div>,
+  );
+  const railTopCount = railIcons.size;
+  for (const item of shownRailDestinations) {
+    railIcons.set(
+      item.id,
+      <div data-rail-dest={item.id}>
+        <RailDestinationTooltip label={railDestinationMeta[item.id].tooltip ?? railDestinationMeta[item.id].label} slot={railSlot(item.id, railDestinationMeta[item.id].label)}>{(trigger) => railDestinationMeta[item.id].renderRailItem(withPrewarm(trigger, railPrewarm.propsFor(item.id)))}</RailDestinationTooltip>
+      </div>,
+    );
+  }
+  railIcons.set(
+    ACCOUNT_RAIL_ICON,
+    <RailAccountMenu
+      active={ui.mode === "settings"}
+      build={build ? `${build.commit.slice(0, 7)}${build.dirty ? "+" : ""} · ${build.branch}` : demo ? "Demo" : null}
+      settingsPath={ui.settingsPath ?? SETTINGS_GENERAL_PATH}
+      onOpen={(path) => setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenMachines={() => setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_MACHINES_PATH, settingsSearch: withPreservedScope(s.settingsSearch) }))}
+      onOpenHelp={() => openHelpDocs()}
+      onOpenReportProblem={() => openReportProblem()}
+    />,
+  );
+  const rail = (
+    <SortableWorkspaceRail icons={railIcons} order={railOrder} topCount={railTopCount} navContainerRef={railPrewarm.containerProps.ref}
+      onMove={(from, to) => setUi((state) => moveWorkspaceRailIcon(state, from, to))}
+      bottom={
+        <>
+          <V1Boundary><RailHostPressureWarning /></V1Boundary>
+          <V1Boundary><ProviderUpdatesAction variant="sidebar" autoCheck /></V1Boundary>
+        </>
       }
     />
   );
@@ -940,56 +960,15 @@ export function Workspace({ ui: store, scene }: { ui: UiStore; scene: string | n
         {!scene && !isHostedLive && !workspaceBlocked ? <DevImportOfferBanner /> : null}
         {!scene && !isHostedLive && !workspaceBlocked && !initialAccountPending ? <><FirstRunIdentityGate onHome={openGoatHome} /><CodeJoinGate /></> : null}
         {commandPalette}
-        <HelpDocsDialog
-          open={helpDialogs.helpOpen}
-          topic={helpDialogs.helpTopic}
-          onOpenSettings={(path, hash) => {
-            setSettingsHash(hash ?? "");
-            setUi((s) => ({
-              mode: "settings",
-              settingsPath: path,
-              settingsSearch: withPreservedScope(s.settingsSearch),
-            }));
-          }}
-        />
-        <ReportProblemDialog
-          open={helpDialogs.reportOpen}
-          activeThreadId={activeReportThreadId}
-          build={reportBuildStamp}
-        />
-        <KeyboardShortcutsDialog
-          open={shortcutsHelpOpen}
-          onOpenSettings={() => {
-            setSettingsHash("");
-            setUi((s) => ({
-              mode: "settings",
-              settingsPath: SETTINGS_KEYBINDINGS_PATH,
-              settingsSearch: withPreservedScope(s.settingsSearch),
-            }));
-          }}
-        />
+        <HelpDocsDialog open={helpDialogs.helpOpen} topic={helpDialogs.helpTopic} onOpenSettings={(path, hash) => { setSettingsHash(hash ?? ""); setUi((s) => ({ mode: "settings", settingsPath: path, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
+        <ReportProblemDialog open={helpDialogs.reportOpen} activeThreadId={activeReportThreadId} build={reportBuildStamp} />
+        <KeyboardShortcutsDialog open={shortcutsHelpOpen} onOpenSettings={() => { setSettingsHash(""); setUi((s) => ({ mode: "settings", settingsPath: SETTINGS_KEYBINDINGS_PATH, settingsSearch: withPreservedScope(s.settingsSearch) })); }} />
       </div>
       {!scene && !isHostedLive ? <CodeJoinDock /> : null}
       {(!scene || scene === "account-join-dock") && !isHostedLive ? <AccountJoinDock /> : null}
-      {!authGateBlocking && hostedOverlayKind !== null ? (
-        <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}>
-          <HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} />
-        </div>
-      ) : null}
-      {hostedAuthGateSnap ? (
-        <CloudAuthGate
-          forceVisible
-          hideLocalSkip
-          snapshotOverride={hostedAuthGateSnap}
-          onHostedSignIn={(provider) => startHostedProviderSignIn(provider)}
-        />
-      ) : authGateEligible && !authGateDismissed ? (
-        <CloudAuthGate
-          key={cloudAccountSnap.data?.account?.accountId ?? "anon"}
-          forceVisible={isForcedAuthGate}
-          onUnlocked={() => setAuthGateDismissed(true)}
-        />
-      ) : null}
+      {!authGateBlocking && hostedOverlayKind !== null ? <div data-hosted-overlay-scroll="" style={{ height: "100%", overflowY: "auto" }}><HostedFullScreenOverlay kind={hostedOverlayKind} isHostedLive={isHostedLive} setAuthGateDismissed={setAuthGateDismissed} /></div> : null}
+      {hostedAuthGateSnap ? <CloudAuthGate forceVisible hideLocalSkip snapshotOverride={hostedAuthGateSnap} onHostedSignIn={(provider) => startHostedProviderSignIn(provider)} />
+        : authGateEligible && !authGateDismissed ? <CloudAuthGate key={cloudAccountSnap.data?.account?.accountId ?? "anon"} forceVisible={isForcedAuthGate} onUnlocked={() => setAuthGateDismissed(true)} /> : null}
       <WorkspaceCardSync ui={ui} setUi={setUi} rows={rows} />
       <LiveVoiceWorkspaceShell client={client} activeThreadId={activeReportThreadId} activeBotId={bot?.botId ?? null} activeBotName={bot?.name ?? null} activeBotChatKey={bot ? botThreadKey(bot) : null} workspaceBlocked={workspaceBlocked} onOpenVoiceSettings={() => { setSettingsHash("#voice"); setUi((s) => ({ mode: "settings", settingsPath: "/settings/general", settingsSearch: withPreservedScope(s.settingsSearch) })); }} onOpenThread={(threadId) => setUi({ mode: "threads", threadId })} />
       <V1Boundary style={{ display: "contents", ["--workspace-topbar-height" as string]: "28px" }}>

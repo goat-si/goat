@@ -1,0 +1,49 @@
+package si.goat.mobile.ui.features.bots
+
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+import si.goat.mobile.core.BotRosterEntry
+import si.goat.mobile.core.BotStatusLine
+import si.goat.mobile.core.botStatusLine
+import si.goat.mobile.core.botPlainLine
+
+/** RN features/workspace/BotsTabScreen.rosterStatus.ts:70-133. */
+@Composable
+internal fun localizedBotStatus(bot: BotRosterEntry, computer: String, nowMs: Long): BotStatusLine {
+    val status = botStatusLine(bot, computer, nowMs)
+    val active = !bot.sessionArchived && !bot.sessionDeleted
+    val subtitle = when {
+        active && bot.waiting -> stringResource(R.string.bot_roster_needs_computer, computer)
+        bot.ownedAsks > 0 -> pluralStringResource(R.plurals.bot_roster_asks, bot.ownedAsks, bot.ownedAsks)
+        status.working -> {
+            val minutes = bot.startedAtMs?.let { ((nowMs - it) / 60_000).coerceAtLeast(0) } ?: 0
+            when {
+                minutes < 1 -> stringResource(R.string.bot_roster_working_computer, computer)
+                minutes < 60 -> stringResource(R.string.bot_roster_working_minutes, minutes, computer)
+                minutes % 60 == 0L -> stringResource(R.string.bot_roster_working_hours, minutes / 60, computer)
+                else -> stringResource(R.string.bot_roster_working_hours_minutes, minutes / 60, minutes % 60, computer)
+            }
+        }
+        active && bot.latestAnswer?.let { botPlainLine(it).isNotEmpty() } == true -> status.subtitle
+        bot.isMain -> stringResource(R.string.bot_roster_main)
+        !bot.purpose.isNullOrBlank() -> bot.purpose.trim()
+        else -> stringResource(R.string.bot_roster_member)
+    }
+    return status.copy(subtitle = subtitle)
+}
+
+/** RN features/workspace/BotsTabScreen.tsx:625-635. */
+@Composable
+internal fun localizedNewBotUnavailable(roster: si.goat.mobile.core.BotRosterSnapshot): String {
+    val computer = roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer)
+    return when {
+        roster.phase == si.goat.mobile.core.BotRosterPhase.PENDING || roster.displayOnlyRefresh -> stringResource(R.string.bot_roster_sync)
+        roster.environmentId == null -> stringResource(R.string.bot_roster_no_computer)
+        !roster.connected -> stringResource(R.string.bot_roster_computer_offline, computer)
+        !roster.supportsMembers && !roster.membersUnknown -> stringResource(R.string.bot_roster_update_computer, computer)
+        !roster.canCreate -> stringResource(R.string.bot_roster_no_permission, computer)
+        else -> error("New bot alert has no unavailable reason")
+    }
+}

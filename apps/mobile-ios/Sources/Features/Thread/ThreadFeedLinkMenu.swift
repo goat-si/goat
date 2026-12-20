@@ -53,6 +53,8 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
         guard case .file(let path, let line) = ThreadFeedLink.classify(href) else { return nil }
         guard let linkPath = normalizedLinkPath(path) else { return nil }
         let resolved = ThreadWorkspacePath.resolve(linkPath, root: workspaceRoot)
+        // RN's file menu needs an absolute or workspace path; an unexpanded home path has neither (`fileChipMenu.ts:28-47`).
+        if let fullPath = resolved.fullPath, ThreadWorkspacePath.isHomeRelative(fullPath) { return nil }
         var actions: [Action] = []
         if let fullPath = resolved.fullPath { actions.append(.copyFullPath(fullPath)) }
         if let relativePath = resolved.relativePath { actions.append(.copyRelativePath(relativePath)) }
@@ -87,7 +89,7 @@ struct ThreadFeedLinkMenu: Equatable, Identifiable {
         return spans.compactMap { span in
             let link: (label: String, href: String)
             switch span {
-            case .link(let label, let href), .threadReference(let label, let href): link = (label, href)
+            case .link(let label, let href), .boldLink(let label, let href), .threadReference(let label, let href): link = (label, href)
             default: return nil
             }
             guard seen.insert(link.href).inserted else { return nil }

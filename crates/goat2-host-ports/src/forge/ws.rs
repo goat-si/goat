@@ -871,7 +871,7 @@ pub async fn execute_read_scoped(
             }
             .map_err(map_list_error)?;
             Ok(CommandValue {
-                pull_request_list: Some(page),
+                pull_request_list: Some(Box::new(page)),
                 ..Default::default()
             })
         }

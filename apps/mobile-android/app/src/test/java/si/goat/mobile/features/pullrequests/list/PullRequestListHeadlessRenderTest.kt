@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.list
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -28,7 +29,6 @@ import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.MainActivity
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.features.pullrequests.data.PullRequestFilterOptionKind
 import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
 import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
@@ -71,7 +71,7 @@ class PullRequestListHeadlessRenderTest {
     private fun scenarios(): List<Pair<String, () -> (@Composable () -> Unit)>> {
         return listOf(
             "pull-requests-populated" to {
-                val client = PreviewGoatCoreClient()
+                val client = previewClientWithOfflineMachine()
                 val nav = testNavigator(client)
                 val store = InMemoryPullRequestListPreferencesStore()
                 val content: @Composable () -> Unit = {
@@ -82,7 +82,7 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "pull-requests-saved-view" to {
-                val client = PreviewGoatCoreClient()
+                val client = previewClientWithOfflineMachine()
                 val nav = testNavigator(client)
                 val controls = DEFAULT_PR_LIST_CONTROLS.copy(
                     involvement = PullRequestInvolvement.REVIEWING,
@@ -91,14 +91,14 @@ class PullRequestListHeadlessRenderTest {
                 val view = PullRequestSavedView(
                     id = "v1",
                     name = "Needs review",
-                    environmentId = "env-office",
+                    environmentId = "host-mac-lan",
                     controls = controls,
                     query = "",
                 )
                 val store = InMemoryPullRequestListPreferencesStore(
                     initialPreferences = PullRequestListPreferences(
-                        environmentId = "env-office",
-                        controls = mapOf("env-office" to controls),
+                        environmentId = "host-mac-lan",
+                        controls = mapOf("host-mac-lan" to controls),
                     ),
                     initialViews = listOf(view),
                 )
@@ -110,10 +110,10 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "pull-requests-offline" to {
-                val client = PreviewGoatCoreClient()
+                val client = previewClientWithOfflineMachine()
                 val nav = testNavigator(client)
                 val store = InMemoryPullRequestListPreferencesStore(
-                    initialPreferences = PullRequestListPreferences(environmentId = "env-laptop"),
+                    initialPreferences = PullRequestListPreferences(environmentId = "host-cc03-ts"),
                 )
                 val content: @Composable () -> Unit = {
                     CompositionLocalProvider(LocalGoatNavigator provides nav) {
@@ -123,7 +123,7 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "pull-requests-error" to {
-                val base = PreviewGoatCoreClient()
+                val base = previewClientWithOfflineMachine()
                 val errorClient = object : GoatCoreClient by base {
                     override suspend fun listPullRequests(
                         environmentId: String,
@@ -149,7 +149,7 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "pull-requests-empty" to {
-                val base = PreviewGoatCoreClient()
+                val base = previewClientWithOfflineMachine()
                 val emptyClient = object : GoatCoreClient by base {
                     override suspend fun listPullRequests(
                         environmentId: String,
@@ -175,7 +175,7 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "filter-search-labels" to {
-                val client = PreviewGoatCoreClient()
+                val client = previewClientWithOfflineMachine()
                 val nav = testNavigator(client)
                 val store = InMemoryPullRequestListPreferencesStore(
                     initialPreferences = PullRequestListPreferences(
@@ -189,7 +189,7 @@ class PullRequestListHeadlessRenderTest {
                 val route = PullRequestRoutes.filterSearch(
                     kind = PullRequestFilterOptionKind.LABELS,
                     environmentId = null,
-                    environmentIds = listOf("env-office"),
+                    environmentIds = listOf("host-mac-lan"),
                     suggestions = listOf("android", "needs review"),
                     labelColors = mapOf("android" to "#3DDC84", "needs review" to "#FBCA04"),
                 )
@@ -201,7 +201,7 @@ class PullRequestListHeadlessRenderTest {
                 content
             },
             "filter-search-authors" to {
-                val client = PreviewGoatCoreClient()
+                val client = previewClientWithOfflineMachine()
                 val nav = testNavigator(client)
                 val store = InMemoryPullRequestListPreferencesStore(
                     initialPreferences = PullRequestListPreferences(
@@ -215,7 +215,7 @@ class PullRequestListHeadlessRenderTest {
                 val route = PullRequestRoutes.filterSearch(
                     kind = PullRequestFilterOptionKind.AUTHORS,
                     environmentId = null,
-                    environmentIds = listOf("env-office"),
+                    environmentIds = listOf("host-mac-lan"),
                     suggestions = listOf("jun", "mina", "leo"),
                 )
                 val content: @Composable () -> Unit = {

@@ -4,6 +4,7 @@ import { Keyboard, Platform, View, type TextInputInstance } from "react-native";
 
 import { CompactBrandTitle } from "../../components/CompactBrandTitle";
 import { useSafeGT } from "../../i18n/safeGT";
+import { dismissAndroidKeyboard, isAndroidKeyboardVisible } from "../../lib/android-keyboard-back";
 import { useHardwareBack } from "../../lib/backHandler";
 import { WorkspaceConnectionTitle } from "../home/WorkspaceConnectionTitle";
 import { useHardwareKeyboardCommand } from "../keyboard/hardwareKeyboardCommands";
@@ -69,10 +70,10 @@ export function ThreadsTabHeader(props: { readonly onOpenAccountMenu: () => void
     const action = androidInlineSearchBackAction({
       platform: Platform.OS,
       searchOpen: searching,
-      keyboardVisible: Keyboard.isVisible(),
+      keyboardVisible: isAndroidKeyboardVisible(),
     });
     if (action === "ignore") return false;
-    if (action === "dismiss-keyboard") Keyboard.dismiss();
+    if (action === "dismiss-keyboard") dismissAndroidKeyboard();
     else cancelSearch();
     return true;
   });

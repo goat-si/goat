@@ -19,8 +19,14 @@ public final class ThreadReviewCommentViewModel {
 
     public var commentText: String = ""
     public private(set) var attachments: [ThreadReviewCommentImageAttachment] = []
+    public var previewedAttachmentID: String?
     public private(set) var isSubmitting: Bool = false
     public var errorMessage: String?
+
+    public var previewedAttachment: ThreadReviewCommentImageAttachment? {
+        guard let previewedAttachmentID else { return nil }
+        return attachments.first { $0.id == previewedAttachmentID }
+    }
 
     public init(thread: GoatThreadRef, client: any GoatCoreClientProtocol) {
         self.thread = thread
@@ -82,8 +88,20 @@ public final class ThreadReviewCommentViewModel {
         addImages(built)
     }
 
+    public func openAttachmentPreview(id: String) {
+        guard attachments.contains(where: { $0.id == id }) else { return }
+        previewedAttachmentID = id
+    }
+
+    public func dismissAttachmentPreview() {
+        previewedAttachmentID = nil
+    }
+
     public func removeAttachment(id: String) {
         attachments.removeAll { $0.id == id }
+        if previewedAttachmentID == id {
+            previewedAttachmentID = nil
+        }
     }
 
     @discardableResult
@@ -100,6 +118,7 @@ public final class ThreadReviewCommentViewModel {
                 attachments: attachments
             )
             attachments = []
+            previewedAttachmentID = nil
             isSubmitting = false
             return true
         } catch is CancellationError {

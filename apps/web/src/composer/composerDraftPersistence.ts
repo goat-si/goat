@@ -370,7 +370,7 @@ export function createDraftPersistence(options: DraftPersistenceOptions): DraftP
     // A lifecycle write left every draft complete in storage: a second lifecycle event with no change since (pagehide
     // after visibilitychange) need not write the big ones again.
     storedComplete = full && mode === "sync";
-    return ok;
+    return mode === "sync" ? full : ok;
   }
 
   function payloadOf(fragments: ReadonlyMap<string, Written>): string {

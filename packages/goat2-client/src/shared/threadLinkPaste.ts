@@ -7,7 +7,9 @@
 // - #5665: the link "Copy > Thread link" writes for opening outside GOAT, `[Title](goat2-nightly://threads/<id>)` (any
 //   goat2 channel scheme, the mobile `threads/<environment>/<id>` shape too) or, for the origins a caller names, a web
 //   page's `[Title](https://<origin>/threads/<id>)`, both with an optional `?machine=<node id>`, labelled or bare.
-// Pure: no imports, safe for Hermes and the web alike.
+// Pure local text helpers only, safe for Hermes and the web alike.
+
+import { isJsWhitespace, NextCharIndex, trimEndChars, type LinearScanMeter } from "./linearText.ts";
 
 export interface PastedThreadLink {
   readonly start: number;
@@ -24,18 +26,197 @@ export type PastedThreadSegment =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "thread"; readonly link: PastedThreadLink };
 
-const PROTOCOL = String.raw`(?:goat-thread|t3-thread):\/\/v1\/`;
 const LABEL = String.raw`[^[\]\n]*`;
-const ID = String.raw`[^\s()<>[\]]+`;
-const LINK = new RegExp(
-  [
-    String.raw`\[(?<wrappedLabel>${LABEL})\]\(<${PROTOCOL}(?<wrappedId>[^<>\s]+)>\)`,
-    String.raw`\[(?<label>${LABEL})\]\(${PROTOCOL}(?<id>${ID})\)`,
-    String.raw`\[Thread:\s*(?<chipLabel>${LABEL})\]\(thread:(?<chipFirst>[^\s():]+)(?::(?<chipSecond>[^\s()]+))?\)`,
-    String.raw`${PROTOCOL}(?<bareId>${ID})`,
-  ].join("|"),
-  "g",
-);
+const GOAT_PROTOCOL = "goat-thread://v1/";
+const T3_PROTOCOL = "t3-thread://v1/";
+
+export interface ThreadLinkMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly groups: Readonly<Record<string, string | undefined>>;
+}
+
+/** NextIndex for a character predicate, built once and reused by every failed scanner candidate. */
+class NextClassIndex {
+  private readonly text: string;
+  private readonly excluded: (char: string) => boolean;
+  private readonly meter: LinearScanMeter | undefined;
+  private table: Int32Array | undefined;
+
+  constructor(
+    text: string,
+    excluded: (char: string) => boolean,
+    meter: LinearScanMeter | undefined,
+  ) {
+    this.text = text;
+    this.excluded = excluded;
+    this.meter = meter;
+  }
+
+  next(from: number): number {
+    if (from >= this.text.length) return -1;
+    let table = this.table;
+    if (table === undefined) {
+      table = new Int32Array(this.text.length + 1);
+      table[this.text.length] = -1;
+      for (let index = this.text.length - 1; index >= 0; index -= 1) {
+        if (this.meter) this.meter.steps += 1;
+        table[index] = this.excluded(this.text.charAt(index))
+          ? index
+          : (table[index + 1] ?? -1);
+      }
+      this.table = table;
+    }
+    return table[Math.max(0, from)] ?? -1;
+  }
+}
+
+function protocolEnd(text: string, start: number): number {
+  if (text.startsWith(GOAT_PROTOCOL, start)) return start + GOAT_PROTOCOL.length;
+  if (text.startsWith(T3_PROTOCOL, start)) return start + T3_PROTOCOL.length;
+  return -1;
+}
+
+function skipWhitespace(text: string, from: number, meter?: LinearScanMeter): number {
+  let end = from;
+  while (end < text.length) {
+    if (meter) meter.steps += 1;
+    if (!isJsWhitespace(text.charAt(end))) break;
+    end += 1;
+  }
+  return end;
+}
+
+/**
+ * Linear replacement for the original global LINK regex. Each variable-length character class has
+ * a next-excluded-index table, so a failed `[` or protocol candidate never scans the same suffix again.
+ */
+export function scanThreadLinkMatches(text: string, meter?: LinearScanMeter): ThreadLinkMatch[] {
+  const closeBracket = new NextCharIndex(text, meter);
+  const openBracket = new NextCharIndex(text, meter);
+  const newline = new NextCharIndex(text, meter);
+  const wrappedIdEnd = new NextClassIndex(
+    text,
+    (char) => char === "<" || char === ">" || isJsWhitespace(char),
+    meter,
+  );
+  const idEnd = new NextClassIndex(
+    text,
+    (char) =>
+      isJsWhitespace(char) ||
+      char === "(" ||
+      char === ")" ||
+      char === "<" ||
+      char === ">" ||
+      char === "[" ||
+      char === "]",
+    meter,
+  );
+  const chipFirstEnd = new NextClassIndex(
+    text,
+    (char) => isJsWhitespace(char) || char === "(" || char === ")" || char === ":",
+    meter,
+  );
+  const chipSecondEnd = new NextClassIndex(
+    text,
+    (char) => isJsWhitespace(char) || char === "(" || char === ")",
+    meter,
+  );
+
+  const labelEnd = (labelStart: number): number => {
+    const end = closeBracket.next("]", labelStart);
+    if (end < 0) return -1;
+    const nestedOpen = openBracket.next("[", labelStart);
+    if (nestedOpen >= 0 && nestedOpen < end) return -1;
+    const lineBreak = newline.next("\n", labelStart);
+    return lineBreak >= 0 && lineBreak < end ? -1 : end;
+  };
+
+  const wrapped = (start: number): ThreadLinkMatch | null => {
+    const labelStart = start + 1;
+    const labelEndIndex = labelEnd(labelStart);
+    if (labelEndIndex < 0 || !text.startsWith("](<", labelEndIndex)) return null;
+    const idStart = protocolEnd(text, labelEndIndex + 3);
+    if (idStart < 0) return null;
+    const end = wrappedIdEnd.next(idStart);
+    if (end <= idStart || text.charAt(end) !== ">" || text.charAt(end + 1) !== ")") return null;
+    return {
+      start,
+      end: end + 2,
+      groups: {
+        wrappedLabel: text.slice(labelStart, labelEndIndex),
+        wrappedId: text.slice(idStart, end),
+      },
+    };
+  };
+
+  const markdown = (start: number): ThreadLinkMatch | null => {
+    const labelStart = start + 1;
+    const labelEndIndex = labelEnd(labelStart);
+    if (labelEndIndex < 0 || !text.startsWith("](", labelEndIndex)) return null;
+    const idStart = protocolEnd(text, labelEndIndex + 2);
+    if (idStart < 0) return null;
+    const end = idEnd.next(idStart);
+    if (end <= idStart || text.charAt(end) !== ")") return null;
+    return {
+      start,
+      end: end + 1,
+      groups: { label: text.slice(labelStart, labelEndIndex), id: text.slice(idStart, end) },
+    };
+  };
+
+  const chip = (start: number): ThreadLinkMatch | null => {
+    if (!text.startsWith("[Thread:", start)) return null;
+    const labelStart = skipWhitespace(text, start + 8, meter);
+    const labelEndIndex = labelEnd(labelStart);
+    if (labelEndIndex < 0 || !text.startsWith("](thread:", labelEndIndex)) return null;
+    const firstStart = labelEndIndex + 9;
+    const firstEnd = chipFirstEnd.next(firstStart);
+    if (firstEnd <= firstStart) return null;
+    const groups: Record<string, string | undefined> = {
+      chipLabel: text.slice(labelStart, labelEndIndex),
+      chipFirst: text.slice(firstStart, firstEnd),
+    };
+    if (text.charAt(firstEnd) === ")") {
+      return { start, end: firstEnd + 1, groups };
+    }
+    if (text.charAt(firstEnd) !== ":") return null;
+    const secondStart = firstEnd + 1;
+    const secondEnd = chipSecondEnd.next(secondStart);
+    if (secondEnd <= secondStart || text.charAt(secondEnd) !== ")") return null;
+    groups.chipSecond = text.slice(secondStart, secondEnd);
+    return { start, end: secondEnd + 1, groups };
+  };
+
+  const bare = (start: number): ThreadLinkMatch | null => {
+    const idStart = protocolEnd(text, start);
+    if (idStart < 0 || idStart >= text.length) return null;
+    const nextEnd = idEnd.next(idStart);
+    if (nextEnd === idStart) return null;
+    const end = nextEnd < 0 ? text.length : nextEnd;
+    return { start, end, groups: { bareId: text.slice(idStart, end) } };
+  };
+
+  const matches: ThreadLinkMatch[] = [];
+  let index = 0;
+  while (index < text.length) {
+    if (meter) meter.steps += 1;
+    const char = text.charAt(index);
+    const match =
+      char === "["
+        ? (wrapped(index) ?? markdown(index) ?? chip(index))
+        : char === "g" || char === "t"
+          ? bare(index)
+          : null;
+    if (match === null) {
+      index += 1;
+    } else {
+      matches.push(match);
+      index = match.end;
+    }
+  }
+  return matches;
+}
 
 // One encoded part of an app link: a thread id, an environment or a machine. Inside <...> it may hold parentheses.
 const APP_PART = String.raw`[^\s()<>[\]/?#&]+`;
@@ -96,10 +277,8 @@ function cleanTitle(raw: string | undefined): string | null {
 export function findPastedThreadLinks(text: string, options: PastedThreadLinkOptions = {}): PastedThreadLink[] {
   if (!text.includes("thread")) return [];
   const links: PastedThreadLink[] = [];
-  for (const match of text.matchAll(LINK)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    const groups = match.groups ?? {};
+  for (const match of scanThreadLinkMatches(text)) {
+    const { start, end, groups } = match;
     const goatId = groups.wrappedId ?? groups.id;
     if (goatId !== undefined) {
       links.push({ start, end, threadId: goatId, host: null, title: cleanTitle(groups.wrappedLabel ?? groups.label) });
@@ -119,7 +298,7 @@ export function findPastedThreadLinks(text: string, options: PastedThreadLinkOpt
         continue;
       }
       // A bare link in prose keeps its sentence punctuation outside the id.
-      const id = groups.bareId.replace(/[.,;:!?'"]+$/, "");
+      const id = trimEndChars(groups.bareId, ".,;:!?'\"");
       if (id.length > 0)
         links.push({ start, end: end - (groups.bareId.length - id.length), threadId: id, host: null, title: null });
     }
@@ -138,7 +317,7 @@ function findAppLinks(text: string, appOrigins: ReadonlyArray<string>): PastedTh
       links.push({ start, end: start + match[0].length, ...appLinkThread(labelled), title: cleanTitle(groups.appWrappedLabel ?? groups.appLabel) });
       continue;
     }
-    const bare = (groups.appBare ?? "").replace(/[.,;:!?'"]+$/, "");
+    const bare = trimEndChars(groups.appBare ?? "", ".,;:!?'\"");
     if (bare.length === 0) continue;
     const end = start + bare.length;
     const thread = appLinkThread(bare);

@@ -169,7 +169,9 @@ use session::{Command, UsageRouteState, launch_openai_base_url, read_goal, read_
 pub use start::extract_codex_native_code_mode;
 use start::start_session;
 #[cfg(test)]
-use start::{collect_codex_skill_extra_roots, filter_external_mcp_servers, open_thread};
+use start::{
+    collect_codex_skill_extra_roots, filter_external_mcp_servers, open_thread, open_thread_bot_api,
+};
 
 enum Internal {
     /// A `hooks/list` this session asked for after a hook approval failure or a trust write
@@ -472,6 +474,7 @@ struct Actor {
     options: CodexEngineOptions,
     spec_thread: ThreadId,
     cwd: String,
+    additional_workspace_roots: Vec<String>,
     /// GOAT's instructions as turn/start additionalContext (crate::context), sent with every turn.
     context: Option<Map<String, Value>>,
     process_generation: u64,
@@ -564,6 +567,9 @@ struct Actor {
     start_hold: Option<goat2_contracts::RunStartHold>,
     /// Strict MCP-only sandbox allowlist (when started via `start_strict_mcp_session`).
     strict_mcp_only_tools: Option<Vec<String>>,
+    /// Bot API confinement: provider requests are declined in the driver, and turns stay
+    /// approval-required.
+    bot_api_confined: bool,
     /// Codex hooks waiting for the person's trust review (engine/hook_trust.rs).
     hook_trust: hook_trust::HookTrust,
     exited: bool,
@@ -641,7 +647,11 @@ mod tail_tests {
 }
 
 #[cfg(test)]
+mod bot_api_confinement_tests;
+#[cfg(test)]
 mod external_mcp_tests;
+#[cfg(test)]
+mod resume_fallback_tests;
 
 #[cfg(test)]
 mod goal_mapping_tests {

@@ -29,13 +29,13 @@ pub(super) async fn list_computer_use_apps(host: &Host, thread_id: ThreadId) -> 
             }
         })?;
     Ok(CommandValue {
-        computer_use_apps: Some(goat2_contracts::ComputerUseApps {
+        computer_use_apps: Some(Box::new(goat2_contracts::ComputerUseApps {
             thread_id,
             apps: apps
                 .into_iter()
                 .map(|app| goat2_contracts::ComputerUseApp { app })
                 .collect(),
-        }),
+        })),
         ..CommandValue::default()
     })
 }
@@ -82,13 +82,13 @@ pub(super) async fn revoke_computer_use_app(
             }
         })?;
     Ok(CommandValue {
-        computer_use_apps: Some(goat2_contracts::ComputerUseApps {
+        computer_use_apps: Some(Box::new(goat2_contracts::ComputerUseApps {
             thread_id,
             apps: apps
                 .into_iter()
                 .map(|app| goat2_contracts::ComputerUseApp { app })
                 .collect(),
-        }),
+        })),
         ..CommandValue::default()
     })
 }
@@ -143,7 +143,7 @@ pub(super) async fn list_desktop_apps(host: &Host, thread_id: Option<ThreadId>) 
     .map_err(|_| command_error(Reason::Internal, "could not list desktop apps"))?;
 
     Ok(CommandValue {
-        desktop_apps: Some(listing),
+        desktop_apps: Some(Box::new(listing)),
         ..CommandValue::default()
     })
 }
@@ -173,7 +173,7 @@ pub(super) async fn native_app_icon_url(
 
     match minted {
         Ok(url) => Ok(CommandValue {
-            asset_url: Some(url),
+            asset_url: Some(Box::new(url)),
             ..CommandValue::default()
         }),
         Err(crate::assets::AssetError::Outside | crate::assets::AssetError::InvalidId) => Err(
@@ -197,7 +197,7 @@ pub(super) async fn surface_icon_url(host: &Host, icon_hash: String) -> CommandR
         .map_err(|_| command_error(Reason::Internal, "surface icon lookup did not finish"))?;
     match minted {
         Ok(url) => Ok(CommandValue {
-            asset_url: Some(url),
+            asset_url: Some(Box::new(url)),
             ..CommandValue::default()
         }),
         Err(crate::assets::AssetError::InvalidId) => Err(command_error(
@@ -265,11 +265,11 @@ pub(super) async fn handoff_take_over(
             .await;
     }
     Ok(CommandValue {
-        handoff_take_over: Some(goat2_contracts::HandoffTakeOverResult {
+        handoff_take_over: Some(Box::new(goat2_contracts::HandoffTakeOverResult {
             request_id: request_id.clone(),
             target,
             taken_over: true,
-        }),
+        })),
         ..CommandValue::default()
     })
 }
@@ -519,17 +519,21 @@ pub(super) fn driver_install_outcome(
                 "computer use driver installed from Settings"
             );
             Ok(CommandValue {
-                computer_use_driver_install: Some(goat2_contracts::ComputerUseDriverInstall {
-                    driver_version: crate::cua::pin::DRIVER_VERSION.to_owned(),
-                    source: match driver.source {
-                        ProvisionSource::Bundled => ComputerUseDriverSource::Bundled,
-                        ProvisionSource::BundledMaterialized => {
-                            ComputerUseDriverSource::BundledMaterialized
-                        }
-                        ProvisionSource::VerifiedCache => ComputerUseDriverSource::VerifiedCache,
-                        ProvisionSource::AutoInstalled => ComputerUseDriverSource::Installed,
+                computer_use_driver_install: Some(Box::new(
+                    goat2_contracts::ComputerUseDriverInstall {
+                        driver_version: crate::cua::pin::DRIVER_VERSION.to_owned(),
+                        source: match driver.source {
+                            ProvisionSource::Bundled => ComputerUseDriverSource::Bundled,
+                            ProvisionSource::BundledMaterialized => {
+                                ComputerUseDriverSource::BundledMaterialized
+                            }
+                            ProvisionSource::VerifiedCache => {
+                                ComputerUseDriverSource::VerifiedCache
+                            }
+                            ProvisionSource::AutoInstalled => ComputerUseDriverSource::Installed,
+                        },
                     },
-                }),
+                )),
                 ..CommandValue::default()
             })
         }

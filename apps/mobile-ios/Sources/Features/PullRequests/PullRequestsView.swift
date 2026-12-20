@@ -26,16 +26,12 @@ public struct PullRequestsListContentView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 8) {
-                GoatSearchField("Search pull requests", text: $viewModel.searchQuery)
-                    .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                PullRequestsListFiltersView(
-                    viewModel: viewModel,
-                    onOpenFilterSearch: onOpenFilterSearch
-                )
-            }
-            .padding(.top, 8)
-            .padding(.bottom, 6)
+            PullRequestsListFiltersView(
+                viewModel: viewModel,
+                onOpenFilterSearch: onOpenFilterSearch
+            )
+            .padding(.top, 2)
+            .padding(.bottom, 10)
 
             if !viewModel.listErrors.isEmpty && !entries.isEmpty {
                 PullRequestListErrorsBannerView(messages: viewModel.listErrors)
@@ -66,12 +62,21 @@ public struct PullRequestsListContentView: View {
 
     private var emptyBody: some View {
         let reason = viewModel.emptyReason
-        return GoatEmptyStateView(
-            symbolName: reason.symbolName,
-            title: reason.title,
-            subtitle: reason.detail
-        )
-        .padding(.vertical, 24)
+        return VStack(spacing: 8) {
+            Text(reason.title)
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+                .multilineTextAlignment(.center)
+            Text(reason.detail)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+                .lineSpacing(2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 32)
+        .padding(.top, 56)
+        .padding(.bottom, 32)
     }
 
     private var rowsBody: some View {
@@ -191,10 +196,17 @@ public struct PullRequestsView: View {
         .refreshable {
             await viewModel.pullToRefresh()
         }
-        .navigationTitle("Pull requests")
         #if os(iOS)
+        .searchable(
+            text: $viewModel.searchQuery,
+            placement: .navigationBarDrawer(displayMode: .automatic),
+            prompt: "Search pull requests"
+        )
         .navigationBarTitleDisplayMode(.inline)
+        #else
+        .searchable(text: $viewModel.searchQuery, prompt: "Search pull requests")
         #endif
+        .navigationTitle("Pull requests")
         .task(id: ObjectIdentifier(viewModel)) {
             if viewModel.loadState == .idle {
                 await viewModel.load()

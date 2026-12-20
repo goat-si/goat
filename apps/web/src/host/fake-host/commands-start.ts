@@ -11,6 +11,7 @@ BotProfile,CommandResult,DevImportReport,McpSecretSlot,McpServerConfig
 import { type FakeThread,type RunFrame } from "./types.ts";
 import { fakeHostCounters,blankCard,demoWorkspace,updatedFakeBot } from "./helpers.ts";
 import { FakeHostFeeds } from "./feeds.ts";
+import { runFakeBotApiOp } from "./botApi.ts";
 
 /** The frame types runStartCommands answers. */
 export type StartCommandType =
@@ -31,8 +32,9 @@ export type StartCommandType =
   | "memory_semantic_action" | "memory_effective_prompt" | "memory_remove_file" | "list_scheduled_tasks"
   | "memory_external_sources" | "memory_external_source_add" | "memory_external_source_refresh" | "memory_external_source_remove"
   | "create_scheduled_task" | "update_scheduled_task" | "delete_scheduled_task" | "run_scheduled_task"
+  | "list_app_event_catalog" | "test_app_event_task" | "list_app_event_attempts"
   | "list_bot_waits" | "cancel_bot_wait" | "list_team_routines"
-  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "proactive_action" | "import_from_dev"
+  | "list_secrets" | "create_secret" | "rotate_secret" | "revoke_secret" | "slack_channel" | "bot_channel" | "bot_api" | "proactive_action" | "import_from_dev"
   | "dismiss_dev_import_offer" | "import_goat1_threads";
 
 export abstract class FakeHostStartCommands extends FakeHostFeeds {
@@ -65,7 +67,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           const support = providers.find((p) => p.instanceId === modelSelection.instanceId)?.planMode;
           if (!support?.supported) return this.fail("not_allowed", support?.reason ?? "the selected provider does not support Plan mode");
         }
-        card.engine = { ...card.engine, providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
+        card.engine = { ...card.engine, ...(frame.additionalWorkspaceRoots?.length ? { additionalWorkspaceRoots: frame.additionalWorkspaceRoots } : {}), providerInstanceId: modelSelection.instanceId, modelSelection, runtimeMode: frame.runtimeMode ?? main?.engine.runtimeMode ?? card.engine.runtimeMode, interactionMode: mode };
         card.interactionMode = mode;
         if (frame.workspaceStrategy !== undefined) {
           // Without a cwd the host prepares in the main thread's folder (side chat) or its default folder (commands.rs).
@@ -739,6 +741,7 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
       case "update_scheduled_task":
       case "delete_scheduled_task":
       case "run_scheduled_task":
+      case "list_app_event_catalog": case "test_app_event_task": case "list_app_event_attempts":
         return this.unavailable("not_available", "unavailable", "Scheduled tasks are not available on the demo host.");
       case "list_bot_waits":
       case "cancel_bot_wait":
@@ -810,6 +813,11 @@ export abstract class FakeHostStartCommands extends FakeHostFeeds {
           return this.unavailable("not_available", "unavailable", "Bot channels are not available on the demo host.");
         }
         return this.ok({ botChannel: runFakeBotChannelOp(this, frame.request, now) });
+      case "bot_api":
+        if (!this.world.bots.some((bot) => bot.botId === frame.request.botId)) {
+          return this.unavailable("bot_not_found", "not_found", "No such bot.");
+        }
+        return this.ok({ botApi: runFakeBotApiOp(this, frame.request, now) });
       case "proactive_action": {
         const outcome = this.proactiveStore.handleAction(frame.action, this.proactiveSettings(), this.proactiveNowMs(), this.proactiveMainBotId(), this.proactiveDemoThreadId());
         if (!outcome.ok) return this.fail(outcome.code, outcome.message);

@@ -114,3 +114,78 @@ public enum DevicePreviewStatusCopy {
         isPhysical ? "Retry" : "Reconnect"
     }
 }
+
+/// Converts a sequence of live pointer touch phases (`.begin` -> `.move` -> `.end`) into an
+/// atomic tap or swipe command so simulators/emulators over request-based transports never lose
+/// drag/swipe gestures (`P0-18`).
+public struct DeviceTouchGestureSynthesizer: Sendable {
+    public static let swipeThresholdNormalized: Double = 0.04
+    public static let minSwipeDurationMs: Int = 80
+    public static let maxSwipeDurationMs: Int = 2_000
+
+    private struct ActiveTouch: Sendable {
+        let startPoint: DeviceNormalizedPoint
+        let startTimeMs: UInt64
+        var lastPoint: DeviceNormalizedPoint
+        var maxDistance: Double
+    }
+
+    private var activeByKey: [String: ActiveTouch] = [:]
+
+    public init() {}
+
+    public mutating func ingest(
+        key: String,
+        phase: DeviceTouchPhase,
+        point: DeviceNormalizedPoint,
+        nowMs: UInt64
+    ) -> DeviceInputCommand? {
+        switch phase {
+        case .begin:
+            activeByKey[key] = ActiveTouch(
+                startPoint: point,
+                startTimeMs: nowMs,
+                lastPoint: point,
+                maxDistance: 0
+            )
+            return nil
+        case .move:
+            guard var active = activeByKey[key] else {
+                activeByKey[key] = ActiveTouch(
+                    startPoint: point,
+                    startTimeMs: nowMs,
+                    lastPoint: point,
+                    maxDistance: 0
+                )
+                return nil
+            }
+            let dist = hypot(point.x - active.startPoint.x, point.y - active.startPoint.y)
+            active.lastPoint = point
+            active.maxDistance = max(active.maxDistance, dist)
+            activeByKey[key] = active
+            return nil
+        case .end:
+            guard let active = activeByKey.removeValue(forKey: key) else {
+                return .tap(point)
+            }
+            let endDist = hypot(point.x - active.startPoint.x, point.y - active.startPoint.y)
+            let totalDist = max(active.maxDistance, endDist)
+            if totalDist >= Self.swipeThresholdNormalized {
+                let elapsed = nowMs >= active.startTimeMs ? Int(clamping: nowMs - active.startTimeMs) : Self.minSwipeDurationMs
+                let durationMs = min(Self.maxSwipeDurationMs, max(Self.minSwipeDurationMs, elapsed))
+                return .swipe(from: active.startPoint, to: point, durationMs: durationMs)
+            }
+            return .tap(point)
+        }
+    }
+
+    public mutating func clear(key: String) {
+        activeByKey.removeValue(forKey: key)
+    }
+
+    public mutating func clearPrefix(_ prefix: String) {
+        for key in Array(activeByKey.keys) where key.hasPrefix(prefix) {
+            activeByKey.removeValue(forKey: key)
+        }
+    }
+}

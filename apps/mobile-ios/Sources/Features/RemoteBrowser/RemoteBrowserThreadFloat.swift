@@ -112,11 +112,7 @@ public struct RemoteBrowserThreadFloat: View {
         VStack(spacing: 0) {
             Button { onOpen(card.tabId) } label: {
                 ZStack(alignment: .topLeading) {
-                    if let frame = card.frame, let source = CGImageSourceCreateWithData(frame.data as CFData, nil),
-                       let image = CGImageSourceCreateImageAtIndex(source, 0, nil) {
-                        Image(decorative: image, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity).clipped()
-                    }
+                    RemoteBrowserFloatFrameImage(tabId: card.tabId, frame: card.frame)
                     if card.tabId == nil {
                         VStack(spacing: 8) {
                             Image(systemName: "globe")
@@ -156,5 +152,75 @@ public struct RemoteBrowserThreadFloat: View {
         .background(palette.card.color, in: RoundedRectangle(cornerRadius: 16))
         .clipShape(RoundedRectangle(cornerRadius: 16))
         .remoteBrowserFloatingChrome(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// Decodes ephemeral live remote-browser float frames off the main thread with bounded thumbnail sizing
+/// (never disk-cached; clears immediately when `frame == nil` for privacy curtain).
+private struct RemoteBrowserFloatFrameImage: View {
+    struct FrameKey: Equatable {
+        let tabId: String?
+        let seq: Int?
+        let byteCount: Int
+    }
+
+    let tabId: String?
+    let frame: RemoteBrowserFrame?
+
+    @State private var decodedImage: CGImage?
+    @State private var decodedTabId: String?
+
+    private nonisolated static let maxPixelDimension = 552
+
+    private var frameKey: FrameKey {
+        FrameKey(tabId: tabId, seq: frame?.seq, byteCount: frame?.data.count ?? 0)
+    }
+
+    var body: some View {
+        Group {
+            if frame != nil, decodedTabId == tabId, let decodedImage {
+                Image(decorative: decodedImage, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+            }
+        }
+        .task(id: frameKey) {
+            guard let frame, !frame.data.isEmpty else {
+                decodedImage = nil
+                decodedTabId = nil
+                return
+            }
+            if decodedTabId != tabId {
+                decodedImage = nil
+            }
+            let bytes = frame.data
+            let currentTab = tabId
+            let image = await Task.detached(priority: .userInitiated) {
+                Self.decodeThumbnail(bytes, maxPixelDimension: Self.maxPixelDimension)
+            }.value
+            guard !Task.isCancelled else { return }
+            decodedImage = image
+            decodedTabId = currentTab
+        }
+    }
+
+    private nonisolated static func decodeThumbnail(_ data: Data, maxPixelDimension: Int) -> CGImage? {
+        guard !data.isEmpty,
+              let source = CGImageSourceCreateWithData(
+                  data as CFData,
+                  [kCGImageSourceShouldCache: false] as CFDictionary
+              ) else {
+            return nil
+        }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelDimension,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
     }
 }

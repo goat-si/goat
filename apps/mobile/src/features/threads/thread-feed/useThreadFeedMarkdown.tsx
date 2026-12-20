@@ -168,6 +168,28 @@ export function useThreadFeedMarkdown(
         ),
     });
   };
+  // A workspace file in this thread's file view, never a browser: links and GenUI open_file use it.
+  const openWorkspaceFile = (linkPath: string, line: number | undefined, request: AbortController) => {
+    const path = resolveFileLinkPath(props.workspaceRoot, linkPath);
+    if (path === null) return;
+    void findFileLinkTarget({
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+      workspaceRoot: props.workspaceRoot,
+      linkPath,
+      path,
+      signal: request.signal,
+    }).then((target) => {
+      if (request.signal.aborted) return;
+      void Haptics.selectionAsync();
+      navigation.navigate("ThreadFile", {
+        environmentId: String(props.environmentId),
+        threadId: String(props.threadId),
+        path: fileRoutePathSegments(target),
+        ...(line ? { line: String(line) } : {}),
+      });
+    });
+  };
   const onMarkdownLinkPress = (href: string, imageEmbed = false) => {
     markdownLinkRequest.current?.abort();
     const request = new AbortController();
@@ -240,25 +262,7 @@ export function useThreadFeedMarkdown(
 
     const presentation = resolveMarkdownLinkPresentation(href);
     if (presentation.kind === "file") {
-      const path = resolveFileLinkPath(props.workspaceRoot, presentation.path);
-      if (path === null) return;
-      void findFileLinkTarget({
-        environmentId: props.environmentId,
-        threadId: props.threadId,
-        workspaceRoot: props.workspaceRoot,
-        linkPath: presentation.path,
-        path,
-        signal: request.signal,
-      }).then((target) => {
-        if (request.signal.aborted) return;
-        void Haptics.selectionAsync();
-        navigation.navigate("ThreadFile", {
-          environmentId: String(props.environmentId),
-          threadId: String(props.threadId),
-          path: fileRoutePathSegments(target),
-          ...(presentation.line ? { line: String(presentation.line) } : {}),
-        });
-      });
+      openWorkspaceFile(presentation.path, presentation.line, request);
       return;
     }
 
@@ -294,6 +298,12 @@ export function useThreadFeedMarkdown(
         standalone,
       ),
     onLinkPress: onMarkdownLinkPress,
+    onOpenWorkspaceFile: (relativePath, line) => {
+      markdownLinkRequest.current?.abort();
+      const request = new AbortController();
+      markdownLinkRequest.current = request;
+      openWorkspaceFile(relativePath, line, request);
+    },
     linkCustomization: enrichedThreadLinkCustomization,
     onImagePress: (href) => onMarkdownLinkPress(href, true),
     resolveImageSource,

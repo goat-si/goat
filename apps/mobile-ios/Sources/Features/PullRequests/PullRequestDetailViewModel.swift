@@ -80,6 +80,7 @@ public final class PullRequestDetailViewModel {
     public private(set) var isLoadingMoreDiff = false
     public private(set) var isPerformingAction = false
     public private(set) var isGuideBusy = false
+    public private(set) var isReloadingStack = false
 
     public private(set) var loadErrorMessage: String?
     public private(set) var guideErrorMessage: String?
@@ -88,6 +89,7 @@ public final class PullRequestDetailViewModel {
 
     private var loadGeneration: UInt64 = 0
     private var checksGeneration: UInt64 = 0
+    private var stackGeneration: UInt64 = 0
 
     public init(
         target: GoatPullRequestTarget,
@@ -158,7 +160,9 @@ public final class PullRequestDetailViewModel {
 
     public func loadAll() async {
         loadGeneration &+= 1
+        stackGeneration &+= 1
         let generation = loadGeneration
+        let stackGen = stackGeneration
         if detail == nil { isLoading = true }
         loadErrorMessage = nil
         let client = coordinator.client
@@ -196,9 +200,11 @@ public final class PullRequestDetailViewModel {
         }
         if case .success(let loaded) = viewedResult { viewedPaths = loaded }
         if case .success(let loaded) = breakdownResult { changeBreakdown = loaded }
-        switch stackResult {
-        case .success(let loaded): stack = loaded; isStackLoaded = true; stackLoadError = nil
-        case .failure(let error): isStackLoaded = false; stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+        if stackGen == stackGeneration {
+            switch stackResult {
+            case .success(let loaded): stack = loaded; isStackLoaded = true; stackLoadError = nil
+            case .failure(let error): isStackLoaded = false; stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
+            }
         }
         if case .success(let loaded) = threadsResult { linkedThreads = loaded }
         switch guideResult {
@@ -208,8 +214,28 @@ public final class PullRequestDetailViewModel {
 
         if selectedTab == .guide && !showGuideTab { selectedTab = .overview }
         isLoading = false
-        if let current = detail, current.entry.state == .open {
+        if let current = detail, current.entry.state == .open || current.entry.state == .draft {
             await refreshLiveChecks()
+        }
+    }
+
+    /// Retries stack membership lookup after a failed load (RN `PullRequestMergeControls.tsx:279-281`).
+    public func reloadStack() async {
+        guard !isReloadingStack else { return }
+        isReloadingStack = true
+        stackGeneration &+= 1
+        let generation = stackGeneration
+        defer { isReloadingStack = false }
+        do {
+            let loaded = try await coordinator.client.loadPullRequestStack(target: target)
+            guard generation == stackGeneration else { return }
+            stack = loaded
+            isStackLoaded = true
+            stackLoadError = nil
+        } catch {
+            guard generation == stackGeneration else { return }
+            isStackLoaded = false
+            stackLoadError = Self.errorMessage(error, fallback: "Couldn't check stack membership.")
         }
     }
 
@@ -384,7 +410,8 @@ public final class PullRequestDetailViewModel {
         do {
             detail = try await coordinator.client.runPullRequestAction(target: target, action: action)
             coordinator.bumpRefresh(for: target)
-            showFeedback(Self.actionSuccessMessage(for: action), isError: false)
+            let singular = detail?.entry.changeRequestSingular ?? "pull request"
+            showFeedback(Self.actionSuccessMessage(for: action, singular: singular), isError: false)
         } catch {
             showFeedback(Self.errorMessage(error, fallback: "The provider couldn't complete this action."), isError: true)
             if case .mergeStack = action {
@@ -489,17 +516,21 @@ public final class PullRequestDetailViewModel {
         do { return .success(try await operation()) } catch { return .failure(error) }
     }
 
-    private static func actionSuccessMessage(for action: PullRequestMutationAction) -> String {
+    public static func actionSuccessMessage(
+        for action: PullRequestMutationAction,
+        singular: String = "pull request"
+    ) -> String {
+        let capitalized = singular.prefix(1).uppercased() + singular.dropFirst()
         switch action {
-        case .merge: return "Pull request merged."
+        case .merge: return "\(capitalized) merged."
         case .mergeStack: return "Stack merged."
         case .enableAutoMerge: return "Auto-merge enabled."
         case .disableAutoMerge: return "Auto-merge disabled."
-        case .close: return "Pull request closed."
-        case .reopen: return "Pull request reopened."
+        case .close: return "\(capitalized) closed."
+        case .reopen: return "\(capitalized) reopened."
         case .ready: return "Marked ready for review."
         case .draft: return "Converted to draft."
-        case .revert: return "Revert pull request created."
+        case .revert: return "Revert \(singular) created."
         case .deleteBranch: return "Branch deleted."
         case .approveWorkflows: return "Waiting workflows approved."
         case .updateBranch: return "Branch updated."

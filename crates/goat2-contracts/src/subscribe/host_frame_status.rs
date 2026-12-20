@@ -212,6 +212,10 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 remote_delete_archive: bool,
+                /// Local chats can include additional workspace folders for Codex and Claude.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                multi_folder_threads: bool,
                 /// This host forwards a side chat start (`start_thread` with `sideChatOf` and `machine`) and
                 /// `fork_thread` with `machine` to the machine that owns the thread, which creates the side
                 /// chat or fork there. A host before this field refuses both. Omitted when false.
@@ -499,6 +503,14 @@ macro_rules! host_frame_status {
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]
                 board_ws: bool,
+                /// This host lets a paired owner phone create, edit and delete scheduled tasks and
+                /// rotate a webhook routine's token (`create_scheduled_task`, `update_scheduled_task`
+                /// beyond `enabled`, `delete_scheduled_task`, `rotate_scheduled_task_webhook_token`
+                /// with `orchestration:operate` and `settings:write`). Phones offer those controls only
+                /// when this is true. Omitted when false, which is also what a host before it sends.
+                #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+                #[ts(as = "Option<bool>", optional)]
+                mobile_routine_crud: bool,
                 /// This host accepts v2 board subscriptions with channel updates.
                 #[serde(default, skip_serializing_if = "std::ops::Not::not")]
                 #[ts(as = "Option<bool>", optional)]

@@ -4,7 +4,8 @@ use goat2_client_core::composer::ComposerError;
 use goat2_client_core::contracts::CoreContractError;
 use goat2_client_core::outbox_delivery::{
     OutboxChange, OutboxChangeBatch, OutboxDeliveryError, OutboxEnqueueOutcome,
-    OutboxEnqueueRequest, OutboxEntry, OutboxEntryKind, OutboxEntryStatus, RetryPolicy,
+    OutboxEnqueueRequest, OutboxEntry, OutboxEntryKind, OutboxEntryStatus,
+    OutboxUploadedAttachment, OutboxWaitReason, RetryPolicy,
 };
 
 /// Error surface exported across UniFFI for outbox delivery and atomic draft-submission calls.
@@ -26,6 +27,8 @@ pub enum FfiOutboxError {
     CapacityExceeded { resource: String, limit: u64 },
     #[error("composer/outbox engine lock poisoned")]
     Poisoned,
+    #[error("outbox persistence error: {reason}")]
+    Persistence { reason: String },
     #[error("internal outbox error: {reason}")]
     Internal { reason: String },
 }
@@ -198,6 +201,72 @@ impl From<FfiOutboxEnqueueRequest> for OutboxEnqueueRequest {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiOutboxWaitReason {
+    Offline,
+    UploadRetryScheduled,
+    UploadRetryExhausted,
+    PlanUnavailable { machine: String },
+    DeliveryUncertain,
+    ServerReason { message: String },
+    Conflict { message: String },
+}
+
+impl From<OutboxWaitReason> for FfiOutboxWaitReason {
+    fn from(v: OutboxWaitReason) -> Self {
+        match v {
+            OutboxWaitReason::Offline => Self::Offline,
+            OutboxWaitReason::UploadRetryScheduled => Self::UploadRetryScheduled,
+            OutboxWaitReason::UploadRetryExhausted => Self::UploadRetryExhausted,
+            OutboxWaitReason::PlanUnavailable { machine } => Self::PlanUnavailable { machine },
+            OutboxWaitReason::DeliveryUncertain => Self::DeliveryUncertain,
+            OutboxWaitReason::ServerReason { message } => Self::ServerReason { message },
+            OutboxWaitReason::Conflict { message } => Self::Conflict { message },
+        }
+    }
+}
+
+impl From<FfiOutboxWaitReason> for OutboxWaitReason {
+    fn from(v: FfiOutboxWaitReason) -> Self {
+        match v {
+            FfiOutboxWaitReason::Offline => Self::Offline,
+            FfiOutboxWaitReason::UploadRetryScheduled => Self::UploadRetryScheduled,
+            FfiOutboxWaitReason::UploadRetryExhausted => Self::UploadRetryExhausted,
+            FfiOutboxWaitReason::PlanUnavailable { machine } => Self::PlanUnavailable { machine },
+            FfiOutboxWaitReason::DeliveryUncertain => Self::DeliveryUncertain,
+            FfiOutboxWaitReason::ServerReason { message } => Self::ServerReason { message },
+            FfiOutboxWaitReason::Conflict { message } => Self::Conflict { message },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiOutboxUploadedAttachment {
+    pub local_path: String,
+    pub remote_attachment_id: String,
+    pub uploaded_at_ms: u64,
+}
+
+impl From<OutboxUploadedAttachment> for FfiOutboxUploadedAttachment {
+    fn from(v: OutboxUploadedAttachment) -> Self {
+        Self {
+            local_path: v.local_path,
+            remote_attachment_id: v.remote_attachment_id,
+            uploaded_at_ms: v.uploaded_at_ms,
+        }
+    }
+}
+
+impl From<FfiOutboxUploadedAttachment> for OutboxUploadedAttachment {
+    fn from(v: FfiOutboxUploadedAttachment) -> Self {
+        Self {
+            local_path: v.local_path,
+            remote_attachment_id: v.remote_attachment_id,
+            uploaded_at_ms: v.uploaded_at_ms,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiOutboxEntry {
     pub entry_id: String,
@@ -216,6 +285,11 @@ pub struct FfiOutboxEntry {
     pub next_retry_at_ms: Option<u64>,
     pub in_flight_socket_generation: Option<u64>,
     pub last_error: Option<String>,
+    pub wait_reason: Option<FfiOutboxWaitReason>,
+    pub failed_attachment_paths: Vec<String>,
+    pub uploaded_attachments: Vec<FfiOutboxUploadedAttachment>,
+    pub upload_attempt_count: u32,
+    pub lifetime_upload_attempts: u32,
     pub sequence_order: u64,
     pub tombstone_epoch: Option<u64>,
 }
@@ -239,6 +313,11 @@ impl From<OutboxEntry> for FfiOutboxEntry {
             next_retry_at_ms: v.next_retry_at_ms,
             in_flight_socket_generation: v.in_flight_socket_generation,
             last_error: v.last_error,
+            wait_reason: v.wait_reason.map(Into::into),
+            failed_attachment_paths: v.failed_attachment_paths,
+            uploaded_attachments: v.uploaded_attachments.into_iter().map(Into::into).collect(),
+            upload_attempt_count: v.upload_attempt_count,
+            lifetime_upload_attempts: v.lifetime_upload_attempts,
             sequence_order: v.sequence_order,
             tombstone_epoch: v.tombstone_epoch,
         }
@@ -283,6 +362,7 @@ pub struct FfiSubmitDraftOutcome {
     pub draft_cleared: bool,
 }
 
+#[allow(clippy::large_enum_variant)] // reason: UniFFI enum variants cannot hold Box<T> across FFI
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiOutboxChange {
     EntryUpdated {

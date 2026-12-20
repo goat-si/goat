@@ -1,6 +1,115 @@
 import Foundation
 
+final class GoatBotViewModelTaskBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tasks: [String: Task<Void, Never>] = [:]
+
+    func set(_ key: String, _ task: Task<Void, Never>?) {
+        lock.withLock {
+            if let task { tasks[key] = task } else { tasks.removeValue(forKey: key) }
+        }
+    }
+
+    func cancelAll() {
+        let current = lock.withLock { () -> [Task<Void, Never>] in
+            defer { tasks.removeAll() }
+            return Array(tasks.values)
+        }
+        for task in current { task.cancel() }
+    }
+}
+
 extension GoatBotFullViewModel {
+    // MARK: - Seeding & Lifecycle
+
+    /// Seeds initial bot/chat chrome synchronously from `workspace.snapshot` so frame 0 renders immediately
+    /// and `start()` can load chat concurrently with `service.listBots()`.
+    public func seed(from snapshot: WorkspaceSnapshot?) {
+        guard let snapshot, !snapshot.bots.isEmpty, bot == nil else { return }
+        let machineNames = Dictionary(
+            snapshot.machines.map { ($0.id, $0.name) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let onlineIDs = Set(snapshot.machines.filter { $0.status.countsAsOnline }.map(\.id))
+        let seededBots: [GoatBotFullBot] = snapshot.bots.compactMap { item in
+            guard let threadID = item.activeThreadID?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !threadID.isEmpty else { return nil }
+            let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+            let machineName = machineNames[item.machineID] ?? item.machineID
+            return GoatBotFullBot(
+                id: item.id,
+                name: item.name,
+                machineName: machineName,
+                machineID: item.machineID,
+                isConnected: onlineIDs.contains(item.machineID) || item.activityState != .offline,
+                chats: [GoatBotChat(id: rawThreadID, title: item.name)],
+                chatTabsSupported: false,
+                isMain: item.isOwnedAgent,
+                acceptsAttachments: true,
+                face: item.face
+            )
+        }
+        guard !seededBots.isEmpty else { return }
+        let target: GoatBotFullBot? = requestedBotID.map { id in
+            seededBots.first { isRequested($0, id: id) }
+        } ?? seededBots.first(where: \.isMain) ?? seededBots.first
+        guard let target else { return }
+        bots = seededBots
+        bot = target
+        chats = target.chats
+        chatID = target.chats.first?.id
+        machineLabel = target.machineName
+    }
+
+    /// Cancels active start, load, stream, and home tasks (wired to `GoatBotChatView.onDisappear`).
+    public func cancelAllTasks() {
+        needsResumeRefresh = true
+        streamEpoch += 1
+        startTask?.cancel()
+        loadTask?.cancel()
+        streamTask?.cancel()
+        homeTask?.cancel()
+        startTask = nil
+        loadTask = nil
+        streamTask = nil
+        homeTask = nil
+        if loadPhase == .loading && rows.isEmpty {
+            loadPhase = .idle
+        }
+    }
+
+    /// Resumes live event streaming (and reconciles missed updates) when returning to the chat view.
+    public func resumeStreamingIfNeeded() {
+        if loadPhase == .idle {
+            guard needsResumeRefresh else { return }
+            needsResumeRefresh = false
+            startTask?.cancel()
+            startTask = Task { [weak self] in await self?.start() }
+            return
+        }
+        guard bot != nil, chatID != nil else { return }
+        if needsResumeRefresh {
+            needsResumeRefresh = false
+            let captured = generation
+            loadTask?.cancel()
+            loadTask = Task { [weak self] in await self?.loadChat(generation: captured) }
+            return
+        }
+        if loadPhase == .loaded, streamTask == nil {
+            subscribe(generation: generation)
+        }
+    }
+
+    /// Pull-to-refresh handler for the active chat.
+    public func refreshCurrentChat() async {
+        guard bot != nil, chatID != nil else {
+            await start()
+            return
+        }
+        let captured = generation
+        await loadChat(generation: captured)
+    }
+
     // MARK: - Proactive briefing
 
     public func dismissBriefing() async {
@@ -91,22 +200,27 @@ extension GoatBotFullViewModel {
 
     // MARK: - Home: routines and channels
 
-    public func reloadHome() {
+    /// Reads the bot's Home again. In place, it keeps the list on screen while it reads and keeps it on a failed read, the
+    /// way RN's routine list follows its subscription after a save (MobileBotCheckInForm.tsx:96-106).
+    public func reloadHome(inPlace: Bool = false) {
         guard let bot else { return }
         homeTask?.cancel()
         let captured = homeGeneration
-        homePhase = .loading
+        if !inPlace { homePhase = .loading }
+        routineEdit.deletedSinceLoad = []
         homeTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let home = try await self.service.loadHome(botID: bot.id)
                 guard captured == self.homeGeneration, !Task.isCancelled else { return }
                 self.machineLabel = home.machineLabel
-                self.routines = goatBotSortedRoutines(home.routines)
+                let deleted = self.routineEdit.deletedSinceLoad
+                self.routines = goatBotSortedRoutines(home.routines.filter { !deleted.contains($0.id) })
                 self.channels = home.channels
+                self.routineEdit.access = home.routineAccess
                 self.homePhase = .loaded
             } catch {
-                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled else { return }
+                guard captured == self.homeGeneration, !(error is CancellationError), !Task.isCancelled, !inPlace else { return }
                 self.homePhase = .failed
             }
         }
@@ -161,7 +275,13 @@ extension GoatBotFullViewModel {
     public func cancelRunNow() { pendingRunConfirmation = nil }
 
     public func confirmRunNow() async {
-        guard let confirmation = pendingRunConfirmation, let bot else { return }
+        guard let confirmation = pendingRunConfirmation else { return }
+        await confirmRunNow(confirmation)
+    }
+
+    /// The alert's Run action, for the routine it confirms; the alert closes before or after its action runs.
+    public func confirmRunNow(_ confirmation: GoatBotRunConfirmation) async {
+        guard let bot else { return }
         pendingRunConfirmation = nil
         let routineID = confirmation.routineID
         guard let routine = routines.first(where: { $0.id == routineID }), routine.showsRunNow,
@@ -173,6 +293,7 @@ extension GoatBotFullViewModel {
             try await service.runRoutineNow(botID: bot.id, routineID: routineID)
             guard captured == homeGeneration else { return }
             runsInFlight.remove(routineID)
+            reloadHome(inPlace: true)
         } catch {
             guard captured == homeGeneration else { return }
             runsInFlight.remove(routineID)
@@ -206,4 +327,38 @@ extension GoatBotFullViewModel {
 
     /// P7T1a-05: the Channels action shows only while its destination can open.
     public var showsChannelsAction: Bool { navigation.channelsAvailable() }
+
+    // MARK: - Approvals
+
+    public func canRespond(to approval: GoatBotApproval) -> Bool {
+        approval.responseCapability == .live
+            && approval.canOperate
+            && !approvalsInFlight.contains(approval.requestID)
+            && !closedApprovalIDs.contains(approval.requestID)
+    }
+
+    /// RN ChildApproval onRespond (ChildThreadApprovals.tsx:45-86): one decision at a time; success holds the lock until
+    /// the approval leaves the projection; failure and a closed request release it.
+    public func respond(to approval: GoatBotApproval, decision: GoatBotApprovalDecision) async {
+        guard canRespond(to: approval), let bot, let chatID else { return }
+        let requestID = approval.requestID
+        approvalsInFlight.insert(requestID)
+        approvalErrors[requestID] = nil
+        let captured = generation
+        do {
+            try await service.respondToApproval(botID: bot.id, chatID: chatID, requestID: requestID, decision: decision)
+        } catch GoatBotServiceError.requestNoLongerOpen {
+            guard captured == generation else { return }
+            approvalsInFlight.remove(requestID)
+            closedApprovalIDs.insert(requestID)
+        } catch is CancellationError {
+            guard captured == generation else { return }
+            approvalsInFlight.remove(requestID)
+        } catch {
+            guard captured == generation else { return }
+            approvalsInFlight.remove(requestID)
+            let message = Self.message(for: error)
+            approvalErrors[requestID] = message.isEmpty ? GoatBotApprovalCopy.failedFallback : message
+        }
+    }
 }

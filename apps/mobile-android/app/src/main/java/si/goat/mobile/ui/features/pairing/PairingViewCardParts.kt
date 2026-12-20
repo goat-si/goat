@@ -256,12 +256,12 @@ internal fun PairingCodeContent(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 textStyle = PairingText.base.copy(color = colors.foreground),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(12.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = colors.focus,
                     unfocusedBorderColor = colors.border,
-                    focusedContainerColor = colors.card,
-                    unfocusedContainerColor = colors.card,
+                    focusedContainerColor = colors.groupedCard,
+                    unfocusedContainerColor = colors.groupedCard,
                     focusedTextColor = colors.foreground,
                     unfocusedTextColor = colors.foreground,
                     cursorColor = colors.focus,
@@ -434,7 +434,7 @@ internal fun PairingPairedContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(recoveryShape)
-                    .background(colors.card)
+                    .background(colors.groupedCard)
                     .border(BorderStroke(GoatTokens.BorderWidth, colors.divider), recoveryShape)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),

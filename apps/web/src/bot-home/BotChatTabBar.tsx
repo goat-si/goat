@@ -44,6 +44,9 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
   // Set once a rename ends, so the blur that returning focus causes neither saves twice nor saves a cancelled one.
   const renameEnded = useRef(false);
   const bar = useRef<HTMLDivElement | null>(null);
+  const scrollActiveTabIntoView = useStableCallback((node: HTMLDivElement | null) => {
+    if (typeof node?.scrollIntoView === "function") node.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
   const startRename = (tab: BotChatTabRow, returnTo: HTMLElement | null = null) => {
     renameEnded.current = false;
     returnFocus.current = returnTo;
@@ -134,6 +137,7 @@ export function BotChatTabBar({ tabs, activeThreadId, canReopen, busy, labels, o
         return (
           <div
             key={tab.threadId}
+            ref={active ? scrollActiveTabIntoView : undefined}
             role="tab"
             aria-selected={active}
             tabIndex={active ? 0 : -1}

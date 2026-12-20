@@ -22,10 +22,12 @@ public struct GoatRouteView: View {
 }
 
 extension View {
-    /// Registers `GoatRoute` card destinations on the enclosing `NavigationStack`.
+    /// Registers `GoatRoute` card destinations on the enclosing `NavigationStack`. Each screen is keyed by its route
+    /// (`screenIdentity`), so a route replaced in place (a second file picked over a focused `ThreadFile`) draws a
+    /// fresh screen instead of keeping the first route's state.
     public func goatRouteDestinations() -> some View {
         navigationDestination(for: GoatRoute.self) { route in
-            GoatRouteView(route: route)
+            GoatRouteView(route: route).id(route.screenIdentity)
         }
     }
 
@@ -60,7 +62,8 @@ struct GoatPresentationModifier: ViewModifier {
         content
             .sheet(item: layer { $0.isModal && $0 != .fullScreenModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
-                    .goatSheetPresentation(layer.root.presentation)
+                    .goatSheetPresentation(layer.root.presentation, sizing: GoatSheetSizing.sizing(for: layer.root.name))
+                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
             }
             .fullScreenCover(item: layer { $0 == .fullScreenModal }) { _ in
                 GoatPresentedLayerView(navigator: navigator, level: level)
@@ -69,7 +72,8 @@ struct GoatPresentationModifier: ViewModifier {
         content
             .sheet(item: layer { $0.isModal }) { layer in
                 GoatPresentedLayerView(navigator: navigator, level: level)
-                    .goatSheetPresentation(layer.root.presentation)
+                    .goatSheetPresentation(layer.root.presentation, sizing: GoatSheetSizing.sizing(for: layer.root.name))
+                    .interactiveDismissDisabled(navigator.presentationHoldsGuardedRoute)
             }
         #endif
     }
@@ -107,9 +111,12 @@ struct GoatPresentedLayerView: View {
 extension View {
     /// RN `sheetAllowedDetents` and `sheetGrabberVisible` as SwiftUI presentation detents.
     @ViewBuilder
-    func goatSheetPresentation(_ presentation: GoatRoutePresentation) -> some View {
+    func goatSheetPresentation(_ presentation: GoatRoutePresentation, sizing: GoatSheetSizing = .host) -> some View {
         if case .formSheet(let detents, let grabberVisible) = presentation {
-            if detents == [.fitToContents] {
+            if sizing == .content {
+                // The route's own view sets its detents (see GoatSheetSizing).
+                self.presentationDragIndicator(grabberVisible ? .visible : .hidden)
+            } else if detents == [.fitToContents] {
                 self.modifier(GoatFitToContentsSheet())
                     .presentationDragIndicator(grabberVisible ? .visible : .hidden)
             } else {
@@ -118,6 +125,22 @@ extension View {
             }
         } else {
             self
+        }
+    }
+}
+
+/// Who sizes a presented sheet. Most routes take the host's detents from the route table. The model and settings
+/// pickers are `ComposerModelPickerSheet`, which sizes its own sheet as RN's settings sheet does (the compact effort
+/// height, then large for the models, ThreadSettingsStages.tsx:45-49); the host's fit-to-contents sizing would pin
+/// the presented NavigationStack to an ideal height UIKit's stack does not have, and the sheet drew blank.
+public enum GoatSheetSizing: Sendable, Equatable {
+    case host
+    case content
+
+    public static func sizing(for name: GoatRouteName) -> GoatSheetSizing {
+        switch name {
+        case .threadSettingsSheet, .threadModelPicker, .newTaskThreadSettings, .newTaskModelPicker: return .content
+        default: return .host
         }
     }
 }
@@ -160,5 +183,15 @@ struct GoatFitToContentsSheet: ViewModifier {
                 if newHeight > 0 { height = newHeight }
             }
             .presentationDetents([.height(height)])
+    }
+}
+
+extension GoatRoute {
+    /// What a pushed screen is keyed by: the route, except a file's line. The same file at another line moves the
+    /// open file screen to that line instead of building a new one (RN keys only the source view by the line,
+    /// `ThreadFilesRouteScreen.tsx:243,585-593`).
+    public var screenIdentity: GoatRoute {
+        if case .threadFile(let context, let path, _) = self { return .threadFile(context, path: path) }
+        return self
     }
 }

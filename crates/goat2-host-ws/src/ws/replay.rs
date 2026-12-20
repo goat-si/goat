@@ -36,14 +36,15 @@ pub(super) fn local_page(
     ),
     String,
 > {
-    let (lines, mut more) = if inherited_cursor.is_some() {
+    let (mut lines, mut more) = if inherited_cursor.is_some() {
         (vec![], false)
     } else {
         store
             .read_page(id, before, limit as usize)
             .map_err(|e| e.to_string())?
     };
-    let inherited = if include_inherited == Some(true) {
+    goat2_host_kit::genui_sanitize::sanitize_log_lines(&mut lines);
+    let mut inherited = if include_inherited == Some(true) {
         let used = serde_json::to_vec(&lines).map_err(|e| e.to_string())?.len();
         let budget = limits::REPLAY_MAX_BYTES.saturating_sub(used + 2048);
         let fork = store.card(id).is_some_and(|c| c.forked_from.is_some());
@@ -86,6 +87,9 @@ pub(super) fn local_page(
     } else {
         None
     };
+    if let Some(ref mut history) = inherited {
+        goat2_host_kit::genui_sanitize::sanitize_inherited_history(history);
+    }
     Ok((lines, more, inherited))
 }
 
@@ -858,7 +862,7 @@ pub(super) async fn do_replay(
             return None;
         }
     };
-    let inherited_history = match inherited_result {
+    let mut inherited_history = match inherited_result {
         Ok(history) => history,
         Err(e) => {
             let code = if e == "inherited history line exceeds frame limit" {
@@ -870,6 +874,13 @@ pub(super) async fn do_replay(
             return None;
         }
     };
+    if let Some(ref mut history) = inherited_history {
+        goat2_host_kit::genui_sanitize::sanitize_inherited_history(history);
+    }
+    let mut replay = replay;
+    for (line, _) in &mut replay.lines {
+        goat2_host_kit::genui_sanitize::sanitize_log_line(line);
+    }
     let had_reset = replay.reset.is_some();
     let reset_on_branch_switch = replay.sparse_branch
         || !replay.folded.is_empty()

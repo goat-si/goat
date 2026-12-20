@@ -1,12 +1,22 @@
 package si.goat.mobile.ui.features.inbox
 
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreActionResult
@@ -16,17 +26,42 @@ import si.goat.mobile.core.InboxBucket
 import si.goat.mobile.core.InboxItem
 import si.goat.mobile.core.InboxItemKind
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.core.InboxQueueClient
 
 class InboxViewModel(
     private val coreClient: GoatCoreClient,
     private val scope: CoroutineScope,
     private val biometricAuthorizer: InboxBiometricAuthorizer = FailClosedInboxBiometricAuthorizer(),
+    internal val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(
+        stopTimeoutMillis = 5_000,
+        replayExpirationMillis = 0,
+    ),
 ) {
+    /** RN InboxTabScreen.tsx:329-342, 399-405 keeps the decision session across tab switches. */
+    val queueViewModel: InboxQueueViewModel? by lazy {
+        (coreClient as? InboxQueueClient)?.let { client ->
+            val context = scope.coroutineContext.minusKey(Job)
+            val queueScope = CoroutineScope(SupervisorJob() + if (context == kotlin.coroutines.EmptyCoroutineContext) Dispatchers.Main.immediate else context)
+            InboxQueueViewModel(client, queueScope, biometricAuthorizer = biometricAuthorizer).also { queue ->
+                scope.coroutineContext[Job]?.invokeOnCompletion { queue.close() }
+            }
+        }
+    }
+
+    fun queueViewModelFor(client: GoatCoreClient): InboxQueueViewModel? =
+        if (coreClient === client) queueViewModel else null
     private data class LocalInboxState(
+        val viewMode: InboxViewMode = InboxViewMode.GROUPED,
+        val kindFilter: InboxKindFilter = InboxKindFilter.ALL,
+        val selectedMachine: String? = null,
         val selectedBucketFilter: InboxBucket? = null,
+        val expandedItemId: String? = null,
+        val focusIndex: Int = 0,
         val inFlightItemIds: Set<String> = emptySet(),
         val isMarkingAllRead: Boolean = false,
         val draftAnswers: Map<String, String> = emptyMap(),
+        val selectedOptions: Map<String, String> = emptyMap(),
         val feedbackMessage: String? = null,
     )
 
@@ -37,45 +72,173 @@ class InboxViewModel(
 
     private val local = MutableStateFlow(LocalInboxState())
     private val inFlightLock = Any()
+    private val activeCollectors = AtomicInteger(0)
+    private val snapshotLock = Any()
+    private var lastSnapshotWorkspace: WorkspaceSnapshot? = null
+    private var lastSnapshotLocal: LocalInboxState? = null
+    private var lastSnapshotState: InboxUiState? = null
 
-    val uiState: StateFlow<InboxUiState> = combine(
-        coreClient.workspace,
-        local,
-    ) { workspace, localState ->
+    private fun projectUiState(
+        workspace: WorkspaceSnapshot,
+        localState: LocalInboxState,
+    ): InboxUiState {
         val items = workspace.inboxItems
+        val machineNames = (items.map { it.environmentName } + workspace.hosts.map { it.name })
+            .filter { it.isNotBlank() }
+            .distinct()
+        val effectiveMachine = localState.selectedMachine?.takeIf { it in machineNames }
+        val machineScoped = if (effectiveMachine == null) {
+            items
+        } else {
+            items.filter { it.environmentName == effectiveMachine }
+        }
+        val needsYouItems = machineScoped.filter { it.bucket == InboxBucket.NEEDS_YOU }
+        val waiting = filterInboxWaitingItems(
+            items = items,
+            kindFilter = localState.kindFilter,
+            selectedMachine = effectiveMachine,
+        )
+        val effectiveExpanded = localState.expandedItemId?.takeIf { id -> waiting.any { it.id == id } }
         val sections = buildInboxSections(items, localState.selectedBucketFilter)
-        InboxUiState(
+        val threadTitles = workspace.threads.associate { it.id to it.title }
+        return InboxUiState(
             connectionState = workspace.connectionState,
             isLoading = workspace.isLoading,
+            viewMode = localState.viewMode,
+            kindFilter = localState.kindFilter,
+            selectedMachine = effectiveMachine,
             selectedBucketFilter = localState.selectedBucketFilter,
+            hosts = workspace.hosts,
             allItems = items,
+            waitingItems = waiting,
+            machineGroups = groupInboxItemsByMachine(waiting),
             sections = sections,
-            needsYouCount = items.count { it.bucket == InboxBucket.NEEDS_YOU },
+            expandedItemId = effectiveExpanded,
+            focusIndex = localState.focusIndex,
+            needsYouCount = needsYouItems.size,
+            approvalCount = needsYouItems.count { it.kind == InboxItemKind.APPROVAL },
+            questionCount = needsYouItems.count { it.kind == InboxItemKind.QUESTION },
+            decisionCount = needsYouItems.count { it.kind == InboxItemKind.DECISION },
             runningCount = items.count { it.bucket == InboxBucket.RUNNING },
             unreadDoneCount = items.count { it.bucket == InboxBucket.UNREAD_DONE && !it.isRead },
-            snoozedCount = items.count { it.bucket == InboxBucket.SNOOZED },
+            snoozedCount = machineScoped.count { it.bucket == InboxBucket.SNOOZED },
+            threadTitlesById = threadTitles,
             inFlightItemIds = localState.inFlightItemIds,
             isMarkingAllRead = localState.isMarkingAllRead,
             draftAnswers = localState.draftAnswers,
+            selectedOptions = localState.selectedOptions,
             feedbackMessage = localState.feedbackMessage,
         )
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = InboxUiState(
-            connectionState = coreClient.workspace.value.connectionState,
-            isLoading = coreClient.workspace.value.isLoading,
-            allItems = coreClient.workspace.value.inboxItems,
-        ),
-    )
+    }
+
+    private fun snapshotNow(): InboxUiState {
+        val workspace = coreClient.workspace.value
+        val localState = local.value
+        synchronized(snapshotLock) {
+            val cached = lastSnapshotState
+            if (cached != null && lastSnapshotWorkspace === workspace && lastSnapshotLocal === localState) {
+                return cached
+            }
+            return projectUiState(workspace, localState).also {
+                lastSnapshotWorkspace = workspace
+                lastSnapshotLocal = localState
+                lastSnapshotState = it
+            }
+        }
+    }
+
+    private val sharedUiState: SharedFlow<InboxUiState> = combine(
+        coreClient.workspace,
+        local,
+    ) { workspace, localState ->
+        projectUiState(workspace, localState)
+    }
+        .distinctUntilChanged()
+        .flowOn(computeDispatcher)
+        .shareIn(
+            scope = scope,
+            started = sharingStarted,
+            replay = 1,
+        )
+
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val uiState: StateFlow<InboxUiState> = object : StateFlow<InboxUiState> {
+        override val replayCache: List<InboxUiState> get() = listOf(value)
+        override val value: InboxUiState
+            get() = if (activeCollectors.get() > 0) {
+                sharedUiState.replayCache.firstOrNull() ?: snapshotNow()
+            } else {
+                snapshotNow()
+            }
+
+        override suspend fun collect(collector: FlowCollector<InboxUiState>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                var hasLast = false
+                var lastEmitted: InboxUiState? = null
+                if (sharedUiState.replayCache.isEmpty()) {
+                    val initial = snapshotNow()
+                    lastEmitted = initial
+                    hasLast = true
+                    collector.emit(initial)
+                }
+                sharedUiState.collect { next ->
+                    if (!hasLast || next != lastEmitted) {
+                        lastEmitted = next
+                        hasLast = true
+                        collector.emit(next)
+                    }
+                }
+            } finally {
+                activeCollectors.decrementAndGet()
+            }
+        }
+    }
+
+    fun setViewMode(mode: InboxViewMode) {
+        local.update { it.copy(viewMode = mode) }
+    }
+
+    fun setKindFilter(filter: InboxKindFilter) {
+        local.update { it.copy(kindFilter = filter, focusIndex = 0) }
+    }
+
+    fun selectMachine(machineName: String?) {
+        local.update { it.copy(selectedMachine = machineName, focusIndex = 0) }
+    }
+
+    fun toggleExpandedItem(itemId: String) {
+        local.update { current ->
+            current.copy(
+                expandedItemId = if (current.expandedItemId == itemId) null else itemId,
+            )
+        }
+    }
+
+    fun nextFocusItem() {
+        local.update { current -> current.copy(focusIndex = current.focusIndex + 1) }
+    }
 
     fun selectBucketFilter(bucket: InboxBucket?) {
         local.update { it.copy(selectedBucketFilter = bucket) }
     }
 
+    fun selectAnswerOption(itemId: String, option: String) {
+        local.update { current ->
+            current.copy(
+                selectedOptions = current.selectedOptions + (itemId to option),
+                draftAnswers = current.draftAnswers - itemId,
+                feedbackMessage = null,
+            )
+        }
+    }
+
     fun updateDraftAnswer(itemId: String, text: String) {
         local.update { current ->
-            current.copy(draftAnswers = current.draftAnswers + (itemId to text))
+            current.copy(
+                draftAnswers = current.draftAnswers + (itemId to text),
+                selectedOptions = if (text.isNotBlank()) current.selectedOptions - itemId else current.selectedOptions,
+            )
         }
     }
 
@@ -217,7 +380,9 @@ class InboxViewModel(
     }
 
     fun submitAnswer(itemId: String, explicitAnswer: String? = null) {
-        val answer = (explicitAnswer ?: local.value.draftAnswers[itemId].orEmpty()).trim()
+        val draft = local.value.draftAnswers[itemId].orEmpty().trim()
+        val chosenOption = local.value.selectedOptions[itemId].orEmpty().trim()
+        val answer = (explicitAnswer?.trim() ?: draft.ifEmpty { chosenOption }).trim()
         if (answer.isEmpty()) {
             local.update { it.copy(feedbackMessage = "Enter or select an answer first.") }
             return
@@ -228,6 +393,7 @@ class InboxViewModel(
                 local.update { current ->
                     current.copy(
                         draftAnswers = current.draftAnswers - itemId,
+                        selectedOptions = current.selectedOptions - itemId,
                         feedbackMessage = null,
                     )
                 }

@@ -96,6 +96,7 @@ async fn tool_rows_after(
     let spec = SessionSpec::new(
         ThreadId::new("thread-1"),
         EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: ProviderInstanceId::new("mock"),
             model_selection: selection(),

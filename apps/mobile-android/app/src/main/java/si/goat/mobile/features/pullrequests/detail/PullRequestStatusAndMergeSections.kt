@@ -462,36 +462,6 @@ internal fun PullRequestBranchRow(
     }
 }
 
-/**
- * Changed files summary row in Overview opening PullRequestFiles (gated on `canDrawFiles`).
- */
-@Composable
-internal fun PullRequestFilesOverviewRow(
-    pr: PullRequestDetail,
-    canDrawFiles: Boolean,
-    onOpenFiles: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    if (!pr.capabilities.diff) {
-        Text(
-            text = "Changed files aren't available on this host.",
-            style = MaterialTheme.typography.bodySmall,
-            color = GoatTheme.colors.foregroundMuted,
-            modifier = modifier.padding(vertical = 8.dp),
-        )
-        return
-    }
-    val countLabel = if (pr.changedFiles == 1) "1 changed file" else "${pr.changedFiles} changed files"
-    PullRequestCardRow(
-        title = "Changed files",
-        icon = Icons.Rounded.Description,
-        detail = countLabel,
-        value = "+${pr.additions} \u2212${pr.deletions}",
-        onClick = if (canDrawFiles) onOpenFiles else null,
-        modifier = modifier,
-    )
-}
-
 /** Inline agent task row inside Checks disclosure (RN `PullRequestAgentRow.tsx:1-38`). */
 @Composable
 internal fun PullRequestAgentInlineRow(

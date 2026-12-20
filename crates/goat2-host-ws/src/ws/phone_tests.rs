@@ -1037,7 +1037,8 @@ fn phone_frame_policy_allows_mobile_and_denies_local_admin_frames() {
 }
 
 #[test]
-fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() {
+fn phone_frame_policy_allows_operational_scheduled_tasks_and_owner_writes_only_with_settings_write()
+{
     let allowed_samples = [
         json!({
             "type": "list_scheduled_tasks",
@@ -1077,8 +1078,9 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() 
         assert!(phone_frame_allowed(&frame), "expected allowed for {sample}");
     }
 
-    let denied_samples = [
-        // Create and delete remain strictly desktop-only
+    // Routine writes (W2-B09): an owner phone with orchestration:operate and settings:write may
+    // create, edit beyond enabled, and delete; an operate-only phone and a temporary web session may not.
+    let owner_write_samples = [
         json!({
             "type": "create_scheduled_task",
             "reqId": "r-create-1",
@@ -1093,14 +1095,14 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() 
             "clientRequestId": "c-del-1",
             "scheduledTaskId": "task-1"
         }),
-        // Update without `enabled` is denied
+        // Update without `enabled` is an edit
         json!({
             "type": "update_scheduled_task",
             "reqId": "r-upd-noop",
             "clientRequestId": "c-upd-noop",
             "scheduledTaskId": "task-1"
         }),
-        // Update with `enabled` plus ANY other mutable field is denied
+        // Update with `enabled` plus any other mutable field is an edit
         json!({
             "type": "update_scheduled_task",
             "reqId": "r-upd-title",
@@ -1135,6 +1137,44 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() 
         }),
         json!({
             "type": "update_scheduled_task",
+            "reqId": "r-upd-fresh-false",
+            "clientRequestId": "c-upd-fresh-false",
+            "scheduledTaskId": "task-1",
+            "enabled": false,
+            "freshSession": false
+        }),
+        json!({
+            "type": "update_scheduled_task",
+            "reqId": "r-upd-fresh-true",
+            "clientRequestId": "c-upd-fresh-true",
+            "scheduledTaskId": "task-1",
+            "enabled": true,
+            "freshSession": true
+        }),
+    ];
+    let operate_only = ["orchestration:read", "orchestration:operate"];
+    for sample in owner_write_samples {
+        let frame: ClientFrame = serde_json::from_value(sample.clone())
+            .unwrap_or_else(|e| panic!("failed to decode owner write sample {sample}: {e}"));
+        assert!(
+            phone_frame_allowed(&frame),
+            "expected allowed for an owner phone: {sample}"
+        );
+        assert!(
+            !phone_frame_allowed_for_scopes(&frame, &operate_only),
+            "expected denied without settings:write: {sample}"
+        );
+        assert!(
+            !temporary_web_frame_allowed(&frame),
+            "expected denied for temp web: {sample}"
+        );
+    }
+
+    // A gate script is a command this machine runs unattended: never from a phone.
+    let denied_samples = [
+        // A binding change moves runs (and gates) to another thread's folder: local-UI only.
+        json!({
+            "type": "update_scheduled_task",
             "reqId": "r-upd-bound",
             "clientRequestId": "c-upd-bound",
             "scheduledTaskId": "task-1",
@@ -1150,20 +1190,20 @@ fn phone_frame_policy_allows_operational_scheduled_tasks_and_denies_mutations() 
             "boundThreadId": null
         }),
         json!({
-            "type": "update_scheduled_task",
-            "reqId": "r-upd-fresh-false",
-            "clientRequestId": "c-upd-fresh-false",
-            "scheduledTaskId": "task-1",
-            "enabled": false,
-            "freshSession": false
+            "type": "create_scheduled_task",
+            "reqId": "r-create-gate",
+            "clientRequestId": "c-create-gate",
+            "prompt": "Check build status",
+            "schedule": { "type": "interval", "everyMs": 60_000 },
+            "gateScript": "test -f /tmp/flag"
         }),
         json!({
             "type": "update_scheduled_task",
-            "reqId": "r-upd-fresh-true",
-            "clientRequestId": "c-upd-fresh-true",
+            "reqId": "r-upd-gate",
+            "clientRequestId": "c-upd-gate",
             "scheduledTaskId": "task-1",
             "enabled": true,
-            "freshSession": true
+            "gateTimeoutMs": 1000
         }),
     ];
     for sample in denied_samples {

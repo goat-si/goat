@@ -670,7 +670,7 @@ function ServerSettingsDetail(props: {
                       icon="desktopcomputer"
                       label={gt("Strict input guards")}
                       subtitle={gt(
-                        "On by default. Agents cannot paste into apps, and sending chat messages, clicks outside the window and table-cell edits are checked first. Off removes these input checks.",
+                        "Off by default. Turn on to stop agents from pasting into apps and to check chat sends, clicks outside the window and table-cell edits first.",
                       )}
                       value={uniform("cuaStrictInputGuards")}
                       disabled={disabledFor("cuaStrictInputGuards")}

@@ -20,6 +20,7 @@ import GoatPlatformCore
 public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked Sendable {
   public static let directoryName = "goat-conversation-cache"
   public static let fileName = "conversations.sqlite"
+  public static let shellStoreFileName = "shell-store.sqlite"
   /// Never .complete: SQLite maps -shm, and with .complete the mapping faults (SIGBUS) once the phone locks.
   public static let protection = FileProtectionType.completeUntilFirstUserAuthentication
 
@@ -47,7 +48,9 @@ public final class GoatConversationCacheHost: SuspensionParticipant, @unchecked 
   }
 
   public static func databaseFiles(in directory: URL) -> [URL] {
-    ["", "-wal", "-shm"].map { directory.appendingPathComponent(fileName + $0) }
+    [fileName, shellStoreFileName].flatMap { base in
+      ["", "-wal", "-shm"].map { directory.appendingPathComponent(base + $0) }
+    }
   }
 
   /// The directory gets completeUntilFirstUserAuthentication (files SQLite creates in it inherit the class), and so does

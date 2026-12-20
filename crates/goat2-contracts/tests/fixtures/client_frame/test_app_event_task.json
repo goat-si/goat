@@ -1,0 +1,7 @@
+{
+  "type": "test_app_event_task",
+  "reqId": "req-ae-test-1",
+  "clientRequestId": "creq-ae-test-1",
+  "scheduledTaskId": "sched_1",
+  "text": "Build failed on main"
+}

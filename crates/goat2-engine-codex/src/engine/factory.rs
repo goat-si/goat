@@ -68,7 +68,7 @@ impl CodexEngineFactory {
             self.options.clone(),
             spec,
             Arc::clone(&self.auth.rejected),
-            None,
+            super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
             self.warm.clone(),
         )
@@ -95,7 +95,7 @@ impl EngineFactory for CodexEngineFactory {
             self.options.clone(),
             spec,
             Arc::clone(&self.auth.rejected),
-            None,
+            super::start::CodexOpenMode::Normal,
             Arc::clone(&self.hooks_generations),
             self.warm.clone(),
         )
@@ -130,7 +130,36 @@ impl EngineFactory for CodexEngineFactory {
             self.options.clone(),
             spec,
             Arc::clone(&self.auth.rejected),
-            Some(allowed_goat_mcp_tools),
+            super::start::CodexOpenMode::StrictMcp(allowed_goat_mcp_tools),
+            Arc::clone(&self.hooks_generations),
+            None,
+        )
+        .await
+    }
+
+    fn supports_bot_api_confinement(&self) -> bool {
+        // The confined open builds a thread config with no GOAT MCP entry, user servers
+        // disabled, tool features off, native subagents at 0, and approval-required. The driver
+        // declines every provider request itself. That launch is what [Self::start_bot_api_confined]
+        // starts, so the answer is true.
+        true
+    }
+
+    async fn start_bot_api_confined(
+        &self,
+        mut spec: SessionSpec,
+    ) -> Result<EngineHandle, EngineError> {
+        spec.external_mcp_servers.clear();
+        spec.skills = goat2_engine_api::SessionSkills::default();
+        spec.native_subagent_limit = Some(0);
+        spec.prompt_suggestions = false;
+        spec.engine.runtime_mode = RuntimeMode::ApprovalRequired;
+        spec.engine.interaction_mode = None;
+        start_session(
+            self.options.clone(),
+            spec,
+            Arc::clone(&self.auth.rejected),
+            super::start::CodexOpenMode::BotApiConfined,
             Arc::clone(&self.hooks_generations),
             None,
         )
@@ -200,6 +229,9 @@ impl EngineFactory for CodexEngineFactory {
         args.extend(crate::runtime::terminal_overrides(
             engine.runtime_mode.clone(),
         ));
+        for path in engine.additional_workspace_roots.iter().flatten() {
+            args.extend(["--add-dir".into(), path.into()]);
+        }
         args.extend(["resume".into(), session.id.clone().into()]);
         Ok(TerminalLaunch {
             program: launch.program,

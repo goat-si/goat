@@ -25,6 +25,14 @@ final class ThreadChromeLogicTests: XCTestCase {
 
     // MARK: - Header items
 
+    func testCompactTitleLeavesSpaceForBackAndFourActions() {
+        let width = ThreadHeaderLayout.titleWidth(usableWidth: 390, actions: 4)
+        XCTAssertGreaterThanOrEqual(width, 60)
+        XCTAssertLessThanOrEqual(width + 224 + 44 + 32, 390)
+        XCTAssertGreaterThan(ThreadHeaderLayout.titleWidth(usableWidth: 390, actions: 2), width)
+        XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "goat", machineName: "studio"), "goat · studio")
+    }
+
     func testPhoneHeaderIsGitFilesTerminalThenThreadActions() {
         let items = ThreadHeaderLogic.items(snapshot: loaded(), layout: .phone, available: everything)
         XCTAssertEqual(items, [
@@ -363,15 +371,15 @@ final class ThreadChromeLogicTests: XCTestCase {
     // MARK: - Subtitle
 
     func testSubtitlePriority() {
-        XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectName: "goat2", machineName: "Studio"), "goat2 · Studio")
+        XCTAssertEqual(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "goat2", machineName: "Studio"), "goat2 · Studio")
         XCTAssertEqual(
-            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.remoteManagementReason = "Remote" }, projectName: "p", machineName: "m"),
+            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.remoteManagementReason = "Remote" }, projectLabel: "p", machineName: "m"),
             "Remote"
         )
         XCTAssertEqual(
-            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.syncLabel = "Reconnecting" ; $0.remoteManagementReason = "Remote" }, projectName: "p", machineName: "m"),
+            ThreadHeaderLogic.subtitle(snapshot: loaded { $0.syncLabel = "Reconnecting" ; $0.remoteManagementReason = "Remote" }, projectLabel: "p", machineName: "m"),
             "Reconnecting"
         )
-        XCTAssertNil(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectName: "", machineName: ""))
+        XCTAssertNil(ThreadHeaderLogic.subtitle(snapshot: loaded(), projectLabel: "", machineName: ""))
     }
 }

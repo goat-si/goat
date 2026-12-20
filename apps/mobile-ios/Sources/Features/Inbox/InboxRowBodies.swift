@@ -74,7 +74,12 @@ struct InboxExpandedBody: View {
             case .approval:
                 approvalBody
             case .userInput:
-                if presentation != .row {
+                if presentation == .decisions {
+                    // RN DecisionsRouteScreen.tsx:365 wraps questions in "Fill in the pending answers".
+                    Text("Fill in the pending answers")
+                        .font(.system(size: 18, weight: .bold))
+                        .foregroundStyle(palette.foreground.color)
+                } else if presentation == .focus {
                     // RN Focus wraps the questions in an "Answer to continue" card (InboxTabScreen.tsx:1150-1154).
                     Text("Answer to continue")
                         .font(.system(size: 18, weight: .semibold))
@@ -115,44 +120,75 @@ struct InboxExpandedBody: View {
         let disabled = !request.isLive || !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
             if presentation != .row {
-                // RN PendingApprovalCard header: badge + title (PendingApprovalCard.tsx:182-198, fallback branch :139-147).
+                // RN PendingApprovalCard header: badge + title (PendingApprovalCard.tsx:182-198).
                 HStack(spacing: 6) {
                     Image(systemName: "exclamationmark.shield")
                         .font(.system(size: 13))
                         .accessibilityHidden(true)
                     Text("Approval needed")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .accessibilityAddTraits(.isHeader)
                 }
                 .foregroundStyle(palette.warning.color)
                 Text(request.appName.flatMap { $0.isEmpty ? nil : $0 } ?? item.title)
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(palette.foreground.color)
             }
             if request.detail != nil || request.reason != nil {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let detail = request.detail, !detail.isEmpty {
-                        Text(detail)
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundStyle(palette.foreground.color)
-                            .textSelection(.enabled)
+                if presentation != .row {
+                    // RN PendingApprovalCard (PendingApprovalCard.tsx:332): plain sans-serif body text directly inside
+                    // the white card, without an inner grey monospaced box.
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let detail = request.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: 15, weight: .regular))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .textSelection(.enabled)
+                        }
+                        if let reason = request.reason, !reason.isEmpty {
+                            Text(reason)
+                                .font(.system(size: 13, weight: .regular))
+                                .foregroundStyle(palette.warning.color)
+                        }
                     }
-                    if let reason = request.reason, !reason.isEmpty {
-                        Text(reason)
-                            .font(.system(size: 12))
-                            .foregroundStyle(palette.foregroundMuted.color)
+                } else {
+                    // RN inline grouped accordion (InboxTabScreen.tsx:1381-1398): rounded `bg-screen` monospaced box.
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let detail = request.detail, !detail.isEmpty {
+                            Text(detail)
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundStyle(palette.foreground.color)
+                                .textSelection(.enabled)
+                        }
+                        if let reason = request.reason, !reason.isEmpty {
+                            Text(reason)
+                                .font(.system(size: 12))
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
                     }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.screen.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.screen.color)
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
-            FlowPills(options: options, disabled: disabled) { option in
+            if let warning = request.externalSendWarning, !warning.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 12))
+                        .accessibilityHidden(true)
+                    Text(warning)
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(palette.warning.color)
+            }
+            FlowPills(options: options, disabled: disabled, isFocusCard: presentation != .row) { option in
                 let action: InboxDecisionAction = switch option.decision {
                 case .accept: .approve
                 case .acceptForSession: .approveForSession
+                case .acceptAlways: .approveAlways
                 case .decline: .deny
+                case .cancel: .cancel
                 }
                 if presentation != .row {
                     Task {
@@ -200,7 +236,8 @@ struct InboxExpandedBody: View {
                         if question.allowsCustomAnswer {
                             InboxCustomAnswerField(
                                 placeholder: "Or type a custom answer",
-                                text: customBinding(question)
+                                text: customBinding(question),
+                                isDisabled: questionControlsDisabled
                             )
                         }
                     }
@@ -209,7 +246,7 @@ struct InboxExpandedBody: View {
             if canAnswer {
                 InboxSubmitPill(
                     title: waitingTitle(idle: "Submit answers"),
-                    isEnabled: hasAnswer && item.canOperate && !item.isPaused
+                    isEnabled: hasAnswer && !questionControlsDisabled
                 ) {
                     Task { _ = await viewModel.submitAnswers(item: item, routes: routes) }
                 }
@@ -278,6 +315,7 @@ struct InboxExpandedBody: View {
 
     private var secretBody: some View {
         let secret = item.secret
+        let secretDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         return VStack(alignment: .leading, spacing: 12) {
             Text(secret?.label ?? "Secret")
                 .font(.system(size: 16, weight: .bold))
@@ -290,10 +328,11 @@ struct InboxExpandedBody: View {
             // The form appears only when the secret answer call exists (P4S3-07).
             if routes.answerSecretRequest != nil {
             secretFields(secret)
+                .disabled(secretDisabled)
             // RN disables Save securely until the reply is complete (SecretRequestCard.tsx:288-304).
             InboxSubmitPill(
                 title: "Save securely",
-                isEnabled: viewModel.canSaveSecret(item) && !viewModel.inFlightItemIDs.contains(item.id)
+                isEnabled: viewModel.canSaveSecret(item) && !secretDisabled
             ) {
                 Task { _ = await viewModel.submitSecret(item: item, routes: routes, declined: false) }
             }
@@ -319,14 +358,16 @@ struct InboxExpandedBody: View {
                         .frame(minHeight: GoatTokens.Layout.minTouchTarget)
                 }
                 .buttonStyle(.plain)
-                .disabled(viewModel.inFlightItemIDs.contains(item.id))
+                .disabled(secretDisabled)
             }
+            cannotOperateNote("This connection cannot respond to secret requests.")
             }
         }
     }
 
     private var handoffBody: some View {
         let handoff = item.handoff
+        let handoffDisabled = !item.canOperate || item.isPaused || viewModel.inFlightItemIDs.contains(item.id)
         let meta: String = {
             switch handoff?.target {
             case .desktop: return "Desktop · \(handoff?.stateLabel ?? "")"
@@ -355,18 +396,19 @@ struct InboxExpandedBody: View {
                     .font(.system(size: 12))
                     .foregroundStyle(palette.foregroundMuted.color)
             }
-            InboxSubmitPill(title: "Review request", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+            InboxSubmitPill(title: "Review request", isEnabled: !handoffDisabled) {
                 Task { _ = await viewModel.respondHandoff(item: item, response: .review, routes: routes) }
             }
             // RN renders Decline and Cancel request as primary buttons too (HumanHandoffCard.tsx:429-446).
-            InboxSubmitPill(title: "Decline", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+            InboxSubmitPill(title: "Decline", isEnabled: !handoffDisabled) {
                 Task { _ = await viewModel.respondHandoff(item: item, response: .decline, routes: routes) }
             }
             if handoff?.canCancel == true {
-                InboxSubmitPill(title: "Cancel request", isEnabled: !viewModel.inFlightItemIDs.contains(item.id)) {
+                InboxSubmitPill(title: "Cancel request", isEnabled: !handoffDisabled) {
                     Task { _ = await viewModel.respondHandoff(item: item, response: .cancel, routes: routes) }
                 }
             }
+            cannotOperateNote("This connection cannot respond to handoffs.")
             }
         }
     }
@@ -374,6 +416,10 @@ struct InboxExpandedBody: View {
     private var hasAnswer: Bool {
         // RN keeps Submit answers off until every question has an answer (answers === null).
         inboxAnswerPayload(for: item, selections: viewModel.questionSelections, customAnswers: viewModel.customAnswers) != nil
+    }
+
+    private var questionControlsDisabled: Bool {
+        inboxQuestionControlsDisabled(item: item, inFlight: viewModel.inFlightItemIDs.contains(item.id))
     }
 
     private func waitingTitle(idle: String, busy: String = "Waiting for thread update…") -> String {
@@ -421,7 +467,7 @@ struct InboxExpandedBody: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(!item.canOperate || item.isPaused)
+        .disabled(questionControlsDisabled)
     }
 
     @ViewBuilder
@@ -468,24 +514,31 @@ private struct FlowPills: View {
     @Environment(\.goatPalette) private var palette
     let options: [InboxApprovalOption]
     let disabled: Bool
+    let isFocusCard: Bool
     let onSelect: (InboxApprovalOption) -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        InboxWrappingFlowLayout(spacing: 8) {
             ForEach(options, id: \.decision) { option in
                 let primary = option.decision == .accept
                 Button {
                     onSelect(option)
                 } label: {
                     Text(option.label)
-                        .font(.system(size: 12, weight: primary ? .semibold : .medium))
+                        .font(.system(size: isFocusCard ? 14 : 13, weight: primary ? .semibold : .medium))
                         .foregroundStyle(primary ? palette.primaryForeground.color : palette.foreground.color)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                        .background(primary ? palette.primary.color : palette.screen.color)
+                        .padding(.horizontal, isFocusCard ? 18 : 16)
+                        .frame(minHeight: isFocusCard ? 48 : GoatTokens.Layout.minTouchTarget)
+                        .background(
+                            primary
+                                ? palette.primary.color
+                                : (isFocusCard
+                                    ? RNWorkspaceSurfaces.rnSecondaryPill(for: palette)
+                                    : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
+                        )
                         .clipShape(Capsule())
                         .overlay {
-                            if !primary {
+                            if !primary && !isFocusCard {
                                 Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
                             }
                         }
@@ -494,6 +547,64 @@ private struct FlowPills: View {
                 .disabled(disabled)
                 .opacity(disabled ? 0.5 : 1)
             }
+        }
+    }
+}
+
+/// Wrapping horizontal flow layout matching RN `flex-row flex-wrap gap-2` so 3 approval pills stay crisp on 390pt phones
+/// and never overflow or return non-finite dimensions under `.infinity` proposals or Accessibility Dynamic Type.
+struct InboxWrappingFlowLayout: Layout {
+    let spacing: CGFloat
+
+    init(spacing: CGFloat = 8) {
+        self.spacing = spacing
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let finiteMaxWidth = proposal.width.flatMap { $0.isFinite ? max(0, $0) : nil }
+        let maxWidth = finiteMaxWidth ?? .greatestFiniteMagnitude
+        let childProposal = ProposedViewSize(width: finiteMaxWidth, height: nil)
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var maxUsedWidth: CGFloat = 0
+
+        for subview in subviews {
+            let raw = subview.sizeThatFits(childProposal)
+            let clampedWidth = finiteMaxWidth.map { min(raw.width, $0) } ?? raw.width
+            if currentX > 0 && currentX + clampedWidth > maxWidth {
+                currentX = 0
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            maxUsedWidth = max(maxUsedWidth, currentX + clampedWidth)
+            rowHeight = max(rowHeight, raw.height)
+            currentX += clampedWidth + spacing
+        }
+        return CGSize(width: finiteMaxWidth ?? maxUsedWidth, height: currentY + rowHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let maxWidth = max(0, bounds.width)
+        let childProposal = ProposedViewSize(width: maxWidth, height: nil)
+        var currentX: CGFloat = 0
+        var currentY: CGFloat = 0
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let raw = subview.sizeThatFits(childProposal)
+            let clampedWidth = min(raw.width, maxWidth)
+            if currentX > 0 && currentX + clampedWidth > maxWidth {
+                currentX = 0
+                currentY += rowHeight + spacing
+                rowHeight = 0
+            }
+            subview.place(
+                at: CGPoint(x: bounds.minX + currentX, y: bounds.minY + currentY),
+                proposal: ProposedViewSize(width: clampedWidth, height: raw.height)
+            )
+            rowHeight = max(rowHeight, raw.height)
+            currentX += clampedWidth + spacing
         }
     }
 }

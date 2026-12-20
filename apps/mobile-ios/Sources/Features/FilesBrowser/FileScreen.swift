@@ -8,7 +8,10 @@ import AppKit
 /// RN `ThreadFilesRouteScreen.tsx:120-225,751-860`: file preview, source and actions.
 struct FileScreen: View {
     @State var viewModel: FileScreenViewModel
+    /// iPad split view with a files inspector: Return to chat and Show/Hide file navigator (O1-6651-01).
+    var inspector: FileInspectorControls?
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -20,67 +23,70 @@ struct FileScreen: View {
         }
     }
 
+    private var fileName: String {
+        (viewModel.path as NSString).lastPathComponent
+    }
+
     private var fileBody: some View {
         VStack(spacing: 0) {
             if viewModel.presentation.hasModeSwitch {
-                Picker("File mode", selection: $viewModel.mode) {
-                    Text("Preview").tag(FilePresentation.Mode.preview)
-                    Text("Source").tag(FilePresentation.Mode.source)
-                }.pickerStyle(.segmented).padding()
+                fileModeSwitch
             }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(palette.screen.color)
+        .background(palette.sheet.color.ignoresSafeArea())
         .tint(palette.foreground.color)
-        .navigationTitle((viewModel.path as NSString).lastPathComponent)
+        .navigationTitle(fileName)
+        .modifier(FilesHeaderTitleModifier(title: fileName, subtitle: viewModel.headerSubtitle, mutedColor: palette.foregroundMuted.color))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                VStack(spacing: 1) {
-                    Text((viewModel.path as NSString).lastPathComponent).font(.headline)
-                    Text(viewModel.path).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
-                }
-            }
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    if viewModel.actions.contains(.preview) {
-                        Button(viewModel.presentation.delimiter == nil ? "Preview" : "Table", systemImage: "eye") { viewModel.mode = .preview }
-                        Button("Source", systemImage: "doc.text") { viewModel.mode = .source }
+                    // RN draws Preview / Source as an inline section with the active mode checked (`ThreadFilesHeaders.tsx:125-136`).
+                    let modes = FileActionsMenu.modeItems(viewModel.presentation)
+                    if !modes.isEmpty {
+                        Picker("File mode", selection: $viewModel.mode) {
+                            ForEach(modes, id: \.mode) { item in Label(item.title, systemImage: item.symbol).tag(item.mode) }
+                        }.pickerStyle(.inline)
                     }
-                    if viewModel.actions.contains(.wordWrap) {
-                        Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap") { viewModel.wordWrap.toggle() }
-                        if viewModel.actions.contains(.selectText) {
-                            Button(viewModel.selectingText ? "Done selecting" : "Select text") { viewModel.selectingText.toggle() }
+                    // Screenshot 7 (`ThreadFile--file-actions-menu.png`): titled "File actions" menu section.
+                    Section("File actions") {
+                        if viewModel.actions.contains(.wordWrap) {
+                            Button(viewModel.wordWrap ? "Disable word wrap" : "Enable word wrap", systemImage: FileActionsMenu.symbol(for: .wordWrap)) { viewModel.wordWrap.toggle() }
+                            if viewModel.actions.contains(.selectText) {
+                                Button(viewModel.selectingText ? "Done selecting" : "Select text", systemImage: FileActionsMenu.symbol(for: .selectText)) { viewModel.selectingText.toggle() }
+                            }
+                        }
+                        if let media = viewModel.mediaActions {
+                            ForEach(media.actions) { action in
+                                Button(action.title, systemImage: action.systemImage) { media.start(action) }
+                                    .disabled(action.isDisabled)
+                            }
+                        } else {
+                            Button("Copy path", systemImage: FileActionsMenu.symbol(for: .copyPath)) { copy(viewModel.path) }
+                        }
+                        if case .content(let file) = viewModel.state {
+                            Button(file.truncated ? "Copy preview" : "Copy contents", systemImage: FileActionsMenu.symbol(for: .copyContents)) { copy(file.contents) }
+                        }
+                        if viewModel.actions.contains(.openPDF) {
+                            Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
+                        }
+                        if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
+                            Button("Open in Safari", systemImage: "safari") {
+                                if FileNavigationPolicy.allowsExternal(url.absoluteString) { openURL(url) }
+                            }
+                        }
+                        if viewModel.actions.contains(.refresh) {
+                            Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
                         }
                     }
-                    if let media = viewModel.mediaActions {
-                        ForEach(media.actions) { action in
-                            Button(action.title, systemImage: action.systemImage) { media.start(action) }
-                                .disabled(action.isDisabled)
-                        }
-                    } else {
-                        Button("Copy path") { copy(viewModel.path) }
-                    }
-                    if case .content(let file) = viewModel.state {
-                        Button(file.truncated ? "Copy preview" : "Copy contents") { copy(file.contents) }
-                    }
-                    if viewModel.actions.contains(.openPDF) {
-                        Button("Open PDF", systemImage: "arrow.up.left.and.arrow.down.right") { viewModel.pdfPresented = true }
-                    }
-                    if viewModel.actions.contains(.openSafari), let url = viewModel.assetURL {
-                        Button("Open in Safari", systemImage: "safari") {
-                            if FileNavigationPolicy.allowsExternal(url.absoluteString) { openURL(url) }
-                        }
-                    }
-                    if viewModel.actions.contains(.refresh) {
-                        Button("Refresh", systemImage: "arrow.clockwise") { Task { await viewModel.retryPreview() } }
-                    }
-                } label: { Image(systemName: "ellipsis.circle").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
+                } label: { Image(systemName: "ellipsis").foregroundStyle(palette.foreground.color) }.accessibilityLabel("File actions")
             }
         }
+        .fileInspectorControls(inspector)
         .task { if case .loading = viewModel.state { await viewModel.load() } }
         .onChange(of: viewModel.mode) { _, _ in Task { await viewModel.load() } }
         .fileMediaActionsAlert(viewModel.mediaActions)
@@ -100,7 +106,9 @@ struct FileScreen: View {
         case .directory: EmptyView()
         case .failed(let message):
             if let failure = viewModel.assetFailure {
-                FilePreviewFailureView(failure: failure) { Task { await viewModel.retryPreview() } }
+                FilePreviewFailureView(failure: failure, environmentLabel: viewModel.environmentLabel) {
+                    Task { if failure == .disconnected { await viewModel.retryConnection() } else { await viewModel.retryPreview() } }
+                }
             } else {
                 GoatErrorStateView(title: "File unavailable", message: message, onRetry: { Task { await viewModel.load() } })
             }
@@ -113,18 +121,69 @@ struct FileScreen: View {
             }
             else { mediaPreview(contents: nil) }
         case .content(let file):
-            VStack(alignment: .leading) {
+            VStack(alignment: .leading, spacing: 0) {
                 if file.truncated {
-                    VStack(alignment: .leading) { Text("Partial file").bold(); Text("Preview limited to the first 1 MB of a truncated file.") }
-                        .font(.caption).padding()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Partial file").font(.caption.weight(.semibold)).foregroundStyle(palette.foreground.color)
+                        Text("Preview limited to the first 1 MB of a truncated file.")
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(palette.groupedCard.color)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.hairlineWidth)
+                    }
                 }
                 if viewModel.mode == .preview && viewModel.presentation.delimiter != nil {
                     mediaPreview(contents: file.contents)
                 } else if viewModel.mode == .preview {
-                    ScrollView { ThreadMarkdownRendererView(blocks: viewModel.markdownBlocks).padding() }
+                    ScrollView {
+                        ThreadMarkdownRendererView(blocks: viewModel.markdownBlocks)
+                            .frame(maxWidth: 760, alignment: .leading)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(18)
+                    }
+                    .refreshable { await viewModel.refresh() }
                 } else { source(file.contents) }
             }
         }
+    }
+
+    /// RN `FileModeSwitch.tsx` (Screenshot 5): full-width capsule pill segmented control (`Preview` | `Source`).
+    private var fileModeSwitch: some View {
+        HStack(spacing: 0) {
+            modeSegment(title: "Preview", mode: .preview)
+            modeSegment(title: "Source", mode: .source)
+        }
+        .padding(3)
+        .background(palette.recessedTray.color, in: Capsule())
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+    }
+
+    private func modeSegment(title: String, mode: FilePresentation.Mode) -> some View {
+        let active = viewModel.mode == mode
+        return Button {
+            withAnimation(.snappy(duration: 0.18)) { viewModel.mode = mode }
+        } label: {
+            Text(title)
+                .font(.system(size: 14, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(active ? palette.card.color : Color.clear, in: Capsule())
+                .shadow(
+                    color: active ? Color.black.opacity(colorScheme == .dark ? 0.25 : 0.08) : .clear,
+                    radius: 2,
+                    x: 0,
+                    y: 1
+                )
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     /// Tables, audio and video (RN `ThreadFilesRouteScreen.tsx:156-200,226-231`).
@@ -146,13 +205,25 @@ struct FileScreen: View {
         }
     }
 
-    private var fullScreenPDF: some View {
+    @ViewBuilder var fullScreenPDF: some View {
+        #if canImport(UIKit)
+        if let url = viewModel.assetURL {
+            FileFullScreenPDF(url: url, name: (viewModel.path as NSString).lastPathComponent,
+                              fixture: isPreviewFixture, close: { viewModel.pdfPresented = false })
+        } else {
+            NavigationStack {
+                ContentUnavailableView("Could not load PDF", systemImage: "exclamationmark.triangle")
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { viewModel.pdfPresented = false } } }
+            }
+        }
+        #else
         NavigationStack {
             Group {
                 if let url = viewModel.assetURL { FilePdfPreview(url: url, fixture: isPreviewFixture) }
             }
             .toolbar { ToolbarItem(placement: .primaryAction) { Button("Done") { viewModel.pdfPresented = false } } }
         }
+        #endif
     }
 
     private var isPreviewFixture: Bool {
@@ -161,17 +232,13 @@ struct FileScreen: View {
 
     @ViewBuilder
     private func imageContent(_ data: Data) -> some View {
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) {
-            Button { viewModel.openImage() } label: { Image(uiImage: image).resizable().scaledToFit() }
-                .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
-        } else { imageFailure }
-        #elseif canImport(AppKit)
-        if let image = NSImage(data: data) {
-            Button { viewModel.openImage() } label: { Image(nsImage: image).resizable().scaledToFit() }
-                .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
-        } else { imageFailure }
-        #endif
+        FileCachedImageView(
+            data: data,
+            fileName: (viewModel.path as NSString).lastPathComponent,
+            mediaActions: viewModel.mediaActions,
+            onOpen: { viewModel.openImage() },
+            failureView: { imageFailure }
+        )
     }
 
     /// RN `FilePreviewModal.tsx:130-205` presents the native image viewer and closes on request.
@@ -187,28 +254,63 @@ struct FileScreen: View {
     }
 
     private func source(_ contents: String) -> some View {
-        ScrollViewReader { proxy in
-            ScrollView(viewModel.wordWrap ? Axis.Set.vertical : Axis.Set([.vertical, .horizontal])) {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(contents.components(separatedBy: "\n").enumerated()), id: \.offset) { index, line in
-                        HStack(alignment: .top, spacing: 12) {
-                            Text("\(index + 1)").foregroundStyle(palette.foregroundMuted.color).frame(width: 40, alignment: .trailing)
-                            sourceText(line)
-                        }.font(GoatTokens.Typography.mono).id(index + 1)
+        let language = SourceSyntaxLanguage.detect(path: viewModel.path)
+        let isDark = colorScheme == .dark
+        let tokenizedLines = viewModel.cachedSourceTokens.isEmpty
+            ? SourceCodeSyntaxHighlighter.tokenizeLines(contents, language: language)
+            : viewModel.cachedSourceTokens
+        return Group {
+            if viewModel.selectingText {
+                // RN `SourceFileSurface.tsx:287-332`: one selectable text view permits multi-line document selection.
+                ScrollView(viewModel.wordWrap ? Axis.Set.vertical : Axis.Set([.vertical, .horizontal])) {
+                    Text(SourceCodeSyntaxHighlighter.attributedDocument(tokenizedLines: tokenizedLines, palette: palette, isDark: isDark))
+                        .font(GoatTokens.Typography.mono)
+                        .lineSpacing(4)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                }
+                .refreshable { await viewModel.refresh() }
+            } else {
+                let digits = max(2, String(max(1, tokenizedLines.count)).count)
+                let gutterWidth = CGFloat(digits * 9 + 18)
+                ScrollViewReader { proxy in
+                    ScrollView(viewModel.wordWrap ? Axis.Set.vertical : Axis.Set([.vertical, .horizontal])) {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(tokenizedLines.enumerated()), id: \.offset) { index, lineTokens in
+                                let lineNumber = index + 1
+                                let highlighted = viewModel.presentation.line == lineNumber
+                                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                    Text("\(lineNumber)")
+                                        .font(GoatTokens.Typography.mono)
+                                        .monospacedDigit()
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                        .frame(width: gutterWidth, alignment: .trailing)
+                                        .accessibilityHidden(true)
+                                    Text(SourceCodeSyntaxHighlighter.attributedLine(lineTokens, palette: palette, isDark: isDark))
+                                        .font(GoatTokens.Typography.mono)
+                                        .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                                .padding(.trailing, 16)
+                                .padding(.vertical, 2)
+                                .frame(minHeight: 20, alignment: .leading)
+                                .background(highlighted ? palette.primary.color.opacity(0.1) : Color.clear)
+                                .id(lineNumber)
+                            }
+                        }
+                        .padding(.top, 8)
+                        .padding(.bottom, 24)
                     }
-                }.padding()
-            }.onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
-        }
-    }
-
-    @ViewBuilder
-    private func sourceText(_ line: String) -> some View {
-        if viewModel.selectingText {
-            Text(line.isEmpty ? " " : line).textSelection(.enabled)
-                .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
-        } else {
-            Text(line.isEmpty ? " " : line).textSelection(.disabled)
-                .fixedSize(horizontal: !viewModel.wordWrap, vertical: true)
+                    .refreshable { await viewModel.refresh() }
+                    .onAppear { if let line = viewModel.presentation.line { proxy.scrollTo(line, anchor: .top) } }
+                    .onChange(of: viewModel.presentation.line) { _, line in
+                        if let line { proxy.scrollTo(line, anchor: .top) }
+                    }
+                }
+            }
         }
     }
 
@@ -219,5 +321,68 @@ struct FileScreen: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         #endif
+    }
+}
+
+private struct FileCachedImageView<Failure: View>: View {
+    let data: Data
+    let fileName: String
+    let mediaActions: FileMediaActionsModel?
+    let onOpen: () -> Void
+    @ViewBuilder let failureView: () -> Failure
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+    @State private var failedKey: String?
+
+    private let maxPixelDimension = 2048
+
+    var body: some View {
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: maxPixelDimension)
+        let resolved = (decodedKey == key ? decoded : nil)
+            ?? GoatImageCache.shared.cachedImage(forKey: key)
+        Group {
+            if let resolved {
+                Button(action: onOpen) {
+                    resolved.swiftUIImage
+                        .resizable()
+                        .scaledToFit()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open full-screen preview of \(fileName)")
+                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: mediaActions) ?? "")
+                .fileMediaActionsMenu(mediaActions)
+            } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
+                failureView()
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            }
+        }
+        .task(id: key) {
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                failedKey = nil
+                return
+            }
+            guard GoatImageCache.hasValidImageHeader(in: data) else {
+                failedKey = key
+                return
+            }
+            let result = await GoatImageCache.shared.decode(
+                data: data,
+                key: key,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            if let result {
+                decodedKey = key
+                decoded = result
+                failedKey = nil
+            } else {
+                failedKey = key
+            }
+        }
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import os
 import SwiftUI
 
 /// The 9 canonical locales shipped across GOAT 2 Native (iOS & Android) in parity with RN catalogs.
@@ -84,6 +85,16 @@ public enum GoatSupportedLocale: String, CaseIterable, Sendable, Hashable, Codab
 /// Strongly-typed localization keys synced 1:1 with `Resources/Localizable.xcstrings`
 /// and Android `res/values*/strings.xml`.
 public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
+    // MARK: - GenUI
+    case genuiPreparing = "genui_preparing"
+    case genuiDismissed = "genui_dismissed"
+    case genuiRestore = "genui_restore"
+    case genuiDismiss = "genui_dismiss"
+    case genuiCopied = "genui_copied"
+    case genuiCopy = "genui_copy"
+    case genuiReset = "genui_reset"
+    case genuiShow = "genui_show"
+    case genuiHide = "genui_hide"
     // MARK: - Tabs & Baseline Actions
     case tabBots = "tab_bots"
     case tabThreads = "tab_threads"
@@ -410,6 +421,19 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     // MARK: - Adaptive Workspace (Android large screens)
     case adaptiveConnectHubDetail = "adaptive_connect_hub_detail"
     case adaptiveConnectHubTitle = "adaptive_connect_hub_title"
+    case notificationsLockScreenHideTitle = "notifications_lock_screen_hide_title"
+    case notificationsLockScreenHideDetail = "notifications_lock_screen_hide_detail"
+    case notificationsAgentAlertsTitle = "notifications_agent_alerts_title"
+    case notificationsAgentScopeAll = "notifications_agent_scope_all"
+    case notificationsAgentScopeAllDetail = "notifications_agent_scope_all_detail"
+    case notificationsAgentScopeOwned = "notifications_agent_scope_owned"
+    case notificationsAgentScopeOwnedDetail = "notifications_agent_scope_owned_detail"
+    case notificationsAgentScopeUpdateHost = "notifications_agent_scope_update_host"
+    case notificationsGenericBotReply = "notifications_generic_bot_reply"
+    case notificationsGenericNeedsAttention = "notifications_generic_needs_attention"
+    case notificationsGenericTurnFinished = "notifications_generic_turn_finished"
+    case notificationsGenericTurnFailed = "notifications_generic_turn_failed"
+    case settingsHostSettingNotSaved = "settings_host_setting_not_saved"
     case adaptiveCopyPrFailure = "adaptive_copy_pr_failure"
     case adaptiveCopyPrSuccess = "adaptive_copy_pr_success"
     case adaptiveCopyThreadFailure = "adaptive_copy_thread_failure"
@@ -454,10 +478,34 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
     case paletteSearchingMessages = "palette_searching_messages"
     case paletteUntitledThread = "palette_untitled_thread"
     case paletteUsage = "palette_usage"
+    // MARK: - Scheduled Tasks & GOAT Bot Routines (R16-17)
+    case scheduledTasksWebhookSigningSecretTitle = "scheduled_tasks_webhook_signing_secret_title"
+    case scheduledTasksWebhookSecretOnceWarning = "scheduled_tasks_webhook_secret_once_warning"
+    case scheduledTasksCopySecret = "scheduled_tasks_copy_secret"
+    case scheduledTasksRotateSigningSecret = "scheduled_tasks_rotate_signing_secret"
+    case scheduledTasksRotateSigningSecretTitle = "scheduled_tasks_rotate_signing_secret_title"
+    case scheduledTasksRotateSigningSecretDetail = "scheduled_tasks_rotate_signing_secret_detail"
+    case scheduledTasksRotateSigningSecretFailed = "scheduled_tasks_rotate_signing_secret_failed"
+    case scheduledTasksRotateSigningSecretAlreadyRevealed = "scheduled_tasks_rotate_signing_secret_already_revealed"
+    case scheduledTasksFixedContextNote = "scheduled_tasks_fixed_context_note"
+    case scheduledTasksWebhookScheduleReadOnly = "scheduled_tasks_webhook_schedule_read_only"
+    // MARK: - GOAT Bot routines (RN MobileBotRoutines.tsx)
+    case goatBotRoutineDeleteTitle = "goat_bot_routine_delete_title"
+    case goatBotRoutineDeleteFailed = "goat_bot_routine_delete_failed"
+    case goatBotRoutineRotateFromEdit = "goat_bot_routine_rotate_from_edit"
 
     /// Canonical English fallback value used if the key is absent from the active bundle table.
     public var defaultValue: String {
         switch self {
+        case .genuiPreparing: return "Preparing"
+        case .genuiDismissed: return "Dismissed"
+        case .genuiRestore: return "Restore"
+        case .genuiDismiss: return "Dismiss"
+        case .genuiCopied: return "Copied"
+        case .genuiCopy: return "Copy"
+        case .genuiReset: return "Reset"
+        case .genuiShow: return "Show"
+        case .genuiHide: return "Hide"
         case .tabBots: return "Bots"
         case .tabThreads: return "Threads"
         case .tabInbox: return "Inbox"
@@ -758,6 +806,19 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .diagnosticsNoRecentLogs: return "No recent diagnostic log entries."
         case .adaptiveConnectHubDetail: return "Scan the QR code your hub shows to see its sessions here."
         case .adaptiveConnectHubTitle: return "Connect your hub"
+        case .notificationsLockScreenHideTitle: return "Hide message content on lock screen"
+        case .notificationsLockScreenHideDetail: return "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews."
+        case .notificationsAgentAlertsTitle: return "Alerts from agents"
+        case .notificationsAgentScopeAll: return "All agents"
+        case .notificationsAgentScopeAllDetail: return "Your threads, your bots and agents others share with you."
+        case .notificationsAgentScopeOwned: return "Only my agents"
+        case .notificationsAgentScopeOwnedDetail: return "Only your own threads and your own bots."
+        case .notificationsAgentScopeUpdateHost: return "Update this computer to choose which agents alert you."
+        case .settingsHostSettingNotSaved: return "The computer did not save the setting."
+        case .notificationsGenericBotReply: return "New bot reply"
+        case .notificationsGenericNeedsAttention: return "Needs your attention"
+        case .notificationsGenericTurnFinished: return "Turn finished"
+        case .notificationsGenericTurnFailed: return "Turn failed"
         case .adaptiveCopyPrFailure: return "Failed to copy PR link"
         case .adaptiveCopyPrSuccess: return "PR link copied"
         case .adaptiveCopyThreadFailure: return "Failed to copy thread"
@@ -801,6 +862,19 @@ public enum GoatL10nKey: String, CaseIterable, Sendable, Hashable {
         case .paletteSearchingMessages: return "Searching messages…"
         case .paletteUntitledThread: return "Untitled thread"
         case .paletteUsage: return "Usage"
+        case .scheduledTasksWebhookSigningSecretTitle: return "Webhook signing secret"
+        case .scheduledTasksWebhookSecretOnceWarning: return "This secret will not be shown again. Copy it now."
+        case .scheduledTasksCopySecret: return "Copy secret"
+        case .scheduledTasksRotateSigningSecret: return "Rotate signing secret"
+        case .scheduledTasksRotateSigningSecretTitle: return "Rotate signing secret?"
+        case .scheduledTasksRotateSigningSecretDetail: return "Senders using the current secret are refused immediately."
+        case .scheduledTasksRotateSigningSecretFailed: return "Could not rotate signing secret"
+        case .scheduledTasksRotateSigningSecretAlreadyRevealed: return "This rotation already happened. Rotate again for a new secret."
+        case .scheduledTasksFixedContextNote: return "Runs with the bound thread's model and folder, or this machine's default model in the project folder."
+        case .scheduledTasksWebhookScheduleReadOnly: return "This host supports rotating this webhook's URL, but not editing its schedule."
+        case .goatBotRoutineDeleteTitle: return "Delete routine?"
+        case .goatBotRoutineDeleteFailed: return "Couldn't delete this routine: %@"
+        case .goatBotRoutineRotateFromEdit: return "Rotate its signing secret from Edit."
         }
     }
 }
@@ -811,7 +885,77 @@ public enum GoatL10n {
     /// Minimum readable typography floor across Desktop & Mobile (`12pt`, `FE-TYPO-FLOOR-01`).
     public static let minimumReadableFontSize: CGFloat = 12
 
+    /// Canonical resource bundle containing compiled `Resources/Localizable.xcstrings` tables.
+    public static var resourceBundle: Bundle { .module }
+
     private static let missingKeySentinel = "\u{0000}__GOAT_L10N_MISSING__\u{0000}"
+    private static let activeLocaleLock = OSAllocatedUnfairLock<Locale>(initialState: Locale(identifier: GoatSupportedLocale.defaultLocale.rawValue))
+    private static let lprojBundleCache = OSAllocatedUnfairLock<[String: Bundle]>(initialState: [:])
+
+    // MARK: - Active App Locale
+
+    /// Active app locale synchronized from `SettingsPreferences.app.document.resolvedLanguage`.
+    public static var activeLocale: Locale {
+        activeLocaleLock.withLock { $0 }
+    }
+
+    /// Updates the active app locale used when callers omit an explicit `locale`.
+    public static func setActiveLocale(_ locale: Locale) {
+        activeLocaleLock.withLock { $0 = locale }
+    }
+
+    /// Synchronizes `activeLocale` without redundant writes when already matching.
+    @discardableResult
+    public static func syncActiveLocaleIfNeeded(_ locale: Locale) -> Bool {
+        activeLocaleLock.withLock { current in
+            guard current.identifier != locale.identifier else { return false }
+            current = locale
+            return true
+        }
+    }
+
+    /// Resolves a stored language preference (`"system"`, `"en"`, `"ko"`, `"pt-BR"`, etc.) to a `Locale`
+    /// matching RN `resolveLocaleSelection` (`packages/goat2-client/src/shared/locales.ts:43-53`).
+    public static func resolveAppLocale(
+        preference: String,
+        systemLocales: [String] = Locale.preferredLanguages
+    ) -> Locale {
+        let trimmed = preference.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let exact = GoatSupportedLocale.allCases.first(where: { $0.rawValue.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            return Locale(identifier: exact.rawValue)
+        }
+        for tag in systemLocales {
+            if let matched = matchSupportedSystemLocale(tag) {
+                return Locale(identifier: matched.rawValue)
+            }
+        }
+        return Locale(identifier: GoatSupportedLocale.defaultLocale.rawValue)
+    }
+
+    private static func matchSupportedSystemLocale(_ tag: String) -> GoatSupportedLocale? {
+        let normalized = tag
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        guard !normalized.isEmpty else { return nil }
+        if let exact = GoatSupportedLocale.allCases.first(where: { $0.rawValue.lowercased() == normalized }) {
+            return exact
+        }
+        let parts = normalized.split(separator: "-").map(String.init)
+        // RN `TRADITIONAL_CHINESE`: our `zh` catalog is Simplified, so Traditional tags do not match `zh`.
+        if parts.first == "zh", parts.count >= 2, ["hant", "tw", "hk", "mo"].contains(parts[1]) {
+            return nil
+        }
+        if let language = parts.first {
+            if let byLanguage = GoatSupportedLocale.allCases.first(where: { $0.rawValue.lowercased() == language }) {
+                return byLanguage
+            }
+            if language == "pt", parts.contains("br") {
+                return .ptBR
+            }
+        }
+        return nil
+    }
 
     // MARK: - Strongly-Typed Lookup
 
@@ -820,7 +964,8 @@ public enum GoatL10n {
     /// Rejects blank/whitespace or raw-key custom `fallback` overrides in favor of `key.defaultValue`.
     public static func string(
         _ key: GoatL10nKey,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil,
         fallback: String? = nil
     ) -> String {
@@ -838,6 +983,7 @@ public enum GoatL10n {
         return string(
             forKey: key.rawValue,
             defaultValue: effectiveFallback,
+            locale: locale,
             bundle: bundle,
             tableName: tableName
         )
@@ -847,10 +993,17 @@ public enum GoatL10n {
     public static func string(
         forKey key: String,
         defaultValue: String,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil
     ) -> String {
-        let resolved = bundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+        let effectiveLocale = locale ?? activeLocale
+        let resolved = lookupInBundle(
+            forKey: key,
+            locale: effectiveLocale,
+            bundle: bundle,
+            tableName: tableName
+        )
         let trimmed = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
         if resolved == missingKeySentinel || trimmed.isEmpty || (resolved == key && key != defaultValue) {
             let trimmedDefault = defaultValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -859,16 +1012,65 @@ public enum GoatL10n {
         return resolved
     }
 
+    private static func lookupInBundle(
+        forKey key: String,
+        locale: Locale,
+        bundle: Bundle,
+        tableName: String?
+    ) -> String {
+        if let lprojBundle = localizedSubbundle(in: bundle, for: locale) {
+            let candidate = lprojBundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+            if candidate != missingKeySentinel {
+                return candidate
+            }
+        }
+        let table = tableName ?? "Localizable"
+        if bundle.url(forResource: table, withExtension: "loctable") != nil {
+            let resource = LocalizedStringResource(
+                String.LocalizationValue(stringLiteral: key),
+                table: tableName,
+                locale: locale,
+                bundle: .atURL(bundle.bundleURL)
+            )
+            return String(localized: resource)
+        }
+        return bundle.localizedString(forKey: key, value: missingKeySentinel, table: tableName)
+    }
+
+    private static func localizedSubbundle(in bundle: Bundle, for locale: Locale) -> Bundle? {
+        let normalizedID = locale.identifier.replacingOccurrences(of: "_", with: "-")
+        let languageCode = locale.language.languageCode?.identifier
+        let supported = GoatSupportedLocale.resolve(from: locale).rawValue
+        var candidates: [String] = []
+        for raw in [normalizedID, languageCode, supported] {
+            guard let raw, !raw.isEmpty, !candidates.contains(raw) else { continue }
+            candidates.append(raw)
+        }
+        for candidate in candidates {
+            let cacheKey = "\(bundle.bundlePath)|\(candidate)"
+            if let cached = lprojBundleCache.withLock({ $0[cacheKey] }) {
+                return cached
+            }
+            if let path = bundle.path(forResource: candidate, ofType: "lproj"),
+               let subbundle = Bundle(path: path) {
+                lprojBundleCache.withLock { $0[cacheKey] = subbundle }
+                return subbundle
+            }
+        }
+        return nil
+    }
+
     /// Formats a localized string key with `CVarArg` arguments using the target `locale`.
     public static func format(
         _ key: GoatL10nKey,
-        locale: Locale = .current,
-        bundle: Bundle = .main,
+        locale: Locale? = nil,
+        bundle: Bundle = GoatL10n.resourceBundle,
         tableName: String? = nil,
         _ arguments: any CVarArg...
     ) -> String {
-        let template = string(key, bundle: bundle, tableName: tableName)
-        return String(format: template, locale: locale, arguments: arguments)
+        let effectiveLocale = locale ?? activeLocale
+        let template = string(key, locale: effectiveLocale, bundle: bundle, tableName: tableName)
+        return String(format: template, locale: effectiveLocale, arguments: arguments)
     }
 
     /// SwiftUI `LocalizedStringKey` bridge for `Text(...)` surfaces.

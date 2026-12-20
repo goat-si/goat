@@ -238,4 +238,68 @@ final class ThreadReviewPass7Tests: XCTestCase {
         XCTAssertFalse(vmA.showsQuickGitAction(canOpenPullRequest: false, canOpenGitConfirm: false))
         XCTAssertTrue(vmA.showsQuickGitAction(canOpenPullRequest: false, canOpenGitConfirm: true))
     }
+
+    // MARK: - P9T2-01: Tapping Attached Image Thumbnail Opens Image Preview
+
+    func testReviewCommentAttachmentPreviewOpenDismissAndRemoveClearsPreview() async throws {
+        let client = PreviewGoatCoreClient()
+        let vm = ThreadReviewCommentViewModel(thread: sampleThread, client: client)
+        let first = ThreadReviewCommentImageAttachment(
+            id: "att-1",
+            filename: "first.png",
+            mimeType: "image/png",
+            data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        )
+        let second = ThreadReviewCommentImageAttachment(
+            id: "att-2",
+            filename: "second.png",
+            mimeType: "image/png",
+            data: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        )
+        vm.addImages([first, second])
+        XCTAssertNil(vm.previewedAttachment)
+
+        // Unknown ID is ignored.
+        vm.openAttachmentPreview(id: "missing")
+        XCTAssertNil(vm.previewedAttachment)
+
+        // Tapping thumbnail opens preview for that attachment.
+        vm.openAttachmentPreview(id: first.id)
+        XCTAssertEqual(vm.previewedAttachment?.id, first.id)
+        XCTAssertEqual(vm.previewedAttachment?.filename, "first.png")
+
+        // Removing the currently previewed attachment clears the preview cleanly.
+        vm.removeAttachment(id: first.id)
+        XCTAssertNil(vm.previewedAttachment)
+
+        // Opening the second attachment and dismissing clears preview state.
+        vm.openAttachmentPreview(id: second.id)
+        XCTAssertEqual(vm.previewedAttachment?.id, second.id)
+        vm.dismissAttachmentPreview()
+        XCTAssertNil(vm.previewedAttachment)
+
+        // Submitting clears any active preview alongside attachments.
+        vm.openAttachmentPreview(id: second.id)
+        vm.commentText = "See screenshot"
+        let target = ReviewCommentTarget(
+            sectionId: "git:branch-range",
+            sectionTitle: "Changes",
+            filePath: "Sources/A.swift",
+            lines: [ReviewRenderableLineRow(id: "l1", change: .add, oldLineNumber: nil, newLineNumber: 1, content: "let x = 1")],
+            startIndex: 0,
+            endIndex: 0
+        )
+        let submitted = await vm.submit(target: target)
+        XCTAssertTrue(submitted)
+        XCTAssertNil(vm.previewedAttachment)
+
+        let sheetURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Features/Review/ThreadReviewCommentSheet.swift")
+        let source = try String(contentsOf: sheetURL, encoding: .utf8)
+        XCTAssertTrue(source.contains("viewModel.openAttachmentPreview(id: attachment.id)"))
+        XCTAssertTrue(source.contains("reviewCommentImagePreview("))
+    }
 }

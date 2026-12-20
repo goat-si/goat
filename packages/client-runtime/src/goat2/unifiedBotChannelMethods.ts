@@ -12,6 +12,13 @@ import {
   type Goat2BotChannelsAvailability,
 } from "@goat2/client/bot-channels";
 import * as Effect from "effect/Effect";
+import {
+  GOAT2_BOT_API_METHODS,
+  isMobileBotApiPhoneOp,
+  redactBotApiSecrets,
+  type BotApiOp,
+  type Goat2BotApiOpResult,
+} from "@goat2/client";
 import type { Goat2Wire } from "./threadRegistry.ts";
 
 const DISABLED: Goat2BotChannelOpResult = {
@@ -89,4 +96,54 @@ export const registerGoat2UnifiedBotChannelMethods = () => ({
     goat2BotChannelsAvailability(wire),
   [GOAT2_BOT_CHANNEL_METHODS.op]: (wire: Goat2Wire, input: unknown) =>
     runGoat2BotChannelOp(wire, input as BotChannelOp),
+});
+
+const BOT_API_LOCAL_UI_ONLY: Goat2BotApiOpResult = {
+  ok: false,
+  reason: "local_ui_only",
+  message: "Bot API keys and owner access can only be changed in the GOAT desktop app.",
+};
+
+const BOT_API_UNKNOWN: Goat2BotApiOpResult = {
+  ok: false,
+  reason: "unknown",
+  message: "The connection dropped before the computer answered. Check the API status before trying again.",
+};
+
+/** Runs a phone-safe `bot_api` read. Key issuance and permission changes never cross the phone socket. */
+export function runGoat2BotApiOp(
+  wire: Goat2Wire,
+  op: BotApiOp,
+): Effect.Effect<Goat2BotApiOpResult> {
+  return Effect.gen(function* () {
+    if (!isMobileBotApiPhoneOp(op)) return BOT_API_LOCAL_UI_ONLY;
+    const value = yield* wire.command({ type: "bot_api", request: op });
+    const result = value?.botApi;
+    if (result === undefined || result === null) {
+      return {
+        ok: false,
+        reason: "no_answer",
+        message: "The computer did not return bot API settings.",
+      } satisfies Goat2BotApiOpResult;
+    }
+    return { ok: true, result } satisfies Goat2BotApiOpResult;
+  }).pipe(
+    Effect.catch((error: unknown): Effect.Effect<Goat2BotApiOpResult> => {
+      const e = error as { _tag?: unknown; reason?: unknown; message?: unknown };
+      if (e?._tag === "Goat2ResultUnknownError") return Effect.succeed(BOT_API_UNKNOWN);
+      return Effect.succeed({
+        ok: false,
+        reason: typeof e?.reason === "string" ? e.reason : "failed",
+        message:
+          typeof e?.message === "string" && e.message.trim()
+            ? redactBotApiSecrets(e.message)
+            : "The computer did not answer the bot API request.",
+      });
+    }),
+  );
+}
+
+export const registerGoat2UnifiedBotApiMethods = () => ({
+  [GOAT2_BOT_API_METHODS.op]: (wire: Goat2Wire, input: unknown) =>
+    runGoat2BotApiOp(wire, input as BotApiOp),
 });

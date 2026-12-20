@@ -88,19 +88,29 @@ impl PipelineChangeQueue {
                 text,
                 is_final,
                 revision,
+                stream_kind,
+                replace,
+                machine_node_id,
             } => {
-                if let Some(PipelineChange::VisibleThreadDelta {
-                    environment_id: prev_env,
-                    thread_id: prev_thr,
-                    item_id: prev_item,
-                    offset_utf16: prev_offset,
-                    text: prev_text,
-                    is_final: prev_final,
-                    revision: prev_rev,
-                }) = self.changes.back_mut()
+                if !*replace
+                    && let Some(PipelineChange::VisibleThreadDelta {
+                        environment_id: prev_env,
+                        thread_id: prev_thr,
+                        item_id: prev_item,
+                        offset_utf16: prev_offset,
+                        text: prev_text,
+                        is_final: prev_final,
+                        revision: prev_rev,
+                        stream_kind: prev_stream_kind,
+                        replace: prev_replace,
+                        machine_node_id: prev_machine_node_id,
+                    }) = self.changes.back_mut()
+                    && !*prev_replace
                     && prev_env == environment_id
                     && prev_thr == thread_id
                     && prev_item == item_id
+                    && prev_stream_kind == stream_kind
+                    && prev_machine_node_id == machine_node_id
                     && !*prev_final
                     && prev_offset.saturating_add(utf16_len(prev_text)) == *offset_utf16
                     && prev_text.len().saturating_add(text.len()) <= MAX_COALESCED_DELTA_BYTES

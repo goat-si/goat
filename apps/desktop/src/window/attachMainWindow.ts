@@ -5,7 +5,6 @@ import {
   MIN_MAIN_WINDOW_WIDTH,
   normalBoundsOnWindowDisplay,
 } from "./mainWindowPlacement.ts";
-import { createMainWindowNavigationGuard, createSubframeNavigationGuard, isTrustedMainFrameWindowOpen } from "./rendererNavigation.ts";
 import { MAIN_WINDOW_BOUNDS_PERSIST_DEBOUNCE_MS } from "./rendererLoadPolicy.ts";
 import { DOC_VIEWER_PARTITION } from "../security/docViewerScheme.ts";
 import { isAllowedGuestAttachUrl } from "../preview/guestUrlPolicy.ts";
@@ -136,34 +135,7 @@ export function attachPreviewWebviews(
   });
 }
 
-const windowExternalOpeners = new WeakMap<BrowserWindow, (url: unknown) => Promise<boolean>>();
-
-/** Returns the allowlisted external URL opener registered for `win` by attachMainWindowNavigation, if any. */
-export function getWindowExternalOpener(win: BrowserWindow): ((url: unknown) => Promise<boolean>) | undefined {
-  return windowExternalOpeners.get(win);
-}
-
-export function attachMainWindowNavigation(
-  win: BrowserWindow,
-  deps: {
-    readonly isAppUrl: (url: string | undefined) => boolean;
-    readonly openExternalIfSafe: (url: unknown) => Promise<boolean>;
-    readonly log: (line: string) => void;
-  },
-): void {
-  const { isAppUrl, openExternalIfSafe, log } = deps;
-  windowExternalOpeners.set(win, openExternalIfSafe);
-  win.on("page-title-updated", (event) => event.preventDefault());
-  win.webContents.setWindowOpenHandler((details) => {
-    if (isTrustedMainFrameWindowOpen(win.webContents, details as never, isAppUrl)) void openExternalIfSafe(details.url);
-    else log("stopped untrusted window.open");
-    return { action: "deny" };
-  });
-  const guard = createMainWindowNavigationGuard({ isAppUrl, openExternal: openExternalIfSafe, log });
-  win.webContents.on("will-navigate", guard("navigate"));
-  win.webContents.on("will-frame-navigate", createSubframeNavigationGuard({ isAppUrl, log }));
-  win.webContents.on("will-redirect", guard("redirect"));
-}
+export { attachMainWindowNavigation, getWindowExternalOpener } from "./subframeNavigationPolicy.ts";
 
 export function attachMacSwipe(win: BrowserWindow): void {
   if (process.platform === "darwin") {

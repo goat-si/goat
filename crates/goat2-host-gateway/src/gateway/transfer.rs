@@ -753,6 +753,11 @@ impl GatewayStore {
             "DELETE FROM webhook_replay_nonces WHERE webhook_id = ?1",
             params![webhook_id],
         ))?;
+        // The rows' signature proofs go with them (the target now owns the rows).
+        sql(tx.execute(
+            "DELETE FROM webhook_signature_proofs WHERE delivery_id IN              (SELECT delivery_id FROM webhook_outbox WHERE webhook_id = ?1)",
+            params![webhook_id],
+        ))?;
         sql(tx.execute(
             "DELETE FROM webhook_outbox WHERE webhook_id = ?1",
             params![webhook_id],

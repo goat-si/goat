@@ -499,3 +499,100 @@ async fn a_rejected_post_is_distinct_from_uncertainty() {
         assert_eq!(f.driver.writes.lock().unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn optional_cwd_opens_pr_from_nested_repo_and_rejects_outside_workspace() {
+    let driver = Arc::new(Driver::default());
+    let config = crate::forge::host::ForgeHostConfig {
+        pr_driver: Some(driver.clone()),
+        ..Default::default()
+    };
+    let (host, engine, _data_dir) = make_host_with_forge(None, None, Some(config)).await;
+    // Workspace is outside host `data_dir` (matching production where PrivateData blocks `.goat2`).
+    let ws_dir = tempfile::tempdir().unwrap();
+    let nested = ws_dir.path().join("nested-sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    git(&nested, &["init", "-b", "main"]);
+    git(&nested, &["config", "user.name", "Test"]);
+    git(&nested, &["config", "user.email", "test@example.com"]);
+    git(
+        &nested,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/repo.git",
+        ],
+    );
+    std::fs::write(nested.join("README.md"), "nested\n").unwrap();
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "-m", "init"]);
+    git(&nested, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&nested, &["checkout", "-b", "topic"]);
+    std::fs::write(nested.join("README.md"), "changed\n").unwrap();
+    git(&nested, &["add", "."]);
+    git(&nested, &["commit", "-m", "change"]);
+
+    let (thread_id, caller) = start_thread_with_mode(
+        &host,
+        &engine,
+        "pr-create-nested",
+        &ws_dir.path().display().to_string(),
+        RuntimeMode::FullAccess,
+    )
+    .await;
+    let grant = McpGrant {
+        thread_id,
+        process_generation: caller.process_generation,
+        host_generation: 1,
+        model_id: None,
+        screen_capable: false,
+        driver_kind: Some("codex".into()),
+        provider_instance_id: Some("codex".into()),
+        code_mode_setting: goat2_contracts::ProviderCodeMode::Auto,
+        agent_tool_listing: goat2_contracts::AgentToolListing::Core,
+        client: None,
+    };
+    let call = |payload: Value| {
+        let host = host.clone();
+        let grant = grant.clone();
+        async move {
+            let service = goat2_host_mcp::Service::for_test(Arc::new(crate::McpSurface(host)));
+            let breaker =
+                goat2_host_mcp::circuit_breaker::McpCircuitBreaker::new(Default::default())
+                    .unwrap();
+            service
+                .call(&breaker, grant, "pull_request.create", payload)
+                .await
+        }
+    };
+
+    // Without cwd, parent workspace is not a git repo -> not_a_repository.
+    refusal(call(args("no-cwd")).await, "not_a_repository");
+
+    // Escape paths (outside dir, traversal) are refused fail-closed before touching forge.
+    let outside = tempfile::tempdir().unwrap();
+    let mut outside_args = args("outside-abs");
+    outside_args["cwd"] = json!(outside.path().to_str().unwrap());
+    refusal(call(outside_args).await, "cwd_outside_workspace");
+
+    let mut traversal_args = args("traversal");
+    traversal_args["cwd"] = json!("../escape");
+    refusal(call(traversal_args).await, "invalid_params");
+    assert!(driver.writes.lock().unwrap().is_empty());
+
+    // Valid nested relative cwd inside thread workspace succeeds and targets github.com/acme/repo.
+    let mut nested_args = args("nested-ok");
+    nested_args["cwd"] = json!("nested-sub");
+    nested_args["base"] = json!("main");
+    let nested_res = call(nested_args).await;
+    let created = ok(&nested_res);
+    assert_eq!(created["linked"], true);
+    let writes = driver.writes.lock().unwrap();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].head_branch, "topic");
+    assert_eq!(
+        writes[0].expected_base_repository.as_deref(),
+        Some("github.com/acme/repo")
+    );
+}

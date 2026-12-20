@@ -206,6 +206,28 @@ describe("the GOAT desktop app row", () => {
     );
   });
 
+  it("groups a development desktop and its unfed local server while preserving actual errors", async () => {
+    setWebLocaleForTest("ko");
+    installBridge(desktopState({ enabled: false, status: "disabled", channel: "dev", currentVersion: "0.0.0" }));
+    await openWith(fleet([
+      appRow("local", "This machine"),
+      { ...serverRow("local", "This machine"), currentVersion: "0.0.0", availableVersion: null, reason: "release base URL not configured" },
+      { ...serverRow("remote", "Build Mac"), availableVersion: null, reason: "network refused" },
+    ]));
+    const panel = document.querySelector('[data-fleet-panel="app_and_servers"]');
+    expect(panel?.querySelector("[data-fleet-development-build]")?.textContent).toContain("GOAT 2 개발 빌드");
+    expect(panel?.querySelector('[data-fleet-row="local:server"]')).toBeNull();
+    expect(panel?.textContent).not.toMatch(/This machine|0\.0\.0|release base URL/);
+    expect(row("remote:server").querySelector('[role="alert"]')?.textContent).toContain("network refused");
+    expect(footerButton()).toBeNull();
+    expect(document.querySelector("[data-fleet-tab-count]")).toBeNull();
+  });
+
+  it("keeps a local network error visible even in a development desktop", async () => {
+    installBridge(desktopState({ enabled: false, status: "disabled", channel: "dev", currentVersion: "0.0.0" }));
+    await openWith(fleet([{ ...serverRow("local", "This machine"), currentVersion: "0.0.0", availableVersion: null, reason: "network refused" }]));
+    expect(row("local:server").querySelector('[role="alert"]')?.textContent).toContain("network refused");
+  });
   it("in a browser, says the app updates itself on this machine, muted, with no checkbox", async () => {
     await openWith(fleet(MAC));
     const app = row("local:desktop");
@@ -237,7 +259,7 @@ describe("the GOAT desktop app row", () => {
     expectCalmRow(app);
   });
 
-  it("when the update is downloaded, offers Restart to update in the row and as the dialog's main button", async () => {
+  it("when the update is downloaded, offers a single Restart to update button in the footer", async () => {
     const { bridge } = installBridge(desktopState({ status: "downloaded", availableVersion: NEXT, downloadedVersion: NEXT, downloadPercent: 100 }));
     await openWith(fleet(MAC));
     const app = row("local:desktop");
@@ -247,10 +269,9 @@ describe("the GOAT desktop app row", () => {
     expect(document.querySelector('[data-fleet-tab-count="app_and_servers"]')?.textContent).toBe("1");
     expect(footerButton()?.textContent).toBe("Restart to update");
     expect(footerButton()?.disabled).toBe(false);
-    await act(async () => { buttonIn(app, "Restart to update")?.click(); });
-    expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
+    expect(buttonIn(app, "Restart to update")).toBeUndefined();
     await act(async () => { footerButton()?.click(); });
-    expect(bridge.installUpdate).toHaveBeenCalledTimes(2);
+    expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
   });
 
   it("when downloaded but threads are running, says it waits for them", async () => {
@@ -319,7 +340,7 @@ describe("the GOAT desktop app row", () => {
   it("in the desktop app, shows this machine's app row even when the host calls it up to date", async () => {
     installBridge(desktopState({ status: "downloaded", availableVersion: NEXT, downloadedVersion: NEXT }));
     await openWith(fleet([{ ...appRow("local", "MacBook Pro"), reason: "up_to_date" }, serverRow("local", "MacBook Pro")]));
-    expect(buttonIn(row("local:desktop"), "Restart to update")).toBeDefined();
+    expect(footerButton()?.textContent).toBe("Restart to update");
   });
 
   it("in the desktop app, shows this machine's app row even when the host does not report the app", async () => {
@@ -327,7 +348,7 @@ describe("the GOAT desktop app row", () => {
     await openWith(fleet([serverRow("local", "MacBook Pro"), serverRow("studio", "mac-studio")]));
     const app = row("local:desktop");
     expect(app.textContent).toContain("MacBook Pro");
-    expect(buttonIn(app, "Restart to update")).toBeDefined();
+    expect(footerButton()?.textContent).toBe("Restart to update");
     expect(document.querySelectorAll('[data-fleet-row="local:desktop"]').length).toBe(1);
   });
 
@@ -337,7 +358,7 @@ describe("the GOAT desktop app row", () => {
     const serverSwitch = document.querySelector<HTMLElement>("[data-fleet-auto-servers]");
     expect(serverSwitch?.getAttribute("aria-checked")).toBe("false");
     act(() => { serverSwitch?.click(); });
-    expect(bridge.setInstallPolicy).toHaveBeenCalledWith("restart-when-idle");
+    expect(bridge.setInstallPolicy).toHaveBeenCalledWith("install-on-quit");
     // The desktop updater starts the download itself (DesktopUpdates.setInstallPolicy) and pushes its state.
     push(desktopState({ status: "downloading", availableVersion: NEXT, downloadPercent: 5 }));
     expect(row("local:desktop").textContent).toContain("Downloading… 5%");

@@ -21,6 +21,7 @@ struct ComposerSpeedGlyph: View {
     @Environment(\.goatPalette) private var palette
     let level: ComposerSpeedTier
     var size: CGFloat = 16
+    var tint: Color?
 
     var body: some View {
         HStack(spacing: -size / 4) {
@@ -30,7 +31,7 @@ struct ComposerSpeedGlyph: View {
             }
         }
         .font(.system(size: size, weight: .medium))
-        .foregroundStyle(palette.icon.color)
+        .foregroundStyle(tint ?? palette.icon.color)
         .accessibilityHidden(true)
     }
 }
@@ -44,7 +45,7 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
     let isActivatable: Bool
 
     static func resolve(
-        steps: [ReasoningEffortLevel],
+        effortSteps steps: [ComposerEffortStep],
         index: Int?,
         isInteractive: Bool,
         commitsCurrentStep: Bool = false
@@ -56,7 +57,7 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
                 isActivatable: false
             )
         }
-        let trimmed = steps[index].rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = steps[index].label.trimmingCharacters(in: .whitespacesAndNewlines)
         let safeValue = (trimmed.isEmpty || trimmed.lowercased() == "nan") ? "Standard" : trimmed
         let adjustable = isInteractive && steps.count > 1
         let activatable = isInteractive && steps.count == 1 && commitsCurrentStep
@@ -66,13 +67,27 @@ struct ComposerEffortSliderAccessibility: Sendable, Equatable {
             isActivatable: activatable
         )
     }
+
+    static func resolve(
+        steps: [ReasoningEffortLevel],
+        index: Int?,
+        isInteractive: Bool,
+        commitsCurrentStep: Bool = false
+    ) -> ComposerEffortSliderAccessibility {
+        resolve(
+            effortSteps: steps.map { ComposerEffortStep(id: $0.rawValue.lowercased(), label: $0.rawValue) },
+            index: index,
+            isInteractive: isInteractive,
+            commitsCurrentStep: commitsCurrentStep
+        )
+    }
 }
 
 /// Recessed precision effort slider: a recessed groove, a full-bodied ink fill that reaches the rim at the
 /// top stop, crisp dot stops and an elevated thumb (RN `ReasoningStepSlider`, `PHIL-03`).
 struct ComposerEffortSlider: View {
     @Environment(\.goatPalette) private var palette
-    let steps: [ReasoningEffortLevel]
+    let steps: [ComposerEffortStep]
     let index: Int?
     let isInteractive: Bool
     let isDimmed: Bool
@@ -103,7 +118,7 @@ struct ComposerEffortSlider: View {
 
     private var accessibilitySummary: ComposerEffortSliderAccessibility {
         ComposerEffortSliderAccessibility.resolve(
-            steps: steps,
+            effortSteps: steps,
             index: index,
             isInteractive: isInteractive,
             commitsCurrentStep: commitsCurrentStep
@@ -133,6 +148,10 @@ struct ComposerEffortSlider: View {
         }
     }
 
+    /// True when the model actually offers reasoning steps (`index != nil`); 0-step models like Replay draw the
+    /// quiet empty track without phantom dots or step labels (RN `ReasoningStepSlider.tsx:161-190`).
+    private var hasRealSteps: Bool { index != nil && !steps.isEmpty }
+
     var body: some View {
         VStack(spacing: 2) {
             applyAdjustableAction(
@@ -144,11 +163,11 @@ struct ComposerEffortSlider: View {
                     .accessibilityLabel("Reasoning effort")
                     .accessibilityValue(accessibilitySummary.value)
             )
-            if showsLabels {
+            if showsLabels && hasRealSteps {
                 labels
             }
         }
-        .opacity(isInteractive ? 1 : 0.5)
+        .opacity(isInteractive ? 1 : 0.6)
         .onChange(of: isDragging) { _, dragging in
             if !dragging && dragIndex != nil {
                 dragIndex = nil
@@ -164,7 +183,7 @@ struct ComposerEffortSlider: View {
                 .overlay(
                     // Inner top shade makes the groove read as recessed into the sheet.
                     LinearGradient(
-                        colors: [Color.black.opacity(0.10), Color.black.opacity(0)],
+                        colors: [Color.black.opacity(0.08), Color.black.opacity(0)],
                         startPoint: .top,
                         endPoint: .center
                     )
@@ -177,19 +196,21 @@ struct ComposerEffortSlider: View {
                         .fill(palette.primary.color)
                         .frame(width: geometry.fillWidth(at: shown))
                 }
-                ForEach(steps.indices, id: \.self) { step in
-                    Circle()
-                        .fill(dotColor(step))
-                        .frame(width: 4, height: 4)
-                        .offset(x: geometry.stopCenter(at: step) - 2)
+                if hasRealSteps {
+                    ForEach(steps.indices, id: \.self) { step in
+                        Circle()
+                            .fill(dotColor(step))
+                            .frame(width: 4, height: 4)
+                            .offset(x: geometry.stopCenter(at: step) - 2)
+                    }
                 }
                 Circle()
                     .fill(Color.white)
                     .overlay(Circle().strokeBorder(Color.black.opacity(0.1), lineWidth: GoatTokens.Layout.hairlineWidth))
                     .shadow(color: Color.black.opacity(0.22), radius: 3, x: 0, y: 1.5)
                     .frame(width: ComposerEffortSliderGeometry.thumbSize, height: ComposerEffortSliderGeometry.thumbSize)
-                    .offset(x: geometry.thumbLeading(at: shown))
-                    .opacity(isQuiet ? 0.4 : 1)
+                    .offset(x: hasRealSteps ? geometry.thumbLeading(at: shown) : ComposerEffortSliderGeometry.thumbInset)
+                    .opacity(isQuiet ? 0.55 : 1)
             }
         }
         .frame(height: ComposerEffortSliderGeometry.trackHeight)
@@ -211,12 +232,23 @@ struct ComposerEffortSlider: View {
         return palette.iconMuted.color.opacity(0.7)
     }
 
+    /// RN `shortStepLabel` (`ReasoningStepSlider.tsx:15-23`): under-track labels compact for 5+ steps.
+    static func shortStepLabel(_ label: String, stepCount: Int) -> String {
+        guard stepCount >= 5 else { return label }
+        switch label {
+        case "Medium": return "Med"
+        case "Extra High": return "Extra"
+        case "Minimal": return "Min"
+        default: return label
+        }
+    }
+
     private var labels: some View {
         ZStack(alignment: .topLeading) {
             if width > 0 {
                 ForEach(steps.indices, id: \.self) { step in
                     let active = !isQuiet && step == shown
-                    Text(steps[step].rawValue)
+                    Text(Self.shortStepLabel(steps[step].label, stepCount: steps.count))
                         .font(.system(size: 12, weight: active ? .semibold : .regular))
                         .foregroundStyle(active ? palette.foreground.color : palette.iconMuted.color)
                         .lineLimit(1)
@@ -274,7 +306,7 @@ struct ComposerEffortSliderRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             ComposerEffortSlider(
-                steps: state.sliderSteps,
+                steps: state.displayedSliderSteps,
                 index: state.sliderIndex,
                 isInteractive: state.isSliderInteractive,
                 isDimmed: state.isSliderDimmed,
@@ -302,11 +334,6 @@ struct ComposerEffortSliderRow: View {
                 .accessibilityValue(on ? "On" : "Off")
                 .accessibilityHint("Keeps working on longer tasks in this thread. May use more time and tokens.")
                 .accessibilityAddTraits(on ? .isSelected : [])
-            } else {
-                // Reserve the slot so the slider keeps its width across models (PHIL-04); silent when unsupported.
-                Color.clear
-                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
-                    .accessibilityHidden(true)
             }
         }
     }

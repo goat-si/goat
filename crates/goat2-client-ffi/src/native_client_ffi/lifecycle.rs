@@ -29,7 +29,7 @@ use crate::cache_shell_ffi::CacheShellHandle;
 use crate::supervisor_ffi::FfiSupervisorLifecyclePhase;
 use crate::thread_session_ffi::FfiClientSurface;
 
-use super::pen_bridge::pump_quiesce_close_commands_internal;
+use super::pen_bridge::{is_stale_quiesce_command, pump_quiesce_close_commands_internal};
 use super::pipeline::MegazordInner;
 use super::types::{
     FfiNativeClientError, FfiNativeLifecycleReport, FfiNativeQuiesceReport, FfiNativeTrimReport,
@@ -46,6 +46,35 @@ type ShellQuiescePrep = (Option<Arc<SiblingShellStore>>, u64, bool);
 impl MegazordInner {
     fn is_epoch_current(&self, epoch: u64) -> bool {
         self.lifecycle_epoch.load(Ordering::SeqCst) == epoch
+    }
+
+    /// Serialize non-blocking post-drain `failback_paused` / `foreground` flag flips under the
+    /// microsecond `self.lifecycle` transition mutex, atomically verifying `lifecycle_epoch`
+    /// (and optionally `!shutdown_started`) so a stale quiesce or resume can NEVER clobber a newer
+    /// lifecycle transition via TOCTOU.
+    ///
+    /// Callers MUST ONLY run lightweight, non-blocking operations inside `f` (never SQLite drains,
+    /// `pen.shutdown()`, or any call that can invoke foreign UniFFI listeners).
+    pub(crate) fn apply_if_epoch_current<F>(
+        &self,
+        epoch: u64,
+        reject_shutdown: bool,
+        f: F,
+    ) -> Result<bool, FfiNativeClientError>
+    where
+        F: FnOnce() -> Result<(), FfiNativeClientError>,
+    {
+        let _life = self
+            .lifecycle
+            .lock()
+            .map_err(|_| FfiNativeClientError::Poisoned)?;
+        if !self.is_epoch_current(epoch)
+            || (reject_shutdown && self.shutdown_started.load(Ordering::SeqCst))
+        {
+            return Ok(false);
+        }
+        f()?;
+        Ok(true)
     }
 
     pub(crate) fn will_resign_active_internal(
@@ -144,10 +173,12 @@ impl MegazordInner {
         let wait_deadline = Instant::now()
             + Duration::from_millis(deadline_ms.saturating_add(QUIESCE_WAIT_OVERHEAD_MS));
 
-        // Pause Pen failback timers/probes while this quiesce epoch is active.
-        if self.is_epoch_current(epoch) {
+        // Pause Pen failback timers/probes while this quiesce epoch is active (serialized under
+        // `self.lifecycle` so a racing `resume_writes` can never be clobbered via TOCTOU).
+        self.apply_if_epoch_current(epoch, false, || {
             self.pen.set_failback_paused(true);
-        }
+            Ok(())
+        })?;
 
         // Non-blockingly discard queued optional offloaded writes FIRST (0ms wait), then signal
         // BOTH SQLite pools concurrently at `t=0` so any in-flight DB worker write is interrupted
@@ -179,9 +210,10 @@ impl MegazordInner {
                 .thread_session
                 .set_active_surface(FfiClientSurface::Background);
         }
-        if self.is_epoch_current(epoch) {
-            self.set_runtime_foreground(false)?;
-        }
+        self.apply_if_epoch_current(epoch, false, || {
+            self.pen.set_failback_paused(true);
+            self.set_runtime_foreground(false)
+        })?;
 
         Ok(self.build_quiesce_report(
             Some(epoch),
@@ -366,14 +398,22 @@ impl MegazordInner {
         };
 
         // Call into `goat2-client-cache`, Pen failback, Supervisor, Workspace, and flush dirty
-        // shell cards completely outside `self.lifecycle`, fenced by `epoch` and `shutdown_started`.
+        // shell cards completely outside `self.lifecycle` for blocking/callback steps, while
+        // serializing `failback_paused` and `runtime.foreground` flips under `self.lifecycle`
+        // checked against `lifecycle_epoch` and `!shutdown_started`.
         let conv = self.conversation_cache.finish_resume(conv_prep);
         let shell = self.shell_cache.finish_resume(shell_prep);
         let still_valid =
             || self.is_epoch_current(epoch) && !self.shutdown_started.load(Ordering::SeqCst);
-        if still_valid() {
+        self.apply_if_epoch_current(epoch, true, || {
             self.pen.set_failback_paused(false);
-        }
+            let mut guard = self.lock_runtime()?;
+            guard
+                .deferred_supervisor_commands
+                .retain(|cmd| !is_stale_quiesce_command(cmd));
+            guard.runtime.set_foreground(true);
+            Ok(())
+        })?;
         if still_valid() {
             let _ = self
                 .supervisor
@@ -382,9 +422,10 @@ impl MegazordInner {
         if still_valid() {
             let _ = self.workspace.set_foreground(true);
         }
-        if still_valid() {
-            self.set_runtime_foreground(true)?;
-        }
+        self.apply_if_epoch_current(epoch, true, || {
+            self.pen.set_failback_paused(false);
+            self.set_runtime_foreground(true)
+        })?;
         if still_valid()
             && let Ok(surface) = self.current_surface_ffi()
         {
@@ -449,10 +490,11 @@ impl MegazordInner {
             self.shutdown_started.store(true, Ordering::SeqCst);
             self.lifecycle_epoch.fetch_add(1, Ordering::SeqCst);
             self.cache_writes_enabled.store(false, Ordering::SeqCst);
+            self.pen.set_failback_paused(true);
+            self.set_runtime_foreground(false)?;
         }
         // Release `self.lifecycle` BEFORE Pen shutdown, Supervisor transitions, and SQLite close so
         // re-entrant foreign wake/socket/supervisor callbacks can NEVER deadlock!
-        self.pen.set_failback_paused(true);
         self.pen.shutdown();
         self.db_worker.shutdown();
         let _ = self
@@ -463,7 +505,6 @@ impl MegazordInner {
         let _ = self
             .thread_session
             .set_active_surface(FfiClientSurface::Background);
-        self.set_runtime_foreground(false)?;
 
         let conversations = self.conversation_cache.shutdown();
         let shell_store = self.shell_cache.shutdown();
@@ -582,5 +623,231 @@ impl MegazordInner {
             total_active_transactions_after,
             safe_to_suspend,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_client_ffi::pen_bridge::pump_supervisor_commands_internal;
+    use crate::native_client_ffi::types::default_native_client_config;
+    use crate::supervisor_ffi::{
+        FfiSupervisorChangeSignal, FfiSupervisorCommand, FfiSupervisorConnectionKind,
+        FfiSupervisorDrainState, FfiSupervisorEvictionReason, FfiSupervisorHostInput,
+        FfiSupervisorHostRole, FfiSupervisorListenerError, FfiSupervisorPeerReachability,
+        FfiSupervisorRoutePreference, SupervisorChangeListener,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn r_p1_10_reentrant_resume_during_quiesce_purges_stale_background_commands_and_keeps_foreground()
+     {
+        struct ResumeOnSupervisorChange {
+            inner: Arc<MegazordInner>,
+            fired: AtomicBool,
+        }
+        impl SupervisorChangeListener for ResumeOnSupervisorChange {
+            fn on_changes_available(
+                &self,
+                _signal: FfiSupervisorChangeSignal,
+            ) -> Result<(), FfiSupervisorListenerError> {
+                if !self.fired.swap(true, Ordering::SeqCst) {
+                    let _ = self.inner.resume_writes_internal(2_500);
+                }
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("lifecycle_r10.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        let _ = inner
+            .supervisor
+            .upsert_host(FfiSupervisorHostInput {
+                environment_id: "env-life".into(),
+                display_name: "Host".into(),
+                role: FfiSupervisorHostRole::Linked,
+                connection_kind: FfiSupervisorConnectionKind::Pen,
+                is_hub: false,
+                enabled: true,
+                reachability: FfiSupervisorPeerReachability::Reachable,
+                server_version: Some("0.2.0".into()),
+                drain_state: FfiSupervisorDrainState::Active,
+                route_preference: FfiSupervisorRoutePreference::Auto,
+                direct_addresses: vec![],
+                last_seen_ms: Some(1_000),
+            })
+            .expect("upsert");
+        let _ = inner
+            .supervisor
+            .request_connect("env-life".into(), vec![], 1_000)
+            .expect("dial");
+        let _ = inner.supervisor.take_commands().expect("clear dial");
+        let _ = inner.supervisor.drain_events(0).expect("drain events");
+
+        let listener = Arc::new(ResumeOnSupervisorChange {
+            inner: Arc::clone(&inner),
+            fired: AtomicBool::new(false),
+        });
+        let _sub = inner
+            .supervisor
+            .subscribe(Arc::clone(&listener) as Arc<dyn SupervisorChangeListener>)
+            .expect("subscribe");
+
+        let report = inner
+            .quiesce_and_close_internal(20, 2_000)
+            .expect("quiesce");
+        assert!(listener.fired.load(Ordering::SeqCst));
+        assert!(!report.safe_to_suspend);
+        assert!(
+            !inner.pen.is_failback_paused(),
+            "failback_paused must stay false after winning resume_writes"
+        );
+        assert!(
+            inner
+                .lock_runtime()
+                .expect("runtime")
+                .runtime
+                .is_foreground(),
+            "runtime foreground must stay true after winning resume_writes"
+        );
+
+        let pumped = pump_supervisor_commands_internal(&inner, 2_600).expect("pump");
+        assert!(
+            !pumped.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::CloseSocket {
+                    reason: FfiSupervisorEvictionReason::Background,
+                    ..
+                }
+            )),
+            "pumped commands must contain ZERO stale Background CloseSocket: {pumped:?}"
+        );
+        assert!(
+            !pumped
+                .iter()
+                .any(|c| matches!(c, FfiSupervisorCommand::FreezeSubscriptions { .. })),
+            "pumped commands must contain ZERO stale FreezeSubscriptions: {pumped:?}"
+        );
+    }
+
+    #[test]
+    fn r_p1_10_concurrent_quiesce_and_resume_preserve_winning_epoch_failback_and_foreground() {
+        use std::sync::Barrier;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("lifecycle_race_barrier.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        // 1. Deterministic stale-epoch rejection under `apply_if_epoch_current`.
+        let _ = inner.resume_writes_internal(100).expect("resume");
+        let current_epoch = inner.lifecycle_epoch.load(Ordering::SeqCst);
+        assert!(current_epoch >= 1);
+        let applied = inner
+            .apply_if_epoch_current(current_epoch - 1, false, || {
+                inner.pen.set_failback_paused(true);
+                inner.set_runtime_foreground(false)
+            })
+            .expect("stale apply");
+        assert!(!applied, "stale epoch must never flip failback/foreground");
+        assert!(!inner.pen.is_failback_paused());
+        assert!(
+            inner
+                .lock_runtime()
+                .expect("runtime")
+                .runtime
+                .is_foreground()
+        );
+
+        // 2. Concurrent quiesce vs resume racing across 40 synchronized rounds: whichever epoch
+        // won (`cache_writes_enabled`) MUST match `pen.is_failback_paused()` and `is_foreground()`.
+        for iter in 0..40u64 {
+            let barrier = Arc::new(Barrier::new(2));
+            let b1 = Arc::clone(&barrier);
+            let i1 = Arc::clone(&inner);
+            let t_quiesce = std::thread::spawn(move || {
+                b1.wait();
+                let _ = i1.quiesce_and_close_internal(0, 1_000 + iter * 10);
+            });
+            let b2 = Arc::clone(&barrier);
+            let i2 = Arc::clone(&inner);
+            let t_resume = std::thread::spawn(move || {
+                b2.wait();
+                let _ = i2.resume_writes_internal(1_005 + iter * 10);
+            });
+            t_quiesce.join().expect("join quiesce");
+            t_resume.join().expect("join resume");
+
+            let resumed_won = inner.cache_writes_enabled.load(Ordering::SeqCst);
+            let failback_paused = inner.pen.is_failback_paused();
+            let is_fg = inner
+                .lock_runtime()
+                .expect("runtime")
+                .runtime
+                .is_foreground();
+            assert_eq!(
+                failback_paused, !resumed_won,
+                "iter {iter}: failback_paused ({failback_paused}) diverged from winning epoch (resumed={resumed_won})"
+            );
+            assert_eq!(
+                is_fg, resumed_won,
+                "iter {iter}: runtime.is_foreground ({is_fg}) diverged from winning epoch (resumed={resumed_won})"
+            );
+        }
+    }
+
+    #[test]
+    fn r_p1_10_resume_preserves_deferred_hidden_tab_freeze_while_purging_app_background_freeze() {
+        use crate::supervisor_ffi::FfiSupervisorFreezeReason;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("lifecycle_hidden_tab.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        // Hide tab (emits FreezeSubscriptions { HiddenTab }), then quiesce (moves HiddenTab into
+        // deferred_supervisor_commands) and resume_writes.
+        inner.supervisor.set_tab_visible(false).expect("hide tab");
+        let _ = inner
+            .quiesce_and_close_internal(20, 1_000)
+            .expect("quiesce");
+        // Also inject a stale AppBackground freeze alongside HiddenTab to prove selective purge.
+        {
+            let mut guard = inner.lock_runtime().expect("runtime");
+            guard.push_deferred_supervisor_command(FfiSupervisorCommand::FreezeSubscriptions {
+                reason: FfiSupervisorFreezeReason::AppBackground,
+            });
+        }
+
+        let _ = inner.resume_writes_internal(2_000).expect("resume");
+        let pumped = pump_supervisor_commands_internal(&inner, 2_100).expect("pump");
+        assert!(
+            pumped.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::HiddenTab
+                }
+            )),
+            "HiddenTab FreezeSubscriptions must survive resume_writes: {pumped:?}"
+        );
+        assert!(
+            !pumped.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::AppBackground
+                        | FfiSupervisorFreezeReason::AppResigning
+                }
+            )),
+            "AppBackground/AppResigning FreezeSubscriptions must be purged on resume_writes: {pumped:?}"
+        );
     }
 }

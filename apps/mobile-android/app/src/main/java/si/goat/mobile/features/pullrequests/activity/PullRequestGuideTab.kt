@@ -1,6 +1,8 @@
 package si.goat.mobile.features.pullrequests.activity
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import si.goat.mobile.features.pullrequests.ui.PullRequestToolbarClearance
 import si.goat.mobile.features.pullrequests.ui.rememberRetained
 import si.goat.mobile.features.pullrequests.ui.retainedKey
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,7 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +43,7 @@ fun PullRequestGuideTab(
     coreClient: GoatCoreClient,
     refreshGeneration: Int,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val holder = rememberRetained(retainedKey("PullRequestGuideStateHolder", coreClient, target)) { retainedScope ->
@@ -64,8 +67,8 @@ fun PullRequestGuideTab(
         onDispose { holder.setPollingActive(false) }
     }
 
-    val state by holder.uiState.collectAsState()
-    val wordWrap by GuideWordWrapPreference.enabled.collectAsState()
+    val state by holder.uiState.collectAsStateWithLifecycle()
+    val wordWrap by GuideWordWrapPreference.enabled.collectAsStateWithLifecycle()
 
     PullRequestGuideTabContent(
         target = target,
@@ -75,6 +78,7 @@ fun PullRequestGuideTab(
         onWrite = holder::write,
         onToggleWordWrap = GuideWordWrapPreference::toggle,
         modifier = modifier,
+        header = header,
     )
 }
 
@@ -87,6 +91,7 @@ internal fun PullRequestGuideTabContent(
     onWrite: () -> Unit,
     onToggleWordWrap: () -> Unit,
     modifier: Modifier = Modifier,
+    header: @Composable () -> Unit = {},
 ) {
     val navigator = LocalGoatNavigator.current
     val derived = state.derived
@@ -99,9 +104,11 @@ internal fun PullRequestGuideTabContent(
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = PullRequestToolbarClearance),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Overview puts 20dp between its header and the first section; match it.
+        item(key = "tab-header") { Box(Modifier.padding(bottom = 4.dp)) { header() } }
         if (!state.enabled) {
             item(key = "guide:disabled") {
                 Text(

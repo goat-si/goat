@@ -120,6 +120,7 @@ final class PreviewPullRequestV2Backing {
             additions: 128,
             deletions: 12,
             changedFiles: 4,
+            stack: PullRequestStackPosition(position: 2, total: 2),
             createdAtMs: nowMs - 259_200_000,
             updatedAtMs: nowMs - 7_200_000,
             canWrite: true
@@ -299,14 +300,35 @@ final class PreviewPullRequestV2Backing {
         self.withheldByKey = withheld
         self.viewedByKey = [primaryKey: ["apps/mobile-ios/README.md"]]
 
+        let pr6539Key = pr6539.target.storageKey
+        let pr6540Key = pr6540.target.storageKey
         self.stacksByKey = [
             primaryKey: PullRequestStackRecord(
                 number: 6524,
                 baseBranch: "goat2_native_ios_trunk",
                 layers: [
-                    PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6524, title: "Thread chrome & Git menu", headBranch: "goat2_nt_ios_s6_thread_chrome", headSha: "1a2b3c4", state: .merged, position: 1, total: 3, isCurrent: false),
+                    PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6524, title: "Thread chrome & Git menu", headBranch: "goat2_nt_ios_s6_thread_chrome", headSha: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a01", state: .open, position: 1, total: 3, isCurrent: false),
                     PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6528, title: pr6528.title, headBranch: pr6528.headBranch, headSha: pr6528.headSha, state: .open, position: 2, total: 3, isCurrent: true),
                     PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6539, title: pr6539.title, headBranch: pr6539.headBranch, headSha: pr6539.headSha, state: .open, position: 3, total: 3, isCurrent: false),
+                ],
+                isFresh: true
+            ),
+            pr6539Key: PullRequestStackRecord(
+                number: 6524,
+                baseBranch: "goat2_native_ios_trunk",
+                layers: [
+                    PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6524, title: "Thread chrome & Git menu", headBranch: "goat2_nt_ios_s6_thread_chrome", headSha: "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a01", state: .open, position: 1, total: 3, isCurrent: false),
+                    PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6528, title: pr6528.title, headBranch: pr6528.headBranch, headSha: pr6528.headSha, state: .open, position: 2, total: 3, isCurrent: false),
+                    PullRequestStackLayer(projectId: "proj-goat", repository: "goat-si/goat", number: 6539, title: pr6539.title, headBranch: pr6539.headBranch, headSha: pr6539.headSha, state: .open, position: 3, total: 3, isCurrent: true),
+                ],
+                isFresh: true
+            ),
+            pr6540Key: PullRequestStackRecord(
+                number: 6538,
+                baseBranch: "main",
+                layers: [
+                    PullRequestStackLayer(projectId: "proj-pen", repository: "goat-si/pen", number: 6538, title: "feat(pen): Reconnect jitter state machine", headBranch: "feat/pen-reconnect-base", headSha: "8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d", state: .open, isDraft: false, position: 1, total: 2, isCurrent: false),
+                    PullRequestStackLayer(projectId: "proj-pen", repository: "goat-si/pen", number: 6540, title: pr6540.title, headBranch: pr6540.headBranch, headSha: pr6540.headSha, state: .open, isDraft: true, position: 2, total: 2, isCurrent: true),
                 ],
                 isFresh: true
             ),
@@ -314,7 +336,11 @@ final class PreviewPullRequestV2Backing {
 
         self.linkedThreadsByKey = [
             primaryKey: [
-                PullRequestLinkedThread(id: "thr-ios-scaffold", environmentId: "mac-studio", title: "Native iOS Pull Requests lane"),
+                PullRequestLinkedThread(id: "thr-keychain", environmentId: "mac-studio", title: "Keychain Cutover Contract"),
+                PullRequestLinkedThread(id: "thr-ios-scaffold", environmentId: "mac-studio", title: "M3-A SwiftUI Core Interactive MVP"),
+            ],
+            pr6540Key: [
+                PullRequestLinkedThread(id: "thr-ci-nightly", environmentId: "cc-linux-01", title: "Nightly Simulator Build Regression"),
             ],
         ]
 
@@ -470,6 +496,89 @@ final class PreviewPullRequestV2Backing {
                     isWatching: false
                 ),
             ],
+            "mac-studio|thr-keychain": [
+                ThreadLinkedPullRequestRecord(
+                    environmentId: "mac-studio",
+                    projectId: "proj-goat",
+                    repository: "goat-si/goat",
+                    number: 6528,
+                    url: pr6528.url,
+                    title: pr6528.title,
+                    state: .open,
+                    isDraft: false,
+                    mergeability: .mergeable,
+                    author: pr6528.author,
+                    checksState: .passing,
+                    reviewDecision: .approved,
+                    additions: pr6528.additions,
+                    deletions: pr6528.deletions,
+                    updatedAtMs: pr6528.updatedAtMs,
+                    stack: pr6528.stack,
+                    depth: 0,
+                    source: "branch",
+                    isWatching: true
+                ),
+            ],
+            "cc-linux-01|thr-ci-nightly": [
+                ThreadLinkedPullRequestRecord(
+                    environmentId: "cc-linux-01",
+                    projectId: "proj-pen",
+                    repository: "goat-si/pen",
+                    number: 6540,
+                    url: pr6540.url,
+                    title: pr6540.title,
+                    state: .open,
+                    isDraft: true,
+                    mergeability: .mergeable,
+                    author: pr6540.author,
+                    checksState: .pending,
+                    reviewDecision: .reviewRequired,
+                    additions: pr6540.additions,
+                    deletions: pr6540.deletions,
+                    updatedAtMs: pr6540.updatedAtMs,
+                    stack: pr6540.stack,
+                    depth: 0,
+                    source: "branch",
+                    isWatching: true
+                ),
+                ThreadLinkedPullRequestRecord(
+                    environmentId: "cc-linux-01",
+                    projectId: "proj-pen",
+                    repository: "goat-si/pen",
+                    number: 6538,
+                    url: "https://github.com/goat-si/pen/pull/6538",
+                    title: "feat(pen): Reconnect jitter state machine",
+                    state: .open,
+                    isDraft: false,
+                    mergeability: .mergeable,
+                    author: pr6540.author,
+                    checksState: .passing,
+                    reviewDecision: .approved,
+                    additions: 94,
+                    deletions: 18,
+                    updatedAtMs: nowMs - 14_400_000,
+                    stack: PullRequestStackPosition(position: 1, total: 2),
+                    depth: 1,
+                    source: "stack",
+                    isWatching: false
+                ),
+            ],
         ]
+    }
+
+    /// Resolves a canonical detail storage key even when navigation came from a PR URL without `projectId`
+    /// (RN `useOpenPullRequest.ts:26-42` / `PullRequestLinkParser.route(fromURL:)`).
+    func canonicalKey(for target: GoatPullRequestTarget) -> String {
+        if detailsByKey[target.storageKey] != nil { return target.storageKey }
+        if let repoMatch = detailsByKey.first(where: {
+            $0.value.entry.repository.caseInsensitiveCompare(target.repository) == .orderedSame
+                && $0.value.entry.number == target.number
+        }) {
+            return repoMatch.key
+        }
+        if let numMatch = detailsByKey.first(where: { $0.value.entry.number == target.number }) {
+            return numMatch.key
+        }
+        return target.storageKey
     }
 }

@@ -40,7 +40,8 @@ pub enum ActivityError {
 
 pub use inbox::ActivityInboxStore;
 pub use session::{
-    MemoryEvictionReport, SessionCoalesceDecision, SessionDeltaPacket, ThreadSessionCoalescer,
+    MemoryEvictionReport, SessionCoalesceDecision, SessionDeltaMeta, SessionDeltaPacket,
+    TaggedDeltaInput, TaggedEnqueueOutcome, TaggedSessionDeltaPacket, ThreadSessionCoalescer,
     ThreadSessionStats,
 };
 pub use types::{

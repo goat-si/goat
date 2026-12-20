@@ -126,7 +126,8 @@ public struct ThreadFeedDisclosure: Sendable, Equatable {
 public enum ThreadFeedPresenter {
     public static let liveActivityRowID = "live-activity-row"
 
-    public static func rows(
+    /// The rows for the host's feed; queued outbox messages are set aside by `rows(for:disclosure:timingKnown:)`.
+    static func presentedRows(
         for source: ThreadFeedSource,
         disclosure: ThreadFeedDisclosure,
         timingKnown: Bool = true
@@ -227,7 +228,8 @@ public enum ThreadFeedPresenter {
             if case .message(let row) = result.last { return row.message.item.role != .user && row.message.item.isStreaming }
             return false
         }()
-        if isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
+        let hasActiveOpenRun = activeRunID != nil || (source.runlessWorkActive && latestRun == nil)
+        if hasActiveOpenRun, isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
            !result.contains(where: { $0.id == liveActivityRowID }) {
             let waitingOn = activeRunID.map { runningSubagentsAtRunTail(sourceFeed, runID: $0) } ?? 0
             let label = waitingOn == 0
@@ -553,13 +555,19 @@ struct LiveFold {
             ready = activeRunID != nil || user.id == prompt?.id
             return nil
         }
-        var outside = false
-        if let group = entry.group {
+        let outside: Bool
+        switch entry {
+        case .item:
+            // RN `createLiveFold` (`threadLiveFold.ts:52-55`): retained items stay outside the live Working fold.
+            outside = true
+        case .group(let group):
             outside = group.activities.contains { activity in
                 activity.isProminent || activity.questionAnswer != nil || activity.kind == .notification
                     || activity.kind == .handoff || activity.subagent?.status.isActive == true
                     || activity.kind == .compaction
             }
+        case .message:
+            outside = false
         }
         guard ready, !outside else { return nil }
         placed = true

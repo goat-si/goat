@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -50,6 +51,10 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,6 +66,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
 import si.goat.mobile.navigation.GoatStackEntry
+import si.goat.mobile.navigation.LocalGoatEntryKey
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.features.pairing.openAddEnvironment
 import si.goat.mobile.ui.theme.GoatTheme
@@ -112,6 +118,13 @@ internal fun AdaptiveSplitHost(
     val band = panes.foldBand
     // RN disables New thread until a hub is paired (AndroidWorkspaceNavigation.android.tsx:151).
     val newThread: (() -> Unit)? = onStartNewTask
+    val opaqueOverlayIndex = projection.overlays.indexOfLast { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlaySheets = projection.overlays.drop(opaqueOverlayIndex + 1)
+    val belowOpaqueOverlay = projection.overlays.take(opaqueOverlayIndex.coerceAtLeast(0))
+        .lastOrNull { it.route.presentation !is GoatRoutePresentation.FormSheet }
+    val overlayBackGesture = overlaySheets.isEmpty() && router.popProgress > 0f
+    val hasOpaqueOverlay = opaqueOverlayIndex >= 0 && !(overlayBackGesture && belowOpaqueOverlay == null)
+    val sidebarLifecycleOwner = rememberClampedSplitLifecycleOwner(lifecycleOwner, occluded = hasOpaqueOverlay)
 
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(Modifier.fillMaxSize().background(colors.navSurface)) {
@@ -124,7 +137,10 @@ internal fun AdaptiveSplitHost(
                 if (panes.sidebarVisible) {
                     Row(Modifier.offset(x = panes.railWidth.dp).width((panes.listPaneWidth + panes.listPaneGap).dp).fillMaxHeight()) {
                         Box(Modifier.width(panes.listPaneWidth.dp).fillMaxHeight().background(colors.screen)) {
-                            CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+                            CompositionLocalProvider(
+                                LocalLifecycleOwner provides sidebarLifecycleOwner,
+                                LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+                            ) {
                                 holder.SaveableStateProvider(HOME_KEY + "-list-" + navigator.selectedTab.route) {
                                     sidebar(navigator.selectedTab)
                                 }
@@ -138,9 +154,13 @@ internal fun AdaptiveSplitHost(
                         .offset(x = panes.contentStart.dp)
                         .width(panes.contentWidth.dp)
                         .fillMaxHeight()
-                        .background(colors.screen),
+                        .background(colors.screen)
+                        .adaptiveSplitPaneDropTarget(
+                            handoff = controller.dragDropHandoff,
+                            enabled = projection.overlays.isEmpty() && !railExpanded,
+                        ),
                 ) {
-                    DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, homeContent)
+                    DetailColumn(navigator, router, holder, projection, panes, hubConnected, newThread, hasOpaqueOverlay, homeContent)
                 }
                 if (panes.railWidth > 0f) {
                     WorkspaceNavigationRail(
@@ -174,15 +194,22 @@ private fun DetailColumn(
     panes: AdaptiveWorkspacePanes,
     hubConnected: Boolean,
     newThread: (() -> Unit)?,
+    hasOpaqueOverlay: Boolean,
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val top = projection.detail.lastOrNull()
     // A sheet or modal on top takes the gesture; the detail page moves only when it is the top entry.
     val backProgress = if (projection.overlays.isEmpty()) router.popProgress else 0f
     val below = projection.detail.dropLast(1).lastOrNull()
+    val parentLifecycle = LocalLifecycleOwner.current
+    val splitHomeOccluded = hasOpaqueOverlay || (top != null && !(backProgress > 0f && below == null))
+    val homeDetailLifecycleOwner = rememberClampedSplitLifecycleOwner(parentLifecycle, occluded = splitHomeOccluded)
     Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().then(if (top != null) Modifier.clearAndSetSemantics {} else Modifier)) {
-            CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+            CompositionLocalProvider(
+                LocalLifecycleOwner provides homeDetailLifecycleOwner,
+                LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+            ) {
                 holder.SaveableStateProvider(HOME_KEY + "-" + navigator.selectedTab.route) {
                     SplitHomeDetail(navigator, panes, hubConnected, newThread, homeContent)
                 }
@@ -192,8 +219,9 @@ private fun DetailColumn(
         if (top != null && backProgress > 0f && below != null) EntryContent(below, navigator, router, holder, fill = true)
         AnimatedContent(
             targetState = top,
+            modifier = Modifier.fillMaxSize(),
             contentKey = { it?.key },
-            transitionSpec = { detailTransition(initialState, targetState) },
+            transitionSpec = { detailTransition(initialState, targetState) using null },
             label = "goat-split-detail",
         ) { entry ->
             if (entry != null) {
@@ -216,7 +244,8 @@ private fun DetailColumn(
 
 /**
  * Home in the detail column (WorkspaceRootScreen.android.tsx:96-121, HomeRouteScreen.tsx:290-312): the Threads
- * tab shows its header and the empty detail; Bots, Inbox and Library show their own page.
+ * and Bots tabs keep their list in the sidebar and show the empty detail beside it (never duplicating the list
+ * in the detail column); Inbox and Library are full-width workspace pages rendered via [homeContent].
  */
 @Composable
 private fun SplitHomeDetail(
@@ -227,7 +256,7 @@ private fun SplitHomeDetail(
     homeContent: @Composable (WorkspaceTab) -> Unit,
 ) {
     val tab = navigator.selectedTab
-    if (tab != WorkspaceTab.THREADS) {
+    if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) {
         homeContent(tab)
         return
     }
@@ -246,7 +275,7 @@ private fun SplitHomeDetail(
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
-                text = stringResource(R.string.threads_title),
+                text = stringResource(if (tab == WorkspaceTab.BOTS) R.string.bots_title else R.string.threads_title),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.foreground,
@@ -254,10 +283,10 @@ private fun SplitHomeDetail(
             )
         }
         WorkspaceEmptyDetail(
-            kind = EmptyDetailKind.THREADS,
+            kind = if (tab == WorkspaceTab.BOTS) EmptyDetailKind.BOTS else EmptyDetailKind.THREADS,
             hubConnected = hubConnected,
             onAddConnection = addConnection,
-            onStartNewTask = newThread.takeIf { !panes.sidebarVisible },
+            onStartNewTask = newThread.takeIf { !panes.sidebarVisible && tab == WorkspaceTab.THREADS },
         )
     }
 }
@@ -274,13 +303,14 @@ private fun OverlayLayer(
     val opaque = overlays.getOrNull(opaqueIndex)
     AnimatedContent(
         targetState = opaque,
+        modifier = Modifier.fillMaxSize(),
         contentKey = { it?.key },
         transitionSpec = {
-            if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
+            (if ((targetState?.key ?: 0L) > (initialState?.key ?: 0L)) {
                 (slideInVertically { it / 10 } + fadeIn()) togetherWith ExitTransition.KeepUntilTransitionsFinished
             } else {
                 EnterTransition.None togetherWith (slideOutVertically { it / 10 } + fadeOut())
-            }
+            }).using(null)
         },
         label = "goat-split-overlay",
     ) { entry ->
@@ -309,6 +339,7 @@ private fun OverlayLayer(
                 isTop = entry.key == stackTop,
                 backProgress = if (entry.key == stackTop) router.popProgress else 0f,
                 dismissRequests = router.sheetDismissRequests,
+                blocksDismiss = { navigator.removalBlocked(entry.key) },
                 onDismissed = { navigator.dismissEntry(entry.key) },
             ) {
                 EntryContent(entry, navigator, router, holder, fill = false)
@@ -331,12 +362,20 @@ private fun EntryContent(
         }
     }
     CompositionLocalProvider(
+        LocalGoatEntryKey provides entry.key,
         LocalViewModelStoreOwner provides owner,
         LocalOnBackPressedDispatcherOwner provides router.ownerFor(entry.key),
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                val inset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(inset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }
@@ -360,4 +399,44 @@ private fun detailTransition(initial: GoatStackEntry?, target: GoatStackEntry?):
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
     return transform
+}
+
+@Composable
+private fun rememberClampedSplitLifecycleOwner(
+    parent: LifecycleOwner,
+    occluded: Boolean,
+): LifecycleOwner {
+    val owner = remember(parent) {
+        SplitPaneLifecycleOwner().also { it.update(parent.lifecycle.currentState, occluded) }
+    }
+    val latestOccluded by rememberUpdatedState(occluded)
+    DisposableEffect(parent, owner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            owner.update(parent.lifecycle.currentState, latestOccluded)
+        }
+        parent.lifecycle.addObserver(observer)
+        onDispose {
+            parent.lifecycle.removeObserver(observer)
+            owner.destroy()
+        }
+    }
+    SideEffect { owner.update(parent.lifecycle.currentState, occluded) }
+    return owner
+}
+
+/** Clamps an occluded split pane (SplitHomeDetail under a detail card, or panes under a modal) to CREATED. */
+private class SplitPaneLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    fun update(parent: Lifecycle.State, occluded: Boolean) {
+        if (registry.currentState == Lifecycle.State.DESTROYED) return
+        val target = if (!occluded || parent < Lifecycle.State.CREATED) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (registry.currentState == target) return
+        if (target == Lifecycle.State.DESTROYED) destroy() else registry.currentState = target
+    }
+
+    fun destroy() {
+        if (registry.currentState != Lifecycle.State.INITIALIZED) registry.currentState = Lifecycle.State.DESTROYED
+    }
 }

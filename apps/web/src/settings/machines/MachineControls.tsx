@@ -420,9 +420,30 @@ export function OnThisMachineSection() {
   if (client === null || (lan === null && pen === null)) return null;
 
   return (
-    <section aria-label={webT("settings.machines.onThisMac")} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <>
+      {lan === null ? null : (
+        <MachineSection title={webT("settings.machines.onThisMac")}>
+          {lan.mode !== undefined ? (
+            <DirectModeRow client={client} lan={lan} mode={lan.mode} />
+          ) : (
+            <LanConnectionsSwitchRow client={client} lan={lan} />
+          )}
+        </MachineSection>
+      )}
+      {pen === null ? null : (
+        <MachineSection id="machines-labs" title={webT("settings.machines.penImpl.labs")}>
+          <PenImplLabsRow source={pen.source} />
+        </MachineSection>
+      )}
+    </>
+  );
+}
+
+function MachineSection({ id, title, children }: { readonly id?: string; readonly title: string; readonly children: ReactNode }) {
+  return (
+    <section id={id} aria-label={title} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <div style={{ alignItems: "center", display: "flex", height: 24 }}>
-        <div style={mText(13, 18, INK, 600)}>{webT("settings.machines.onThisMac")}</div>
+        <div style={mText(13, 18, INK, 600)}>{title}</div>
       </div>
       <div
         style={{
@@ -433,16 +454,7 @@ export function OnThisMachineSection() {
           overflow: "clip",
         }}
       >
-        {lan === null ? null : lan.mode !== undefined ? (
-          <DirectModeRow client={client} lan={lan} mode={lan.mode} />
-        ) : (
-          <LanConnectionsSwitchRow client={client} lan={lan} />
-        )}
-        {pen === null ? null : (
-          <div style={{ borderTop: lan === null ? undefined : "1px solid var(--goat2-line, #F0F0F0)" }}>
-            <PenImplLabsRow source={pen.source} />
-          </div>
-        )}
+        {children}
       </div>
     </section>
   );

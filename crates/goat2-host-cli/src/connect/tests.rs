@@ -1313,11 +1313,11 @@ async fn invite_phone_round_trips_create_phone_invite_over_verified_host_ws() {
                             req_id,
                             ok: true,
                             value: Some(CommandValue {
-                                phone_invite: Some(PhoneInvite {
+                                phone_invite: Some(Box::new(PhoneInvite {
                                     invite_id: "_AbCdEfGhIjKlMnO".into(),
                                     qr: "goat://pair?p=v1_test_phone_qr_payload".into(),
                                     expires_at: "2026-12-02T13:10:00Z".into(),
-                                }),
+                                })),
                                 ..Default::default()
                             }),
                             error: None,

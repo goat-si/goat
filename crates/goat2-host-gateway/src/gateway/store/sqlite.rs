@@ -226,6 +226,9 @@ pub(super) fn init_schema(conn: &Connection) -> Result<(), rusqlite::Error> {
             transfer_id TEXT NOT NULL,
             role TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS webhook_signature_proofs (
+            delivery_id TEXT PRIMARY KEY NOT NULL, verified INTEGER NOT NULL
         );",
     )
 }

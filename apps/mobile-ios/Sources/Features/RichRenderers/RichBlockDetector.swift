@@ -96,6 +96,11 @@ public enum RichBlockDetector {
         }
     }
 
+    private static let wideModeRegex = try? NSRegularExpression(
+        pattern: #"(?:^|\s)(?:mode=)?wide(?:\s|$)"#,
+        options: [.caseInsensitive]
+    )
+
     /// Parses fence metadata matching `@goat2/client` `parseLiveHtmlFenceMeta`.
     public static func parseFenceMetadata(_ rawMeta: String) -> RichFenceMetadata {
         let trimmed = rawMeta.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,26 +108,15 @@ public enum RichBlockDetector {
             return RichFenceMetadata()
         }
 
-        let modePattern = #"(?:^|\s)(?:mode=)?wide(?:\s|$)"#
-        let isWide = (try? NSRegularExpression(pattern: modePattern, options: [.caseInsensitive]))
-            .flatMap { regex in
-                regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed))
-            } != nil
+        let isWide = wideModeRegex?.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil
 
-        let titlePattern = #"(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+))"#
+        // (?i)(?:^|\s)title=(?:"([^"]+)"|'([^']+)'|(\S+)) as a scan: the regex ran out of ICU's backtracking stack on a
+        // long info string and lost the title.
         var parsedTitle: String?
-        if let regex = try? NSRegularExpression(pattern: titlePattern, options: [.caseInsensitive]),
-           let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) {
-            for groupIndex in 1...3 {
-                let nsRange = match.range(at: groupIndex)
-                if nsRange.location != NSNotFound, let range = Range(nsRange, in: trimmed) {
-                    let candidate = String(trimmed[range]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !candidate.isEmpty {
-                        parsedTitle = String(candidate.prefix(200))
-                        break
-                    }
-                }
-            }
+        var counter = MarkdownScanCounter()
+        if let candidate = RichLineScanners.fenceTitle(in: trimmed, quotedMayBeEmpty: false, counter: &counter)?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !candidate.isEmpty {
+            parsedTitle = String(candidate.prefix(200))
         }
 
         return RichFenceMetadata(
@@ -144,9 +138,7 @@ public enum RichBlockDetector {
     /// Splits `markdown` into interleaved plain markdown segments and detected rich visual blocks.
     public static func extractSegments(from markdown: String) -> [RichDocumentSegment] {
         guard !markdown.isEmpty else { return [] }
-        let normalized = markdown
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        let normalized = markdown.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
 
         var segments: [RichDocumentSegment] = []
@@ -228,49 +220,18 @@ public enum RichBlockDetector {
     }
 
     private static func parseFenceOpener(_ line: String) -> FenceOpener? {
-        var leadingSpaces = 0
-        var cursor = line.startIndex
-        while cursor < line.endIndex && line[cursor] == " " && leadingSpaces < 3 {
-            leadingSpaces += 1
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < line.endIndex else { return nil }
-        let marker = line[cursor]
-        guard marker == "`" || marker == "~" else { return nil }
-
-        var count = 0
-        while cursor < line.endIndex && line[cursor] == marker {
-            count += 1
-            cursor = line.index(after: cursor)
-        }
-        guard count >= 3 else { return nil }
-
-        let info = String(line[cursor...]).trimmingCharacters(in: .whitespaces)
-        if marker == "`" && info.contains("`") {
-            return nil
-        }
+        guard let opener = FenceOpenerScan.parse(line, indent: .threeSpaces, forbidden: "\r\n") else { return nil }
+        let info = jsTrim(opener.info)
+        if opener.hasInvalidBacktickInfo { return nil }
 
         let parts = info.split(maxSplits: 1, whereSeparator: { $0.isWhitespace })
         let language = parts.first.map(String.init) ?? ""
         let meta = parts.count > 1 ? String(parts[1]) : ""
-        return FenceOpener(marker: marker, length: count, language: language, meta: meta)
+        return FenceOpener(marker: opener.marker, length: opener.length, language: language, meta: meta)
     }
 
     private static func isFenceCloser(_ line: String, marker: Character, minLength: Int) -> Bool {
-        var leadingSpaces = 0
-        var cursor = line.startIndex
-        while cursor < line.endIndex && line[cursor] == " " && leadingSpaces < 3 {
-            leadingSpaces += 1
-            cursor = line.index(after: cursor)
-        }
-        guard cursor < line.endIndex, line[cursor] == marker else { return false }
-        var count = 0
-        while cursor < line.endIndex && line[cursor] == marker {
-            count += 1
-            cursor = line.index(after: cursor)
-        }
-        guard count >= minLength else { return false }
-        return line[cursor...].allSatisfy { $0 == " " || $0 == "\t" }
+        MarkdownBlockParser.isClosingFence(line, char: marker, minLength: minLength)
     }
 }
 
@@ -1250,11 +1211,12 @@ public enum GoatChartParser {
         return collapsed.count > maxChars ? String(collapsed.prefix(maxChars)) : collapsed
     }
 
+    private static let hexColorRegex = try? NSRegularExpression(pattern: #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"#)
+
     private static func sanitizeHexColor(_ value: Any?) -> String? {
         guard let str = value as? String else { return nil }
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pattern = #"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$"#
-        guard let regex = try? NSRegularExpression(pattern: pattern),
+        guard let regex = hexColorRegex,
               regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil else {
             return nil
         }

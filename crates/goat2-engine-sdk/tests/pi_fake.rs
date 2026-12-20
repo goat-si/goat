@@ -44,6 +44,7 @@ fn spec(id: &str) -> SessionSpec {
         ..SessionSpec::new(
             ThreadId::from(id),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("pi"),
                 model_selection: model(),
@@ -458,6 +459,9 @@ fn attachment(id: &str, kind: ChatAttachmentType, mime: &str) -> ChatAttachment 
         mime_type: mime.into(),
         size_bytes: 4,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     }
 }
 

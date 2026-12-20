@@ -28,23 +28,34 @@ internal class QrApprovalSigning(
         val ctx = repository.resolvePhoneApprovalContext(nodeId).getOrThrow()
         require(ctx.accountId.isNotBlank() && ctx.meshId.isNotBlank() && ctx.phoneId.isNotBlank())
         qr.mesh?.let {
-            require(it.accountId == ctx.accountId && it.meshId == ctx.meshId) {
-                "The paired computer does not match this QR code."
+            if (it.accountId != ctx.accountId || it.meshId != ctx.meshId) {
+                throw ApprovalSigningException("ERR_APPROVAL_CONTEXT_MISMATCH", "")
             }
         }
         return ctx
     }
 
-    private fun signingKey(): String {
+    /** apps/mobile/src/features/qr-approval/biometricGate.ts:122-138. */
+    private suspend fun ensureProvisioned(qr: QrApprovalUiState, reason: String): String {
         val status = signer.status()
-        val pub = status.signPub
+        checkActive(qr)
+        if (!status.biometricAvailable || status.protection != SigningProtection.ANDROID_KEYSTORE_BIOMETRIC_AES) {
+            throw ApprovalSigningException("ERR_BIOMETRIC_UNAVAILABLE", "Approval key unavailable.")
+        }
+        val effective = if (status.provisioned && !status.signPub.isNullOrBlank()) {
+            status
+        } else {
+            signer.provision(reason).getOrThrow().also { checkActive(qr) }
+        }
+        val pub = effective.signPub
         val keySize = try {
             pub?.let { ApprovalCodec.decode(it).size }
         } catch (_: IllegalArgumentException) {
             null
         }
-        if (!status.provisioned || !status.biometricAvailable ||
-            status.protection != SigningProtection.ANDROID_KEYSTORE_BIOMETRIC_AES || pub == null || keySize != 32
+        if (!effective.provisioned || !effective.biometricAvailable ||
+            effective.protection != SigningProtection.ANDROID_KEYSTORE_BIOMETRIC_AES ||
+            pub == null || keySize != 32
         ) {
             throw ApprovalSigningException("ERR_BIOMETRIC_UNAVAILABLE", "Approval key unavailable.")
         }
@@ -55,19 +66,22 @@ internal class QrApprovalSigning(
         checkActive(qr)
         val signature = signer.sign(ApprovalCodec.encode(transcript), reason).getOrThrow()
         checkActive(qr)
-        require(signature.isNotBlank()) { "Missing approval signature." }
+        if (signature.isBlank()) {
+            throw ApprovalSigningException("ERR_SIGN_FAILED", "")
+        }
         return signature
     }
 
     suspend fun approveMesh(qr: QrApprovalUiState, payload: ApproveQrPayload.MeshJoin, code: String) {
         val mesh = requireNotNull(qr.mesh)
         val ctx = context(qr, mesh.approverNodeId)
-        val pub = signingKey()
+        val reason = QrVerification.approvalReason(payload)
+        val pub = ensureProvisioned(qr, reason)
         val approvedAtMs = nowMs()
         val transcript = QrApprovalTranscripts.buildMeshJoinApproveV1Transcript(
             mesh, payload.joinChallenge, code, ctx.phoneId, ApprovalCodec.decode(pub), approvedAtMs,
         )
-        val signature = sign(qr, transcript, QrVerification.approvalReason(payload))
+        val signature = sign(qr, transcript, reason)
         repository.approveMeshJoin(
             mesh.approverNodeId,
             MeshApprovalRequest(mesh.requestId, payload.joinChallenge, code, mesh.devicePubKeyHash, signature, approvedAtMs),
@@ -77,7 +91,8 @@ internal class QrApprovalSigning(
     suspend fun approveWeb(qr: QrApprovalUiState, payload: ApproveQrPayload.TempWeb, host: QrHostOption) {
         val web = requireNotNull(qr.web)
         val ctx = context(qr, host.nodeId)
-        val pub = signingKey()
+        val reason = QrVerification.approvalReason(payload)
+        val pub = ensureProvisioned(qr, reason)
         val issuedAtMs = nowMs()
         val grant = TempWebGrant(
             grantId = grantId(),
@@ -98,7 +113,7 @@ internal class QrApprovalSigning(
             ipRegion = web.ipRegion?.takeIf { it.isNotBlank() },
         )
         val transcript = QrApprovalTranscripts.buildTempWebGrantV1Transcript(grant)
-        val signature = sign(qr, transcript, QrVerification.approvalReason(payload))
+        val signature = sign(qr, transcript, reason)
         repository.approveTempWeb(
             TempWebApprovalRequest(
                 web.qrSessionId, payload.nonce, qr.code.filter { it in '0'..'9' }, grant.copy(sig = signature),
@@ -109,7 +124,7 @@ internal class QrApprovalSigning(
     suspend fun bind(qr: QrApprovalUiState, host: QrHostOption): ApprovalKeyBindResult {
         val ctx = context(qr, host.nodeId)
         suspend fun send(pairingGen: Long): Result<ApprovalKeyBindResult> {
-            val pub = signingKey()
+            val pub = ensureProvisioned(qr, QrVerification.BIND_REASON)
             val transcript = QrApprovalTranscripts.buildPhoneBindSessionV1Transcript(
                 ctx.meshId, ctx.phoneId, pairingGen, ApprovalCodec.decode(ctx.noisePub), ApprovalCodec.decode(pub),
             )

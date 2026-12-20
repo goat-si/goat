@@ -535,7 +535,7 @@ async fn live_aside_round_trip() {
         "{diagnosis:?}"
     );
     assert!(
-        started.elapsed() < DIAGNOSIS_BUDGET,
+        started.elapsed() < COLD_DIAGNOSIS_BUDGET,
         "{:?}",
         started.elapsed()
     );
@@ -730,4 +730,383 @@ async fn open_and_navigate_refuse_urls_outside_the_agent_url_rule_without_a_call
     }
     assert!(checked > 0);
     assert_eq!(launcher.calls(), before, "nothing ran");
+}
+
+/// Executes an Aside REPL script in Node with fake `openTab`/`closeTab` primitives and truncates
+/// stdout at `stdout_cap` bytes (simulating the external adapter's 32 KiB stdout ceiling).
+fn run_repl_js_with_cap(
+    script: &str,
+    page_url: &str,
+    page_title: &str,
+    page_text: &str,
+    stdout_cap: usize,
+) -> String {
+    let harness = format!(
+        r#"
+const __pageUrl = {url};
+const __pageTitle = {title};
+const __pageText = {text};
+const __fakeTab = {{
+  url: () => __pageUrl,
+  title: async () => __pageTitle,
+  evaluate: async (fn) => {{
+    globalThis.document = {{ body: {{ innerText: __pageText }} }};
+    return fn();
+  }},
+  goto: async () => {{}},
+  reload: async () => {{}},
+  goBack: async () => null,
+  goForward: async () => null,
+}};
+const openTab = async () => __fakeTab;
+const closeTab = async () => {{}};
+globalThis.__goatTabs = {{
+  get: () => __fakeTab,
+  set: () => {{}},
+  delete: () => {{}},
+}};
+(async () => {{
+{script}
+}})().catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"#,
+        url = serde_json::to_string(page_url).unwrap(),
+        title = serde_json::to_string(page_title).unwrap(),
+        text = serde_json::to_string(page_text).unwrap(),
+    );
+    let output = std::process::Command::new("node")
+        .arg("-e")
+        .arg(&harness)
+        .output()
+        .expect("node must run Aside REPL script");
+    assert!(
+        output.status.success(),
+        "node script failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let bytes = if output.stdout.len() > stdout_cap {
+        &output.stdout[..stdout_cap]
+    } else {
+        &output.stdout[..]
+    };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[tokio::test]
+async fn huge_page_text_and_dom_fields_stay_valid_json_under_32kib_cap() {
+    const CAP_32K: usize = 32 * 1024;
+
+    // 1. 50 KiB ASCII page text: must not truncate raw JSON mid-string into Ran::NoAnswer,
+    // and paging via nextOffset must reach the end cleanly.
+    let ascii_text = "a".repeat(50_000);
+    let ascii_clone = ascii_text.clone();
+    let (engine, _) = make_engine(Mode::Serve {
+        tools: &["repl"],
+        script: Arc::new(move |params| {
+            let src = code(params);
+            if src.contains("ASIDE_READY") {
+                return Some(tool_text("ASIDE_READY", false));
+            }
+            let out = run_repl_js_with_cap(
+                &src,
+                "https://example.com/",
+                "Example",
+                &ascii_clone,
+                CAP_32K,
+            );
+            Some(tool_text(&out, false))
+        }),
+    });
+    let tab = open_tab(&engine).await;
+    let first = engine
+        .send(
+            &key(),
+            on_tab("read_page", &tab, json!({"offset": 0, "maxChars": 50_000})),
+            soon(),
+        )
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(first_val),
+        ..
+    }) = first
+    else {
+        panic!("expected valid Ok JSON on 50 KiB ASCII read_page, got {first:?}");
+    };
+    let first_json = first_val.as_value();
+    assert_eq!(first_json["totalChars"], 50_000);
+    assert_eq!(first_json["truncated"], true);
+    let first_text = first_json["text"].as_str().unwrap();
+    assert!(!first_text.is_empty() && first_text.len() < 30_000);
+    let next_offset = first_json["nextOffset"].as_u64().expect("nextOffset");
+    assert_eq!(next_offset as usize, first_text.chars().count());
+
+    let second = engine
+        .send(
+            &key(),
+            on_tab(
+                "read_page",
+                &tab,
+                json!({"offset": next_offset, "maxChars": 50_000}),
+            ),
+            soon(),
+        )
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(second_val),
+        ..
+    }) = second
+    else {
+        panic!("expected valid Ok JSON on second page, got {second:?}");
+    };
+    let second_json = second_val.as_value();
+    assert_eq!(second_json["totalChars"], 50_000);
+    assert_eq!(second_json["offset"], next_offset);
+    assert_eq!(second_json["truncated"], false);
+    assert_eq!(
+        first_text.chars().count() + second_json["text"].as_str().unwrap().chars().count(),
+        50_000
+    );
+
+    // 2. 20,000 4-byte emoji (80,000 UTF-8 bytes): surrogate pairs must never split.
+    let emoji_text = "😀".repeat(20_000);
+    let emoji_clone = emoji_text.clone();
+    let (engine, _) = make_engine(Mode::Serve {
+        tools: &["repl"],
+        script: Arc::new(move |params| {
+            let src = code(params);
+            let out = run_repl_js_with_cap(
+                &src,
+                "https://example.com/",
+                "Example",
+                &emoji_clone,
+                CAP_32K,
+            );
+            Some(tool_text(&out, false))
+        }),
+    });
+    let tab = open_tab(&engine).await;
+    let emoji_res = engine
+        .send(
+            &key(),
+            on_tab("read_page", &tab, json!({"offset": 0, "maxChars": 20_000})),
+            soon(),
+        )
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(emoji_val),
+        ..
+    }) = emoji_res
+    else {
+        panic!("expected valid Ok JSON on 80 KiB emoji read_page, got {emoji_res:?}");
+    };
+    let emoji_json = emoji_val.as_value();
+    assert_eq!(emoji_json["totalChars"], 20_000);
+    assert_eq!(emoji_json["truncated"], true);
+    let returned = emoji_json["text"].as_str().unwrap();
+    assert!(!returned.is_empty());
+    assert!(returned.chars().all(|c| c == '😀'), "no split surrogates");
+
+    // 3. Huge title (40 KiB) & huge blocked URL (40 KiB): JSON stays valid and blocked host
+    // is still refused because URL prefix is preserved over title.
+    let huge_title = "T".repeat(40_000);
+    let huge_blocked_url = format!("https://bank.example/vault?pad={}", "x".repeat(40_000));
+    let title_clone = huge_title.clone();
+    let url_clone = huge_blocked_url.clone();
+    let (engine, _) = make_engine(Mode::Serve {
+        tools: &["repl"],
+        script: Arc::new(move |params| {
+            let src = code(params);
+            let out = run_repl_js_with_cap(&src, &url_clone, &title_clone, "", CAP_32K);
+            Some(tool_text(&out, false))
+        }),
+    });
+    engine.apply_browser_policy(blocking_policy(true)).await;
+    let sent = engine
+        .send(&key(), open("https://example.com/"), soon())
+        .await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::BlockedHost));
+
+    // 4. JSON-escaped 40 KiB text (`"\\\n`) and secret redaction must stay valid JSON without
+    // drifting nextOffset when redaction changes string length.
+    let secret_prefix = "sk-ant-api03-1234567890abcdef1234567890abcdef1234567890abcdef ";
+    let escaped_text = format!("{secret_prefix}{}", "\"\\\n".repeat(12_000));
+    let escaped_total = escaped_text.chars().count();
+    let escaped_clone = escaped_text.clone();
+    let (engine, _) = make_engine(Mode::Serve {
+        tools: &["repl"],
+        script: Arc::new(move |params| {
+            let src = code(params);
+            let out = run_repl_js_with_cap(
+                &src,
+                "https://example.com/",
+                "Example",
+                &escaped_clone,
+                CAP_32K,
+            );
+            Some(tool_text(&out, false))
+        }),
+    });
+    let tab = open_tab(&engine).await;
+    let esc_res = engine
+        .send(
+            &key(),
+            on_tab(
+                "read_page",
+                &tab,
+                json!({"offset": 0, "maxChars": escaped_total}),
+            ),
+            soon(),
+        )
+        .await;
+    let TabSend::Answered(ScreenTabOutcome::Ok {
+        value: Some(esc_val),
+        ..
+    }) = esc_res
+    else {
+        panic!("expected valid Ok JSON on 40 KiB escaped read_page, got {esc_res:?}");
+    };
+    let esc_json = esc_val.as_value();
+    assert_eq!(esc_json["totalChars"], escaped_total);
+    assert_eq!(esc_json["truncated"], true);
+    let esc_returned = esc_json["text"].as_str().unwrap();
+    assert!(!esc_returned.contains("sk-ant-api03-"), "secret redacted");
+    assert!(esc_json["nextOffset"].as_u64().unwrap() > 0);
+}
+
+#[test]
+fn read_page_value_preserves_js_truncated_flag_even_on_minimal_fallback() {
+    let fallback = json!({"url": "https://example.com/", "title": "Example", "truncated": true});
+    let out = read_page_value(fallback, Some(0), Some(100));
+    assert_eq!(out["truncated"], true);
+    assert!(out.get("nextOffset").is_none());
+}
+
+/// Controllable in-memory MCP launcher for deterministic cold-vs-warm probe timing tests.
+struct ControlledLauncher {
+    probe_tx: tokio::sync::mpsc::UnboundedSender<tokio::sync::oneshot::Sender<Option<Value>>>,
+    unavailable_on_open: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl AsideLauncher for ControlledLauncher {
+    fn launch(&self) -> Result<AsideTransport, LaunchError> {
+        let (client_side, server_side) = tokio::io::duplex(1 << 16);
+        let probe_tx = self.probe_tx.clone();
+        let unavailable_on_open = Arc::clone(&self.unavailable_on_open);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (read, mut write) = tokio::io::split(server_side);
+            let mut lines = BufReader::new(read).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                    continue;
+                };
+                let Some(id) = message.get("id").cloned() else {
+                    continue;
+                };
+                let result = match message["method"].as_str() {
+                    Some("initialize") => Some(json!({
+                        "protocolVersion": super::super::mcp_stdio::PROTOCOL_VERSION,
+                        "capabilities": {"tools": {}}
+                    })),
+                    Some("tools/list") => Some(json!({"tools": [{"name": "repl"}]})),
+                    Some("tools/call") => {
+                        let params = &message["params"];
+                        let src = code(params);
+                        if src.contains("ASIDE_READY") {
+                            let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                            let _ = probe_tx.send(reply_tx);
+                            reply_rx.await.ok().flatten()
+                        } else if unavailable_on_open.load(Ordering::SeqCst) {
+                            Some(tool_text(
+                                "Error: Aside isn't running on this machine.",
+                                true,
+                            ))
+                        } else {
+                            healthy(params)
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(result) = result {
+                    let mut out =
+                        serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": id, "result": result}))
+                            .unwrap();
+                    out.push(b'\n');
+                    if write.write_all(&out).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        let (read, write) = tokio::io::split(client_side);
+        Ok(AsideTransport {
+            reader: Box::new(read),
+            writer: Box::new(write),
+            child: None,
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cold_probe_survives_past_warm_diagnosis_budget_while_warm_probe_times_out_at_2s() {
+    let (probe_tx, mut probe_rx) = tokio::sync::mpsc::unbounded_channel();
+    let unavailable_on_open = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let launcher = Arc::new(ControlledLauncher {
+        probe_tx,
+        unavailable_on_open: Arc::clone(&unavailable_on_open),
+    });
+    let engine = Arc::new(AsideEngine::new("mac", launcher));
+
+    // 1. Cold start: takes 3s (> 2s warm DIAGNOSIS_BUDGET, < 6s cold budget) -> Ready.
+    let cold_engine = Arc::clone(&engine);
+    let cold = tokio::spawn(async move { cold_engine.diagnose().await });
+    let reply_tx = probe_rx.recv().await.expect("cold probe received");
+    tokio::time::advance(DIAGNOSIS_BUDGET + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !cold.is_finished(),
+        "cold probe must not false-timeout at the 2s warm budget"
+    );
+    let _ = reply_tx.send(Some(tool_text("ASIDE_READY", false)));
+    assert_eq!(cold.await.unwrap().state, EngineDiagnosisState::Ready);
+
+    // 2. Drop cached Ready while keeping the live session open (warm state).
+    unavailable_on_open.store(true, Ordering::SeqCst);
+    let sent = engine
+        .send(&key(), open("https://example.com/"), soon())
+        .await;
+    assert_eq!(refusal(&sent), Some(&ScreenTabRefusalReason::Unavailable));
+
+    // 3. Warm re-probe: session is already connected, so it must stay bounded by 2s DIAGNOSIS_BUDGET.
+    let warm_engine = Arc::clone(&engine);
+    let warm = tokio::spawn(async move { warm_engine.diagnose().await });
+    let _held_reply = probe_rx.recv().await.expect("warm probe received");
+    tokio::time::advance(DIAGNOSIS_BUDGET + Duration::from_millis(50)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        warm.await.unwrap().state,
+        EngineDiagnosisState::Busy,
+        "warm probe must remain bounded by DIAGNOSIS_BUDGET (2s)"
+    );
+
+    // 4. Cold start that never replies times out at COLD_DIAGNOSIS_BUDGET (6s), not 2s.
+    let (cold_tx, mut cold_rx) = tokio::sync::mpsc::unbounded_channel();
+    let cold_only_launcher = Arc::new(ControlledLauncher {
+        probe_tx: cold_tx,
+        unavailable_on_open: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+    });
+    let cold_only_engine = Arc::new(AsideEngine::new("mac", cold_only_launcher));
+    let cold_only_clone = Arc::clone(&cold_only_engine);
+    let cold_timeout = tokio::spawn(async move { cold_only_clone.diagnose().await });
+    let _never_replied = cold_rx.recv().await.expect("cold probe received");
+    tokio::time::advance(COLD_DIAGNOSIS_BUDGET + Duration::from_millis(50)).await;
+    tokio::task::yield_now().await;
+    let diag = cold_timeout.await.unwrap();
+    assert_eq!(diag.state, EngineDiagnosisState::Busy);
+    assert!(
+        diag.next_step.unwrap_or_default().contains("6 seconds"),
+        "cold timeout reports 6s budget"
+    );
 }

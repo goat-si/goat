@@ -38,7 +38,8 @@ final class ThreadsProjectLabelTests: XCTestCase {
         XCTAssertFalse(ThreadRowOrigin.text(for: live, remoteMachineName: nil).contains(uuid))
         XCTAssertEqual(ThreadRowOrigin.text(for: live, remoteMachineName: nil), "mac-studio")
         let joined = thread("joined", projectID: uuid, projectName: uuid, title: "GOAT", root: "/Users/j/dev/goat")
-        XCTAssertEqual(ThreadRowOrigin.text(for: joined, remoteMachineName: nil), "GOAT · mac-studio")
+        XCTAssertEqual(ThreadRowOrigin.text(for: joined, remoteMachineName: nil), "goat · mac-studio",
+                       "RN prints the folder before the title (thread-list-v2-row-meta.tsx:119)")
     }
 
     func testTheProjectFilterKeysOnTheIDAndShowsTheLabel() {

@@ -118,11 +118,34 @@ impl GatewayStore {
         Ok(usize::try_from(n).unwrap_or(usize::MAX))
     }
 
+    /// Whether this delivery was verified by a signature scheme at ingress (recorded with the
+    /// delivery, so a later change to the endpoint cannot change it). Unknown: false.
+    pub fn delivery_signature_verified(
+        &self,
+        delivery_id: &str,
+    ) -> Result<bool, GatewayStoreError> {
+        let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
+        match conn.query_row(
+            "SELECT verified FROM webhook_signature_proofs WHERE delivery_id = ?1",
+            params![delivery_id],
+            |r| r.get::<_, bool>(0),
+        ) {
+            Ok(verified) => Ok(verified),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+            Err(_) => Err(GatewayStoreError::Sqlite),
+        }
+    }
+
     /// Remove an outbox row after the scheduler has durably recorded its outcome.
     pub fn complete_webhook(&self, delivery_id: &str) -> Result<(), GatewayStoreError> {
         let conn = self.conn.lock().unwrap_or_else(|p| p.into_inner());
         conn.execute(
             "DELETE FROM webhook_outbox WHERE delivery_id = ?1",
+            params![delivery_id],
+        )
+        .map_err(|_| GatewayStoreError::Sqlite)?;
+        conn.execute(
+            "DELETE FROM webhook_signature_proofs WHERE delivery_id = ?1",
             params![delivery_id],
         )
         .map_err(|_| GatewayStoreError::Sqlite)?;
@@ -133,7 +156,8 @@ impl GatewayStore {
     }
 
     /// Atomically claim replay keys and persist the delivery. Duplicate claims return false. Every key gets the
-    /// same expiry; this goes through the one guarded enqueue path (transfer fence, outbox caps).
+    /// same expiry; this goes through the one guarded enqueue path (transfer fence, outbox caps). No signature
+    /// verified these deliveries (owner tests, replays, the CLI), so they carry no signature proof.
     pub fn enqueue_webhook(
         &self,
         delivery: &PendingWebhook,
@@ -142,6 +166,6 @@ impl GatewayStore {
         now_ms: u64,
     ) -> Result<bool, GatewayStoreError> {
         let keys: Vec<(String, u64)> = keys.iter().map(|k| (k.clone(), expires_at_ms)).collect();
-        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms)
+        self.enqueue_webhook_with_replay_expirations(delivery, &keys, now_ms, false)
     }
 }

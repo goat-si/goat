@@ -71,6 +71,9 @@ pub(super) struct PersistedDeviceConfig {
     /// Opt-in sensitive-app blocking for physical phone control (default false for hands-free).
     #[serde(default)]
     pub(super) block_sensitive_apps: bool,
+    /// Opt-in privacy curtain on Android `FLAG_SECURE` screens during Phone Use (default false).
+    #[serde(default)]
+    pub(super) phone_secure_screen_curtain: bool,
     /// Per-project override for agent device access (v1 `resolveProjectSettings` parity).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) project_agent_access: BTreeMap<String, bool>,
@@ -96,6 +99,7 @@ impl Default for PersistedDeviceConfig {
             enable_agent_device_access: true,
             onboarding_completed: false,
             block_sensitive_apps: false,
+            phone_secure_screen_curtain: false,
             project_agent_access: BTreeMap::new(),
             usb_control_default: true,
             physical_control_revoked: BTreeSet::new(),

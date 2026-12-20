@@ -26,6 +26,7 @@ impl Fixture {
         let mut spec = SessionSpec::new(
             ThreadId::from("muse-native-test"),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: ProviderInstanceId::from("muse"),
                 model_selection: model(),

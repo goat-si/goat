@@ -42,7 +42,7 @@ pub(super) async fn execute_8(
             .map_err(|_| command_error(Reason::Internal, "the asset could not be prepared"))?;
             match minted {
                 Ok(url) => Ok(CommandValue {
-                    asset_url: Some(url),
+                    asset_url: Some(Box::new(url)),
                     ..Default::default()
                 }),
                 Err(AssetError::NotFound | AssetError::InvalidId) => Err(command_error(
@@ -610,7 +610,7 @@ pub(super) async fn execute_9(
             .map_err(|e| command_error(Reason::Internal, e.to_string()))?
             .map_err(mcp_server_refusal)?;
             Ok(CommandValue {
-                mcp_server: Some(config),
+                mcp_server: Some(Box::new(config)),
                 ..Default::default()
             })
         }
@@ -692,7 +692,7 @@ pub(super) async fn execute_9(
             .await
             .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
             Ok(CommandValue {
-                global_skills: Some(inventory),
+                global_skills: Some(Box::new(inventory)),
                 ..Default::default()
             })
         }

@@ -20,9 +20,11 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
-use crate::markdown_ffi::{FfiMarkdownSnapshot, StreamingMarkdownSession};
+use crate::error::redact_error_message;
+use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
-use crate::pen_transport_ffi::PenTransportManager;
+use crate::pen_http_media_ffi::set_shared_direct_hint_cache;
+use crate::pen_transport_ffi::{PenTransportManager, pen_direct_hint_cache_open};
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
 use crate::supervisor_ffi::SupervisorHandle;
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
@@ -31,10 +33,51 @@ use crate::workspace_ffi::WorkspaceHandle;
 use super::super::convert::{surface_to_thread_key_core, surface_to_thread_key_ffi};
 use super::super::metrics::AtomicBoundaryMetrics;
 use super::super::types::{FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener};
-use super::{ActiveMarkdownSlot, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
+
+fn resolve_direct_hints_path(
+    top_level: Option<&str>,
+    pen_transport: Option<&str>,
+) -> Result<Option<String>, FfiNativeClientError> {
+    if let Some(path) = top_level
+        && path.trim().is_empty()
+    {
+        return Err(FfiNativeClientError::InvalidConfig {
+            reason: "direct_hints_path must not be empty".into(),
+        });
+    }
+    if let Some(path) = pen_transport
+        && path.trim().is_empty()
+    {
+        return Err(FfiNativeClientError::InvalidConfig {
+            reason: "pen_transport.direct_hints_path must not be empty".into(),
+        });
+    }
+    match (top_level, pen_transport) {
+        (Some(top), Some(pen)) if top != pen => Err(FfiNativeClientError::InvalidConfig {
+            reason: "conflicting direct_hints_path in FfiNativeClientConfig and PenTransportConfig"
+                .into(),
+        }),
+        (Some(path), _) | (None, Some(path)) => Ok(Some(path.to_owned())),
+        (None, None) => Ok(None),
+    }
+}
 
 impl MegazordInner {
     pub(crate) fn new(config: FfiNativeClientConfig) -> Result<Arc<Self>, FfiNativeClientError> {
+        // Validate transport config and direct hint path BEFORE opening SQLite stores or latching
+        // the process-wide direct hint owner so invalid configs never leave partial state behind.
+        config
+            .pen_transport
+            .validate()
+            .map_err(|e| FfiNativeClientError::InvalidConfig {
+                reason: redact_error_message(&e.to_string()),
+            })?;
+        let direct_hints_path = resolve_direct_hints_path(
+            config.direct_hints_path.as_deref(),
+            config.pen_transport.direct_hints_path.as_deref(),
+        )?;
+
         let engine = ClientCoreEngine::new(config.engine).map_err(|e| {
             FfiNativeClientError::InvalidConfig {
                 reason: e.to_string(),
@@ -43,6 +86,12 @@ impl MegazordInner {
         let conversation_cache = ConversationCache::new(
             config.conversations_db_path.clone(),
             config.conversation_cache,
+        )
+        .map_err(|e| FfiNativeClientError::InvalidConfig {
+            reason: e.to_string(),
+        })?;
+        let composer_outbox = ComposerOutboxHandle::from_conversations_path(
+            &config.conversations_db_path,
         )
         .map_err(|e| FfiNativeClientError::InvalidConfig {
             reason: e.to_string(),
@@ -57,11 +106,30 @@ impl MegazordInner {
         .map_err(|e| FfiNativeClientError::InvalidConfig {
             reason: e.to_string(),
         })?;
-        let pen = PenTransportManager::new(config.pen_transport).map_err(|e| {
-            FfiNativeClientError::InvalidConfig {
-                reason: e.to_string(),
+        let pen = match direct_hints_path {
+            Some(path) => {
+                let channel = config.pen_transport.channel;
+                let cache = pen_direct_hint_cache_open(path, channel).map_err(|e| {
+                    FfiNativeClientError::InvalidConfig {
+                        reason: redact_error_message(&e.to_string()),
+                    }
+                })?;
+                let mgr = PenTransportManager::new_with_direct_hint_cache(
+                    config.pen_transport,
+                    Arc::clone(&cache),
+                )
+                .map_err(|e| FfiNativeClientError::InvalidConfig {
+                    reason: redact_error_message(&e.to_string()),
+                })?;
+                set_shared_direct_hint_cache(channel, cache);
+                mgr
             }
-        })?;
+            None => PenTransportManager::new(config.pen_transport).map_err(|e| {
+                FfiNativeClientError::InvalidConfig {
+                    reason: redact_error_message(&e.to_string()),
+                }
+            })?,
+        };
 
         Ok(Arc::new_cyclic(|weak| Self {
             lifecycle: Mutex::new(()),
@@ -77,7 +145,7 @@ impl MegazordInner {
             engine,
             workspace: WorkspaceHandle::new(),
             thread_session: ThreadSessionHandle::new(),
-            composer_outbox: ComposerOutboxHandle::new(),
+            composer_outbox,
             conversation_cache,
             shell_cache,
             diff_read: DiffReadStoreHandle::new(default_diff_parse_config()),
@@ -94,11 +162,16 @@ impl MegazordInner {
             diagnostics: DiagnosticsCollectorHandle::new(),
             notifications: NotificationCoordinatorHandle::new(),
             runtime: Mutex::new(RuntimeState::new()),
-            active_markdown: Mutex::new(None),
+            active_markdown: Mutex::new(ActiveMarkdownMap::new()),
+            stream_epoch_counter: AtomicU64::new(0),
             metrics: AtomicBoundaryMetrics::default(),
             listener_failures: AtomicU64::new(0),
             cache_writes_enabled: AtomicBool::new(true),
         }))
+    }
+
+    pub(crate) fn next_stream_epoch(&self) -> u64 {
+        self.stream_epoch_counter.fetch_add(1, Ordering::SeqCst) + 1
     }
 
     pub(crate) fn lock_runtime(
@@ -205,19 +278,19 @@ impl MegazordInner {
         };
         let active_key = surface_to_thread_key_ffi(&surface);
 
-        // When leaving a previously visible thread, close its coalescer session and clear buffered
-        // metadata so stale deltas can never mix on revisit or exhaust the 128-session cap.
-        if let Some((prev_env, prev_thr)) = prev_key
-            && active_key
+        // When leaving a previously visible thread (or moving to Workspace/Background), allocate a
+        // fresh stream fence epoch and fence runtime, coalescer, and active_markdown so any
+        // in-flight `flush_coalesced` or racing delta cannot resurrect a stale slot.
+        let departed_key = prev_key.filter(|(prev_env, prev_thr)| {
+            active_key
                 .as_ref()
-                .is_none_or(|k| k.environment_id != prev_env || k.thread_id != prev_thr)
-        {
-            let _ = self
-                .thread_session
-                .close_thread_session(prev_env.clone(), prev_thr.clone());
-            let mut guard = self.lock_runtime()?;
-            guard.buffered_visible_meta.remove(&(prev_env, prev_thr));
-        }
+                .is_none_or(|k| k.environment_id != *prev_env || k.thread_id != *prev_thr)
+        });
+        let fence_epoch = if active_key.is_none() || departed_key.is_some() {
+            Some(self.next_stream_epoch())
+        } else {
+            None
+        };
 
         let _ = self.supervisor.set_client_surface(surface.clone(), now_ms);
         let _ = self.thread_session.set_active_surface(surface.clone());
@@ -228,28 +301,41 @@ impl MegazordInner {
 
         {
             let mut guard = self.lock_runtime()?;
+            if let Some(fence) = fence_epoch {
+                if active_key.is_none() {
+                    guard.advance_global_epoch(fence);
+                } else if let Some(ref prev) = departed_key {
+                    guard.advance_stream_epoch(prev.clone(), fence);
+                }
+            }
             guard.runtime.set_active_surface(surface.into());
         }
 
-        let mut md = self
-            .active_markdown
-            .lock()
-            .map_err(|_| FfiNativeClientError::Poisoned)?;
-        match active_key {
-            Some(key) => {
-                let same = md.as_ref().is_some_and(|slot| {
-                    slot.environment_id == key.environment_id && slot.thread_id == key.thread_id
-                });
-                if !same {
-                    *md = Some(ActiveMarkdownSlot {
-                        environment_id: key.environment_id,
-                        thread_id: key.thread_id,
-                        item_id: None,
-                        session: StreamingMarkdownSession::new(),
-                    });
-                }
+        if let Some(fence) = fence_epoch {
+            if active_key.is_none() {
+                let _ = self.thread_session.fence_global_epoch(fence);
+            } else if let Some((ref prev_env, ref prev_thr)) = departed_key {
+                let _ = self
+                    .thread_session
+                    .fence_session_epoch(prev_env, prev_thr, fence, true);
             }
-            None => *md = None,
+        }
+
+        let finished_slots = if let Some(fence) = fence_epoch {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            match (active_key, departed_key) {
+                (None, _) => md.fence_all(fence),
+                (Some(_), Some(prev)) => md.fence_key(&prev, fence).into_iter().collect(),
+                (Some(_), None) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        for slot in finished_slots {
+            let _ = slot.session.append_and_maybe_finish("", true);
         }
         Ok(())
     }
@@ -371,6 +457,28 @@ impl MegazordInner {
             // skip duplicate SocketStateChanged notification.
             return Ok(());
         }
+        // Fence and clear any buffered deltas, runtime run-lifecycle state, and unfinished
+        // streaming Markdown for this disconnected environment so stale partial replies or run
+        // guards never survive socket drops or concurrent flushes.
+        let fence = self.next_stream_epoch();
+        {
+            let mut guard = self.lock_runtime()?;
+            guard.advance_env_epoch(environment_id, fence);
+            guard.runtime.clear_environment_run_state(environment_id);
+        }
+        let _ = self
+            .thread_session
+            .fence_environment_epoch(environment_id, fence);
+        let closed_slots = {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            md.fence_environment(environment_id, fence)
+        };
+        for slot in closed_slots {
+            let _ = slot.session.append_and_maybe_finish("", true);
+        }
         let wake = {
             let mut guard = self.lock_runtime()?;
             guard.runtime.push_socket_state(
@@ -391,12 +499,32 @@ impl MegazordInner {
     pub(crate) fn active_markdown_snapshot_internal(
         &self,
     ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        let active_key = {
+            let guard = self.lock_runtime()?;
+            if !guard.runtime.is_foreground() {
+                None
+            } else {
+                surface_to_thread_key_core(guard.runtime.active_surface())
+            }
+        };
+        let Some((environment_id, thread_id)) = active_key else {
+            return Ok(None);
+        };
+        self.active_markdown_snapshot_for_internal(&environment_id, &thread_id)
+    }
+
+    pub(crate) fn active_markdown_snapshot_for_internal(
+        &self,
+        environment_id: &str,
+        thread_id: &str,
+    ) -> Result<Option<FfiMarkdownSnapshot>, FfiNativeClientError> {
+        let key = (environment_id.to_owned(), thread_id.to_owned());
         let session = {
             let md = self
                 .active_markdown
                 .lock()
                 .map_err(|_| FfiNativeClientError::Poisoned)?;
-            md.as_ref().map(|slot| Arc::clone(&slot.session))
+            md.get(&key).map(|slot| Arc::clone(&slot.session))
         };
         match session {
             Some(s) => s
@@ -414,14 +542,28 @@ impl MegazordInner {
         &self,
         keep_active_surface: bool,
     ) -> Result<u32, FfiNativeClientError> {
-        if keep_active_surface {
-            return Ok(0);
+        let keep_key = if keep_active_surface {
+            let guard = self.lock_runtime()?;
+            surface_to_thread_key_core(guard.runtime.active_surface())
+        } else {
+            None
+        };
+        let evicted = {
+            let mut md = self
+                .active_markdown
+                .lock()
+                .map_err(|_| FfiNativeClientError::Poisoned)?;
+            if keep_active_surface {
+                md.retain_only(keep_key.as_ref())
+            } else {
+                md.clear_all()
+            }
+        };
+        let count = evicted.len() as u32;
+        for slot in evicted {
+            let _ = slot.session.append_and_maybe_finish("", true);
         }
-        let mut md = self
-            .active_markdown
-            .lock()
-            .map_err(|_| FfiNativeClientError::Poisoned)?;
-        Ok(u32::from(md.take().is_some()))
+        Ok(count)
     }
 
     pub(crate) fn shrink_runtime(&self) -> Result<(), FfiNativeClientError> {
@@ -430,5 +572,72 @@ impl MegazordInner {
         guard.known_shell_cards.clear();
         guard.deferred_supervisor_commands.shrink_to_fit();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_client_ffi::types::default_native_client_config;
+    use crate::pen_http_media_ffi::{PenHttpMedia, default_pen_http_media_config};
+    use crate::pen_transport_ffi::{MAX_CONFIG_SOCKETS, PenChannel};
+
+    #[test]
+    fn megazord_direct_hints_validation_and_defaults_never_latch_global_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("conversations.sqlite");
+        let hints_path = dir.path().join("goat-pen-direct-addrs.json");
+        let hints_str = hints_path.to_string_lossy().into_owned();
+
+        // 1. Default config keeps direct_hints_path = None (backwards compat) and safe >= 64 caps.
+        let default_cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        assert_eq!(default_cfg.direct_hints_path, None);
+        assert_eq!(default_cfg.pen_transport.direct_hints_path, None);
+        assert!(default_cfg.pen_transport.max_active_sockets >= 64);
+        assert!(default_cfg.pen_transport.max_active_sockets <= MAX_CONFIG_SOCKETS);
+        assert!(default_cfg.pen_transport.max_pending_opens >= 64);
+        assert!(default_cfg.pen_transport.max_pending_opens <= MAX_CONFIG_SOCKETS);
+
+        let inner_no_hints = MegazordInner::new(default_cfg).expect("default megazord");
+        assert!(!inner_no_hints.pen.stats().direct_hint_cache);
+        assert!(inner_no_hints.pen.direct_hint_cache().is_none());
+        let media_before = PenHttpMedia::new(default_pen_http_media_config(PenChannel::Release));
+        assert!(!media_before.has_direct_hint_cache());
+        media_before.shutdown();
+        drop(inner_no_hints);
+
+        // 2. Invalid configs fail BEFORE latching process-wide direct hint owner or PenHttpMedia.
+        let mut empty_cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        empty_cfg.direct_hints_path = Some("   ".into());
+        assert!(matches!(
+            MegazordInner::new(empty_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+
+        let mut conflict_cfg =
+            default_native_client_config(conv_path.to_string_lossy().into_owned());
+        conflict_cfg.direct_hints_path = Some(hints_str.clone());
+        conflict_cfg.pen_transport.direct_hints_path =
+            Some(dir.path().join("other.json").to_string_lossy().into_owned());
+        assert!(matches!(
+            MegazordInner::new(conflict_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+
+        let mut bad_cap_cfg =
+            default_native_client_config(conv_path.to_string_lossy().into_owned());
+        bad_cap_cfg.direct_hints_path = Some(hints_str);
+        bad_cap_cfg.pen_transport.max_active_sockets = 0;
+        assert!(matches!(
+            MegazordInner::new(bad_cap_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+        let media_still_none =
+            PenHttpMedia::new(default_pen_http_media_config(PenChannel::Release));
+        assert!(
+            !media_still_none.has_direct_hint_cache(),
+            "failed MegazordInner::new must not latch PenHttpMedia direct hint cache"
+        );
+        media_still_none.shutdown();
     }
 }

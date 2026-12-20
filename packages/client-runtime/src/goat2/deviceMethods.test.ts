@@ -67,6 +67,26 @@ const SAMPLE_STATE = {
 };
 
 describe("deviceMethods (C-F02)", () => {
+  it("keeps the opt-in Phone Use guard flags the host reports on device state", async () => {
+    const fetchImpl: typeof fetch = async () =>
+      new Response(JSON.stringify({ ...SAMPLE_STATE, blockSensitiveApps: true, phoneSecureScreenCurtain: true }), { status: 200 });
+    const host = makeHostDouble();
+    const listed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const wire = yield* makeGoat2Wire(host.socket);
+          bindGoat2DeviceHttpContext(wire, {
+            httpBaseUrl: "http://127.0.0.1:41234/",
+            httpAuthorization: { _tag: "Bearer", token: "secret-token" },
+            fetchImpl,
+          });
+          return yield* listGoat2Devices(wire, {});
+        }),
+      ),
+    );
+    expect(listed).toMatchObject({ blockSensitiveApps: true, phoneSecureScreenCurtain: true });
+  });
+
   it("registers all device RPC methods on goat2Methods", () => {
     for (const method of [
       WS_METHODS.subscribeDeviceState,

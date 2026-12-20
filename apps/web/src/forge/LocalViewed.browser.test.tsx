@@ -22,7 +22,7 @@ it("persists local range marks, folds files, and resets on a new head", async ()
     cleanup = () => { root.unmount(); el.remove(); };
   };
   mount();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   await page.getByRole("checkbox", { name: "Viewed a.ts" }).click();
   await page.getByRole("checkbox", { name: "Viewed c.ts" }).click({ modifiers: ["Shift"] });
   await expect.element(page.getByRole("checkbox", { name: "Viewed b.ts" })).toBeChecked();

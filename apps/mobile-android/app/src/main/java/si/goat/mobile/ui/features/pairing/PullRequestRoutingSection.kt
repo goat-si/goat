@@ -91,15 +91,19 @@ fun PullRequestRoutingSection(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PairingSectionLabel(
+            Text(
                 text = "Pull request routing",
-                modifier = Modifier.semantics { heading() },
+                style = PairingText.smMedium,
+                color = colors.foregroundMuted,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .semantics { heading() },
             )
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(groupShape)
-                    .background(colors.groupedCard),
+                    .background(colors.card),
             ) {
                 environments.forEachIndexed { index, environment ->
                     if (index > 0) {
@@ -170,6 +174,7 @@ fun PullRequestRoutingSection(
 
                         if (isExpanded) {
                             PullRequestRoutingOptions.forEach { option ->
+                                PairingRowDivider()
                                 PullRequestRoutingChoiceRow(
                                     option = option,
                                     selected = selected == option.value,
@@ -204,7 +209,7 @@ private fun PullRequestRoutingChoiceRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 72.dp)
-            .background(if (selected) colors.secondarySurface else colors.groupedCard)
+            .background(colors.card)
             .selectable(
                 selected = selected,
                 enabled = !disabled,

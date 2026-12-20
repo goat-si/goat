@@ -209,6 +209,7 @@ struct BotPresetFace: View {
     let preset: BotFacePreset
     let colorHex: String
     let size: CGFloat
+    var eyeColor: Color? = nil
 
     var body: some View {
         let rgb = BotFacePresets.rgb(hex: colorHex)
@@ -230,7 +231,7 @@ struct BotPresetFace: View {
         let centerX = (x + 1.6) * scale
         let centerY = (y + 3.3) * scale
         return Capsule()
-            .fill(palette.screen.color)
+            .fill(eyeColor ?? palette.screen.color)
             .frame(width: width, height: height)
             .offset(x: centerX - width / 2, y: centerY - height / 2)
     }

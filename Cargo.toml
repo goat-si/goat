@@ -22,6 +22,8 @@ goat2-board = { path = "crates/goat2-board" }
 goat2-client-core = { path = "crates/goat2-client-core" }
 goat2-client-cache = { path = "crates/goat2-client-cache" }
 goat2-client-markdown = { path = "crates/goat2-client-markdown" }
+goat2-client-rich = { path = "crates/goat2-client-rich" }
+goat2-client-wire = { path = "crates/goat2-client-wire" }
 goat2-contracts = { path = "crates/goat2-contracts" }
 goat2-control = { path = "crates/goat2-control" }
 goat2-engine-acp = { path = "crates/goat2-engine-acp" }
@@ -99,7 +101,7 @@ ref-cast = "1.0.27"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 # Computer use (lane P3-U): the typed request/result records of goat-cu's cua-driver, the
 # driver's own source of truth, taken from the release commit of the driver binary the host runs
-# (cua::pin, tag cua-driver-rs-v0.73.1-goat.13, goat-cu-src d81cd27a). MIT; docs/PROVENANCE.md,
+# (cua::pin, tag cua-driver-rs-v0.79.2-goat.1, goat-cu-src 4fc428ad). MIT; docs/PROVENANCE.md,
 # docs/structure/40_deps.md. Vendored (vendor/cua-driver-contract/README.md: source, changes, refresh)
 # because goat-cu-src is private: a git+ dependency on it would break every build without goat-cu-src access.
 # Bump it only together with cua::pin and scripts/fetch-cua-driver.sh.

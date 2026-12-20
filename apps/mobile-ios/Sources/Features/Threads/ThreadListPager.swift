@@ -10,10 +10,14 @@ public final class ThreadListPager {
     public struct Scope: Hashable, Sendable {
         public var machineID: String?
         public var query: String
+        /// The project filter. The host query has no project scope, so it is not sent; it only keys the budget, as RN's
+        /// scope includes the project refs (`useRustShellQueries.ts:338-359`).
+        public var projectKey: String?
 
-        public init(machineID: String?, query: String) {
+        public init(machineID: String?, query: String, projectKey: String? = nil) {
             self.machineID = machineID
             self.query = query
+            self.projectKey = projectKey
         }
     }
 

@@ -3,6 +3,7 @@ import SwiftUI
 /// RN BotsTabScreen: header, pinned faces, rows, pair card, offline strip, pending, new-bot sheet.
 public struct BotsTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: BotsViewModel
     @State private var routes: BotsTabRoutes
@@ -29,9 +30,20 @@ public struct BotsTabView: View {
         .onAppear {
             tabMounted = true
             syncComputer()
+            if let liveBots = workspace.snapshot?.bots, !liveBots.isEmpty {
+                viewModel.recordLiveRoster(liveBots)
+            }
             armRecovery()
         }
-        .onDisappear { tabMounted = false }
+        .onDisappear {
+            tabMounted = false
+            scheduler.cancel()
+        }
+        .onChange(of: workspace.snapshot?.bots) { _, liveBots in
+            if let liveBots, !liveBots.isEmpty {
+                viewModel.recordLiveRoster(liveBots)
+            }
+        }
         .onChange(of: workspace.snapshot?.activeMachine?.id) { _, machineID in
             viewModel.computerID = machineID ?? ""
             if let sheet, sheet.openedOnMachineID != viewModel.computerID {
@@ -106,21 +118,50 @@ public struct BotsTabView: View {
         case .pairCard:
             BotsPairCard(onScan: routes.addEnvironmentAvailable() ? { routes.openAddEnvironment() } : nil)
         case .roster(let strip):
-            if let bots = workspace.snapshot?.bots {
-                let entries = BotRosterEntry.entries(from: bots)
-                let sections = viewModel.sections(for: bots)
-                BotsRosterColumn(
-                    botsByID: Dictionary(uniqueKeysWithValues: entries.compactMap { entry in
-                        bots.first { $0.id == entry.id }.map { (entry.id, $0) }
-                    }),
-                    sections: sections,
-                    onlyBot: bots.count == 1,
-                    showAll: viewModel.showAllUnpinned,
-                    onOpen: { open($0) },
-                    onPin: { viewModel.pin(botID: $0.id, in: bots) },
-                    onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
-                    onToggleMore: { viewModel.toggleShowAll() }
+            let machines = workspace.snapshot?.machines ?? []
+            let effectiveBots = resolvedEffectiveBots(machines: machines)
+            if !effectiveBots.isEmpty {
+                let projection = viewModel.rosterProjection(for: effectiveBots)
+                let machineNamesByID = Dictionary(
+                    machines.map { ($0.id, $0.name) },
+                    uniquingKeysWith: { first, _ in first }
                 )
+                let avatarLoader = makeAvatarLoader()
+                // RN ticks working time once a minute only while visible and a bot is actively working.
+                TimelineView(ConditionalMinuteTimelineSchedule(isActive: isTabActive && projection.hasWorkingBot)) { context in
+                    BotsRosterColumn(
+                        botsByID: projection.botsByID,
+                        sections: projection.sections,
+                        onlyBot: effectiveBots.count == 1,
+                        showAll: viewModel.showAllUnpinned,
+                        now: context.date,
+                        machines: machines,
+                        precomputedMachineNamesByID: machineNamesByID,
+                        loadAvatar: avatarLoader,
+                        onOpen: { open($0, in: effectiveBots) },
+                        onPin: { viewModel.pin(botID: $0.id, in: effectiveBots) },
+                        onUnpin: { viewModel.unpin(botID: $0.id, in: effectiveBots) },
+                        onToggleMore: { viewModel.toggleShowAll() }
+                    )
+                }
+            } else if strip == nil {
+                VStack(spacing: 12) {
+                    Text("No bots available yet.")
+                        .font(.system(size: 14))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Button("Refresh") {
+                        Task { await workspace.refresh() }
+                    }
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(palette.foreground.color)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .buttonStyle(.plain)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 36)
+                .padding(.horizontal, 20)
             }
             if let strip {
                 BotsConnectionCard(strip: strip, onRecover: recoveryAction(strip.recovery))
@@ -128,11 +169,29 @@ public struct BotsTabView: View {
         }
     }
 
+    private func makeAvatarLoader() -> BotAvatarImageLoader {
+        let client = workspace.client
+        return { env, path in
+            if let botCalls = client as? any GoatBotClientCalls {
+                return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
+            }
+            return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
+        }
+    }
+
+    private func resolvedEffectiveBots(machines: [MachineSummary]) -> [BotRosterItem] {
+        let liveBots = workspace.snapshot?.bots ?? []
+        return liveBots.isEmpty
+            ? viewModel.cachedOfflineBots(for: machines)
+            : liveBots
+    }
+
     var bodyState: BotsBodyState {
         let snapshot = workspace.snapshot
         let machines = snapshot?.machines ?? []
         let online = machines.onlineCount
         let active = snapshot?.activeMachine
+        let effectiveBots = resolvedEffectiveBots(machines: machines)
         let phase: BotsBodyInput.Phase
         let hasSnapshot: Bool
         switch workspace.loadState {
@@ -157,7 +216,9 @@ public struct BotsTabView: View {
                 onlineCount: online,
                 activeMachineName: active?.name,
                 activeMachineOnline: active?.status.countsAsOnline == true,
-                retryPossible: false
+                retryPossible: true,
+                botsCount: effectiveBots.count,
+                isBotsSyncing: snapshot?.isBotsSyncing ?? false
             )
         )
     }
@@ -223,16 +284,11 @@ public struct BotsTabView: View {
 
     @State private var newBotAlert: NewBotAlert?
 
-    private func open(_ entry: BotRosterEntry) {
+    private func open(_ entry: BotRosterEntry, in bots: [BotRosterItem]) {
         // RN selects GoatBot for every bot: no member id for the main bot, and a member with no session thread names
         // the roster's machine (BotsTabScreen.tsx:495-510).
-        let item = workspace.snapshot?.bots.first { $0.id == entry.id }
-        routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(
-            kind: entry.kind,
-            botID: entry.id,
-            hasSessionThread: item?.activeThreadID != nil,
-            rosterMachineID: workspace.snapshot?.activeMachine?.id
-        ))
+        guard let item = bots.first(where: { $0.id == entry.id }) else { return }
+        routes.openGoatBotRoute(BotsOpenRouting.goatBotRoute(kind: entry.kind, bot: item))
     }
 
     private func recover(_ recovery: BotsRecoveryControl?) {
@@ -276,6 +332,17 @@ public struct BotsTabView: View {
         case .none:
             break
         }
+    }
+}
+
+private struct ConditionalMinuteTimelineSchedule: TimelineSchedule {
+    let isActive: Bool
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> AnySequence<Date> {
+        guard isActive else {
+            return AnySequence(CollectionOfOne(startDate))
+        }
+        return AnySequence(EveryMinuteTimelineSchedule.everyMinute.entries(from: startDate, mode: mode))
     }
 }
 

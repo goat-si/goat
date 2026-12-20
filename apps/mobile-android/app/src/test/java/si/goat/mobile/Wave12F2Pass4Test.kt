@@ -5,6 +5,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.features.settingssuite.SettingsActionEffect
 import si.goat.mobile.features.settingssuite.SettingsChecklistStep
 import si.goat.mobile.features.settingssuite.SettingsControl
@@ -47,7 +48,7 @@ class Wave12F2Pass4Test {
         assertTrue(withPairingNav.canOpen(GoatRouteName.SettingsEnvironmentNew))
         val with = openableChecklistSteps(steps, null, settingsActions(withPairingNav) {})
         assertEquals(steps, with.map { it.first })
-        assertEquals(SettingsTarget.PairMachine, with.first().second)
+        assertEquals(SettingsTarget.PairMachine(ConnectHubIntent.HUB), with.first().second)
     }
 
     @Test

@@ -20,13 +20,18 @@ public enum PullRequestClipboardHelper {
 }
 
 public enum PullRequestColorHelper {
-    /// Parses a 6-character hex string (with or without leading `#`) into a `Color`.
-    public static func color(hex raw: String?, fallback: Color) -> Color {
-        guard let raw else { return fallback }
+    /// Parses a 6-character hex string (with or without leading `#`) into a `GoatHexColor`.
+    public static func hexColor(hex raw: String?) -> GoatHexColor? {
+        guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleaned = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
-        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return fallback }
-        return GoatHexColor(hex: value).color
+        guard cleaned.count == 6, let value = UInt32(cleaned, radix: 16) else { return nil }
+        return GoatHexColor(hex: value)
+    }
+
+    /// Parses a 6-character hex string (with or without leading `#`) into a `Color`.
+    public static func color(hex raw: String?, fallback: Color) -> Color {
+        hexColor(hex: raw)?.color ?? fallback
     }
 }
 
@@ -46,6 +51,9 @@ public struct PullRequestAvatarView: View {
     public let avatarUrl: String?
     public let size: CGFloat
 
+    @State private var loadedImage: GoatCachedImage?
+    @State private var loadedKey: String?
+
     public init(login: String?, avatarUrl: String? = nil, size: CGFloat = 20) {
         self.login = login
         self.avatarUrl = avatarUrl
@@ -57,18 +65,20 @@ public struct PullRequestAvatarView: View {
         return trimmed.first.map { String($0).uppercased() } ?? "?"
     }
 
+    private var maxPixelDimension: Int {
+        max(48, Int(ceil(size * 3)))
+    }
+
     public var body: some View {
+        let url = avatarUrl.flatMap(URL.init(string:))
+        let cacheKey = url.map { GoatImageCache.urlCacheKey(for: $0, maxPixelDimension: maxPixelDimension) }
+        let cached = (cacheKey != nil && loadedKey == cacheKey ? loadedImage : nil)
+            ?? cacheKey.flatMap { GoatImageCache.shared.cachedImage(forKey: $0) }
         ZStack {
             Circle()
                 .fill(palette.groupedCard.color)
-            if let avatarUrl, let url = URL(string: avatarUrl) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        initialLabel
-                    }
-                }
+            if let cached {
+                cached.swiftUIImage.resizable().scaledToFill()
             } else {
                 initialLabel
             }
@@ -76,6 +86,26 @@ public struct PullRequestAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: cacheKey) {
+            guard let url, let cacheKey else {
+                loadedKey = nil
+                loadedImage = nil
+                return
+            }
+            if let hit = GoatImageCache.shared.cachedImage(forKey: cacheKey) {
+                loadedKey = cacheKey
+                loadedImage = hit
+                return
+            }
+            let decoded = await GoatImageCache.shared.load(
+                url: url,
+                key: cacheKey,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            loadedKey = cacheKey
+            loadedImage = decoded
+        }
     }
 
     private var initialLabel: some View {
@@ -133,12 +163,14 @@ public struct PullRequestStatusGlyphView: View {
             Image(systemName: symbolName)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(tint)
+                .accessibilityHidden(true)
             if showsConflictBadge {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: max(10, size * 0.58), weight: .bold))
                     .foregroundStyle(palette.warning.color)
                     .background(Circle().fill(palette.card.color))
                     .offset(x: 3, y: 3)
+                    .accessibilityHidden(true)
             }
         }
         .frame(width: size + 4, height: size + 4)
@@ -193,7 +225,9 @@ public struct PullRequestLabelPillView: View {
     }
 
     public var body: some View {
-        let dotColor = PullRequestColorHelper.color(hex: label.color, fallback: palette.iconMuted.color)
+        let dotHex = PullRequestColorHelper.hexColor(hex: label.color)
+        let dotColor = dotHex?.color ?? palette.iconMuted.color
+        let pillBackground = palette.prLabelBadgeBackground(dotHex: dotHex)
         HStack(spacing: 5) {
             if label.color != nil {
                 Circle()
@@ -208,7 +242,7 @@ public struct PullRequestLabelPillView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
         .frame(maxWidth: maxWidth, alignment: .leading)
-        .background(dotColor.opacity(0.14))
+        .background(pillBackground.color)
         .clipShape(Capsule())
         .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
     }

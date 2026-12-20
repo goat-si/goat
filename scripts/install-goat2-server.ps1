@@ -365,7 +365,7 @@ try {
   & $built version | Out-Null
   if ($LASTEXITCODE -ne 0) { Fail 'host binary does not run' }
   if ($Archive) {
-    foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe')) {
+    foreach ($binName in @('goat2.exe', 'goat2-acp-mcp-bridge.exe', 'goat2-screen-cell.exe', 'goat2-pen.exe', 'goat2-pen-rust.exe')) {
       $extra = @(Get-ChildItem -LiteralPath $unpack -Recurse -File -Filter $binName)
       if ($extra.Count -gt 1) { Fail "multiple $binName binaries in archive" }
     }

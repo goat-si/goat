@@ -53,10 +53,73 @@
    `openChangeRequest: navigator.canOpen(.pullRequest) ? { url in guard let route = PullRequestLinkParser.route(fromURL: url, environmentId: ref.environmentId, projectId: "", threadId: ref.threadId) else { return false }; return navigator.navigate(route) } : nil`
 3. **Thread rows PR badge (Threads lane — `Features/Threads/ThreadsDestinations.swift` + `ThreadRowView.swift`):** Add `openPullRequests: (@MainActor (ThreadSummary) -> Void)?` gated on `navigator.canOpen(.pullRequest)` / `navigator.canOpen(.threadPullRequests)` routing single PR to `.pullRequest(...)` and stacked/multiple PRs to `.threadPullRequests(ref)`.
 
+## Follow-up PR (`goat2_nt_ios_s12_pr_followup`, cut from `49640fb07a`)
+
+- **Preview demo data (no live calls):**
+  - `thr-keychain` (`mac-studio`): seeded branch `goat2_nt_ios_s12_pull_requests` with open PR `#6528` (`https://github.com/goat-si/goat/pull/6528`) in `PreviewReviewAndGitBacking`, `PreviewGoatCoreClient+ThreadChrome`, and `PreviewPullRequestV2Backing.threadLinksByThread`, plus a ready 2-open-layer stack (`#6524`, `#6528`) so Git sheet shows `View PR` and PR detail exercises stacked Merge (`Squash stack (2)`).
+  - `thr-ci-nightly` (`cc-linux-01`): seeded branch `feat/cellular-backoff` with draft stacked PR `#6540` (`https://github.com/goat-si/pen/pull/6540`, stack layer 2 of 2 atop `#6538`) across Git status, Thread Chrome, and thread PR links.
+  - Added `PreviewPullRequestV2Backing.canonicalKey(for:)` so PR URL navigation with empty `projectId` (`useOpenPullRequest.ts:26-42` / `PullRequestLinkParser.route(fromURL:)`) resolves detail, stack, guide, diff, and mutations cleanly.
+- **`P6G4-14` closed:** Replaced inline `GoatSearchField` with native `.searchable(...)` across `PullRequestsView`, `PullRequestReviewersView`, `PullRequestLabelsView`, and `PullRequestFilterSearchView`.
+- **`P6G4-15` & `P8B2-04` closed:** Added Light & Dark headless renders for `s12-pr-draft-stack-overview` plus the 4 remaining PR routes (`PullRequestReviewers`, `PullRequestLabels`, `PullRequestInlineComment`, `PullRequestEdit`) in `S12PullRequestsSnapshotTests` (34 Light & Dark 2x PNGs covering all 13 PR routes).
+- **`P8B2-01` (P1) closed:** Treated `.open || .draft` as open across Overview checks/reviewers/branch rows (`PullRequestOverviewContentView`), `PullRequestReviewersView`, `PullRequestDetailViewModel.loadAll()` live checks refresh, and `PullRequestStackMergeEvaluator` so draft stack layers report `"Mark every layer being merged ready for review."` instead of `"Reopen the closed layers"`.
+- **`P8B2-02` (P1) closed:** Disabled the Overview primary Merge button when `detail.autoMergeMethod != nil`, surfaced `"Reconnect to merge"` when disconnected, and added `"Retry stack lookup"` backed by `PullRequestDetailViewModel.reloadStack()` when `stackLoadError != nil && capabilities.supportsStackActions`.
+- **`P8B2-03` (P2) closed:** Added RN's expanded Stack card footer (`"Base: <base>. Open a layer to review it or merge the stack through that layer."`) and replaced remaining hardcoded `"pull request"` labels/prompts with `entry.changeRequestSingular` across `PullRequestOverviewContentView`, `PullRequestDetailView`, and `PullRequestFileScreenView`.
+- **Tests:** Added `S12PullRequestsPass8Tests` covering `P8B2-01..03`, `reloadStack()` recovery from a failing stack lookup, and persisted URL-target label round-trip reads.
+
+## Device Follow-up (`goat2_nt_ios_s12_pr_number_formatting`, cut from `957c5033315`)
+
+- **P1 (PR/line numbers formatted with thousands separators):**
+  - Root cause: PR screens passed string literals interpolating `Int` directly into SwiftUI `LocalizedStringKey` initializers (`.navigationTitle("#\(viewModel.target.number)")`, `Text("#\(target.number) · \(target.repository)")`, `Text("#\(entry.number)")`, etc.), which invokes `NumberFormatter` grouping (`#6,599`, `#6,528 · goat-si/goat`). By contrast, the thread row PR badge (`ThreadPullRequestBadge.swift` -> `ThreadRowView.swift:244` `Text(badge.label)`) and Git sheet rows (`GitOverviewLinkedPullRequestsSection.swift:102` `Text("#\(String(link.number))")`, `ThreadGitActionsLogic.swift:270,526`) pass plain `String` values, bypassing `LocalizedStringKey`.
+  - Fix: Added `PullRequestNumberFormatting` (`numberTag`, `targetSubtitle`, `stackLayerTitle`, `lineRange`, `lineLocation` returning plain `String`) and updated all 12 `LocalizedStringKey` sites across `PullRequestDetailView`, `PullRequestEditView`, `PullRequestLabelsView`, `PullRequestReviewersView`, `PullRequestOverviewContentView`, `PullRequestsComponents`, `ThreadPullRequestsSheetView`, `PullRequestGuideView`, and `PRInlineReviewView`.
+- **P2 (Demo Git created PR `#6599` not in PR V2 Preview backing):**
+  - Coordinated read-only with `PreviewGoatCoreClient+ReviewAndGit.swift:308-332` (`.createPR` / `.commitPushPR` report `#6599`, `https://github.com/goat-si/goat/pull/6599`) without editing that file.
+  - Added `PreviewPullRequestV2Backing+DemoGitPR.swift` and wired `ensureDemoGitCreatedPullRequest(for:reviewAndGit:)` into `PreviewGoatCoreClient+PullRequestsV2.swift`, returning a live-shape `#6599` detail/activity/diff/threads record derived from `reviewAndGit.statusByThread` (while unknown PR numbers like `#9999` still fail with not found).
+- **Tests:** Added `S12PullRequestNumberAndDemoGitTests` covering plain-string builders for numbers > 999, a source-level guard against `LocalizedStringKey` `#\(` / line-number `Int` interpolation across `Features/PullRequests` and `Features/ReviewAndDecisions`, and end-to-end Preview `.createPR` -> `PullRequestLinkParser.route` -> `loadPullRequestDetailV2` / `PullRequestDetailViewModel.loadAll()`.
+
+## Pass-14 & Pass-10 Parity Rows (`goat2_nt_ios_s12_pass14_rows`, cut from `217bd23bea`)
+
+- **`P14C-05`:** Added `Section(PullRequestNumberFormatting.targetSubtitle(number:repository:))` context-menu titles to `PullRequestsComponents.swift` and `ThreadPullRequestsSheetView.swift` matching RN `PullRequestListRow.tsx:68` and `LinkedPullRequestList.tsx:171` (`<Menu title="#number · repository">`), while keeping RN's row-header order `{repository} #{number}` (`PullRequestListRow.tsx:113`, `LinkedPullRequestList.tsx:116-119`).
+- **`P14C-06`:** Updated Stack card rows in `PullRequestOverviewContentView.swift` to show `layer.title ?? layer.headBranch` as the title and `#number · i of n` as the detail (`PullRequestNumberFormatting.stackLayerPrimaryTitle` / `stackLayerDetail`, matching RN `PullRequestStackCard.tsx:68-73`).
+- **`P14C-07`:** Updated `PRReviewRules.reviewSubtitle(number:headSHA:repository:)` in `PRReviewModels.swift` and its call sites (`PullRequestReviewRouteScreens.swift`, `PRInlineReviewSubmitSheet.swift`) to fall back to `#number · repository` when `headSHA` is missing (matching RN `PullRequestReviewSheet.tsx:148`).
+- **`P10O1-05`:** Added `PullRequestMergeButtonPresentation.resolve(...)` and updated `PullRequestOverviewContentView.mergeSplitRow` so conflicting PRs display `"Resolve conflicts to merge"` with `"exclamationmark.triangle.fill"` instead of disabled `"Merge (<method>)"` (matching RN `pullRequestActions.ts:146-147`).
+- **Tests:** Added `S12PullRequestsPass14Tests` covering all four rows (`P14C-05`, `P14C-06`, `P14C-07`, `P10O1-05`).
+
+## Pass-15 Parity Rows (`goat2_nt_ios_s12_pass15_rows`, cut from `352c969333`)
+
+- **`P15B-04`:** Added `PullRequestNumberFormatting.stackLayerStatusLabel(state:isDraft:)` (`Open`, `Draft`, `Merged`, `Closed`) and displayed it beside the chevron for non-current layers in the expanded Stack card (`PullRequestOverviewContentView.swift`, matching RN `PullRequestStackCard.tsx:72`).
+- **`P15B-05`:** Changed conflicting merge button glyph in `PullRequestMergeButtonPresentation.resolve(...)` from filled `exclamationmark.triangle.fill` to outline `exclamationmark.triangle` (matching RN `pullRequestGlyphs.ts:9` / `pullRequestActions.ts:143`).
+- **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackLayerStatusLabelCoversAllStates` and updated the conflict icon assertion to `exclamationmark.triangle`.
+
+## Stack Card VoiceOver Accessibility (`goat2_nt_ios_s12_stack_a11y`, cut from `26f8577072`)
+
+- **P2 VoiceOver fix:** Added `.accessibilityHidden(true)` directly to the `Image(systemName:)` elements inside `PullRequestStatusGlyphView` (`PullRequestsSharedComponents.swift`) and decorative Stack card SF Symbols (`square.stack.3d.up`, `chevron.up`/`chevron.down`, `chevron.right` in `PullRequestOverviewContentView.swift`) so SwiftUI buttons never announce raw SF Symbol names such as `"Triangular Arrow With A Pull Gesture"`.
+- Added combined VoiceOver label builders `PullRequestNumberFormatting.stackHeaderAccessibilityLabel(position:total:isFresh:)` and `stackLayerAccessibilityLabel(...)` matching RN `PullRequestStackCard.tsx:46-72`, wired onto both the Stack header and expanded layer row buttons.
+- **Tests:** Extended `S12PullRequestsPass14Tests` with `testStackCardAccessibilityLabelsExcludeDecorativeIconNames`.
+
+## PR Routing Trust Revocation, Native PR Routing Client & Pass-18 Accessibility (`goat2_nt_ios_s12_pr_routing`, cut from `37070b75aa`)
+
+- **Trust revocation (`PullRequestRoutingStore.swift:90`, `SettingsMachineDetailViewModel.swift:112`):**
+  - Added `DevicePullRequestRoutingStore(defaults:loadedMachines:)` distinguishing an unloaded workspace (`nil`, revokes nothing) from a loaded empty list (`[]`, last environment removed -> revokes all stored trust), plus `DevicePullRequestRoutingStore.forget(environmentID:defaults:)` and `routingSnapshot()`.
+  - Updated `GoatAppDestinations.connectionsModel` (`loadedMachines: { workspace?.snapshot?.machines }`), `ConnectionsSheetModel.refreshRouting()` (reconciles when `phase == .loaded` even if `records.isEmpty`), `SettingsMachineDetailViewModel.confirmRemove()` + `SettingsPageRegistry.machineDetailBuilder` (forgets trust immediately on removal so remove + re-pair between loads starts `.off`), and `PairingViewModel.completeHubPairing` hub-replacement removal.
+- **Native PR routing (`PullRequestRoutingClient.swift`, `PullRequestRoutingClient+Operations.swift`):**
+  - Wired `PullRequestCoordinatorStore` and `PullRequestsDestinations.register(...)` to wrap `workspace.client` with `PullRequestRoutingClient`, reading `DevicePullRequestRoutingStore` (`routingSnapshot()`) for every RN-routable PR read and write (`packages/client-runtime/src/state/pullRequestRouting.ts`), enforcing `.read`/`.readWrite` permissions, verified account identity (`PullRequestRoutingVerifying`, fail-closed when unverified/mismatched), local-first candidate ordering, pre-dispatch-only write failover, origin project/environment normalization, routed state reporting, and reader invalidation while keeping review guides and `goat2-remote:` threads unrouted.
+  - Conformed `PreviewGoatCoreClient` to `PullRequestRoutingVerifying` (enforcing `expectedAccountId` on all routed PR reads/mutations) and forwarded `PullRequestRoutingVerifying` + `supportsPullRequestRoutingVerification` through `CutoverGatedGoatCoreClient` and `DeferredLiveGoatCoreClient`.
+  - Gated `PullRequestRoutingSwitch.showsSection(for:)` on `supportsPullRequestRoutingVerification == true` (`showsSection == false` default): mounts on Preview/Demo where PR V2 and verified routing are backed end-to-end, while staying honestly unmounted on live clients until M3-INT attaches wire-compatible live PR V2 and host identity RPCs (and automatically mounts once `LiveGoatCoreClient` conforms).
+  - Hardened `PullRequestRoutingClient` with `expectedAccountId` propagation on every routed & guarded dispatch, strict pre-dispatch-only write failover (excluding `.environmentOffline`), `CancellationError` propagation without fallback dispatch, and non-cooperative `TimeoutRaceState` timeouts (2s probe, 30s read, 5s state report).
+- **Pass-18 Stack card VoiceOver rows (`P18C-04`, `P18C-05`):**
+  - `P18C-04`: Added `PullRequestNumberFormatting.stackHeaderAccessibilityValue(isExpanded:)` (`"Expanded"` / `"Collapsed"`) and attached `.accessibilityValue(...)` to the Stack card header button (`PullRequestOverviewContentView.swift`).
+  - `P18C-05`: Rendered the current Stack layer as a non-button row (`row.accessibilityElement(children: .ignore).accessibilityLabel(label)`) instead of a `.disabled(layer.isCurrent)` `Button`, so VoiceOver announces it as the current layer rather than a dimmed button.
+- **Tests:** Extended `PullRequestRoutingStoreTests`, added `S12PullRequestRoutingTests`, and extended `S12PullRequestsPass14Tests` for `P18C-04` and `P18C-05`.
+
+## Cutover Pre-Startup Guard on `supportsPullRequestRoutingVerification` (`goat2_nt_ios_s12_cutover_sync_guard`, cut from `a128c5df33`)
+
+- Guarded `CutoverGatedGoatCoreClient.supportsPullRequestRoutingVerification` with `cutoverGate.allowsClientStartupSync ? ... : false` (matching #6766's rule across all sync capability getters).
+- Extended `CutoverGatePreCutoverSafetyTests` (including a `PreviewGoatCoreClient`-backed gated wrapper proving the wrapper itself returns `false` pre-cutover regardless of underlying client) and updated `S12PullRequestRoutingTests.testProductionWrappersStayFailClosedUntilLiveClientConforms` to assert both pre-cutover `false` and post-cutover forwarding.
+
 ## Verification & `NOT RUN:`
 
 - `node scripts/check-discipline.ts origin/goat2_native_ios_trunk HEAD`: 0 findings.
 - `git diff --check origin/goat2_native_ios_trunk -- apps/mobile-ios`: clean.
-- Static `NativeDesignGateTests` regex scan across all 517 Swift sources: 0 violations; every S12-owned file <= 600 lines.
+- Static `NativeDesignGateTests` regex scan across all Swift sources: 0 violations; every S12-owned file <= 600 lines.
 - `NOT RUN:` Local `swift build` / `swift test` (CLT-only Mac; `swift-package` dyld crash in `BuildServerProtocol.framework` — verified via hosted `Native iOS build and tests` workflow on Xcode 27.2).
-- `NOT RUN:` iOS Simulator / Phone Use / `GOAT_SNAPSHOT_DIR` PNG upload (requires Xcode Mac; render command provided in PR #6574 and READY report).
+- `NOT RUN:` iOS Simulator / Phone Use / `GOAT_SNAPSHOT_DIR` PNG upload (requires Xcode Mac; render command provided in PR #6635 and READY report).

@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -96,10 +97,10 @@ internal fun GoatBotProfileEditDialog(
         },
         confirmButton = {
             TextButton(onClick = { onSave(name.trim(), purpose.trim()) }, enabled = canSave) {
-                Text("Save", color = if (canSave) colors.foreground else colors.foregroundMuted)
+                Text(localizedSettingsText("Save"), color = if (canSave) colors.foreground else colors.foregroundMuted)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(localizedSettingsText("Cancel")) } },
         containerColor = colors.card,
     )
 }
@@ -112,11 +113,11 @@ internal fun AutomationInsetSection(
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+        title?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
-        footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        footer?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
     }
 }
 
@@ -141,12 +142,12 @@ internal fun AutomationValueRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         value?.let {
             Text(
-                text = it,
+                text = localizedSettingsText(it),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (destructive) colors.danger else colors.foregroundMuted,
                 maxLines = 1,
@@ -175,8 +176,8 @@ internal fun AutomationToggleRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
@@ -198,18 +199,25 @@ internal fun AutomationPillButton(
     val container = when {
         primary -> colors.primary
         destructive -> colors.dangerSurface
-        else -> colors.groupedCard
+        else -> colors.card
     }
     val content = when {
         primary -> colors.onPrimary
         destructive -> colors.danger
         else -> colors.foreground
     }
+    val borderColor = when {
+        primary -> null
+        destructive -> colors.dangerBorder
+        else -> colors.border
+    }
+    val pillShape = RoundedCornerShape(999.dp)
     Surface(
         color = container,
-        shape = RoundedCornerShape(999.dp),
+        shape = pillShape,
         modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = 44.dp)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, pillShape) else Modifier)
             .alpha(if (enabled) 1f else 0.45f)
             .semantics {
                 contentDescription = accessibilityLabel
@@ -242,14 +250,24 @@ internal fun AutomationStatusBadge(
     val bg = when (tone) {
         "online" -> colors.statusOnlineSurface
         "danger" -> colors.dangerSurface
-        else -> colors.groupedCard
+        else -> colors.card
     }
     val fg = when (tone) {
         "online" -> colors.statusOnline
         "danger" -> colors.danger
         else -> colors.foregroundMuted
     }
-    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
+    val borderColor = when (tone) {
+        "danger" -> colors.dangerBorder
+        "online" -> colors.statusOnline.copy(alpha = 0.3f)
+        else -> colors.border
+    }
+    val badgeShape = RoundedCornerShape(999.dp)
+    Surface(
+        color = bg,
+        shape = badgeShape,
+        modifier = Modifier.border(1.dp, borderColor, badgeShape),
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,

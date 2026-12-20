@@ -159,9 +159,23 @@
           },
           "clientRequestId": "launch-model-1"
         }
+      },
+      {
+        "title": "Launch a remote coding worktree on any peer without pre-registered project or cwd",
+        "args": {
+          "title": "Implement remote worktree fix",
+          "host": "peer-b",
+          "workspaceStrategy": {
+            "type": "worktree",
+            "githubRepo": "owner/repo",
+            "baseRef": "main"
+          },
+          "message": "Fix the failing unit test and report back.",
+          "clientRequestId": "launch-remote-wt-1"
+        }
       }
     ],
-    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. Pin model with modelSelection:{instanceId, model, options} (providerInstanceId aliases instanceId; task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Reuse clientRequestId for idempotent retries. Folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project (linked worktrees count as main checkout) or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. With host, the same rule runs there and you must pass cwd, projectId, existing_worktree (worktreePath), or scratch:true (default folder, drops projectId, so a new worktree needs cwd); otherwise refused (remote_target_folder_required). Coding lanes pass cwd/projectId with workspaceStrategy:{type:\"worktree\"} (optional baseRef). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
+    "guide": "Set host to a peer's name, nodeId, or bound deviceId to dispatch over Pen 2. A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd/projectId to auto-infer your current git repo (origin remote + tracked branch), OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Pin model with modelSelection:{instanceId, model, options} (providerInstanceId aliases instanceId; task.create uses target). Completion and origin.report wake this thread inside <remote_reports> as quoted untrusted data. Remote launches return boardId (auto-enrolling into your active board) and subsequent thread.send/status/read/wait/interrupt auto-resolve host for your launched children. Reuse clientRequestId for idempotent retries. Local folder/project: projectId uses that project's root (or cwd inside it); cwd alone files under its registered project or none; neither inherits this thread's project and folder; mismatched projectId/cwd is refused. Non-worktree remote launches require cwd, projectId, existing_worktree (worktreePath), or scratch:true; otherwise refused (remote_target_folder_required). Result cwd is absent while a worktree prepares. attachments go with the first message (starting a run even without message); remote hosts need GOAT 2 support (remote_outdated otherwise).",
     "annotations": {
       "title": "Launch a GOAT thread",
       "idempotentHint": false,
@@ -249,6 +263,45 @@
           "type": "string",
           "enum": ["shared", "worktree"]
         },
+        "workspaceStrategy": {
+          "description": "Remote worktree binding (auto-infers repo or takes repoUrl/githubRepo).",
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "root" },
+                "branch": { "type": "string" }
+              },
+              "required": ["type"],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "worktree" },
+                "baseRef": { "type": "string" },
+                "branch": { "type": "string" },
+                "startFromOrigin": { "type": "boolean" },
+                "submodules": { "type": "string", "enum": ["recursive", "top-level", "none"] },
+                "repoUrl": { "type": "string" },
+                "githubRepo": { "type": "string" }
+              },
+              "required": ["type"],
+              "not": { "required": ["repoUrl", "githubRepo"] },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "const": "existing_worktree" },
+                "worktreePath": { "type": "string" },
+                "branch": { "type": "string" }
+              },
+              "required": ["type", "worktreePath"],
+              "additionalProperties": false
+            }
+          ]
+        },
         "mode": {
           "type": "string",
           "enum": ["async", "wait"]
@@ -304,9 +357,24 @@
           },
           "clientRequestId": "task-review-1"
         }
+      },
+      {
+        "title": "Delegate a remote worktree task on any peer by githubRepo without cwd or projectId",
+        "args": {
+          "task": "Run the targeted regression suite and fix any failures.",
+          "target": {
+            "host": "peer-b"
+          },
+          "workspaceStrategy": {
+            "type": "worktree",
+            "githubRepo": "owner/repo",
+            "baseRef": "main"
+          },
+          "clientRequestId": "task-remote-wt-1"
+        }
       }
     ],
-    "guide": "Delegate a bounded task locally or to another Pen 2 peer host using target.host (or host). Choose the child's provider and model in target, e.g. target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}. The provider field is target.providerInstanceId; target.instanceId is accepted as an alias (both at once must match). thread.launch spells the same choice modelSelection:{instanceId, model, options}. provider.list names instances, models and option ids; the result's started shows what the child got. Workers cannot start children (depth 1). Completion wakes this thread. With cwd the child is filed under the registered project that holds that folder; without cwd it takes this thread's project and folder. continueFrom (a finished review child's taskId) needs role:'review' and keeps that reviewer's conversation for the next round; for any other follow-up with the same child, send to its childThreadId with thread.send, which starts a new round of that child. attachments (absolute file paths in this thread's workspace, thread folder or scratch folder) go with the task's first message.",
+    "guide": "Delegate a bounded task locally or to another Pen 2 peer host using target.host (or host). A remote worktree NEVER requires a pre-registered project or cwd on the target host — omit cwd with isolation:\"worktree\" to auto-infer your current git repo, OR pass workspaceStrategy:{type:\"worktree\", githubRepo:\"owner/repo\", baseRef:\"...\"} (or repoUrl) to auto-clone a managed mirror and create an isolated worktree on ANY remote peer. Do NOT list projects on every peer or search memory for checkout paths. Choose the child's provider and model in target, e.g. target:{providerInstanceId:\"codex\", model:\"gpt-6.1-terra\", options:[{id:\"reasoningEffort\", value:\"xhigh\"}]}. The provider field is target.providerInstanceId; target.instanceId is accepted as an alias (both at once must match). thread.launch spells the same choice modelSelection:{instanceId, model, options}. provider.list names instances, models and option ids; the result's started shows what the child got. Workers cannot start children (depth 1). Completion wakes this thread; remote tasks return boardId and auto-resolve host on subsequent thread.send/status/read/wait/interrupt. With cwd locally the child is filed under the registered project that holds that folder; without cwd it takes this thread's project and folder. continueFrom (a finished review child's taskId) needs role:'review' and keeps that reviewer's conversation for the next round; for any other follow-up with the same child, send to its childThreadId with thread.send, which starts a new round of that child. attachments (absolute file paths in this thread's workspace, thread folder or scratch folder) go with the task's first message.",
     "annotations": {
       "title": "Delegate a task",
       "idempotentHint": false,

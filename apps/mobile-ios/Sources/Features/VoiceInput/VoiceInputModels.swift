@@ -598,6 +598,45 @@ private final class AVAudioRecorderDelegateBridge: NSObject, AVAudioRecorderDele
 }
 #endif
 
+/// One available audio input port abstracted for testable preferred-microphone ordering (`P1-09`,
+/// RN `apps/mobile/src/lib/microphonePriority.ts`).
+public struct VoiceAudioInputDescriptor: Sendable, Equatable, Hashable {
+    public let uid: String
+    public let name: String
+    public let kind: SettingsMicrophoneKind
+
+    public init(uid: String, name: String, kind: SettingsMicrophoneKind) {
+        self.uid = uid
+        self.name = name
+        self.kind = kind
+    }
+}
+
+/// Pure microphone priority resolver matching `apps/mobile/src/lib/microphonePriority.ts`.
+public enum VoiceMicrophonePriority {
+    /// Picks the highest-ranked available input according to `preferredOrder` (exact device UID
+    /// entries first in user order, then kind wildcards `.wired`/`.bluetooth`/`.carPlay`/`.builtIn`).
+    public static func selectPreferredInput(
+        available: [VoiceAudioInputDescriptor],
+        preferredOrder: [SettingsMicrophoneEntry]
+    ) -> VoiceAudioInputDescriptor? {
+        guard !available.isEmpty else { return nil }
+        let listedUIDs = Set(preferredOrder.compactMap { $0.isDevice ? $0.uid : nil })
+        for entry in preferredOrder {
+            if entry.isDevice, let uid = entry.uid {
+                if let exact = available.first(where: { $0.uid == uid }) {
+                    return exact
+                }
+            } else {
+                if let byKind = available.first(where: { $0.kind == entry.kind && !listedUIDs.contains($0.uid) }) {
+                    return byKind
+                }
+            }
+        }
+        return available.first
+    }
+}
+
 /// AVFoundation audio recorder actor guarded by `#if canImport(AVFoundation)` so macOS SwiftPM
 /// and iOS targets compile cleanly with zero platform bleed.
 public actor AVFoundationVoiceRecorder: VoiceAudioRecording {
@@ -607,8 +646,15 @@ public actor AVFoundationVoiceRecorder: VoiceAudioRecording {
     #endif
     private var recordingURL: URL?
     private var eventHandler: (@Sendable (VoiceRecordingEvent) -> Void)?
+    private let preferredMicrophoneOrder: @Sendable () async -> [SettingsMicrophoneEntry]
 
-    public init() {}
+    public init(
+        preferredMicrophoneOrder: @escaping @Sendable () async -> [SettingsMicrophoneEntry] = {
+            await MainActor.run { SettingsPreferences.app.document.resolvedMicrophones }
+        }
+    ) {
+        self.preferredMicrophoneOrder = preferredMicrophoneOrder
+    }
 
     public func setEventHandler(_ handler: (@Sendable (VoiceRecordingEvent) -> Void)?) async {
         eventHandler = handler
@@ -620,8 +666,25 @@ public actor AVFoundationVoiceRecorder: VoiceAudioRecording {
         activeDelegate = nil
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+        try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
+        let preferredOrder = await preferredMicrophoneOrder()
+        if let availablePorts = session.availableInputs, !availablePorts.isEmpty {
+            let descriptors = availablePorts.map { port in
+                VoiceAudioInputDescriptor(
+                    uid: port.uid,
+                    name: port.portName,
+                    kind: Self.microphoneKind(for: port.portType)
+                )
+            }
+            if let chosen = VoiceMicrophonePriority.selectPreferredInput(
+                available: descriptors,
+                preferredOrder: preferredOrder
+            ),
+               let port = availablePorts.first(where: { $0.uid == chosen.uid }) {
+                try? session.setPreferredInput(port)
+            }
+        }
         #endif
         let fileURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("goat-voice-\(UUID().uuidString).wav")
@@ -734,6 +797,21 @@ public actor AVFoundationVoiceRecorder: VoiceAudioRecording {
         return nil
         #endif
     }
+
+    #if os(iOS) && canImport(AVFoundation)
+    private static func microphoneKind(for portType: AVAudioSession.Port) -> SettingsMicrophoneKind {
+        switch portType {
+        case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE:
+            return .bluetooth
+        case .carAudio:
+            return .carPlay
+        case .headsetMic, .usbAudio, .lineIn:
+            return .wired
+        default:
+            return .builtIn
+        }
+    }
+    #endif
 }
 
 /// Explicit fallback when no speech transcriber is wired for the current environment.

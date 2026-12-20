@@ -39,15 +39,26 @@ final class S12PullRequestsSnapshotTests: XCTestCase {
         let listVM = PullRequestsViewModel(coordinator: coordinator)
         await listVM.load()
 
-        // 2. PR Detail (Overview, Guide, Activity)
+        // 2. PR Detail (Overview with ready 2-layer stacked merge, Guide, Activity) + Draft-in-stack PR (#6540)
         let detailVM = PullRequestDetailViewModel(target: target, coordinator: coordinator)
         await detailVM.loadAll()
+
+        let draftTarget = GoatPullRequestTarget(
+            environmentId: "cc-linux-01",
+            projectId: "proj-pen",
+            repository: "goat-si/pen",
+            number: 6540
+        )
+        let draftDetailVM = PullRequestDetailViewModel(target: draftTarget, coordinator: coordinator)
+        await draftDetailVM.loadAll()
 
         // 3. Guide stop + diff
         let guideEnvelope = try await client.loadPullRequestReviewGuide(target: target)
         let diffPage = try await client.loadPullRequestDiff(target: target, commit: nil, cursor: nil)
         let viewedPaths = try await client.loadPullRequestFilesViewed(target: target)
         let activity = try await client.loadPullRequestActivity(target: target)
+        let reviewerCandidates = try await client.loadPullRequestReviewerCandidates(target: target, query: nil)
+        let labelCandidates = try await client.loadPullRequestLabelCandidates(target: target)
         let threadLinks = try await client.loadThreadLinkedPullRequests(
             thread: GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
         )
@@ -86,6 +97,7 @@ final class S12PullRequestsSnapshotTests: XCTestCase {
                 ))),
                 ("s12-thread-pull-requests", AnyView(ThreadPullRequestsContentView(links: threadLinks))),
                 ("s12-pr-overview", AnyView(PullRequestOverviewContentView(viewModel: detailVM))),
+                ("s12-pr-draft-stack-overview", AnyView(PullRequestOverviewContentView(viewModel: draftDetailVM))),
                 ("s12-pr-activity", AnyView(PullRequestActivityContentView(viewModel: detailVM))),
                 ("s12-pr-guide-outline", AnyView(PullRequestGuideTabContentView(
                     target: target,
@@ -149,6 +161,30 @@ final class S12PullRequestsSnapshotTests: XCTestCase {
                     canReact: true,
                     hasMoreReplies: activity.discussions.first?.nextCommentsCursor != nil
                 ))),
+                ("s12-pr-reviewers", AnyView(PullRequestReviewersContentView(
+                    number: target.number,
+                    repository: target.repository,
+                    candidates: reviewerCandidates.reviewers
+                ))),
+                ("s12-pr-labels", AnyView(PullRequestLabelsContentView(
+                    number: target.number,
+                    repository: target.repository,
+                    candidates: labelCandidates.labels
+                ))),
+                ("s12-pr-inline-comment", AnyView(PullRequestInlineCommentContentView(
+                    number: target.number,
+                    path: "apps/mobile-ios/Sources/Features/Inbox/InboxViewModel.swift",
+                    position: .added(newLine: 43),
+                    code: "guard busyItemIDs.insert(itemID).inserted else {",
+                    bodyText: "Looks good — consider adding a unit test for concurrent taps.",
+                    isEditing: true
+                ))),
+                ("s12-pr-edit", AnyView(PullRequestEditContentView(
+                    field: .body,
+                    number: target.number,
+                    repository: target.repository,
+                    draftText: detailVM.detail?.body ?? "Updates pull request routes and parity controls."
+                ))),
             ]
 
             for (name, content) in shots {
@@ -163,7 +199,7 @@ final class S12PullRequestsSnapshotTests: XCTestCase {
                 written.append(file.lastPathComponent)
             }
         }
-        XCTAssertEqual(written.count, 24)
+        XCTAssertEqual(written.count, 34)
     }
 
     private func write<V: View>(_ view: V, to url: URL) throws {

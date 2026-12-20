@@ -1,5 +1,6 @@
 package si.goat.mobile.features.goatbotfull
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -264,6 +265,7 @@ private fun GoatBotInsetCard(
         shape = RoundedCornerShape(GoatTokens.CardRadius),
         color = colors.groupedCard,
         contentColor = colors.foreground,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {

@@ -19,10 +19,16 @@ struct PairingPillButton: View {
                 }
                 Text(title).font(.subheadline.weight(.medium))
             }
-            .foregroundStyle(tone == .primary ? palette.screen.color : palette.foreground.color)
+            .foregroundStyle(tone == .primary ? palette.primaryForeground.color : palette.foreground.color)
             .padding(.horizontal, 16)
             .frame(minHeight: 44)
-            .background(Capsule().fill(tone == .primary ? palette.foreground.color : palette.recessedTray.color))
+            .background(
+                Capsule().fill(
+                    tone == .primary
+                        ? palette.foreground.color
+                        : (RNWorkspaceSurfaces.isDark(palette) ? palette.recessedTray.color : palette.groupedCard.color)
+                )
+            )
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -32,7 +38,7 @@ struct PairingPillButton: View {
     }
 }
 
-/// Opaque grouped card used by every pairing section.
+/// Opaque grouped card used by every pairing section (RN `rounded-[26px] border-continuous bg-grouped-card`).
 struct PairingCardBackground: ViewModifier {
     @Environment(\.goatPalette) private var palette
     var padding: CGFloat = 20
@@ -41,11 +47,7 @@ struct PairingCardBackground: ViewModifier {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(palette.groupedCard.color))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-            )
+            .background(RoundedRectangle(cornerRadius: 26, style: .continuous).fill(RNWorkspaceSurfaces.cardAlt(for: palette)))
     }
 }
 
@@ -137,7 +139,7 @@ struct PairingScanCard: View {
                 }
                 pasteButton(tone: pastePrimary ? .primary : .secondary)
                 PairingPillButton(title: "Enter link manually", systemImage: "keyboard", isDisabled: viewModel.actionsDisabled) {
-                    viewModel.advancedExpanded = true
+                    viewModel.enterManual()
                 }
             }
         }

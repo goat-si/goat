@@ -68,14 +68,9 @@ class Wave12F2Pass5Test {
             if (result == CoreActionResult.Accepted) prefs.value = prefs.value.copy(themeMode = mode)
             return result
         }
-        override suspend fun setThemeId(themeId: String): CoreActionResult {
-            calls += "theme:$themeId"
-            if (result == CoreActionResult.Accepted) prefs.value = prefs.value.copy(themeId = themeId)
-            return result
-        }
-        override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-            calls += "dynamic:$enabled"
-            prefs.value = prefs.value.copy(dynamicColorEnabled = enabled)
+        override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+            calls += (if (darkTheme) "dark:" else "light:") + themeId
+            if (result == CoreActionResult.Accepted) prefs.value = prefs.value.withThemeIdForAppearance(darkTheme, themeId)
             return result
         }
     }
@@ -107,18 +102,24 @@ class Wave12F2Pass5Test {
         advanceUntilIdle()
         vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_SCHEME, SettingsColorScheme.entries.indexOf(SettingsColorScheme.DARK)))
         advanceUntilIdle()
-        assertEquals(listOf("theme:ocean", "mode:DARK"), store.calls)
+        assertEquals(listOf("dark:ocean", "mode:DARK"), store.calls)
         assertTrue("theme writes never reach the host snapshot", service.applied.isEmpty())
-        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        // N8-507: Light and Dark are separate; picking Dark leaves Light on GOAT.
+        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == "goat-code" }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        assertEquals("stock", store.prefs.value.activeThemeId(darkTheme = false))
+        assertEquals("ocean", store.prefs.value.activeThemeId(darkTheme = true))
         assertEquals(SettingsColorScheme.entries.indexOf(SettingsColorScheme.DARK), choice(vm, SettingsControlIds.APPEARANCE_SCHEME).selectedIndex)
 
-        // Material You comes from the app's preferences; picking GOAT stores the stock id and turns system colors off.
-        store.prefs.value = store.prefs.value.copy(dynamicColorEnabled = true)
+        // Material You on Light only; Dark keeps Ocean. GOAT writes the stock id for Light.
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_LIGHT_THEME, options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }))
         advanceUntilIdle()
-        assertEquals(options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
         vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_LIGHT_THEME, options.indexOfFirst { it.id == "goat-code" }))
         advanceUntilIdle()
-        assertEquals(listOf("theme:stock", "dynamic:false"), store.calls.drop(2))
+        assertEquals(listOf("light:material-you", "light:stock"), store.calls.drop(2))
+        assertEquals("ocean", store.prefs.value.activeThemeId(darkTheme = true))
 
         // Other Appearance controls still go to the service; a refused theme write shows its reason.
         vm.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_RENDER_MATH, false))

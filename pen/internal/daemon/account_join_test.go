@@ -48,6 +48,42 @@ func waitUntil(t *testing.T, timeout time.Duration, desc string, cond func() boo
 	}
 }
 
+// waitForPendingApproval returns the pending_approval status once the joiner has queued its
+// request on an online member. On a loaded runner (or if an existing member is still reconnecting
+// its relay link), AccountLoginComplete may return waiting_for_online_member after
+// AccountJoinInitialWait while the background worker retries every AccountJoinRetry (#6645).
+func waitForPendingApproval(
+	t *testing.T,
+	d *Daemon,
+	initial *AccountMeshJoinStatus,
+	timeout time.Duration,
+	label string,
+) *AccountMeshJoinStatus {
+	t.Helper()
+	if initial != nil && initial.State == "pending_approval" && initial.RequestID != "" {
+		return initial
+	}
+	if initial == nil || initial.State != "waiting_for_online_member" {
+		t.Fatalf("%s meshJoin = %+v, want pending_approval (or waiting_for_online_member while retrying)", label, initial)
+	}
+	var pending *AccountMeshJoinStatus
+	waitUntil(t, timeout, label+" reaching pending_approval", func() bool {
+		mj := d.AccountStatus().MeshJoin
+		if mj == nil {
+			return false
+		}
+		if mj.State == "pending_approval" && mj.RequestID != "" {
+			pending = mj
+			return true
+		}
+		if mj.State != "waiting_for_online_member" && mj.State != "joining" {
+			t.Fatalf("%s meshJoin reached unexpected state %+v, want pending_approval", label, mj)
+		}
+		return false
+	})
+	return pending
+}
+
 func TestFinalizeJoinedAccountKeepsOnboardingTokenUntilRefresh(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -201,18 +237,16 @@ func TestDaemonAccountLoginLockedMeshQueuesWatchesApprovesAndJoins(t *testing.T)
 	if err != nil {
 		t.Fatalf("machine B login failed: %v", err)
 	}
-	if resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("machine B meshJoin = %+v, want pending_approval", resB.MeshJoin)
-	}
-	if resB.Account.SignedIn {
+	pendingB := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B")
+	if b.d.AccountStatus().SignedIn {
 		t.Fatal("machine B must NOT report SignedIn=true while pending_approval (P0 #2)")
 	}
-	if resB.MeshJoin.QueuedBy != "machine-a" {
-		t.Fatalf("queuedBy = %q, want machine-a", resB.MeshJoin.QueuedBy)
+	if pendingB.QueuedBy != "machine-a" {
+		t.Fatalf("queuedBy = %q, want machine-a", pendingB.QueuedBy)
 	}
 	wantFP := ident.Fingerprint(b.id.NoisePub)
-	if resB.MeshJoin.Fingerprint != wantFP {
-		t.Fatalf("fingerprint = %q, want %q", resB.MeshJoin.Fingerprint, wantFP)
+	if pendingB.Fingerprint != wantFP {
+		t.Fatalf("fingerprint = %q, want %q", pendingB.Fingerprint, wantFP)
 	}
 
 	// Machine A's watcher MUST receive the sanitized pending request immediately (T5: no Card/assertion leak).
@@ -307,13 +341,11 @@ func TestDaemonAccountLoginDeniedBlocksFor24hAndBlocksClientAssertion(t *testing
 	if err != nil {
 		t.Fatalf("machine B first login failed: %v", err)
 	}
-	if resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("expected pending_approval, got %+v", resB.MeshJoin)
-	}
+	pendingB := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B first login")
 
 	// Machine A denies Machine B (24h cooldown).
 	var denyRes map[string]any
-	if err := Call(a.st, Request{Op: "account.deny", Subject: resB.MeshJoin.RequestID}, &denyRes); err != nil {
+	if err := Call(a.st, Request{Op: "account.deny", Subject: pendingB.RequestID}, &denyRes); err != nil {
 		t.Fatalf("machine A deny failed: %v", err)
 	}
 
@@ -454,9 +486,7 @@ func TestDaemonAccountLoginFailClosedOnNonSoloMesh(t *testing.T) {
 		if err != nil {
 			t.Fatalf("login complete: %v", err)
 		}
-		if resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-			t.Fatalf("meshJoin = %+v, want pending_approval", resB.MeshJoin)
-		}
+		waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "mid-wait machine B")
 
 		// Mid-wait: pair a phone on Machine B (write <data_dir>/mesh/phones.json) BEFORE approval!
 		meshDir := filepath.Join(rootDir, "mesh")
@@ -606,9 +636,7 @@ func TestDaemonAccountLoginLogoutCancelsBackgroundWorkerAndKeepsZeroRelay(t *tes
 	if err != nil {
 		t.Fatalf("machine B login failed: %v", err)
 	}
-	if resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("expected pending_approval, got %+v", resB.MeshJoin)
-	}
+	waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "logout machine B")
 
 	// Machine B logs out while pending_approval -> must NOT deadlock, must cancel worker & clear status.
 	logoutRes, err := b.d.AccountLogoutContext(ctx)
@@ -783,12 +811,10 @@ func TestDaemonAccountApproveAndDenyWireFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b1 login: %v", err)
 	}
-	if resB1.MeshJoin == nil || resB1.MeshJoin.State != "pending_approval" || resB1.MeshJoin.RequestID == "" {
-		t.Fatalf("b1 meshJoin = %+v, want pending_approval with RequestID", resB1.MeshJoin)
-	}
+	pendingB1 := waitForPendingApproval(t, b1.d, resB1.MeshJoin, 10*time.Second, "b1")
 	resp1 := sendRawControlJSON(t, a.st, map[string]any{
 		"op":      "account.approve",
-		"subject": resB1.MeshJoin.RequestID,
+		"subject": pendingB1.RequestID,
 	})
 	if strings.Contains(resp1, `"error"`) || !strings.Contains(resp1, `"member"`) {
 		t.Fatalf("approve(subject) failed: %s", resp1)
@@ -811,16 +837,14 @@ func TestDaemonAccountApproveAndDenyWireFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b2 login: %v", err)
 	}
-	if resB2.MeshJoin == nil || resB2.MeshJoin.State != "pending_approval" || resB2.MeshJoin.RequestID == "" {
-		t.Fatalf("b2 meshJoin = %+v, want pending_approval with RequestID", resB2.MeshJoin)
-	}
-	approver2 := byName[resB2.MeshJoin.QueuedBy]
+	pendingB2 := waitForPendingApproval(t, b2.d, resB2.MeshJoin, 10*time.Second, "b2")
+	approver2 := byName[pendingB2.QueuedBy]
 	if approver2 == nil {
-		t.Fatalf("unknown QueuedBy %q for b2", resB2.MeshJoin.QueuedBy)
+		t.Fatalf("unknown QueuedBy %q for b2", pendingB2.QueuedBy)
 	}
 	resp2 := sendRawControlJSON(t, approver2, map[string]any{
 		"op": "account.approve",
-		"id": resB2.MeshJoin.RequestID,
+		"id": pendingB2.RequestID,
 	})
 	if strings.Contains(resp2, `"error"`) || !strings.Contains(resp2, `"member"`) {
 		t.Fatalf("approve(id) failed: %s", resp2)
@@ -840,16 +864,14 @@ func TestDaemonAccountApproveAndDenyWireFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("b3 login: %v", err)
 	}
-	if resB3.MeshJoin == nil || resB3.MeshJoin.State != "pending_approval" || resB3.MeshJoin.RequestID == "" {
-		t.Fatalf("b3 meshJoin = %+v, want pending_approval with RequestID", resB3.MeshJoin)
-	}
-	denier3 := byName[resB3.MeshJoin.QueuedBy]
+	pendingB3 := waitForPendingApproval(t, b3.d, resB3.MeshJoin, 10*time.Second, "b3")
+	denier3 := byName[pendingB3.QueuedBy]
 	if denier3 == nil {
-		t.Fatalf("unknown QueuedBy %q for b3", resB3.MeshJoin.QueuedBy)
+		t.Fatalf("unknown QueuedBy %q for b3", pendingB3.QueuedBy)
 	}
 	resp3 := sendRawControlJSON(t, denier3, map[string]any{
 		"op":      "account.deny",
-		"subject": resB3.MeshJoin.RequestID,
+		"subject": pendingB3.RequestID,
 	})
 	if strings.Contains(resp3, `"error"`) || !strings.Contains(resp3, `"denied"`) {
 		t.Fatalf("deny(subject) failed: %s", resp3)

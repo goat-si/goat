@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import java.time.ZoneId
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -19,47 +20,6 @@ import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
-data class GoatBotFullUiState(
-    val loadState: GoatBotLoadState = GoatBotLoadState.Idle,
-    val composerText: String = "",
-    val isSending: Boolean = false,
-    val answeringMessageIds: Set<String> = emptySet(),
-    val respondingApprovalId: String? = null,
-    val closedApprovalIds: Set<String> = emptySet(),
-    val savingProposalIds: Set<String> = emptySet(),
-    val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
-    val togglingRoutineIds: Set<String> = emptySet(),
-    val runningRoutineIds: Set<String> = emptySet(),
-    val pendingRunConfirmation: GoatBotRunConfirmation? = null,
-    val showAllRoutines: Boolean = false,
-    val actionErrorMessage: String? = null,
-    val statusBannerMessage: String? = null,
-    val rows: List<GoatBotChatRow> = emptyList(),
-    val canSubmit: Boolean = false,
-    val visibleRoutines: List<GoatBotRoutine> = emptyList(),
-    /** Injected-clock reading taken when this state was rendered; screens format relative times with it. */
-    val nowMillis: Long = 0L,
-    val homeSheetOpen: Boolean = false,
-    val homeTab: GoatBotHomeTab = GoatBotHomeTab.HOME,
-    val isSwitchingChat: Boolean = false,
-    val findOpen: Boolean = false,
-    val findQuery: String = "",
-    val findMatchEntryIds: List<String> = emptyList(),
-    val findSelectedIndex: Int = -1,
-    val attachments: List<GoatBotDraftAttachment> = emptyList(),
-    val pendingResetMemoryConfirmation: Boolean = false,
-    val isResettingMemory: Boolean = false,
-    val isResettingSession: Boolean = false,
-    val isStoppingRun: Boolean = false,
-    val draftOccupiedAlertVisible: Boolean = false,
-    val modelPickerOpen: Boolean = false,
-    val showsStopAction: Boolean = false,
-    val composerMenuActions: List<GoatBotComposerMenuAction> = emptyList(),
-) {
-    val snapshot: GoatBotFullSnapshot?
-        get() = (loadState as? GoatBotLoadState.Loaded)?.snapshot
-}
-
 class GoatBotFullViewModel(
     private val service: GoatBotFullService = UnconfiguredGoatBotFullService(),
     private val biometricAuthorizer: M4CBiometricAuthorizer = FailClosedM4CBiometricAuthorizer(),
@@ -69,11 +29,28 @@ class GoatBotFullViewModel(
 ) : ViewModel() {
     private val writeMutex = Mutex()
     private val loadGeneration = AtomicLong(0L)
+    private val searchGeneration = AtomicLong(0L)
+    private val peekGeneration = AtomicLong(0L)
+    private var updatesJob: Job? = null
+    private val discardedEntryIds = HashSet<String>()
+    private var cachedEntriesRef: List<GoatBotEntry>? = null
+    private var cachedDiscardedSize: Int = 0
+    private var cachedDayEpoch: Long = Long.MIN_VALUE
+    private var cachedRows: List<GoatBotChatRow> = emptyList()
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
+    private val _transcriptState = MutableStateFlow(GoatBotTranscriptState())
+    val transcriptState: StateFlow<GoatBotTranscriptState> = _transcriptState.asStateFlow()
+    private val _streamingEntry = MutableStateFlow<GoatBotEntry.Bot?>(null)
+    val streamingEntry: StateFlow<GoatBotEntry.Bot?> = _streamingEntry.asStateFlow()
+
+    internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
 
     init {
-        _uiState.value = render(_uiState.value)
+        val initial = render(_uiState.value)
+        _uiState.value = initial
+        _transcriptState.value = initial.toTranscriptState()
+        _streamingEntry.value = initial.extractStreamingEntry()
     }
 
     fun load() {
@@ -100,13 +77,40 @@ class GoatBotFullViewModel(
                 is M4CResult.Success -> {
                     if (generation != loadGeneration.get()) return@launch
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                    ensureLiveUpdatesStarted()
+                }
+            }
+        }
+    }
+
+    suspend fun loadAvatarImage(url: String): ByteArray? = service.loadAvatarImage(url)
+
+    private fun ensureLiveUpdatesStarted() {
+        if (updatesJob?.isActive == true) return
+        updatesJob = viewModelScope.launch {
+            service.observeUpdates().collect {
+                if (writeMutex.isLocked) return@collect
+                val generation = loadGeneration.incrementAndGet()
+                val refreshed = service.refreshFromLocalState()
+                if (refreshed is M4CResult.Success && generation == loadGeneration.get()) {
+                    edit { it.copy(loadState = GoatBotLoadState.Loaded(refreshed.value)) }
                 }
             }
         }
     }
 
     fun updateComposer(text: String) {
-        edit { it.copy(composerText = text) }
+        _uiState.update { prev ->
+            if (prev.composerText == text) return@update prev
+            val snap = prev.snapshot
+            val ready = snap?.isOnline == true && snap.refusedBy == null && snap.availability == GoatBotAvailability.READY
+            val hasDraft = text.isNotBlank() || prev.attachments.isNotEmpty()
+            prev.copy(
+                composerText = text,
+                canSubmit = ready && GoatBotComposerRules.canSubmit(text, prev.attachments.size, true),
+                showsStopAction = !hasDraft && !snap?.activeRunId.isNullOrBlank(),
+            )
+        }
     }
 
     fun send() {
@@ -223,8 +227,10 @@ class GoatBotFullViewModel(
 
     fun setRoutineEnabled(routineId: String, enabled: Boolean) {
         val state = _uiState.value
-        if (routineId in state.togglingRoutineIds) return
+        if (routineId in state.togglingRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false) return
         val routine = state.snapshot?.routines?.firstOrNull { it.id == routineId } ?: return
+        if (routine.workTrigger && state.snapshot?.routineContext?.canManage != true) return
         edit { it.copy(togglingRoutineIds = it.togglingRoutineIds + routineId, actionErrorMessage = null) }
         viewModelScope.launch {
             try {
@@ -249,7 +255,8 @@ class GoatBotFullViewModel(
 
     fun requestRunRoutine(routineId: String) {
         val state = _uiState.value
-        if (routineId in state.runningRoutineIds) return
+        if (routineId in state.runningRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false) return
         val snapshot = state.snapshot ?: return
         val routine = snapshot.routines.firstOrNull { it.id == routineId } ?: return
         if (routine.schedule is GoatBotRoutineSchedule.Webhook) return
@@ -264,14 +271,13 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun cancelRunRoutine() {
-        edit { it.copy(pendingRunConfirmation = null) }
-    }
+    fun cancelRunRoutine() = edit { it.copy(pendingRunConfirmation = null) }
 
     fun confirmRunRoutine(confirmation: GoatBotRunConfirmation) {
         val state = _uiState.value
         if (state.pendingRunConfirmation != confirmation) return
-        if (confirmation.routineId in state.runningRoutineIds) return
+        if (confirmation.routineId in state.runningRoutineIds || routineEdits.state.value.busy || state.snapshot?.isOnline != true ||
+            state.snapshot?.routineContext?.canOperate == false || state.snapshot?.routines?.none { it.id == confirmation.routineId } != false) return
         edit {
             it.copy(
                 pendingRunConfirmation = null,
@@ -295,39 +301,227 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun toggleShowAllRoutines() {
-        edit { it.copy(showAllRoutines = !it.showAllRoutines) }
+    fun toggleShowAllRoutines() = edit { it.copy(showAllRoutines = !it.showAllRoutines) }
+
+    fun dismissBanners() = edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
+
+    // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
+    fun openHomeSheet() {
+        edit { it.copy(homeSheetOpen = true, findOpen = false, actionErrorMessage = null) }
+        if (uiState.value.snapshot?.routineContext != null) load()
     }
 
-    fun dismissBanners() {
-        edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
+    fun dismissActionError() = edit { it.copy(actionErrorMessage = null) }
+
+    fun closeHomeSheet() {
+        searchGeneration.incrementAndGet()
+        peekGeneration.incrementAndGet()
+        edit {
+            it.copy(
+                homeSheetOpen = false, peekTaskId = null, peekSearchHit = null,
+                peekLoading = false, peekFailed = false, peekData = null, taskSearch = GoatBotTaskSearchUiState(),
+            )
+        }
     }
-
-    fun openHomeSheet() = edit { it.copy(homeSheetOpen = true, findOpen = false) }
-
-    fun closeHomeSheet() = edit { it.copy(homeSheetOpen = false) }
 
     fun selectHomeTab(tab: GoatBotHomeTab) = edit { it.copy(homeTab = tab) }
+
+    fun toggleShowAllFinishedTasks() = edit { it.copy(showAllFinishedTasks = !it.showAllFinishedTasks) }
+
+    fun hideSuggestion(suggestionId: GoatBotSuggestionId) = runMutating(
+        markBusy = { it.copy(actionErrorMessage = null) }, clearBusy = { it }, call = { service.hideSuggestion(suggestionId) },
+    )
+
+    fun stopFollowingThread(environmentId: String, threadId: String) {
+        val key = "$environmentId:$threadId"
+        if (key in _uiState.value.stoppingFollowedThreadKeys) return
+        runMutating(
+            markBusy = { it.copy(stoppingFollowedThreadKeys = it.stoppingFollowedThreadKeys + key, actionErrorMessage = null) },
+            clearBusy = { it.copy(stoppingFollowedThreadKeys = it.stoppingFollowedThreadKeys - key) },
+            call = { service.stopFollowingThread(environmentId, threadId) },
+            formatError = { "Could not stop following this thread." },
+        )
+    }
+
+    fun updateTaskSearchQuery(text: String) {
+        val tooLong = GoatBotHomeWorkLogic.isTaskSearchTooLong(text)
+        val normalized = GoatBotHomeWorkLogic.normalizedSearchQuery(text)
+        val generation = searchGeneration.incrementAndGet()
+        if (normalized == null) {
+            edit { it.copy(taskSearch = GoatBotTaskSearchUiState(query = text, tooLong = tooLong)) }
+            return
+        }
+        edit { it.copy(taskSearch = GoatBotTaskSearchUiState(query = text, loading = true)) }
+        viewModelScope.launch {
+            val result = service.searchBotTasks(normalized)
+            if (generation != searchGeneration.get()) return@launch
+            edit { state ->
+                when (result) {
+                    is M4CResult.Failure -> state.copy(
+                        taskSearch = state.taskSearch.copy(loading = false, failed = true),
+                    )
+                    is M4CResult.Success -> state.copy(
+                        taskSearch = state.taskSearch.copy(loading = false, failed = false, result = result.value),
+                    )
+                }
+            }
+        }
+    }
+
+    fun retryTaskSearch() = updateTaskSearchQuery(_uiState.value.taskSearch.query)
+
+    fun openTaskPeek(taskId: String, fromSearch: GoatBotTaskSearchHit? = null) {
+        val snap = _uiState.value.snapshot ?: return
+        if (!GoatBotHomeWorkLogic.isWorkListEnabled(snap)) return
+        val local = snap.workTasks.firstOrNull { it.taskId == taskId }
+        val fallback = local?.let { GoatBotTaskPeek(it.taskId, it.activityPreview, it.threads) }
+        val generation = peekGeneration.incrementAndGet()
+        edit { it.copy(peekTaskId = taskId, peekSearchHit = fromSearch, peekLoading = true, peekFailed = false, peekData = fallback) }
+        viewModelScope.launch {
+            val loaded = service.loadTaskPeek(taskId)
+            if (generation != peekGeneration.get()) return@launch
+            edit { state ->
+                when (loaded) {
+                    is M4CResult.Success -> state.copy(peekLoading = false, peekFailed = false, peekData = loaded.value ?: state.peekData)
+                    is M4CResult.Failure -> state.copy(peekLoading = false, peekFailed = true)
+                }
+            }
+        }
+    }
+
+    fun closeTaskPeek() {
+        peekGeneration.incrementAndGet()
+        edit { it.copy(peekTaskId = null, peekSearchHit = null, peekLoading = false, peekFailed = false, peekData = null) }
+    }
 
     fun openNewChat() {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
-        runMutating(
-            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isSwitchingChat = false) },
-            call = { service.openNewChat() },
-        )
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
     }
 
     fun reopenClosedChat() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isSwitchingChat || !snap.chatTabsSupported || !snap.canReopenClosedChat) return
-        runMutating(
-            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isSwitchingChat = false) },
-            call = { service.reopenClosedChat() },
-        )
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
+    }
+
+    fun selectChatTab(tabId: String, threadId: String) {
+        val state = _uiState.value
+        if (state.isSwitchingChat || state.snapshot?.activeChatTabId == tabId) return
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
+    }
+
+    fun closeChatTab(threadId: String) {
+        val state = _uiState.value
+        if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.closeChatTab(threadId) })
+    }
+
+    /** Sends a follow-up prompt triggered by a GenUI card inside GOAT Bot chat (`S5-05`). */
+    fun sendFollowUp(text: String) {
+        val trimmed = text.trim()
+        val snap = _uiState.value.snapshot
+        if (trimmed.isEmpty() || _uiState.value.isSending || snap?.isOnline != true) return
+        runMutating({ it.copy(isSending = true, actionErrorMessage = null) }, { it.copy(isSending = false) }, { service.sendMessage(trimmed) })
+    }
+
+    /** Retries a failed/queued user message (`GoatBotUserBubble` Retry parity). */
+    fun retryMessage(entryId: String) {
+        val state = _uiState.value
+        if (state.isSending || state.snapshot?.isOnline != true) return
+        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
+            ?.firstOrNull { it.id == entryId } ?: return
+        val trimmed = target.text.trim()
+        if (trimmed.isEmpty()) return
+        edit { it.copy(isSending = true, actionErrorMessage = null) }
+        viewModelScope.launch {
+            try {
+                writeMutex.withLock {
+                    when (val result = service.sendMessage(trimmed)) {
+                        is M4CResult.Failure -> edit { it.copy(actionErrorMessage = result.error.message) }
+                        is M4CResult.Success -> {
+                            discardedEntryIds.add(entryId)
+                            applySnapshot(result.value)
+                        }
+                    }
+                }
+            } finally {
+                edit { it.copy(isSending = false) }
+            }
+        }
+    }
+
+    /** Moves a failed/queued user message back into the composer for editing (`GoatBotUserBubble` Edit parity). */
+    fun editFailedMessage(entryId: String) {
+        val state = _uiState.value
+        val target = state.snapshot?.entries?.filterIsInstance<GoatBotEntry.User>()
+            ?.firstOrNull { it.id == entryId } ?: return
+        if (state.composerText.isNotBlank() || state.attachments.isNotEmpty()) {
+            edit { it.copy(draftOccupiedAlertVisible = true) }
+            return
+        }
+        discardedEntryIds.add(entryId)
+        edit { it.copy(composerText = target.text, actionErrorMessage = null) }
+    }
+
+    /** Discards a failed/queued user message from the transcript (`GoatBotUserBubble` Discard parity). */
+    fun discardMessage(entryId: String) {
+        if (discardedEntryIds.add(entryId)) {
+            edit { it }
+        }
+    }
+
+    /** Proactive bot actions (`S3-08`). */
+    fun loadProactiveBriefings(limit: Int = 10) {
+        viewModelScope.launch {
+            when (val res = service.loadProactiveBriefings(limit)) {
+                is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
+                is M4CResult.Success -> edit { state ->
+                    val snap = state.snapshot ?: return@edit state
+                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
+                }
+            }
+        }
+    }
+
+    fun dismissProactiveBriefing(briefingId: String) {
+        viewModelScope.launch {
+            when (val res = service.dismissProactiveBriefing(briefingId)) {
+                is M4CResult.Failure -> edit { it.copy(actionErrorMessage = res.error.message) }
+                is M4CResult.Success -> edit { state ->
+                    val snap = state.snapshot ?: return@edit state
+                    state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(proactive = res.value)))
+                }
+            }
+        }
+    }
+
+    fun loadOlderHistory() {
+        val state = _uiState.value
+        val snap = state.snapshot ?: return
+        if (state.isLoadingOlderHistory || !snap.hasMoreHistory) return
+        edit { it.copy(isLoadingOlderHistory = true) }
+        val generation = loadGeneration.get()
+        viewModelScope.launch {
+            try {
+                when (val result = service.loadOlderHistory()) {
+                    is M4CResult.Failure -> {
+                        if (generation == loadGeneration.get()) {
+                            edit { it.copy(actionErrorMessage = result.error.message) }
+                        }
+                    }
+                    is M4CResult.Success -> {
+                        if (generation == loadGeneration.get()) {
+                            edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                        }
+                    }
+                }
+            } finally {
+                edit { it.copy(isLoadingOlderHistory = false) }
+            }
+        }
     }
 
     fun openFind() {
@@ -375,24 +569,15 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun removeAttachment(id: String) = edit { state ->
-        state.copy(attachments = state.attachments.filterNot { it.id == id })
-    }
+    fun removeAttachment(id: String) = edit { it.copy(attachments = it.attachments.filterNot { a -> a.id == id }) }
 
-    fun reportAttachmentError(message: String) {
-        if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) }
-    }
+    fun reportAttachmentError(message: String) { if (message.isNotBlank()) edit { it.copy(actionErrorMessage = message) } }
 
     fun resetSession() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isResettingSession || !snap.isOnline || !snap.canResetSession) return
-        runMutating(
-            markBusy = { it.copy(isResettingSession = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isResettingSession = false) },
-            call = { service.resetSession() },
-            formatError = { "${GoatBotResetMemoryCopy.RESET_SESSION_FAILED}: ${it.message}" },
-        )
+        runMutating({ it.copy(isResettingSession = true, actionErrorMessage = null) }, { it.copy(isResettingSession = false) }, { service.resetSession() }, { "${GoatBotResetMemoryCopy.RESET_SESSION_FAILED}: ${it.message}" })
     }
 
     fun requestResetBotMemory() {
@@ -405,22 +590,13 @@ class GoatBotFullViewModel(
     fun confirmResetBotMemory() {
         val state = _uiState.value
         if (!state.pendingResetMemoryConfirmation || state.isResettingMemory) return
-        runMutating(
-            markBusy = { it.copy(pendingResetMemoryConfirmation = false, isResettingMemory = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isResettingMemory = false) },
-            call = { service.resetBotMemory() },
-            statusOnSuccess = GoatBotResetMemoryCopy.RESET_SUCCESS,
-        )
+        runMutating({ it.copy(pendingResetMemoryConfirmation = false, isResettingMemory = true, actionErrorMessage = null) }, { it.copy(isResettingMemory = false) }, { service.resetBotMemory() }, statusOnSuccess = GoatBotResetMemoryCopy.RESET_SUCCESS)
     }
 
     fun stopActiveRun() {
         val state = _uiState.value
         if (state.isStoppingRun || state.snapshot?.activeRunId.isNullOrBlank()) return
-        runMutating(
-            markBusy = { it.copy(isStoppingRun = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isStoppingRun = false) },
-            call = { service.stopActiveRun() },
-        )
+        runMutating({ it.copy(isStoppingRun = true, actionErrorMessage = null) }, { it.copy(isStoppingRun = false) }, { service.stopActiveRun() })
     }
 
     fun openModelPicker() {
@@ -430,13 +606,8 @@ class GoatBotFullViewModel(
 
     fun closeModelPicker() = edit { it.copy(modelPickerOpen = false) }
 
-    fun selectModel(selection: ComposerSelection) {
-        runMutating(
-            markBusy = { it.copy(modelPickerOpen = false, actionErrorMessage = null) },
-            clearBusy = { it },
-            call = { service.selectModel(selection) },
-        )
-    }
+    fun selectModel(selection: ComposerSelection) =
+        runMutating({ it.copy(modelPickerOpen = false, actionErrorMessage = null) }, { it }, { service.selectModel(selection) })
 
     private fun runMutating(
         markBusy: (GoatBotFullUiState) -> GoatBotFullUiState,
@@ -463,105 +634,62 @@ class GoatBotFullViewModel(
         }
     }
 
-    private suspend fun passedBiometric(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean {
-        if (!option.approves || !request.requiresBiometric) return true
-        return when (val outcome = biometricAuthorizer.authorize(GoatBotApprovalCopy.reason(request.presentation.title))) {
-            M4CBiometricOutcome.Authorized -> true
-            M4CBiometricOutcome.Cancelled -> {
-                edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.BIOMETRIC_CANCELLED) }
-                false
-            }
-            is M4CBiometricOutcome.Denied -> {
-                edit { it.copy(actionErrorMessage = outcome.detail) }
-                false
-            }
-            is M4CBiometricOutcome.Unavailable -> {
-                edit { it.copy(actionErrorMessage = outcome.detail) }
-                false
-            }
-        }
-    }
+    private suspend fun passedBiometric(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean =
+        checkGoatBotBiometric(biometricAuthorizer, request, option) { msg -> edit { it.copy(actionErrorMessage = msg) } }
 
-    private suspend fun approvalUnchanged(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean {
-        if (!option.approves || !request.requiresBiometric) return true
-        return when (val read = service.readApproval(request.requestId)) {
-            is M4CResult.Failure -> {
-                edit { it.copy(actionErrorMessage = read.error.message) }
-                false
-            }
-            is M4CResult.Success -> {
-                if (read.value == null || read.value != request) {
-                    edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.changed(request.requestId)) }
-                    false
-                } else {
-                    true
-                }
-            }
-        }
-    }
+    private suspend fun approvalUnchanged(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean =
+        checkGoatBotApprovalUnchanged(service, request, option) { msg -> edit { it.copy(actionErrorMessage = msg) } }
 
-    private fun onRespondFailure(requestId: String, error: M4CServiceError) {
-        if (error is M4CServiceError.NotFound) {
-            edit { it.copy(closedApprovalIds = it.closedApprovalIds + requestId, actionErrorMessage = null) }
-        } else {
-            edit { it.copy(actionErrorMessage = error.message) }
-        }
-    }
+    private fun onRespondFailure(requestId: String, error: M4CServiceError) =
+        edit { applyGoatBotRespondFailure(it, requestId, error) }
 
     private fun approvalEntry(state: GoatBotFullUiState, requestId: String): GoatBotEntry.Approval? =
-        state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Approval>()
-            ?.firstOrNull { it.request.requestId == requestId }
+        findGoatBotApprovalEntry(state, requestId)
 
     private fun applySnapshot(
         snapshot: GoatBotFullSnapshot,
         submittedText: String? = null,
-        /** Only the attachments this send carried leave the draft; files added while it ran stay (review #4). */
         submittedAttachmentIds: Set<String> = emptySet(),
     ) {
         loadGeneration.incrementAndGet()
-        edit {
-            it.copy(
-                loadState = GoatBotLoadState.Loaded(snapshot),
-                composerText = if (submittedText != null && it.composerText == submittedText) "" else it.composerText,
-                attachments = if (submittedAttachmentIds.isEmpty()) it.attachments else it.attachments.filterNot { a -> a.id in submittedAttachmentIds },
-                actionErrorMessage = null,
-            )
-        }
+        edit { applyGoatBotLoadedSnapshot(it, snapshot, submittedText, submittedAttachmentIds) }
     }
 
     private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) {
-        _uiState.update { render(block(it)) }
+        var nextState: GoatBotFullUiState? = null
+        _uiState.update { prev -> render(block(prev)).also { nextState = it } }
+        nextState?.let {
+            _transcriptState.value = it.toTranscriptState()
+            _streamingEntry.value = it.extractStreamingEntry()
+        }
     }
 
     private fun render(state: GoatBotFullUiState): GoatBotFullUiState {
         val now = clock()
-        val snap = (state.loadState as? GoatBotLoadState.Loaded)?.snapshot
-        val sorted = GoatBotRoutineFormat.sort(snap?.routines.orEmpty())
-        val findMatches = if (state.findOpen && state.findQuery.isNotBlank()) {
-            GoatBotFindMatches.matchingEntryIds(snap?.entries.orEmpty(), state.findQuery)
+        val rawEntries = state.snapshot?.entries
+        val filteredState = if (rawEntries != null && discardedEntryIds.isNotEmpty()) {
+            val snap = state.snapshot!!
+            state.copy(loadState = GoatBotLoadState.Loaded(snap.copy(entries = rawEntries.filterNot { it.id in discardedEntryIds })))
         } else {
-            emptyList()
+            state
         }
-        val selectedFind = when {
-            findMatches.isEmpty() -> -1
-            state.findSelectedIndex in findMatches.indices -> state.findSelectedIndex
-            else -> findMatches.lastIndex
+        val entries = filteredState.snapshot?.entries
+        val day = localDayEpoch(now, zone)
+        val reuse = if (
+            entries != null &&
+            rawEntries === cachedEntriesRef &&
+            discardedEntryIds.size == cachedDiscardedSize &&
+            day == cachedDayEpoch
+        ) {
+            cachedRows
+        } else {
+            null
         }
-        val hasDraft = state.composerText.isNotBlank() || state.attachments.isNotEmpty()
-        val hasActiveRun = !snap?.activeRunId.isNullOrBlank()
-        val chatReady = snap?.isOnline == true &&
-            snap.refusedBy == null &&
-            snap.availability == GoatBotAvailability.READY
-        return state.copy(
-            rows = GoatBotTimeline.build(snap?.entries.orEmpty(), zone, now, locale),
-            nowMillis = now,
-            canSubmit = chatReady &&
-                GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
-            visibleRoutines = if (state.showAllRoutines) sorted else sorted.take(GoatBotRoutineFormat.VISIBLE_LIMIT),
-            findMatchEntryIds = findMatches,
-            findSelectedIndex = selectedFind,
-            showsStopAction = !hasDraft && hasActiveRun,
-            composerMenuActions = if (chatReady) GoatBotComposerMenuResolver.actions(snap) else emptyList(),
-        )
+        val rendered = renderGoatBotUiState(state = filteredState, now = now, zone = zone, locale = locale, reusableRows = reuse)
+        cachedEntriesRef = rawEntries
+        cachedDiscardedSize = discardedEntryIds.size
+        cachedDayEpoch = day
+        cachedRows = rendered.rows
+        return rendered
     }
 }

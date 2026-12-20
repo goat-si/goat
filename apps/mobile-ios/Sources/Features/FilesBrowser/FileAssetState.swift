@@ -9,7 +9,7 @@ enum FileAssetState {
     }
 
     static func revised(_ url: URL, revision: Int) -> URL {
-        guard revision > 0, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        guard revision > 0, !url.isFileURL, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
         components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "revision", value: String(revision))]
         return components.url ?? url
     }

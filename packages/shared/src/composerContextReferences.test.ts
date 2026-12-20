@@ -6,6 +6,7 @@ import {
   ThreadId,
 } from "@goat2/contracts";
 import { describe, expect, it } from "vite-plus/test";
+import { trimEndChars } from "@goat2/client/linear-text";
 
 import { serializeAssistantCitation } from "./assistantCitations.ts";
 import {
@@ -47,6 +48,25 @@ describe("href codec", () => {
       expect(parseComposerContextHref(bad), bad).toBeNull();
     }
   });
+});
+
+it("matches the original review-diff trailing newline trim with bounded scanning", () => {
+  const original = /\n+$/;
+  const vectors = ["", "normal diff", "\r\n", "\r", "🙂", "\n".repeat(65_000)];
+  let seed = 9137;
+  for (let index = 0; index < 500; index += 1) {
+    let value = "";
+    for (let part = 0; part < 80; part += 1) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      value += ["\n", "\r", "x", "🙂", " "][seed % 5] ?? "";
+    }
+    vectors.push(value);
+  }
+  for (const value of vectors) {
+    const meter = { steps: 0 };
+    expect(trimEndChars(value, "\n", meter)).toBe(value.replace(original, ""));
+    expect(meter.steps).toBeLessThanOrEqual(value.length + 1);
+  }
 });
 
 describe("labels and reference links", () => {

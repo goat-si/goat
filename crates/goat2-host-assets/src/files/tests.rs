@@ -696,7 +696,7 @@ mod search_tests {
         let frame = goat2_contracts::HostFrame::command_ok(
             "r".repeat(goat2_contracts::limits::CLIENT_FRAME_ID_MAX_UTF16),
             goat2_contracts::CommandValue {
-                workspace_search_contents: Some(result),
+                workspace_search_contents: Some(Box::new(result)),
                 ..Default::default()
             },
         );
@@ -2048,7 +2048,7 @@ mod file_io_tests {
         let frame = goat2_contracts::HostFrame::command_ok(
             "r".to_owned(),
             goat2_contracts::CommandValue {
-                workspace_file: Some(file),
+                workspace_file: Some(Box::new(file)),
                 ..Default::default()
             },
         );
@@ -2077,7 +2077,7 @@ mod file_io_tests {
         let frame = goat2_contracts::HostFrame::command_ok(
             req_id.clone(),
             goat2_contracts::CommandValue {
-                workspace_file: Some(file),
+                workspace_file: Some(Box::new(file)),
                 ..Default::default()
             },
         );
@@ -2099,7 +2099,7 @@ mod file_io_tests {
         let frame = goat2_contracts::HostFrame::command_ok(
             "r".to_owned(),
             goat2_contracts::CommandValue {
-                workspace_file: Some(bad),
+                workspace_file: Some(Box::new(bad)),
                 ..Default::default()
             },
         );

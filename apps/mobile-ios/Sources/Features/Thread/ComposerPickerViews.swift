@@ -9,8 +9,8 @@ struct ComposerEffortStageView: View {
     @State private var previewIndex: Int?
 
     private var title: String {
-        if let previewIndex, state.sliderSteps.indices.contains(previewIndex) {
-            return state.sliderSteps[previewIndex].rawValue
+        if let previewIndex, state.displayedSliderSteps.indices.contains(previewIndex) {
+            return state.displayedSliderSteps[previewIndex].label
         }
         return state.effortTitle
     }
@@ -19,19 +19,21 @@ struct ComposerEffortStageView: View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 12)
-                .padding(.top, 18)
+                .padding(.top, 14)
             ComposerEffortSliderRow(state: $state, showsLabels: true) { previewIndex = $0 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-            Text(state.effortUnavailableNote ?? " ")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 16)
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .accessibilityHidden(state.effortUnavailableNote == nil)
-            Spacer(minLength: 8)
+                .padding(.top, 12)
+            if let note = state.effortUnavailableNote {
+                Text(note)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
+            Spacer(minLength: 12)
             ComposerPickerFooter(state: $state)
                 .padding(.bottom, 4)
         }
@@ -46,7 +48,7 @@ struct ComposerEffortStageView: View {
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                         .accessibilityAddTraits(.isHeader)
-                    if state.showsDefaultTag && previewIndex == nil {
+                    if state.showsDefaultTag(previewIndex: previewIndex) {
                         Text("Default")
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(palette.foregroundMuted.color)
@@ -102,8 +104,7 @@ struct ComposerEffortStageView: View {
 
     @ViewBuilder
     private var optionsCorner: some View {
-        let hasMenu = !state.extraDescriptors.isEmpty || state.showsInteractionMode || !state.runtimeChoices.isEmpty
-        if hasMenu {
+        if state.showsOptionsCornerMenu {
             ComposerOptionsMenu(state: $state, includesRuntime: true) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 16, weight: .medium))
@@ -130,6 +131,7 @@ struct ComposerEffortStageView: View {
 struct ComposerPickerStagesView: View {
     @Environment(\.goatPalette) private var palette
     @Binding var state: ComposerPickerState
+    var showsCollapse = true
     let onClose: () -> Void
 
     var body: some View {
@@ -144,7 +146,7 @@ struct ComposerPickerStagesView: View {
             case .models:
                 ComposerModelStageView(
                     state: $state,
-                    onCollapse: { withAnimation(.snappy(duration: 0.22)) { state.collapse() } },
+                    onCollapse: showsCollapse ? { withAnimation(.snappy(duration: 0.22)) { state.collapse() } } : nil,
                     onClose: onClose
                 )
                 .transition(.opacity)

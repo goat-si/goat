@@ -14,23 +14,23 @@ macro_rules! command_value_ops {
             /// Result of `memory_read_file`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_file: Option<crate::MemoryFileDocument>,
+            pub memory_file: Option<Box<crate::MemoryFileDocument>>,
             /// Result of `memory_write_file`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_edit: Option<crate::MemoryEditResult>,
+            pub memory_edit: Option<Box<crate::MemoryEditResult>>,
             /// Result of `memory_search`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_search: Option<crate::MemorySearchResult>,
+            pub memory_search: Option<Box<crate::MemorySearchResult>>,
             /// Result of `memory_forget`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_forget: Option<crate::MemoryForgetResult>,
+            pub memory_forget: Option<Box<crate::MemoryForgetResult>>,
             /// Result of `reset_bot_memory`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub bot_memory_reset: Option<crate::BotMemoryResetResult>,
+            pub bot_memory_reset: Option<Box<crate::BotMemoryResetResult>>,
             /// Result of `clear_session`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -50,7 +50,7 @@ macro_rules! command_value_ops {
             /// Result of `memory_compact`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_compact: Option<crate::MemoryCompactResult>,
+            pub memory_compact: Option<Box<crate::MemoryCompactResult>>,
             /// Result of `memory_rebuild_index`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -62,7 +62,7 @@ macro_rules! command_value_ops {
             /// Result of `memory_dream_now`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_dream: Option<crate::MemoryDreamReport>,
+            pub memory_dream: Option<Box<crate::MemoryDreamReport>>,
             /// Result of `memory_cancel_dream`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -92,19 +92,19 @@ macro_rules! command_value_ops {
             /// Result of `memory_revert_run`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_revert: Option<MemoryRevertResult>,
+            pub memory_revert: Option<Box<MemoryRevertResult>>,
             /// Result of `memory_remove_file`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_remove: Option<crate::MemoryRemoveResult>,
+            pub memory_remove: Option<Box<crate::MemoryRemoveResult>>,
             /// Result of `memory_semantic_action`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_semantic: Option<MemorySemanticStatus>,
+            pub memory_semantic: Option<Box<MemorySemanticStatus>>,
             /// Result of `memory_effective_prompt`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub memory_effective_prompt: Option<MemoryEffectivePromptPreview>,
+            pub memory_effective_prompt: Option<Box<MemoryEffectivePromptPreview>>,
             /// Result of `query_usage`: the multi-window usage ledger snapshot. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -201,6 +201,12 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::ScheduledTaskRunResult")]
             pub scheduled_task_run: Option<Box<crate::ScheduledTaskRunResult>>,
+            /// Result of `rotate_scheduled_task_webhook_token`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            #[schemars(with = "crate::scheduled_task::RotateWebhookTokenResult")]
+            pub scheduled_task_webhook_rotation:
+                Option<Box<crate::scheduled_task::RotateWebhookTokenResult>>,
             /// Result of `list_webhook_deliveries`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -209,6 +215,18 @@ macro_rules! command_value_ops {
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
             pub webhook_delivery_id: Option<String>,
+            /// Result of `list_app_event_catalog`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_catalog: Option<Vec<crate::AppEventCatalogItem>>,
+            /// Result of `list_app_event_attempts`.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempts: Option<Vec<crate::AppEventAttemptView>>,
+            /// Result of `test_app_event_task`: the attempt the test event produced.
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            #[ts(optional)]
+            pub app_event_attempt: Option<Box<crate::AppEventAttemptView>>,
             /// Result of `list_bot_waits`.
             #[serde(
                 default,
@@ -282,6 +300,16 @@ macro_rules! command_value_ops {
             #[ts(optional)]
             #[schemars(with = "crate::BotChannelResult")]
             pub bot_channel: Option<Box<crate::BotChannelResult>>,
+            /// Result of `bot_api` (B-08). Carries a plaintext key only after `enable` and
+            /// `rotate_key`.
+            #[serde(
+                default,
+                skip_serializing_if = "Option::is_none",
+                deserialize_with = "crate::serde_util::present_nonnull"
+            )]
+            #[ts(optional)]
+            #[schemars(with = "crate::bot_api::BotApiResult")]
+            pub bot_api: Option<Box<crate::bot_api::BotApiResult>>,
             /// Result of `proactive_action`: status, briefings, drafts, audit entries, or run outcome.
             #[serde(
                 default,

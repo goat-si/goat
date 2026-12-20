@@ -79,14 +79,18 @@ public struct FleetSwitcherSheetView: View {
     }
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                FleetSwitcherHeaderSection(
-                    hubPrompt: hubPrompt,
-                    counts: counts,
-                    sheetState: $sheetState,
-                    onPromote: { pendingHubPrompt = hubPrompt }
-                )
+        VStack(spacing: 0) {
+            FleetSwitcherTopBar(counts: counts, onClose: close)
+            FleetSwitcherHeaderSection(
+                hubPrompt: hubPrompt,
+                counts: counts,
+                sheetState: $sheetState,
+                onPromote: { pendingHubPrompt = hubPrompt }
+            )
+            if items.isEmpty {
+                FleetSwitcherEmptyState(hasMachines: !machines.isEmpty)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
                 ScrollView {
                     FleetSwitcherListSection(
                         machines: machines,
@@ -99,26 +103,10 @@ public struct FleetSwitcherSheetView: View {
                     .padding(.bottom, 16)
                 }
                 .scrollDismissesKeyboard(.interactively)
-                FleetSwitcherFooter(onPair: pair)
             }
-            .background(palette.sheet.color.ignoresSafeArea())
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    FleetSwitcherTitle(counts: counts)
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button(action: close) {
-                        Image(systemName: "xmark")
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(palette.icon.color)
-                    }
-                    .accessibilityLabel("Close")
-                }
-            }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+            FleetSwitcherFooter(onPair: pair)
         }
+        .background(palette.sheet.color.ignoresSafeArea())
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
         .onDisappear {
@@ -165,17 +153,55 @@ public struct FleetSwitcherSheetView: View {
     }
 }
 
+/// Left-aligned RN sheet header ("Machines 1/1") with circular close button and hairline divider
+/// (`FleetSwitcherSheet.tsx:322-344`).
+struct FleetSwitcherTopBar: View {
+    @Environment(\.goatPalette) private var palette
+    let counts: FleetCounts
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center, spacing: 8) {
+                FleetSwitcherTitle(counts: counts)
+                Spacer(minLength: 8)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .background(RNWorkspaceSurfaces.cardAlt(for: palette), in: Circle())
+                        .overlay(
+                            Circle()
+                                .strokeBorder(palette.border.color.opacity(0.6), lineWidth: GoatTokens.Layout.hairlineWidth)
+                        )
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel("Close")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 18)
+            .padding(.bottom, 12)
+
+            Rectangle()
+                .fill(palette.border.color)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+    }
+}
+
 struct FleetSwitcherTitle: View {
     @Environment(\.goatPalette) private var palette
     let counts: FleetCounts
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text("Machines")
-                .font(.headline)
+                .font(.system(size: 20, weight: .semibold))
                 .foregroundStyle(palette.foreground.color)
             Text("\(counts.online)/\(counts.total)")
-                .font(.caption)
+                .font(.system(size: 13))
                 .monospacedDigit()
                 .foregroundStyle(palette.foregroundMuted.color)
         }
@@ -184,8 +210,9 @@ struct FleetSwitcherTitle: View {
     }
 }
 
-/// Banner, search field and health chips above the list.
+/// Banner, search field and health chips above the list (`FleetSwitcherSheet.tsx:346-445`).
 struct FleetSwitcherHeaderSection: View {
+    @Environment(\.goatPalette) private var palette
     let hubPrompt: FleetHubPrompt?
     let counts: FleetCounts
     @Binding var sheetState: FleetSwitcherSheetState
@@ -196,28 +223,145 @@ struct FleetSwitcherHeaderSection: View {
             if let hubPrompt {
                 FleetOfflineHubBanner(prompt: hubPrompt, onPromote: onPromote)
             }
-            GoatSearchField("Search machines", text: $sheetState.query)
-                .autocorrectionDisabled()
-                #if os(iOS)
-                .textInputAutocapitalization(.never)
-                #endif
-                .accessibilityLabel("Search machines")
+            FleetSwitcherSearchField(text: $sheetState.query)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
-                .padding(.bottom, 8)
-            GoatHorizontalChipStrip(spacing: 8) {
-                ForEach(FleetHealthFilter.allCases) { filter in
-                    GoatFilterChip(
-                        FleetRowCopy.filterTitle(filter),
-                        count: FleetRowCopy.filterCount(filter, counts: counts),
-                        isSelected: sheetState.filter == filter
-                    ) {
-                        sheetState.filter = filter
+                .padding(.bottom, 10)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(FleetHealthFilter.allCases) { filter in
+                        FleetSwitcherFilterChip(
+                            title: FleetRowCopy.filterTitle(filter),
+                            count: FleetRowCopy.filterCount(filter, counts: counts),
+                            isSelected: sheetState.filter == filter
+                        ) {
+                            sheetState.filter = filter
+                        }
                     }
                 }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 10)
             }
-            .padding(.bottom, 4)
         }
+    }
+}
+
+/// RN rounded-2xl search bar (`FleetSwitcherSheet.tsx:375-410`).
+struct FleetSwitcherSearchField: View {
+    @Environment(\.goatPalette) private var palette
+    @FocusState private var isFocused: Bool
+    @Binding var text: String
+
+    var body: some View {
+        let inputFill = RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.sheet.color
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(palette.iconMuted.color)
+            TextField(
+                "Search machines",
+                text: $text,
+                prompt: Text("Search machines").foregroundStyle(palette.iconMuted.color)
+            )
+            .font(.system(size: 14))
+            .foregroundStyle(palette.foreground.color)
+            .textFieldStyle(.plain)
+            .autocorrectionDisabled()
+            #if os(iOS)
+            .textInputAutocapitalization(.never)
+            #endif
+            .focused($isFocused)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .accessibilityLabel("Search machines")
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                    isFocused = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(GoatPlainChromeButtonStyle())
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, text.isEmpty ? 12 : 2)
+        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(inputFill))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .onTapGesture { isFocused = true }
+    }
+}
+
+/// RN neutral health filter pill (`FleetSwitcherSheet.tsx:417-445`): solid ink when selected,
+/// crisp white card with 1px border and muted tabular count when unselected.
+struct FleetSwitcherFilterChip: View {
+    @Environment(\.goatPalette) private var palette
+    let title: String
+    let count: Int
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                    .lineLimit(1)
+                Text("\(count)")
+                    .font(.system(size: 13))
+                    .monospacedDigit()
+                    .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foregroundMuted.color)
+                    .lineLimit(1)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .padding(.horizontal, 14)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .background(
+                Capsule(style: .continuous)
+                    .fill(isSelected ? palette.primary.color : RNWorkspaceSurfaces.cardAlt(for: palette))
+            )
+            .overlay(
+                Capsule(style: .continuous)
+                    .strokeBorder(
+                        isSelected ? Color.clear : palette.border.color,
+                        lineWidth: isSelected ? 0 : GoatTokens.Layout.borderWidth
+                    )
+            )
+            .contentShape(Capsule(style: .continuous))
+        }
+        .buttonStyle(GoatPlainChromeButtonStyle())
+        .accessibilityLabel("\(title) \(count)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+}
+
+struct FleetSwitcherEmptyState: View {
+    @Environment(\.goatPalette) private var palette
+    let hasMachines: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(hasMachines ? "No matching machines" : "No machines paired yet")
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(palette.foreground.color)
+            Text(hasMachines
+                 ? "Try a different search term or health filter."
+                 : "Pair your desktop with a QR code to control bots and threads from here.")
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .multilineTextAlignment(.center)
+        }
+        .padding(.horizontal, 32)
     }
 }
 
@@ -265,20 +409,9 @@ struct FleetSwitcherListSection: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 4) {
-            Text(machines.isEmpty ? "No machines paired yet" : "No matching machines")
-                .font(.callout.weight(.semibold))
-                .foregroundStyle(palette.foreground.color)
-            Text(machines.isEmpty
-                 ? "Pair your desktop with a QR code to control bots and threads from here."
-                 : "Try a different search term or health filter.")
-                .font(.subheadline)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .multilineTextAlignment(.center)
-        }
-        .padding(.horizontal, 32)
-        .padding(.vertical, 48)
-        .frame(maxWidth: .infinity)
+        FleetSwitcherEmptyState(hasMachines: !machines.isEmpty)
+            .padding(.vertical, 48)
+            .frame(maxWidth: .infinity)
     }
 }
 

@@ -33,18 +33,33 @@ val includeSharedNativeLibs = providers
 
 if (includeSharedNativeLibs) {
     val sharedLibsRoot = file("../../native/android/libs")
-    val expectedModules = listOf(
+    val defaultModules = listOf(
         "goat-platform-core",
-        "goat-highlights-core",
         "goat-thread-feed-core",
+        "goat-pen-core",
+        "goat-highlights-core",
         "goat-review-diff-core",
         "goat-composer-editor-core",
         "goat-bot-roster-core",
         "goat-terminal-core",
-        "goat-pen-core",
         "goat-agent-notifications-core",
         "goat-widget-expiry-core",
     )
+    val requestedModules = providers
+        .gradleProperty("goatSharedNativeModules")
+        .orNull
+        ?.split(",")
+        ?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: defaultModules
+    val expectedModules = buildSet {
+        addAll(requestedModules)
+        if ("goat-pen-core" in requestedModules) {
+            add("goat-platform-core")
+            add("goat-thread-feed-core")
+        }
+    }
     expectedModules.forEach { moduleName ->
         val moduleDir = File(sharedLibsRoot, moduleName)
         if (moduleDir.isDirectory) {

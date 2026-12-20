@@ -10,6 +10,9 @@ fn includes_text_and_available_supported_attachments() {
         mime_type: "text/plain".into(),
         size_bytes: 12,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let input = Input {
         input_id: InputId::from("i"),
@@ -36,6 +39,9 @@ fn rejects_relative_paths_and_oversized_native_files() {
         mime_type: "text/plain".into(),
         size_bytes: 20 * 1024 * 1024 + 1,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let input = Input {
         input_id: InputId::from("i"),

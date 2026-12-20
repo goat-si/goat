@@ -32,13 +32,22 @@ final class ThreadsTabSnapshotTests: XCTestCase {
     }
 
     private func loadedWorkspace(_ client: PreviewGoatCoreClient, vm: ThreadsViewModel) async -> WorkspaceViewModel {
-        let workspace = WorkspaceViewModel(client: client, identity: .preview)
+        let workspace = isolatedWorkspace(client)
         await workspace.refresh()
         await ThreadListFixtures.loadHostPage(vm, client)
         await vm.loadLifecycle(threads: vm.listedThreads(snapshot: workspace.snapshot), client: client)
         await vm.loadLinkedPullRequests(threads: vm.listedThreads(snapshot: workspace.snapshot), client: client)
         await vm.loadTerminals(client: client)
         return workspace
+    }
+
+    /// Each state gets its own Machines sheet pick: `FleetUIStore` keeps the pick in its defaults, and the standard
+    /// suite would carry one state's pick into the others and into later runs on the same simulator.
+    private func isolatedWorkspace(_ client: PreviewGoatCoreClient) -> WorkspaceViewModel {
+        let suite = "threads-snapshot-fleet-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defaults.removePersistentDomain(forName: suite)
+        return WorkspaceViewModel(client: client, identity: .preview, fleetUI: FleetUIStore(defaults: defaults))
     }
 
     private func emptySnapshot(machines: [MachineSummary]) -> WorkspaceSnapshot {
@@ -93,10 +102,58 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         shots.append(("terminals-roster", AnyView(ThreadsTabView(workspace: terminalsWorkspace, destinations: destinations, viewModel: terminalsVM))))
 
         let scopedVM = viewModel(expanded: false)
-        let scopedWorkspace = await loadedWorkspace(PreviewGoatCoreClient(), vm: scopedVM)
+        // A picked machine with no threads: RN's "No threads in {scope}" (`HomeScreen.tsx:976-980`).
+        let busyMachine = MachineSummary(id: "mac-studio", name: "mac-studio", transportLabel: "Direct LAN", status: .online,
+                                         activeThreadCount: 0)
+        let idleMachine = MachineSummary(id: "cc-linux-01", name: "cc-linux-01", transportLabel: "Tailscale", status: .online,
+                                         activeThreadCount: 0)
+        let busyThread = ThreadSummary(id: "thr-busy", title: "Keychain Cutover Contract", projectName: "goat",
+                                       machineName: "mac-studio", previewText: "", runState: .idle, unreadCount: 0,
+                                       isPinned: false, machineID: "mac-studio")
+        let scopedSnapshot = WorkspaceSnapshot(accountInitials: "J", activeMachine: busyMachine,
+                                               machines: [busyMachine, idleMachine], bots: [], threads: [busyThread],
+                                               inboxItems: [], librarySections: [])
+        let scopedClient = PreviewGoatCoreClient(snapshot: scopedSnapshot, page2Threads: [], messagesByThreadID: [:])
+        let scopedWorkspace = await loadedWorkspace(scopedClient, vm: scopedVM)
+        // The tab attaches the shared Machines sheet pick before any filter change (ThreadsTabView.makeViewModel).
+        scopedVM.fleetUI = scopedWorkspace.fleetUI
         scopedVM.selectMachine("cc-linux-01")
-        scopedVM.selectProject("pen-node")
+        // The machine pick changes the page scope; load that page as the tab does after a pick.
+        await ThreadListFixtures.loadHostPage(scopedVM, scopedClient)
         shots.append(("empty-scope", AnyView(ThreadsTabView(workspace: scopedWorkspace, destinations: destinations, viewModel: scopedVM))))
+
+        // P12O2-07: a saved project key no listed project carries reads as All projects, chip unselected, full list.
+        let staleVM = viewModel(expanded: false)
+        let staleClient = PreviewGoatCoreClient()
+        let staleWorkspace = await loadedWorkspace(staleClient, vm: staleVM)
+        staleVM.fleetUI = staleWorkspace.fleetUI
+        staleVM.selectProject("mac-studio:p1")
+        await ThreadListFixtures.loadHostPage(staleVM, staleClient)
+        shots.append(("stale-project", AnyView(ThreadsTabView(workspace: staleWorkspace, destinations: destinations, viewModel: staleVM))))
+
+        // A woke ready row (Priority, Woke label) and a queued send (tray icon), from the list state the lifecycle call
+        // reports (`isWoke`, `hasQueuedSend`).
+        let wokeVM = viewModel(expanded: true)
+        let wokeClient = PreviewGoatCoreClient()
+        let wokeState = PreviewThreadListState.state(for: wokeClient)
+        wokeState.lock.withLock {
+            wokeState.lifecycles["thr-page2-markdown"] = ThreadListLifecycle(isWoke: true)
+            wokeState.lifecycles["thr-page2-push"] = ThreadListLifecycle(isWorking: true, branch: "main", hasQueuedSend: true)
+        }
+        let wokeWorkspace = await loadedWorkspace(wokeClient, vm: wokeVM)
+        shots.append(("woke-queued", AnyView(ThreadsTabView(workspace: wokeWorkspace, destinations: destinations, viewModel: wokeVM))))
+
+        // P14B-07/09: after Clear read threads the failed Nightly row has been read, so it leaves Priority and reads as
+        // ready with its time (RN `resolveThreadListRowStatus`).
+        let clearedVM = viewModel(expanded: true)
+        let clearedClient = PreviewGoatCoreClient()
+        let clearedWorkspace = await loadedWorkspace(clearedClient, vm: clearedVM)
+        let clearedThreads = clearedVM.listedThreads(snapshot: clearedWorkspace.snapshot)
+        await clearedVM.clearReadThreads(threads: clearedThreads, client: clearedClient) {
+            await clearedWorkspace.refresh()
+            await ThreadListFixtures.loadHostPage(clearedVM, clearedClient)
+        }
+        shots.append(("priority-cleared", AnyView(ThreadsTabView(workspace: clearedWorkspace, destinations: destinations, viewModel: clearedVM))))
 
         let hubClient = PreviewGoatCoreClient(snapshot: emptySnapshot(machines: []), page2Threads: [], messagesByThreadID: [:])
         let hubVM = viewModel(expanded: false)
@@ -113,7 +170,7 @@ final class ThreadsTabSnapshotTests: XCTestCase {
         shots.append(("empty-unavailable", AnyView(ThreadsTabView(workspace: await loadedWorkspace(offlineClient, vm: offlineVM), destinations: destinations, viewModel: offlineVM))))
 
         let loadingVM = viewModel(expanded: false)
-        shots.append(("empty-loading", AnyView(ThreadsTabView(workspace: WorkspaceViewModel(client: PreviewGoatCoreClient(), identity: .preview), destinations: destinations, viewModel: loadingVM))))
+        shots.append(("empty-loading", AnyView(ThreadsTabView(workspace: isolatedWorkspace(PreviewGoatCoreClient()), destinations: destinations, viewModel: loadingVM))))
 
         // Today's trunk: only registered routes, so no Terminals chip and no Scan QR code (pass 4 rule).
         let trunkVM = viewModel(expanded: false)

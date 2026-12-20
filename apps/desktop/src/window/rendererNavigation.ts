@@ -1,25 +1,32 @@
-const UNTRUSTED_SANDBOX_SHELL_PATHS = new Set(["/live-visual-shell.html", "/doc-viewer-shell.html"]);
+const UNTRUSTED_SANDBOX_SHELL_PATHS = new Set(["/live-visual-shell.html", "/doc-viewer-shell.html", "/artifact-shell.html"]);
 
 function normalizePathname(pathname: string): string {
-  const collapsed = pathname.replace(/\/+/g, "/");
-  return collapsed.length > 1 && collapsed.endsWith("/") ? collapsed.slice(0, -1) : collapsed;
+  const out: string[] = [];
+  for (const seg of pathname.replace(/\\/g, "/").split("/")) {
+    if (!seg || seg === ".") continue;
+    if (seg === "..") out.pop();
+    else out.push(seg);
+  }
+  return `/${out.join("/")}`;
 }
 
 /** The untrusted sandboxed shell a pathname names (normalized, decoded), or null for any other app path. */
 export function untrustedSandboxShellPath(pathname: string): string | null {
-  const rawNormalized = normalizePathname(pathname).toLowerCase();
-  if (UNTRUSTED_SANDBOX_SHELL_PATHS.has(rawNormalized)) return rawNormalized;
-  try {
-    const decodedNormalized = normalizePathname(decodeURIComponent(pathname)).toLowerCase();
-    return UNTRUSTED_SANDBOX_SHELL_PATHS.has(decodedNormalized) ? decodedNormalized : null;
-  } catch {
-    return null;
+  for (let i = 0; i < 2; i++) {
+    let s = pathname;
+    if (i === 1) {
+      try { s = decodeURIComponent(pathname); } catch { return null; }
+    }
+    const p = normalizePathname(s).toLowerCase();
+    if (UNTRUSTED_SANDBOX_SHELL_PATHS.has(p)) return p;
+    for (const sh of UNTRUSTED_SANDBOX_SHELL_PATHS) if (p.startsWith(`${sh}/`)) return sh;
   }
+  return null;
 }
 
 /**
- * True when `pathname` targets an untrusted sandboxed shell (`/live-visual-shell.html`, `/doc-viewer-shell.html`).
- * These routes must never load as a privileged top-level app window with preload IPC bridges,
+ * True when `pathname` targets an untrusted sandboxed shell (`/live-visual-shell.html`, `/doc-viewer-shell.html`,
+ * `/artifact-shell.html`). These routes must never load as a privileged top-level app window with preload IPC bridges,
  * and must always receive their isolated zero-egress sandbox CSP.
  */
 export function isUntrustedSandboxShellPathname(pathname: string): boolean {
@@ -83,9 +90,13 @@ export function createMainWindowNavigationGuard(deps: {
 }
 
 export const createSubframeNavigationGuard =
-  (deps: { readonly isAppUrl: (url: string) => boolean; readonly log: (message: string) => void }) =>
+  (deps: {
+    readonly isAppUrl: (url: string) => boolean;
+    readonly isAllowedSubframeUrl?: ((url: string) => boolean) | undefined;
+    readonly log: (message: string) => void;
+  }) =>
   (d: { preventDefault(): void; readonly isMainFrame: boolean; readonly url: string }): void => {
-    if (d.isMainFrame !== false || deps.isAppUrl(d.url)) return;
+    if (d.isMainFrame !== false || deps.isAppUrl(d.url) || deps.isAllowedSubframeUrl?.(d.url) === true) return;
     d.preventDefault();
     deps.log("stopped subframe navigation");
   };

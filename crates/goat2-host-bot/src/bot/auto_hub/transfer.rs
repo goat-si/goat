@@ -250,9 +250,11 @@ pub(super) struct WriteGuard {
 }
 
 pub(super) async fn begin(host: &Host) -> Outcome<WriteGuard> {
-    // A local-owner reservation never reads `online`; every other one picks its receivers by it.
+    // Settle whenever `reserve_write` reads `online` (non-local owners, or a sole voting owner
+    // whose learners transiently lag behind a recent Raft commit and would otherwise trigger
+    // `unprotected_alone`).
     if let Ok(v) = View::read(host).await
-        && !local_owner(&v)
+        && (!local_owner(&v) || unprotected_alone(&v))
     {
         settle(&v).await;
     }
@@ -301,18 +303,22 @@ async fn reserve_write(host: &Host, g: &Gates, ordinary: bool) -> Outcome<()> {
     } else {
         false
     };
-    let local = ordinary && (local_owner(&v) || (sealed && sole_owner(&v)));
-    require(!sealed || local, "Hub copy awaiting acknowledgment")?;
-    if v.me == v.leader {
-        if local {
-            v.require_leader()?;
-            v.apply(HubCommand::Dirty {
-                dirty: local_reservation(&v, sealed)?,
-            })
-            .await?;
+    let unprotected = ordinary && unprotected_alone(&v);
+    let local = ordinary && !unprotected && (local_owner(&v) || (sealed && sole_owner(&v)));
+    require(
+        !sealed || local || unprotected,
+        "Hub copy awaiting acknowledgment",
+    )?;
+    if v.me == v.leader && (unprotected || local) {
+        v.require_leader()?;
+        let dirty = if unprotected {
+            unprotected_reservation(&v, v.fence.ok_or("Hub needs a live lease")?)
         } else {
-            reserve(host, &v, None).await?;
-        }
+            local_reservation(&v, sealed)?
+        };
+        v.apply(HubCommand::Dirty { dirty }).await?;
+    } else if v.me == v.leader {
+        reserve(host, &v, None).await?;
     } else {
         let reply = if local {
             reserve_follower(host, &v, sealed).await?
@@ -475,13 +481,9 @@ async fn flush_pending(host: &Host, background: bool) -> Outcome<()> {
 pub(super) async fn tick(host: &Host) -> Outcome<()> {
     let mut v = View::read(host).await?;
     if v.me == v.leader && v.hub.ready() {
+        let clean = v.hub.clean.as_ref();
         let missing = v.online.iter().any(|m| {
-            m != &v.hub.owner
-                && !v
-                    .hub
-                    .clean
-                    .as_ref()
-                    .is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
+            m != &v.hub.owner && !clean.is_some_and(|c| c.receipts.iter().any(|r| &r.replica == m))
         });
         let recover = v
             .hub
@@ -489,28 +491,29 @@ pub(super) async fn tick(host: &Host) -> Outcome<()> {
             .as_ref()
             .is_some_and(|d| Some(d.fence) != v.fence);
         if (missing && v.hub.dirty.is_none()) || recover {
-            // Do not invalidate a verified copy on every tick merely because
-            // an older learner is online but cannot accept the roster.
-            // A revision left dirty under an old fence is always recovered.
-            // A leader that is not the owner cannot read the roster journals: for
-            // this idle check it counts boards as needed, so a peer without board/1
-            // never makes it drop a clean copy ([reachable]).
+            // Keep a verified copy if only incompatible peers are missing. A remote
+            // leader cannot inspect journals, so assume boards are required.
             let unknown_boards = (v.me != v.hub.owner).then_some(true);
             if !recover
-                && let Some(clean) = &v.hub.clean
+                && let Some(clean) = clean
                 && reachable(host, &v, unknown_boards)
                     .await?
                     .iter()
-                    .all(|peer| {
-                        clean
-                            .receipts
-                            .iter()
-                            .any(|receipt| &receipt.replica == peer)
-                    })
+                    .all(|peer| clean.receipts.iter().any(|r| &r.replica == peer))
             {
                 return Ok(());
             }
-            reserve(host, &v, None).await?;
+            // On the owning leader, an idle Dirty must not advance the revision
+            // between reserve_write's read and proposal. Defer to the active writer.
+            if v.me == v.hub.owner {
+                let g = gates(host)?;
+                let Ok(_admission) = g.admission.try_lock() else {
+                    return Ok(());
+                };
+                reserve(host, &v, None).await?;
+            } else {
+                reserve(host, &v, None).await?;
+            }
             v = View::read(host).await?;
         }
     }

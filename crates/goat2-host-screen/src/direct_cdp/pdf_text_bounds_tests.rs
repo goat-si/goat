@@ -1,20 +1,45 @@
 //! Review round 5: every structure of a hostile PDF is read in bounded time and memory (4 MiB inputs), in the Rust
 //! copy; apps/desktop/src/screen/PdfTextBounds.test.ts checks the TypeScript copy alike.
 
-use super::parse::{Doc, MAX_WORK, Pv};
-use super::{PdfStatus, extract, extract_inner};
-use std::time::{Duration, Instant};
-
-const LIMIT: Duration = Duration::from_secs(3);
+use super::parse::{
+    Budget, Doc, MAX_CMAP_ENTRIES, MAX_DECODED_BYTES, MAX_INPUT_BYTES, MAX_PARSED_BYTES,
+    MAX_PARSED_NODES, MAX_STREAM_BYTES, MAX_WORK, Pv,
+};
+use super::{MAX_OPERATORS, PdfStatus, PdfText, extract_inner};
 
 fn pdf(body: &str) -> Vec<u8> {
     format!("%PDF-1.4\n{body}\n%%EOF\n").into_bytes()
 }
 
-fn timed(pdf: &[u8]) -> (Duration, bool) {
-    let started = Instant::now();
-    let out = extract(pdf, false);
-    (started.elapsed(), out.truncated)
+fn bounded(pdf: &[u8]) -> (PdfText, Budget) {
+    let (out, budget, _) = extract_inner(pdf, false);
+    assert!(
+        budget.parsed <= MAX_PARSED_BYTES + MAX_INPUT_BYTES,
+        "parsed bytes exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.nodes <= MAX_PARSED_NODES + 64,
+        "parsed nodes exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.decoded <= MAX_DECODED_BYTES + MAX_STREAM_BYTES,
+        "decoded bytes exceeded cap: {budget:?}"
+    );
+    // Each font / page loop checks the cap once per entry before bailing out, so overshoot is at
+    // most O(number of fonts/objects), orders of magnitude below the quadratic product.
+    assert!(
+        budget.cmap_entries <= MAX_CMAP_ENTRIES + 10_000,
+        "cmap entries exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.work <= MAX_WORK + 10_000,
+        "work visits exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.operators <= MAX_OPERATORS + 64,
+        "operators exceeded cap: {budget:?}"
+    );
+    (out, budget)
 }
 
 #[test]
@@ -30,30 +55,44 @@ fn object_stream_entries_that_alias_one_offset_are_parsed_once() {
         head.len(),
         data.len()
     );
-    let (took, _) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
+    let (_, budget) = bounded(&pdf(&body));
+    assert!(
+        budget.nodes <= 400_500,
+        "aliased entries must be parsed once: {budget:?}"
+    );
 }
 
 #[test]
 fn objects_that_fail_to_parse_are_not_re_parsed_from_every_header_inside_them() {
     let body: String = (1..=30_000).map(|i| format!("{i} 0 obj << /A (")).collect();
-    let (took, _) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
+    let raw = pdf(&body);
+    let (out, budget) = bounded(&raw);
+    assert!(out.truncated);
+    assert!(
+        budget.parsed <= MAX_PARSED_BYTES,
+        "failed objects must stop at MAX_PARSED_BYTES: {budget:?}"
+    );
 }
 
 #[test]
 fn trailer_keywords_inside_a_string_are_not_each_parsed_to_the_end() {
-    let (took, _) = timed(&pdf(&format!(
-        "1 0 obj ({}",
-        "trailer<</A (".repeat(30_000)
-    )));
-    assert!(took < LIMIT, "{took:?}");
+    let raw = pdf(&format!("1 0 obj ({}", "trailer<</A (".repeat(30_000)));
+    let (out, budget) = bounded(&raw);
+    assert!(out.truncated);
+    assert!(
+        budget.parsed <= MAX_PARSED_BYTES,
+        "trailer keywords inside strings must stop at MAX_PARSED_BYTES: {budget:?}"
+    );
 }
 
 #[test]
 fn a_long_run_of_digits_does_not_make_the_object_scan_backtrack() {
-    let (took, _) = timed(&pdf(&format!("{} x", "1".repeat(200_000))));
-    assert!(took < LIMIT, "{took:?}");
+    let raw = pdf(&format!("{} x", "1".repeat(200_000)));
+    let (_, budget) = bounded(&raw);
+    assert!(
+        budget.parsed <= raw.len() * 2 + 1024,
+        "long digit run must stay linear: {budget:?}"
+    );
 }
 
 #[test]
@@ -62,8 +101,12 @@ fn a_dictionary_with_many_keys_is_read_in_linear_time() {
         .map(|i| format!("/K{i} 1"))
         .collect::<Vec<_>>()
         .join(" ");
-    let (took, _) = timed(&pdf(&format!("1 0 obj << {keys} >>\nendobj")));
-    assert!(took < LIMIT, "{took:?}");
+    let raw = pdf(&format!("1 0 obj << {keys} >>\nendobj"));
+    let (_, budget) = bounded(&raw);
+    assert!(
+        budget.nodes <= 400_500,
+        "dictionary parse must stay linear in key count: {budget:?}"
+    );
 }
 
 #[test]
@@ -81,8 +124,11 @@ fn pages_that_inherit_one_large_resource_dictionary_do_not_copy_it_per_page() {
         "9 0 obj << /Type /Font /Subtype /Type1 >> endobj".to_owned(),
     ]
     .join("\n");
-    let (took, _) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
+    let (_, budget) = bounded(&pdf(&body));
+    assert!(
+        budget.nodes <= 250_000,
+        "inherited resource dict must be shared, not re-parsed per page: {budget:?}"
+    );
 }
 
 #[test]
@@ -98,9 +144,12 @@ fn an_ascii85_stage_that_expands_past_the_stream_cap_stops_there() {
         ),
     ]
     .join("\n");
-    let (took, truncated) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
-    assert!(truncated);
+    let (out, budget) = bounded(&pdf(&body));
+    assert!(out.truncated);
+    assert!(
+        budget.decoded <= MAX_STREAM_BYTES + 16,
+        "ASCII85 expansion must stop at MAX_STREAM_BYTES: {budget:?}"
+    );
 }
 
 #[test]
@@ -133,8 +182,11 @@ fn one_differences_array_shared_by_many_fonts_is_not_walked_once_per_font() {
         objects,
     ]
     .join("\n");
-    let (took, _) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
+    let (_, budget) = bounded(&pdf(&body));
+    assert!(
+        budget.truncated,
+        "shared /Differences array must stop at mapping budget: {budget:?}"
+    );
 }
 
 // Review round 6: shared page-tree arrays, content arrays and filter arrays are work per visit, and parsing keeps a
@@ -157,9 +209,12 @@ fn a_kids_array_shared_by_many_page_tree_nodes_is_not_walked_once_per_node() {
         nodes,
     ]
     .join("\n");
-    let (took, truncated) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
-    assert!(truncated);
+    let (out, budget) = bounded(&pdf(&body));
+    assert!(out.truncated);
+    assert!(
+        budget.work <= MAX_WORK + 1_000,
+        "shared Kids walk must stop at MAX_WORK: {budget:?}"
+    );
 }
 
 #[test]
@@ -193,14 +248,15 @@ fn pages_that_share_one_large_contents_array_of_references_leading_nowhere_stop_
         pages,
     ]
     .join("\n");
-    let (out, work, pages_visited) = extract_inner(&pdf(&body), false);
+    let (out, budget, pages_visited) = extract_inner(&pdf(&body), false);
     assert!(out.truncated);
     assert_eq!(out.pages, 1_000);
     assert_eq!(out.status, PdfStatus::NoText);
     assert_eq!(
-        work,
+        budget.work,
         MAX_WORK + 1,
-        "must stop immediately at MAX_WORK ({MAX_WORK}), spent {work}"
+        "must stop immediately at MAX_WORK ({MAX_WORK}), spent {}",
+        budget.work
     );
     assert_eq!(
         pages_visited, 10,
@@ -219,9 +275,12 @@ fn an_empty_stream_with_a_large_shared_filter_array_is_not_re_filtered_per_refer
         format!("7 0 obj [{}] endobj", "/AHx ".repeat(100_000)),
     ]
     .join("\n");
-    let (took, truncated) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
-    assert!(truncated);
+    let (out, budget) = bounded(&pdf(&body));
+    assert!(out.truncated);
+    assert!(
+        budget.work <= MAX_WORK + 2_000,
+        "shared filter array must stop at MAX_WORK: {budget:?}"
+    );
 }
 
 /// Values the loaded document holds, nested ones included.
@@ -291,6 +350,9 @@ fn one_w_array_of_empty_width_lists_shared_by_many_composite_fonts_is_not_walked
         objects,
     ]
     .join("\n");
-    let (took, _) = timed(&pdf(&body));
-    assert!(took < LIMIT, "{took:?}");
+    let (_, budget) = bounded(&pdf(&body));
+    assert!(
+        budget.truncated,
+        "shared /W empty width lists must stop at mapping budget: {budget:?}"
+    );
 }

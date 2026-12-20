@@ -128,6 +128,40 @@ pub struct ScheduledTaskWebhookFilter {
     pub value: Option<serde_json::Value>,
 }
 
+/// Category of an external MCP server event (`goat://mcp/events`) that can fire a scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduledTaskMcpEventKind {
+    ToolsListChanged,
+    ResourcesUpdated,
+    ResourcesListChanged,
+    PromptsListChanged,
+    ServerStateChanged,
+    ToolApprovalBlocked,
+    Notification,
+}
+
+/// Optional narrowing of an MCP event trigger. Every set field must match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTaskMcpEventFilter {
+    /// Exact JSON-RPC notification method, e.g. `notifications/resources/updated`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 128))]
+    pub method: Option<String>,
+    /// Prefix the event's resource URI must start with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 512))]
+    pub uri_prefix: Option<String>,
+    /// Predicates over the event payload (paths are relative to the payload root).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 16))]
+    pub payload: Option<Vec<ScheduledTaskWebhookFilter>>,
+}
+
 /// Trigger configuration for a scheduled task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
 #[serde(
@@ -175,6 +209,85 @@ pub enum ScheduledTaskSchedule {
         #[ts(optional)]
         capture_mode: Option<bool>,
     },
+    /// Runs when an event happens in a connected app (email, chat, repository, sidecar,
+    /// connector). The event reaches the prompt only inside a nonce-delimited untrusted frame.
+    AppEvent {
+        provider: crate::AppEventProvider,
+        /// The connection the event comes from: a chat connection, a gateway webhook endpoint
+        /// (email, GitHub push), a sidecar slot or a connector id. See `list_app_event_catalog`.
+        #[schemars(length(min = 1, max = 256))]
+        connection_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(min = 1, max = 256))]
+        account_id: Option<String>,
+        /// Event type, such as `message`, `app_mention`, `pull_request` or `*` for every type.
+        #[schemars(length(min = 1, max = 128))]
+        event_type: String,
+        #[serde(default)]
+        config: crate::AppEventSourceConfig,
+        /// JSON-path filters over the event payload (`body.<path>`), all must match.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(length(max = 16))]
+        filters: Option<Vec<ScheduledTaskWebhookFilter>>,
+        /// Collect events for this many seconds into one run (at most 20 events). Omitted or 0:
+        /// run per event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        #[schemars(range(min = 0, max = 3600))]
+        coalesce_window_seconds: Option<u32>,
+        /// Keep one chat per source conversation instead of one per run.
+        #[serde(default)]
+        same_conversation: bool,
+    },
+    /// Fires on each matching event an external MCP server publishes on this host.
+    McpEvent {
+        #[schemars(length(min = 1, max = 128))]
+        server: String,
+        event_kind: ScheduledTaskMcpEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        filter: Option<ScheduledTaskMcpEventFilter>,
+    },
+    /// Fires on a lifecycle event of a thread in the routine's own project (opt-in; the routine's
+    /// own run threads and bot threads never fire it). Filters see only the safe_generic payload.
+    ThreadEvent {
+        event_kind: ScheduledTaskThreadEventKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        filter: Option<ScheduledTaskThreadEventFilter>,
+    },
+}
+
+/// Thread lifecycle event that can fire a `thread_event` scheduled task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS, JsonSchema)]
+pub enum ScheduledTaskThreadEventKind {
+    /// A run of the thread finished with outcome `completed`.
+    #[serde(rename = "thread.completed")]
+    ThreadCompleted,
+    /// The thread now waits for a person (a question, sign-in or resend).
+    #[serde(rename = "thread.needs_input")]
+    ThreadNeedsInput,
+    /// A run of the thread finished with outcome `failed`.
+    #[serde(rename = "thread.failed")]
+    ThreadFailed,
+    /// The thread now waits for a person's approval.
+    #[serde(rename = "approval.requested")]
+    ApprovalRequested,
+    /// A pull request linked to the thread appeared or changed state.
+    #[serde(rename = "pr.updated")]
+    PrUpdated,
+}
+
+/// Optional narrowing of a thread event trigger: predicates over its safe_generic payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduledTaskThreadEventFilter {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(max = 16))]
+    pub payload: Option<Vec<ScheduledTaskWebhookFilter>>,
 }
 
 /// Summary of a single firing/run of a scheduled task.
@@ -299,6 +412,49 @@ pub struct ScheduledTaskRunResult {
     pub run_id: Option<String>,
     pub dispatch_status: String,
     pub task: ScheduledTaskView,
+}
+
+/// Outcome of `rotate_scheduled_task_webhook_token`: the signed webhook routine with its new signing
+/// secret in place (its URL token unchanged).
+///
+/// `webhook_secret_once` carries the new plaintext signing secret only in the live reply to the
+/// request that minted it. The host never stores it: the routine keeps a digest, and the
+/// clientRequestId receipt keeps this result with `webhook_secret_once: None` and
+/// `secret_already_revealed: true`, so a retry, a duplicate request or a crash recovery answers
+/// without the secret and never mints a second one.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateWebhookTokenResult {
+    pub task: ScheduledTaskView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[schemars(length(min = 1, max = 256))]
+    pub webhook_secret_once: Option<String>,
+    pub secret_already_revealed: bool,
+}
+
+impl RotateWebhookTokenResult {
+    /// The same result without the one-time secret, as receipts and repeats keep it.
+    pub fn scrubbed(&self) -> Self {
+        Self {
+            task: self.task.clone(),
+            webhook_secret_once: None,
+            secret_already_revealed: true,
+        }
+    }
+}
+
+impl std::fmt::Debug for RotateWebhookTokenResult {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RotateWebhookTokenResult")
+            .field("task", &self.task.scheduled_task_id)
+            .field(
+                "webhook_secret_once",
+                &self.webhook_secret_once.as_ref().map(|_| "<redacted>"),
+            )
+            .field("secret_already_revealed", &self.secret_already_revealed)
+            .finish()
+    }
 }
 
 /// How a team routine reacts when an individual step fails.

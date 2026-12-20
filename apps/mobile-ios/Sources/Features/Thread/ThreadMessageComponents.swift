@@ -25,11 +25,11 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) -> CGSize {
         guard let bubble = subviews.first else { return .zero }
-        let containerWidth = proposal.width
-        let maxBubbleWidth = containerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
+        let finiteContainerWidth = proposal.width.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let maxBubbleWidth = finiteContainerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let clampedBubbleWidth = min(maxBubbleWidth, measured.width)
-        return CGSize(width: containerWidth ?? clampedBubbleWidth, height: measured.height)
+        return CGSize(width: finiteContainerWidth ?? clampedBubbleWidth, height: measured.height)
     }
 
     public func placeSubviews(
@@ -39,7 +39,8 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) {
         guard let bubble = subviews.first else { return }
-        let maxBubbleWidth = max(1, floor(bounds.width * maxWidthFraction))
+        let safeWidth = (bounds.width.isFinite && bounds.width > 0) ? bounds.width : fallbackMaxWidth
+        let maxBubbleWidth = max(1, floor(safeWidth * maxWidthFraction))
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let bubbleWidth = min(maxBubbleWidth, measured.width)
         let originX = bounds.maxX - bubbleWidth
@@ -75,13 +76,12 @@ public struct StreamingMessageTailView: View {
 
     public var body: some View {
         let usesLiveTail = streamingTail.messageID == messageID && !streamingTail.text.isEmpty
-        VStack(alignment: .leading, spacing: 6) {
-            if usesLiveTail {
-                ThreadMarkdownRendererView(blocks: streamingTail.renderedBlocks, trailingFenceOpen: streamingTail.isInsideOpenFence)
-            } else if !fallbackText.isEmpty {
-                ThreadMarkdownRendererView(markdown: fallbackText)
-            }
-            // RN streams the reply as plain markdown with no status label (`renderMessageEntry.tsx:617-632`).
+        // Keep the same view identity as the snapshot gives way to the incremental tail.
+        // The first snapshot can already contain valid JSON inside an unfinished fence.
+        if usesLiveTail || !fallbackText.isEmpty {
+            let blocks = usesLiveTail ? streamingTail.renderedBlocks : MarkdownBlockParser.parseCached(fallbackText)
+            let open = usesLiveTail ? streamingTail.isInsideOpenFence : ThreadRichFenceRoute.endsInsideOpenFence(fallbackText)
+            ThreadMarkdownRendererView(blocks: blocks, trailingFenceOpen: isStreaming && open)
         }
     }
 }
@@ -94,8 +94,10 @@ public struct StreamingMessageTailView: View {
 /// - `.assistant` / `.system` / `.tool` render directly on the open transparent `L1-Flat` canvas
 ///   (zero outer card box/border), with `16pt / 23pt` prose, single-layer embedded cards, and a `30pt`
 ///   leading footer below when not streaming.
-public struct ThreadMessageCardView: View {
+public struct ThreadMessageCardView: View, Equatable {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -106,6 +108,21 @@ public struct ThreadMessageCardView: View {
     public let canReadResponse: Bool
     public let onResolveApproval: (String, InboxDecisionAction) -> Void
     public let onAnswerAsk: (String, String) -> Void
+    /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
+    public let onRetryQueued: ((String) -> Void)?
+    private let hasRetryQueued: Bool
+
+    public nonisolated static func == (lhs: ThreadMessageCardView, rhs: ThreadMessageCardView) -> Bool {
+        guard lhs.message.askRequest == nil && rhs.message.askRequest == nil else {
+            return false
+        }
+        return lhs.message == rhs.message
+            && (lhs.streamingTail === rhs.streamingTail)
+            && lhs.isDecisionInFlight == rhs.isDecisionInFlight
+            && lhs.showsAssistantMeta == rhs.showsAssistantMeta
+            && lhs.canReadResponse == rhs.canReadResponse
+            && lhs.hasRetryQueued == rhs.hasRetryQueued
+    }
 
     public init(
         message: ThreadMessageItem,
@@ -115,7 +132,8 @@ public struct ThreadMessageCardView: View {
         showsAssistantMeta: Bool = true,
         canReadResponse: Bool = false,
         onResolveApproval: @escaping (String, InboxDecisionAction) -> Void,
-        onAnswerAsk: @escaping (String, String) -> Void
+        onAnswerAsk: @escaping (String, String) -> Void,
+        onRetryQueued: ((String) -> Void)? = nil
     ) {
         self.message = message
         self.streamingTail = streamingTail
@@ -125,6 +143,8 @@ public struct ThreadMessageCardView: View {
         self.canReadResponse = canReadResponse
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
+        self.onRetryQueued = onRetryQueued
+        self.hasRetryQueued = (onRetryQueued != nil)
     }
 
     public var body: some View {
@@ -143,6 +163,11 @@ public struct ThreadMessageCardView: View {
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
                 messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
+                    .threadMessageAttachments(
+                        message.attachments,
+                        threadRef: activeThreadRef,
+                        inlineAttachmentIDs: message.inlineAttachmentIDs
+                    )
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
                     .background(ThreadRNFeedStyle.userBubble(for: palette).color)
@@ -159,13 +184,24 @@ public struct ThreadMessageCardView: View {
                 copyText: message.body,
                 timestampLabel: ThreadMessageTimestamp.label(for: message)
             )
+            if case .queued(let entry) = message.localTime {
+                QueuedMessageWaitReasonView(entry: entry, onRetry: onRetryQueued.map { retry in { retry(entry.id) } })
+            }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
     private var flatCanvasBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            messageBodyContent(isMutedProse: message.role == .system, insideBorderedSurface: false)
+            messageBodyContent(
+                isMutedProse: message.role == .system,
+                insideBorderedSurface: false
+            )
+            .threadMessageAttachments(
+                message.attachments,
+                threadRef: activeThreadRef,
+                inlineAttachmentIDs: message.inlineAttachmentIDs
+            )
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
@@ -182,6 +218,15 @@ public struct ThreadMessageCardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Returns attachments rendered on a message card across all roles (`.user`, `.assistant`, `.tool`, `.system`),
+    /// excluding any IDs already rendered inline inside markdown prose (`P0-15`).
+    public nonisolated static func visibleAttachments(for message: ThreadMessageItem) -> [ThreadMessageAttachment] {
+        guard !message.attachments.isEmpty else { return [] }
+        let inlineIDs = message.inlineAttachmentIDs
+        guard !inlineIDs.isEmpty else { return message.attachments }
+        return message.attachments.filter { !inlineIDs.contains($0.id) }
+    }
+
     @ViewBuilder
     private func messageBodyContent(isMutedProse: Bool, insideBorderedSurface: Bool) -> some View {
         Group {
@@ -192,6 +237,9 @@ public struct ThreadMessageCardView: View {
                     streamingTail: streamingTail,
                     isStreaming: message.isStreaming
                 )
+            } else if message.isStreaming, message.role == .assistant {
+                ThreadMarkdownRendererView(blocks: MarkdownBlockParser.parseCached(message.body),
+                                           trailingFenceOpen: ThreadRichFenceRoute.endsInsideOpenFence(message.body))
             } else if !message.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 ThreadMarkdownRendererView(
                     markdown: message.body,
@@ -201,7 +249,18 @@ public struct ThreadMessageCardView: View {
             }
         }
         // RN pages every image of the message in the viewer (MessageImageGalleryScope.tsx:17-40).
-        .environment(\.threadMessageImageGroup, message.isStreaming ? [] : ThreadMarkdownImage.all(in: message.body))
+        .environment(
+            \.threadMessageImageGroup,
+            (message.isStreaming || !message.body.contains("![")) ? [] : ThreadMarkdownImage.all(in: message.body)
+        )
+        // GenUI cards in replies only, never in user bubbles (RN UserMessageContent.tsx:167,198). A thread reply wires only
+        // open_file (AssistantMarkdownBlocks.tsx:260), so send, submit and command buttons render disabled here.
+        .environment(\.genUiHost, Self.genUiHost(role: message.role, openFile: openFeedFile))
+    }
+
+    /// The GenUI host for a message body: replies get cards that can open thread files; everything else keeps fences.
+    static func genUiHost(role: ThreadMessageRole, openFile: (@MainActor @Sendable (String, Int?) -> Void)?) -> GenUiHostActions? {
+        role == .assistant ? GenUiHostActions(openFile: openFile) : nil
     }
 
     public nonisolated static func primaryActionColors(
@@ -227,38 +286,3 @@ public struct ThreadMessageCardView: View {
     }
 }
 
-/// Floating pill shown when scrolled away from bottom, displaying unread count in tabular digits.
-public struct JumpToBottomPill: View {
-    @Environment(\.goatPalette) private var palette
-    public let unreadCount: Int
-    public let action: () -> Void
-
-    public init(unreadCount: Int, action: @escaping () -> Void) {
-        self.unreadCount = unreadCount
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.down")
-                    .font(.system(size: 13, weight: .semibold))
-                if unreadCount > 0 {
-                    Text("\(unreadCount) new")
-                        .font(GoatTokens.Typography.badge)
-                        .goatTabularDigits()
-                } else {
-                    Text("Latest")
-                        .font(GoatTokens.Typography.badge)
-                }
-            }
-            .foregroundStyle(palette.primaryForeground.color)
-            .padding(.horizontal, 14)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(palette.primary.color)
-            .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(unreadCount > 0 ? "Jump to bottom, \(unreadCount) new messages" : "Jump to bottom")
-    }
-}

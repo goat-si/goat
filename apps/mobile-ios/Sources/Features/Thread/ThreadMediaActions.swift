@@ -109,19 +109,72 @@ struct ThreadMediaActions: View {
 /// Presents the share sheet or an error over whatever is on screen, the media viewer included.
 @MainActor
 enum ThreadMediaSharePresenter {
-    static func share(_ file: URL) {
+    static func share(_ file: URL, completion: @escaping @MainActor (Bool) -> Void = { _ in }) {
+        present(file) { completion($0 == .completed) }
+    }
+
+    /// The share sheet and how it ended.
+    static func present(_ file: URL, completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
+        present(file, waitedForClosingModal: false, completion: completion)
+    }
+
+    private static func present(_ file: URL, waitedForClosingModal: Bool,
+                                completion: @escaping @MainActor (ThreadMediaShareOutcome) -> Void) {
         #if canImport(UIKit)
         guard let top = topController() else {
             // Nothing to present on: the copy is not needed.
             ThreadMediaShare.discard(file)
+            completion(.unavailable)
+            return
+        }
+        // A modal still closing over `top` blocks presentation; UIKit would drop the sheet and never call back. Wait for that
+        // transition once, then fail closed (#6703 fix-check P2).
+        if let closing = top.presentedViewController, closing.isBeingDismissed {
+            guard !waitedForClosingModal else {
+                ThreadMediaShare.discard(file)
+                completion(.unavailable)
+                return
+            }
+            let retry: @MainActor () -> Void = { present(file, waitedForClosingModal: true, completion: completion) }
+            if let transition = closing.transitionCoordinator {
+                transition.animate(alongsideTransition: nil) { _ in Task { @MainActor in retry() } }
+            } else {
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(400))
+                    retry()
+                }
+            }
             return
         }
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
-        sheet.completionWithItemsHandler = { _, _, _, _ in ThreadMediaShare.discard(file) }
+        sheet.completionWithItemsHandler = { _, completed, _, error in
+            Task { @MainActor in
+                ThreadMediaShare.discard(file)
+                if let error { completion(.failed(error.localizedDescription)) } else { completion(completed ? .completed : .dismissed) }
+            }
+        }
         sheet.popoverPresentationController?.sourceView = top.view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.minY + 60, width: 1, height: 1)
         top.present(sheet, animated: true)
+        #else
+        ThreadMediaShare.discard(file)
+        completion(.unavailable)
         #endif
+    }
+
+    static func shareOutcome(_ file: URL) async -> ThreadMediaShareOutcome {
+        await withCheckedContinuation { continuation in
+            present(file) { continuation.resume(returning: $0) }
+        }
+    }
+
+    static func shareResult(
+        _ file: URL,
+        present: @MainActor (URL, @escaping @MainActor (Bool) -> Void) -> Void = { share($0, completion: $1) }
+    ) async -> Bool {
+        await withCheckedContinuation { continuation in
+            present(file) { continuation.resume(returning: $0) }
+        }
     }
 
     static func alert(title: String, message: String) {
@@ -137,8 +190,25 @@ enum ThreadMediaSharePresenter {
     private static func topController() -> UIViewController? {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         var top = scenes.flatMap(\.windows).first(where: \.isKeyWindow)?.rootViewController
-        while let presented = top?.presentedViewController { top = presented }
+        // A sheet that is going away cannot present; UIKit would drop the share sheet and its completion would never run
+        // (#6703 independent review P1-2).
+        while let presented = top?.presentedViewController, !presented.isBeingDismissed { top = presented }
         return top
     }
     #endif
+}
+
+/// How a share sheet ended.
+enum ThreadMediaShareOutcome: Equatable {
+    case completed, dismissed, unavailable, failed(String)
+
+    /// An MCP app download's answer: the sheet closing answers it, shared or not; only no sheet is "not available"
+    /// (RN `shareGeneratedAttachment`, `apps/mobile/src/lib/attachmentDownload.ts:343-358`; #6703 review P2-5).
+    func downloadShared() throws -> Bool {
+        switch self {
+        case .completed, .dismissed: return true
+        case .unavailable: return false
+        case .failed(let message): throw ThreadMcpAppHostRefusal(message: message)
+        }
+    }
 }

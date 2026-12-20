@@ -6,12 +6,26 @@ import androidx.activity.BackEventCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.Modifier
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,6 +43,9 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.ui.workspace.WorkspaceHomeBackRouter
+import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.ui.workspace.WorkspaceTabPanes
 
 /**
  * The navigator inside the running app (debug demo launch): routes survive activity recreation, Back pops
@@ -59,9 +76,11 @@ class WorkspaceNavigationRobolectricTest {
         removeWindowsExcept(keep = null)
     }
 
-    private fun launch() = Robolectric.buildActivity(
+    private fun launch(link: String? = null) = Robolectric.buildActivity(
         MainActivity::class.java,
-        Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java).putExtra(DemoLaunch.EXTRA_DEMO, true),
+        Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
+            .putExtra(DemoLaunch.EXTRA_DEMO, true)
+            .apply { if (link != null) data = android.net.Uri.parse(link) },
     ).setup().also {
         ui.settle()
         it.get().window.decorView.findFocus()?.clearFocus()
@@ -77,8 +96,177 @@ class WorkspaceNavigationRobolectricTest {
         aCancelledBackGestureKeepsThePageAndACompletedOnePopsIt()
         anOpenThreadSurvivesRecreationAndBackReturnsToTheList()
         aSheetRouteOpensAtItsDetentAndBackOrTheScrimClosesIt()
+        aSheetHidesEverythingUnderItFromAccessibilityAndOnlyTheSheetFollowsTheGesture()
         backReachesThePageBeforeThePopAndHomeLastWhateverTheCompositionOrder()
         afterRecreationBackClosesTheDiffBeforeThePullRequestsPage()
+        aTabsOwnBackRunsBeforeTheReturnToBotsAndAHiddenTabsNever()
+        aPushedCardClearsTheStatusBarOnce()
+        backKeepsACardWhoseScreenBlocksRemoval()
+        WorkspaceShellScenarios(ui, ::launch, ::removeWindowsExcept).runAll()
+    }
+
+    /**
+     * Home's Back order (WorkspaceRootScreen.android.tsx:84-94): the selected tab's own handler first (its search,
+     * ThreadsTabHeader.tsx:68-78, drawn inside the tab's pane), then the return to Bots. A retained hidden tab's
+     * handler never runs, although it was registered last.
+     */
+    private fun aTabsOwnBackRunsBeforeTheReturnToBotsAndAHiddenTabsNever() {
+        val controller = launch()
+        val activity = controller.get()
+        val router = WorkspaceHomeBackRouter()
+        var selected by mutableStateOf(WorkspaceTab.THREADS)
+        var searchOpen by mutableStateOf(true)
+        var libraryBacks = 0
+        activity.setContent {
+            val owner = checkNotNull(LocalOnBackPressedDispatcherOwner.current)
+            val lifecycleOwner = LocalLifecycleOwner.current
+            DisposableEffect(router) {
+                owner.onBackPressedDispatcher.addCallback(lifecycleOwner, router)
+                onDispose { router.remove() }
+            }
+            SideEffect {
+                router.selectedTab = selected
+                router.onFallback = { selected = it }
+                router.refresh()
+            }
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                WorkspaceTabPanes(selected, setOf(WorkspaceTab.THREADS, WorkspaceTab.LIBRARY), router) { tab ->
+                    if (tab == WorkspaceTab.THREADS) BackHandler(enabled = searchOpen) { searchOpen = false }
+                    if (tab == WorkspaceTab.LIBRARY) BackHandler { libraryBacks++ }
+                    Text("Pane $tab")
+                }
+            }
+        }
+        ui.settle()
+        val dispatcher = activity.onBackPressedDispatcher
+        dispatcher.onBackPressed()
+        ui.settle()
+        assertFalse("Back closes the selected tab's search first", searchOpen)
+        assertEquals(WorkspaceTab.THREADS, selected)
+        dispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(WorkspaceTab.BOTS, selected)
+        assertEquals("the hidden Library pane's handler never ran", 0, libraryBacks)
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
+    }
+
+    /**
+     * A pushed card starts below the status bar whether or not its page pads it (the trunk's Change machine page
+     * drew its header under the clock), and a page that pads it itself is not pushed down twice.
+     */
+    private fun aPushedCardClearsTheStatusBarOnce() {
+        val controller = launch()
+        val activity = controller.get()
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.PullRequests) { Text("Card without its own inset") }
+            register(GoatRouteName.Settings) {
+                Column(Modifier.windowInsetsPadding(WindowInsets.statusBars)) { Text("Card with its own inset") }
+            }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        activity.setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { Text("Home") }
+            }
+        }
+        ui.settle()
+        navigator.navigate(GoatRoute.PullRequests)
+        ui.settle()
+        // Compose reads the insets once a composable asks for them, so the status bar arrives after the push,
+        // as the system delivers it to a running window.
+        val statusBar = 63
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, statusBar, 0, 0))
+            .setVisible(WindowInsetsCompat.Type.statusBars(), true)
+            .build()
+        composeViews(activity.window.decorView).forEach { ViewCompat.dispatchApplyWindowInsets(it, insets) }
+        ui.settle()
+        assertEquals(statusBar.toFloat(), ui.topOf("Card without its own inset"), 0.5f)
+        navigator.navigate(GoatRoute.Settings)
+        ui.settle()
+        assertEquals(statusBar.toFloat(), ui.topOf("Card with its own inset"), 0.5f)
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
+    }
+
+    private fun composeViews(view: View): List<View> = when (view) {
+        is androidx.compose.ui.platform.ViewRootForTest -> listOf(view)
+        is android.view.ViewGroup -> (0 until view.childCount).flatMap { composeViews(view.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    /** RN beforeRemove for every presentation (pass-13 N14-307): Back on a card whose screen keeps itself leaves it up. */
+    private fun backKeepsACardWhoseScreenBlocksRemoval() {
+        val controller = launch()
+        val activity = controller.get()
+        var blocking by mutableStateOf(true)
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.PullRequests) {
+                si.goat.mobile.navigation.GoatBeforeRemove { blocking }
+                Text("Guarded card")
+            }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        activity.setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { Text("Home") }
+            }
+        }
+        ui.settle()
+        navigator.navigate(GoatRoute.PullRequests)
+        ui.settle()
+        activity.onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(listOf(GoatRouteName.PullRequests), navigator.stack.map { it.route.name })
+        blocking = false
+        activity.onBackPressedDispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(emptyList<GoatRouteName>(), navigator.stack.map { it.route.name })
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
+    }
+
+    private fun aSheetHidesEverythingUnderItFromAccessibilityAndOnlyTheSheetFollowsTheGesture() {
+        val controller = launch()
+        val activity = controller.get()
+        val registry = GoatDestinationRegistry().apply {
+            register(GoatRouteName.PullRequests) { TextButton(onClick = {}) { Text("Page button") } }
+            register(GoatRouteName.GitOverview) { TextButton(onClick = {}) { Text("Sheet button") } }
+        }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        activity.setContent {
+            GoatNativeTheme(darkTheme = false, dynamicColor = false) {
+                GoatNavigationHost(navigator) { TextButton(onClick = {}) { Text("Home button") } }
+            }
+        }
+        ui.settle()
+        navigator.navigate(GoatRoute.GitOverview(GoatThreadRef("env-1", "t-1")))
+        ui.settle()
+        // A sheet over Home: Home is not reachable (pass-3 N1-06).
+        assertTrue(ui.describeClickables().contains("Sheet button"))
+        assertFalse(ui.describeClickables().contains("Home button"))
+        navigator.goBack()
+        navigator.navigate(GoatRoute.PullRequests)
+        navigator.navigate(GoatRoute.GitOverview(GoatThreadRef("env-1", "t-1")))
+        ui.settle()
+        // A sheet over a page: neither the page nor Home is reachable.
+        assertFalse(ui.describeClickables().contains("Page button"))
+        assertFalse(ui.describeClickables().contains("Home button"))
+        // A back gesture on the sheet: a cancelled one leaves both, a completed one closes only the sheet.
+        val dispatcher = activity.onBackPressedDispatcher
+        dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 400f, 0f, BackEventCompat.EDGE_LEFT))
+        dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 400f, 0.6f, BackEventCompat.EDGE_LEFT))
+        ui.settle(300)
+        dispatcher.dispatchOnBackCancelled()
+        ui.settle()
+        assertEquals(listOf(GoatRouteName.PullRequests, GoatRouteName.GitOverview), navigator.stack.map { it.route.name })
+        dispatcher.onBackPressed()
+        ui.settle()
+        assertEquals(listOf(GoatRouteName.PullRequests), navigator.stack.map { it.route.name })
+        assertTrue(ui.describeClickables().contains("Page button"))
+        controller.pause().stop().destroy()
+        removeWindowsExcept(keep = null)
     }
 
     private fun backReachesThePageBeforeThePopAndHomeLastWhateverTheCompositionOrder() {
@@ -123,9 +311,9 @@ class WorkspaceNavigationRobolectricTest {
 
     private fun afterRecreationBackClosesTheDiffBeforeThePullRequestsPage() {
         val controller = launch()
-        ui.click("Library")
-        ui.click("Pull Requests")
-        ui.click("Android inline review and decisions")
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.click("Open PRs")
+        ui.clickContaining("Android inline review and decisions")
         ui.click("Activity")
         ui.assertShows("All activity")
         controller.recreate()
@@ -136,7 +324,7 @@ class WorkspaceNavigationRobolectricTest {
         ui.assertShows("All activity")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("All PRs")
+        ui.assertShows("Open Files")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -172,36 +360,38 @@ class WorkspaceNavigationRobolectricTest {
 
     private fun anOpenThreadSurvivesRecreationAndBackReturnsToTheList() {
         val controller = launch()
+        ui.click("Threads")
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         // Rotation and a system dark-mode switch recreate the activity (pass-2 U1-37).
         controller.recreate()
         removeWindowsExcept(keep = controller.get().window.decorView)
         ui.settle()
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         controller.get().onBackPressedDispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Load older threads")
+        ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
 
     private fun aCancelledBackGestureKeepsThePageAndACompletedOnePopsIt() {
         val controller = launch()
+        ui.click("Threads")
         ui.click("M3-B Android 4-screen interactive MVP")
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         val dispatcher = controller.get().onBackPressedDispatcher
         dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 400f, 0f, BackEventCompat.EDGE_LEFT))
         dispatcher.dispatchOnBackProgressed(BackEventCompat(120f, 400f, 0.4f, BackEventCompat.EDGE_LEFT))
         ui.settle(400)
         dispatcher.dispatchOnBackCancelled()
         ui.settle()
-        ui.assertShows("Open Files")
+        ui.assertShows("Thread actions")
         dispatcher.dispatchOnBackStarted(BackEventCompat(10f, 400f, 0f, BackEventCompat.EDGE_LEFT))
         dispatcher.dispatchOnBackProgressed(BackEventCompat(200f, 400f, 0.7f, BackEventCompat.EDGE_LEFT))
         dispatcher.onBackPressed()
         ui.settle()
-        ui.assertShows("Load older threads")
+        ui.assertShows("Show more (2)")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }
@@ -213,16 +403,16 @@ class WorkspaceNavigationRobolectricTest {
             dispatcher.onBackPressed()
             ui.settle()
         }
-        ui.click("Library")
-        ui.click("Pull Requests")
-        ui.assertShows("Pull requests")
-        ui.click("Android inline review and decisions")
+        ui.click("M3-B Android 4-screen interactive MVP")
+        ui.click("Open PRs")
+        ui.assertShows("Linked pull requests")
+        ui.clickContaining("Android inline review and decisions")
         ui.assertShows("Overview")
-        // The pull request is a card over the list (Stack.tsx:718-724), so Back lands on the list.
+        // The thread sheet replaces itself with the pull request; Back returns to the thread.
         back()
-        ui.assertShows("All PRs")
+        ui.assertShows("Open Files")
         back()
-        ui.assertShows("Workspace library")
+        ui.assertShows("Load older threads")
         controller.pause().stop().destroy()
         removeWindowsExcept(keep = null)
     }

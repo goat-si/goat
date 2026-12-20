@@ -15,7 +15,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -24,11 +27,16 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -76,27 +84,53 @@ fun GoatNavigationHost(
     val backProgress = router.popProgress
     LaunchedEffect(top?.key) { router.poppedByGesture = false }
 
+    // While the back gesture runs, the screen it returns to shows under the moving card.
+    // A gesture on a sheet moves only the sheet; the page under it stays put.
+    val pageGesture = sheets.isEmpty() && backProgress > 0f
+    // Clamp occluded home() to CREATED so retained workspace tabs stop collecting while an opaque
+    // card or full-screen modal covers them; unclamp while a predictive back gesture reveals Home.
+    val homeOccluded = top != null && !(pageGesture && below == null)
+    val homeLifecycleOwner = remember(lifecycleOwner) {
+        HomeLifecycleOwner().also { it.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
+    }
+    val latestHomeOccluded by rememberUpdatedState(homeOccluded)
+    DisposableEffect(lifecycleOwner, homeLifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, latestHomeOccluded)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            homeLifecycleOwner.destroy()
+        }
+    }
+    SideEffect { homeLifecycleOwner.update(lifecycleOwner.lifecycle.currentState, homeOccluded) }
+
     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
         Box(modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().then(if (top != null) Modifier.clearAndSetSemantics {} else Modifier)) {
-                CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides router.homeOwner) {
+            // Nothing under an open route or sheet is reachable by TalkBack (pass-3 N1-06).
+            Box(Modifier.fillMaxSize().then(if (stack.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier)) {
+                CompositionLocalProvider(
+                    LocalLifecycleOwner provides homeLifecycleOwner,
+                    LocalOnBackPressedDispatcherOwner provides router.homeOwner,
+                ) {
                     holder.SaveableStateProvider(HOME_KEY) { home() }
                 }
             }
-            // While the back gesture runs, the screen it returns to shows under the moving card.
-            if (top != null && backProgress > 0f && below != null) {
+            if (top != null && pageGesture && below != null) {
                 EntryContent(below, navigator, holder, router, fill = true)
             }
             AnimatedContent(
                 targetState = top,
+                modifier = Modifier.fillMaxSize(),
                 contentKey = { it?.key },
                 transitionSpec = { stackTransition(skip = router.poppedByGesture) },
                 label = "goat-stack",
             ) { entry ->
                 if (entry != null) {
                     Box(
-                        Modifier.fillMaxSize().graphicsLayer {
-                            if (entry.key == top?.key && backProgress > 0f) {
+                        Modifier.fillMaxSize().then(if (sheets.isNotEmpty()) Modifier.clearAndSetSemantics {} else Modifier).graphicsLayer {
+                            if (entry.key == top?.key && pageGesture) {
                                 // Material predictive back for an in-app page: the page shrinks and moves aside.
                                 val scale = 1f - 0.1f * backProgress
                                 scaleX = scale
@@ -149,7 +183,17 @@ private fun EntryContent(
     ) {
         holder.SaveableStateProvider(entry.key) {
             if (fill) {
-                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen)) { navigator.registry.Content(entry.route) }
+                // A pushed card starts below the status bar, as RN's native-stack header does; every card page
+                // paints the screen color there. The padding consumes the inset, so a page that pads the status
+                // bar itself is not pushed down twice. Full-screen modals (a dark lightbox) and sheets keep theirs.
+                val cardInset = if (entry.route.presentation is GoatRoutePresentation.Card) {
+                    Modifier.windowInsetsPadding(WindowInsets.statusBars)
+                } else {
+                    Modifier
+                }
+                Box(Modifier.fillMaxSize().background(GoatTheme.colors.screen).then(cardInset)) {
+                    navigator.registry.Content(entry.route)
+                }
             } else {
                 navigator.registry.Content(entry.route)
             }
@@ -177,5 +221,22 @@ private fun AnimatedContentTransitionScope<GoatStackEntry?>.stackTransition(skip
         else -> slideInHorizontally { -it / 4 } togetherWith slideOutHorizontally { it }
     }
     transform.targetContentZIndex = if (pushing) 1f else -1f
-    return transform
+    return transform.using(null)
+}
+
+/** Clamps occluded home() lifecycle to at most CREATED so background workspace collectors pause. */
+private class HomeLifecycleOwner : LifecycleOwner {
+    private val registry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = registry
+
+    fun update(parent: Lifecycle.State, occluded: Boolean) {
+        if (registry.currentState == Lifecycle.State.DESTROYED) return
+        val target = if (!occluded || parent < Lifecycle.State.CREATED) parent else minOf(parent, Lifecycle.State.CREATED)
+        if (registry.currentState == target) return
+        if (target == Lifecycle.State.DESTROYED) destroy() else registry.currentState = target
+    }
+
+    fun destroy() {
+        if (registry.currentState != Lifecycle.State.INITIALIZED) registry.currentState = Lifecycle.State.DESTROYED
+    }
 }

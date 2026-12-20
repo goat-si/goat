@@ -52,6 +52,14 @@ enum class GoatBotBotTone { REPLY, STATUS, RESULT, QUESTION, FAILURE }
 
 enum class GoatBotSide { USER, BOT, EVENT }
 
+data class GoatBotUserAttachment(
+    val id: String,
+    val name: String,
+    val mimeType: String = "application/octet-stream",
+    val sizeLabel: String = "",
+    val isImage: Boolean = mimeType.startsWith("image/", ignoreCase = true),
+)
+
 sealed interface GoatBotEntry {
     val id: String
     val createdAtMillis: Long
@@ -64,6 +72,7 @@ sealed interface GoatBotEntry {
         val delivery: GoatBotDelivery,
         val failureReason: GoatBotFailureReason? = null,
         val readTimeLabel: String? = null,
+        val attachments: List<GoatBotUserAttachment> = emptyList(),
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.USER
     }
@@ -76,10 +85,28 @@ sealed interface GoatBotEntry {
         val proactive: Boolean = false,
         val options: List<String> = emptyList(),
         val answerIndex: Int? = null,
+        val askId: String? = null,
+        val questionId: String? = null,
     ) : GoatBotEntry {
         override val side: GoatBotSide = GoatBotSide.BOT
         val isQuestionOpen: Boolean
             get() = options.isNotEmpty() && answerIndex == null
+    }
+
+    data class WorkLog(
+        override val id: String,
+        override val createdAtMillis: Long,
+        val title: String,
+        val detail: String = "",
+        val statusLabel: String = "",
+        val isRunning: Boolean = false,
+        val isFailed: Boolean = false,
+        val isDiff: Boolean = false,
+        val additions: Int? = null,
+        val deletions: Int? = null,
+        val diffLines: List<String> = emptyList(),
+    ) : GoatBotEntry {
+        override val side: GoatBotSide = GoatBotSide.BOT
     }
 
     data class Approval(
@@ -308,6 +335,7 @@ data class GoatBotFullSnapshot(
     val isOnline: Boolean,
     val entries: List<GoatBotEntry>,
     val routines: List<GoatBotRoutine>,
+    val routineContext: BotRoutineContext? = null,
     val isMember: Boolean = false,
     val chatTabsSupported: Boolean = false,
     val canReopenClosedChat: Boolean = false,
@@ -326,6 +354,58 @@ data class GoatBotFullSnapshot(
     val availability: GoatBotAvailability = if (isOnline) GoatBotAvailability.READY else GoatBotAvailability.OFFLINE,
     val refusedBy: String? = null,
     val isTaskView: Boolean = false,
+    /** The machine the bot runs on; artifact rows open ArtifactViewer on it (RN GoatBotNativeFeed.tsx:690-698). */
+    val environmentId: String? = null,
+    /** Whether this user may edit this member bot (`MobileNewBotNameRow.tsx:20`, `useMobileBotManage.ts:82`). */
+    val canEditBot: Boolean = false,
+    /** Member bot has been deleted (`MobileNewBotNameRow.tsx:20`). */
+    val memberDeleted: Boolean = false,
+    /** Host advertises `capabilities.goatBotHome` (`MobileBotWork.tsx:533`). */
+    val goatBotHomeSupported: Boolean = true,
+    /** Number of computers known for this bot; null while unknown (`MobileBotSuggested.tsx:45`). */
+    val computersCount: Int? = null,
+    /** Routines list loaded without error (`MobileBotWork.tsx:527`). */
+    val routinesKnown: Boolean = true,
+    /** Suggested actions hidden on this device; null until read (`MobileBotSuggested.tsx:40,50`). */
+    val hiddenSuggestions: Set<GoatBotSuggestionId>? = emptySet(),
+    /** Host advertises `capabilities.goatBotTaskThreads` (`goatBotHomeMode.ts:89`). */
+    val taskThreadsSupported: Boolean = true,
+    /** Host advertises `capabilities.goatBotMembers` (`goatBotHomeMode.ts:90`). */
+    val membersSupported: Boolean = true,
+    /** Host advertises `capabilities.goatBotThreadFollows` (`MobileBotWork.tsx:546`). */
+    val threadFollowsSupported: Boolean = false,
+    /** Host advertises `capabilities.goatBotTaskLookupSearch` (`MobileBotWork.tsx:550`). */
+    val taskSearchSupported: Boolean = false,
+    /** Threads followed by this bot (`MobileBotWork.tsx:546`). */
+    val followedThreads: List<GoatBotFollowedThread> = emptyList(),
+    /** Tasks listed in Home's Work section (`MobileBotWork.tsx:634`). */
+    val workTasks: List<GoatBotWorkTask> = emptyList(),
+    /** Turns asking a question in chat outside the work list (`MobileBotWork.tsx:566`). */
+    val turnsWaitingInChatCount: Int = 0,
+    /** Error message from listing work threads (`MobileBotWork.tsx:585-608`). */
+    val workErrorMessage: String? = null,
+    /** Access denied reading this bot's work (`MobileBotWork.tsx:589`). */
+    val workAccessDenied: Boolean = false,
+    /** Whether earlier history pages are available via `read_page(before)` (Bug 10). */
+    val hasMoreHistory: Boolean = false,
+    /** Open chat tabs on this bot (`BotProfile.chatTabs`; zero 32-tab cap). */
+    val chatTabs: List<GoatBotChatTab> = emptyList(),
+    /** Currently active chat tab id. */
+    val activeChatTabId: String? = null,
+    /** Custom bot face shape preset (`cat`, `bean`, etc.), `"goat"`, or emoji picture (`crates/goat2-contracts/src/bot.rs`). */
+    val avatar: String = "",
+    /** Custom bot face hex color (`#RRGGBB`) for member bots. */
+    val avatarColor: String? = null,
+    /** Host-managed custom bot avatar path (`/api/bots/avatars/av_<32hex>.<ext>`). */
+    val avatarImageUrl: String? = null,
+    /** Custom avatar framing crop (`circle` | `rounded` | `square`). */
+    val avatarCrop: String? = null,
+    /** Canonical bot identifier (`goat` or member bot id), hashed for avatar/face identity instead of `botName`. */
+    val botId: String? = null,
+    /** Active conversation thread id for rich content scope and attachment resolution. */
+    val activeThreadId: String? = null,
+    /** Proactive bot briefings, contextual nudges, and reply drafts (`S3-08`). */
+    val proactive: GoatBotProactiveState = GoatBotProactiveState(),
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */
@@ -343,6 +423,14 @@ enum class GoatBotHomeTab(val label: String) {
     HOME("Home"),
     LIBRARY("Library"),
 }
+
+/** One open or closed chat tab on a bot (`BotProfile.chatTabs`; zero client-side cap). */
+data class GoatBotChatTab(
+    val tabId: String,
+    val title: String,
+    val threadId: String,
+    val closedAt: String? = null,
+)
 
 /** File saved by the bot's workers (`MobileBotLibrary.tsx:95-198`). */
 data class GoatBotLibraryFile(
@@ -413,6 +501,7 @@ object GoatBotFindMatches {
                 is GoatBotEntry.Event -> entry.text
                 is GoatBotEntry.Proposal -> "${entry.proposal.name} ${entry.proposal.purpose}"
                 is GoatBotEntry.Approval -> "${entry.request.presentation.title} ${entry.request.detail}"
+                is GoatBotEntry.WorkLog -> "${entry.title} ${entry.detail}"
             }
             if (searchable.contains(needle, ignoreCase = true)) entry.id else null
         }

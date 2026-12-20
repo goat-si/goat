@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+vi.setConfig({ testTimeout: 30_000 });
+
 afterEach(() => {
   vi.resetModules();
   vi.doUnmock("./lib/syntaxHighlighting");
@@ -40,13 +42,19 @@ describe("scheduleMarkdownPrewarm", () => {
   it("warms the assistant markdown renderer and creates the syntax highlighter", async () => {
     const codeToHtml = vi.fn(() => "<pre></pre>");
     const getSyntaxHighlighterPromise = vi.fn(async () => ({ codeToHtml }));
-    vi.doMock("./lib/syntaxHighlighting", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./lib/syntaxHighlighting")>()),
+    vi.doMock("./lib/syntaxHighlighting", () => ({
       getSyntaxHighlighterPromise,
+      useSyntaxHighlighterLease: vi.fn(),
     }));
+    // Pre-import ChatMarkdown after installing the mock so cold module graph evaluation does not
+    // race the idle callback wait under heavy runner load (#6777).
+    await import("./components/ChatMarkdown.tsx");
     const { scheduleMarkdownPrewarm } = await import("./markdownPrewarm.ts");
     let idle: (() => void) | undefined;
-    scheduleMarkdownPrewarm(undefined, { requestIdleCallback: (callback) => (idle = callback), setTimeout: vi.fn() });
+    scheduleMarkdownPrewarm(undefined, {
+      requestIdleCallback: (callback) => (idle = callback),
+      setTimeout: vi.fn(),
+    });
     idle?.();
     await vi.waitFor(() => expect(codeToHtml).toHaveBeenCalledTimes(1), { timeout: 15_000 });
     expect(getSyntaxHighlighterPromise).toHaveBeenCalledWith("typescript");

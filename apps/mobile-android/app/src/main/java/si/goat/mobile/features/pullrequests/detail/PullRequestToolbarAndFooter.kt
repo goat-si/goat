@@ -74,11 +74,11 @@ internal fun PullRequestReactionsRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         reactions.forEach { reaction ->
-            val selectedBg = if (reaction.viewerHasReacted) colors.primary.copy(alpha = 0.12f) else colors.groupedCard
-            val borderColor = if (reaction.viewerHasReacted) colors.primary else colors.border
+            val badge = si.goat.mobile.features.pullrequests.ui.pullRequestReactionBadgeColors(colors, reaction.viewerHasReacted)
+            val borderColor = if (reaction.viewerHasReacted) colors.focus else colors.border
             Surface(
                 shape = RoundedCornerShape(50),
-                color = selectedBg,
+                color = badge.background,
                 border = BorderStroke(GoatTokens.BorderWidth, borderColor),
                 modifier = Modifier
                     .heightIn(min = 32.dp)
@@ -99,7 +99,7 @@ internal fun PullRequestReactionsRow(
                     Text(
                         text = reaction.count.toString(),
                         style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
+                        color = badge.foreground,
                     )
                 }
             }
@@ -158,7 +158,6 @@ internal fun PullRequestActionToolbar(
     pendingReviewCommentCount: Int,
     canDrawReview: Boolean,
     canDrawThread: Boolean,
-    canDrawFiles: Boolean,
     onOpenReview: () -> Unit,
     onSelectAgentEvent: (String) -> Unit,
     onOpenFiles: () -> Unit,
@@ -176,9 +175,11 @@ internal fun PullRequestActionToolbar(
     val chooseThread = PullRequestAgentLogic.needsThreadChooser(state.linkedThreads)
     val agentDisabled = state.connected && state.linkedThreadsLoading && state.linkedThreads.isEmpty()
     val agentActions = PullRequestAgentLogic.actions(pr, state.canWatch).filter { it.task != PullRequestAgentTask.ASK }
+    // The wrench opens only a menu with something to run (N7-308): archived-only links and no new-thread
+    // destination would leave every item disabled.
+    val showAgentMenu = showAgentControls && agentActions.any(state::agentActionEnabled)
     val showPrimary = pendingReview || canOpenThread
 
-    if (!showAgentControls && !showPrimary && !canDrawFiles) return
 
     var agentMenuOpen by remember { mutableStateOf(false) }
     var agentThreadPickerTask by remember { mutableStateOf<PullRequestAgentTask?>(null) }
@@ -202,7 +203,7 @@ internal fun PullRequestActionToolbar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (showAgentControls) {
+                if (showAgentMenu) {
                     Box {
                         PullRequestCircleButton(
                             icon = Icons.Rounded.Build,
@@ -216,8 +217,7 @@ internal fun PullRequestActionToolbar(
                                 PullRequestMenuItem(
                                     id = item.task.wire,
                                     title = item.title,
-                                    enabled = !agentDisabled && state.canAsk && !item.disabled &&
-                                        state.agentReachableFor(item.task),
+                                    enabled = !agentDisabled && state.agentActionEnabled(item),
                                 )
                             },
                             onDismiss = { agentMenuOpen = false },
@@ -294,13 +294,11 @@ internal fun PullRequestActionToolbar(
                         }
                     }
                 }
-                if (canDrawFiles) {
-                    PullRequestCircleButton(
-                        icon = Icons.Rounded.Description,
-                        contentDescription = "Changed files",
-                        onClick = onOpenFiles,
-                    )
-                }
+                PullRequestCircleButton(
+                    icon = Icons.Rounded.Description,
+                    contentDescription = "Changed files",
+                    onClick = onOpenFiles,
+                )
             }
         }
     }

@@ -568,7 +568,7 @@ describe("Wave 3-3 quote-reply, composerReply, and ComposerHandleContext", () =>
       drawImage: vi.fn(),
       getImageData: vi.fn(),
     } as unknown as CanvasRenderingContext2D;
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fakeCtx as unknown as GPUCanvasContext);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fakeCtx as unknown as RenderingContext);
     const origToBlob = HTMLCanvasElement.prototype.toBlob;
     // @ts-expect-error testing toDataURL fallback path when toBlob is absent
     HTMLCanvasElement.prototype.toBlob = undefined;
@@ -622,7 +622,7 @@ describe("Wave 3-3 tablePng and openTerminalLinkInPreview", () => {
     } as unknown as CanvasRenderingContext2D;
 
     const fakeBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: "image/png" });
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fakeCtx as unknown as GPUCanvasContext);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(fakeCtx as unknown as RenderingContext);
     vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((cb) => cb(fakeBlob));
 
     const table = document.createElement("table");

@@ -1,24 +1,39 @@
 import SwiftUI
 
-/// Non-scrolling feed body (renders under ImageRenderer); GoatBotChatView wraps it in a ScrollView.
+/// Feed body: uses `LazyVStack` in live scrolling mode for 120Hz scrolling on long histories,
+/// and eager `VStack` only for `staticLayout` headless `ImageRenderer` snapshots.
 struct GoatBotChatFeedContent: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
     let width: CGFloat
+    var isLazy: Bool = true
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(viewModel.feedItems) { item in
-                switch item {
-                case .dayStamp(_, let at):
-                    GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
-                case .row(let row, let position):
-                    rowView(row, position)
-                        .padding(.top, position.rowGap)
+        Group {
+            if isLazy {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    feedRows
+                }
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    feedRows
                 }
             }
         }
         .padding(.horizontal, GoatBotFullMetrics.feedGutter)
+    }
+
+    @ViewBuilder
+    private var feedRows: some View {
+        ForEach(viewModel.feedItems) { item in
+            switch item {
+            case .dayStamp(_, let at):
+                GoatBotDayStampView(date: at, now: viewModel.currentDate, clock: viewModel.clock)
+            case .row(let row, let position):
+                rowView(row, position)
+                    .padding(.top, position.rowGap)
+            }
+        }
     }
 
     @ViewBuilder
@@ -28,7 +43,7 @@ struct GoatBotChatFeedContent: View {
             GoatBotBotReplyView(
                 row: row,
                 position: position,
-                blocks: viewModel.markdownByRowID[row.id],
+                viewModel: viewModel,
                 botName: viewModel.bot?.name ?? "",
                 clock: viewModel.clock
             )
@@ -45,7 +60,7 @@ struct GoatBotChatFeedContent: View {
     }
 }
 
-/// RN GoatBotDayStamp: centered, bold day lead and regular clock (GoatBotDayStamp.tsx:9-15).
+/// RN GoatBotDayStamp: centered timestamp flanked by subtle horizontal hairlines.
 struct GoatBotDayStampView: View {
     @Environment(\.goatPalette) private var palette
     let date: Date
@@ -54,11 +69,20 @@ struct GoatBotDayStampView: View {
 
     var body: some View {
         let lead = clock.dayLabel(date, now: now)
-        (Text(lead).fontWeight(.semibold) + Text(lead.isEmpty ? "" : " ") + Text(clock.time(date)))
-            .font(.footnote)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+        HStack(spacing: 12) {
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+            (Text(lead).fontWeight(.semibold) + Text(lead.isEmpty ? "" : " ") + Text(clock.time(date)))
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
     }
 }
 
@@ -69,10 +93,11 @@ struct GoatBotTimeCaption: View {
     let clock: GoatBotClock
 
     var body: some View {
-        Text(clock.time(date))
+        let formatted = clock.time(date)
+        Text(formatted)
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
-            .accessibilityLabel("Sent at \(clock.time(date))")
+            .accessibilityLabel("Sent at \(formatted)")
     }
 }
 
@@ -81,7 +106,7 @@ struct GoatBotBotReplyView: View {
     @Environment(\.goatPalette) private var palette
     let row: GoatBotChatRow
     let position: GoatBotGroupPosition
-    let blocks: [MarkdownBlock]?
+    let viewModel: GoatBotFullViewModel
     let botName: String
     let clock: GoatBotClock
 
@@ -89,7 +114,15 @@ struct GoatBotBotReplyView: View {
         VStack(alignment: .leading, spacing: 6) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
-                    GoatBotGlyphView(size: 20, inkColor: palette.icon.color, eyeColor: palette.card.color)
+                    BotFaceAvatarView(
+                        face: viewModel.bot?.face,
+                        botID: viewModel.bot?.id ?? "goat",
+                        isMain: viewModel.bot?.isMain ?? true,
+                        machineID: viewModel.bot?.machineID,
+                        size: 20,
+                        eyeColor: palette.screen.color,
+                        loadAvatar: viewModel.loadAvatar
+                    )
                     Text("\(botName) · Update · \(clock.time(row.createdAt))")
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -97,8 +130,6 @@ struct GoatBotBotReplyView: View {
             }
             content
                 .padding(.vertical, GoatBotFullMetrics.assistantVerticalInset)
-                .goatBotMessageActions(row.text)
-                .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
             if position.showsTime {
                 GoatBotTimeCaption(date: row.createdAt, clock: clock)
             }
@@ -109,14 +140,46 @@ struct GoatBotBotReplyView: View {
     @ViewBuilder
     private var content: some View {
         let ink = row.isFailure ? palette.danger.color : palette.foreground.color
-        if let blocks, !row.isStreaming {
-            GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+        if let parts = viewModel.cardReplies[row.id] {
+            // Keep controls independently accessible. RN omits the message menu for visual replies.
+            GoatBotCardReply(parts: parts, ink: ink, host: viewModel.genUiActions)
+                .id(viewModel.generation)
         } else {
-            Text(row.text)
-                .font(.callout)
+            prose(ink: ink)
+                .goatBotMessageActions(row.text)
+                .accessibilityLabel(row.isFailure ? "Failed: \(row.text)" : row.text)
+        }
+    }
+
+    @ViewBuilder
+    private func prose(ink: Color) -> some View {
+        if row.isFailure {
+            if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+                GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+            } else {
+                Text(ThreadInlineMarkdownRenderer.attributedString(
+                    for: row.text,
+                    palette: palette,
+                    baseFont: .callout,
+                    baseColor: ink
+                ))
                 .lineSpacing(7)
-                .foregroundStyle(ink)
                 .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+            ThreadMarkdownRendererView(
+                blocks: blocks,
+                onOpenThreadReference: { viewModel.navigation.openThread($0) }
+            )
+        } else {
+            Text(ThreadInlineMarkdownRenderer.attributedString(
+                for: row.text,
+                palette: palette,
+                baseFont: .callout,
+                baseColor: ink
+            ))
+            .lineSpacing(7)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -132,11 +195,12 @@ struct GoatBotMarkdownBlocksView: View {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    Text(goatBotInlineMarkdown(text))
-                        .font(level == 1 ? .title3.weight(.semibold) : .headline)
+                    let headingFont: Font = level == 1 ? .title3.weight(.semibold) : .headline
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: headingFont, baseColor: ink))
+                        .font(headingFont)
                         .foregroundStyle(ink)
                 case .paragraph(_, let text):
-                    Text(goatBotInlineMarkdown(text))
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
                         .font(.callout)
                         .lineSpacing(7)
                         .foregroundStyle(ink)
@@ -148,13 +212,19 @@ struct GoatBotMarkdownBlocksView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("•").foregroundStyle(palette.foregroundMuted.color)
-                                Text(goatBotInlineMarkdown(item)).foregroundStyle(ink)
+                                Text(goatBotInlineMarkdown(item, palette: palette, baseFont: .callout, baseColor: ink))
+                                    .foregroundStyle(ink)
                             }
                             .font(.callout)
                         }
                     }
                 case .blockquote(_, let text):
-                    Text(goatBotInlineMarkdown(text))
+                    Text(goatBotInlineMarkdown(
+                        text,
+                        palette: palette,
+                        baseFont: .callout.italic(),
+                        baseColor: palette.foregroundMuted.color
+                    ))
                         .font(.callout)
                         .italic()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -177,8 +247,8 @@ struct GoatBotMarkdownBlocksView: View {
                             listRow(marker: "\(item.number).", text: item.text, indentLevel: item.indentLevel)
                         }
                     }
-                case .table, .horizontalRule:
-                    // Same bounded table and rule as the thread feed; the bot reply uses the one markdown parser.
+                case .table, .details, .mathBlock, .horizontalRule:
+                    // Same bounded table, details, math, and rule as the thread feed; the bot reply uses the one markdown parser.
                     ThreadMarkdownRendererView(blocks: [block])
                 }
             }
@@ -188,7 +258,8 @@ struct GoatBotMarkdownBlocksView: View {
     private func listRow(marker: String, text: String, indentLevel: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(marker).foregroundStyle(palette.foregroundMuted.color)
-            Text(goatBotInlineMarkdown(text)).foregroundStyle(ink)
+            Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
+                .foregroundStyle(ink)
         }
         .font(.callout)
         .padding(.leading, CGFloat(min(indentLevel, 4)) * 14)
@@ -220,10 +291,20 @@ struct GoatBotCodeBlockView: View {
     }
 }
 
-/// Inline markdown runs; text that does not parse stays plain.
-func goatBotInlineMarkdown(_ text: String) -> AttributedString {
-    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+/// Inline markdown runs routed through the O(1) bounded `ThreadInlineMarkdownRenderer` LRU cache
+/// so 120Hz bot-chat scrolling never re-parses `AttributedString(markdown:)` on `@MainActor`.
+func goatBotInlineMarkdown(
+    _ text: String,
+    palette: GoatColorPalette = .light,
+    baseFont: Font = .callout,
+    baseColor: Color? = nil
+) -> AttributedString {
+    ThreadInlineMarkdownRenderer.attributedString(
+        for: text,
+        palette: palette,
+        baseFont: baseFont,
+        baseColor: baseColor
+    )
 }
 
 /// The person's words: the native feed's 18pt bubble on the right (FeedCells.swift:244-284), then RN's caption.

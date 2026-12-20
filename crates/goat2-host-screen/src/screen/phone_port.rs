@@ -37,6 +37,9 @@ pub use remote::{
 };
 pub use wait_auths::{ActivePhoneWaitAuth, PhoneWaitAuthBoard, WaitAuthSlot};
 
+/// Receives `(blockSensitiveApps, phoneSecureScreenCurtain)`, the person's Phone Use guard choices.
+pub type PhoneGuardSink = Arc<dyn Fn(bool, bool) + Send + Sync>;
+
 /// Bytes the screen cell adds around a phone reply value before it checks the cell's
 /// `return_bytes` limit: a successful reply goes out as `{"result":{"v":<value>}}`
 /// (`child/phone_call.rs`).
@@ -497,6 +500,10 @@ pub trait PhoneEngine: Send + Sync {
     /// [`RoutingPhoneEngine`] uses it; other engines drive this host's phones only.
     fn attach_remote_transport(&self, _transport: Arc<dyn RemotePhoneTransport>) {}
 
+    /// Attaches a host listener notified whenever the engine or sidecar changes pause/stop
+    /// visibility so UI surfaces (such as the Devices panel) update immediately over SSE.
+    fn attach_state_change_notifier(&self, _notifier: Arc<dyn Fn() + Send + Sync>) {}
+
     /// The control lease of `device_id` (None when this engine keeps none or cannot read it).
     async fn control_lease(&self, _device_id: &str) -> Option<PhoneControlLease> {
         None
@@ -522,6 +529,12 @@ pub trait PhoneEngine: Send + Sync {
     /// Returns true while `device_id` is stopped/curtained by emergency stop or per-device pause.
     fn is_device_stopped(&self, _device_id: &str) -> bool {
         false
+    }
+
+    /// Follows the person's Phone Use guard choices (Settings > Devices). None for engines that
+    /// keep no sensitive-app or `FLAG_SECURE` guards of their own.
+    fn phone_guard_sink(&self) -> Option<PhoneGuardSink> {
+        None
     }
 
     /// Propagates a host-side control-disabled / read-only toggle (revoking control).

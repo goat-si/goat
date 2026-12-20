@@ -45,8 +45,14 @@ public final class PairingViewModel: Identifiable {
 
     /// Opens 12C's approval sheet with the raw scanned or pasted string.
     @ObservationIgnored public var onApprovalQR: ((String) -> Void)?
+    /// Builds 12C's `QrApprovalViewModel` when `AddEnvironmentView` presents `QrApprovalSheetView` directly (`P0-19`).
+    @ObservationIgnored public var makeApprovalViewModel: (@MainActor (String) -> QrApprovalViewModel?)?
     /// Leaves Add Environment after a finished pairing (RN leaveSettingsPage / replace Home).
     @ObservationIgnored public var onFinished: (() -> Void)?
+    /// Runs when the paired machines change after the first load (a pairing, a replaced hub), so the workspace and
+    /// every list that follows it show the same machines as this page without waiting for Done.
+    @ObservationIgnored public var onMachinesChanged: (@MainActor () async -> Void)?
+    var pairedMachinesLoaded = false
 
     public private(set) var pairingReady = false
     public private(set) var machines: [MachineSummary] = []
@@ -59,10 +65,21 @@ public final class PairingViewModel: Identifiable {
     var scannerLocked = false
     var approvalParked = false
     public private(set) var approvalSheetOpen = false
+    public private(set) var activeApprovalViewModel: QrApprovalViewModel?
     public var showsCameraAccessAlert = false
     public private(set) var pastingClipboard = false
 
     public var advancedExpanded: Bool
+    /// Lane 12C's account card above the scan card, when the client serves the account calls (`PairingAccountCard`).
+    public var accountCard: CloudWorkspacesViewModel?
+    /// RN `<MobileAccountSignInCard disabled={isSubmitting || penPairingActive} />` (ConnectionsNewRouteScreen.tsx:900).
+    public var accountCardDisabled: Bool { isSubmitting || penPairingActive }
+    /// RN `NoAccountPairingNotes` drops "Without an account…" when the phone has an account
+    /// (PairingScanCard.tsx:23-38, ConnectionsNewRouteScreen.tsx:104,941). RN reads its saved relay session; native has
+    /// none yet, so the account card's signed-in state stands for it.
+    public var showsNoAccountNote: Bool { !(accountCard?.account.hasAccount ?? false) }
+    /// The page's next scroll (`PairingScrollRequest`).
+    public private(set) var scrollRequest: PairingScrollRequest?
     public private(set) var hostInput = ""
     public private(set) var codeInput = ""
     public private(set) var penLinkInput = ""
@@ -92,6 +109,8 @@ public final class PairingViewModel: Identifiable {
     var attempt: UInt64 = 0
     var penAttempt: UInt64 = 0
     var penRunning = false
+    /// Every Pen cancel not finished yet, chained (RN `pendingCancelRef`); the next attempt waits for it.
+    var pendingPenCancel: Task<Void, Never>?
     var resumingPen = false
     var penHeldInvite: String?
     @ObservationIgnored var hubRemovalContinuation: CheckedContinuation<Bool, Never>?
@@ -102,7 +121,7 @@ public final class PairingViewModel: Identifiable {
         self.route = route
         self.services = services ?? PairingServices(
             pen: UnattachedPenPairingService(),
-            approvalScan: PairingApprovalScan.notWired,
+            approvalScan: PairingApprovalScan.live,
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),
@@ -111,9 +130,9 @@ public final class PairingViewModel: Identifiable {
         self.advancedExpanded = route.routeFor != nil
     }
 
-    /// The workspace shell's entry point: shipping services, fail-closed Pen pairing.
+    /// The workspace shell's entry point: shipping services wired onto the workspace client (fail-closed if unbound).
     public convenience init(client: any GoatCoreClientProtocol, identity: GoatAppIdentity, route: AddEnvironmentRoute = AddEnvironmentRoute()) {
-        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system())
+        self.init(client: GoatCorePairingClient(client), identity: identity, route: route, services: .system(for: client))
     }
 
     // MARK: Derived state
@@ -179,6 +198,21 @@ public final class PairingViewModel: Identifiable {
         }
     }
 
+    /// A pair link on this build's own URL scheme, moved onto the Pen channel scheme (`rewritingAppScheme`).
+    func withPenScheme(_ raw: String) -> String {
+        PairingInputClassifier.rewritingAppScheme(raw, appScheme: identity.urlScheme, currentChannel: currentChannel)
+    }
+
+    /// Every scanned, pasted or typed string is classified here, after the build's own scheme is moved onto the Pen one.
+    func classifyPairingInput(_ raw: String) -> ClassifiedPairingInput {
+        let classified = PairingInputClassifier.classify(withPenScheme(raw), currentChannel: currentChannel)
+        if case .unrecognized(.notGoatQR) = classified,
+           PairingInputClassifier.isAppSchemePairLinkWithoutPen(raw, appScheme: identity.urlScheme) {
+            return .unrecognized(.missingPenParam)
+        }
+        return classified
+    }
+
     var replaceEnvironmentId: String? {
         route.replaceEnvironmentId
             ?? machines.first(where: { $0.id == storedHubId })?.id
@@ -216,12 +250,7 @@ public final class PairingViewModel: Identifiable {
         penAttempt &+= 1
         penHeldInvite = nil
         answerHubRemoval(remove: false)
-        if penRunning {
-            penRunning = false
-            let discard = !resumingPen
-            let pen = services.pen
-            Task { await pen.cancelActivePairing(discardPending: discard) }
-        }
+        cancelRunningPen(discardPending: !resumingPen)
     }
 
     // MARK: Scanner
@@ -261,6 +290,13 @@ public final class PairingViewModel: Identifiable {
 
     public func approvalSheetClosed() {
         approvalSheetOpen = false
+        activeApprovalViewModel = nil
+    }
+
+    public func approvalDidComplete(kind: QrApprovalKind) {
+        _ = kind
+        signal(.success)
+        Task { await refreshPairedMachines() }
     }
 
     public func pastePairingLink() async {
@@ -284,13 +320,26 @@ public final class PairingViewModel: Identifiable {
     func handleClassifiedInput(_ raw: String, source: InputSource) async -> Bool {
         switch services.approvalScan(raw) {
         case .approval:
-            approvalParked = true
-            penError = nil
-            scanComplete = true
-            scannerLocked = false
-            approvalSheetOpen = true
-            onApprovalQR?(raw)
-            return true
+            if let onApprovalQR {
+                approvalParked = true
+                penError = nil
+                scanComplete = true
+                scannerLocked = false
+                approvalSheetOpen = true
+                onApprovalQR(raw)
+                return true
+            }
+            if let approvalVM = makeApprovalViewModel?(raw) {
+                approvalParked = true
+                penError = nil
+                scanComplete = true
+                scannerLocked = false
+                approvalSheetOpen = true
+                activeApprovalViewModel = approvalVM
+                return true
+            }
+            showPenError(PairingCopy.approvalInvalid)
+            return false
         case .expired(let target):
             showPenError(PairingCopy.approvalExpired(target))
             return false
@@ -300,7 +349,7 @@ public final class PairingViewModel: Identifiable {
         case .notApprovalQR:
             break
         }
-        let classified = PairingInputClassifier.classify(raw, currentChannel: currentChannel)
+        let classified = classifyPairingInput(raw)
         switch classified {
         case .penLink(let payload, _, let mismatch):
             if let mismatch {
@@ -327,6 +376,7 @@ public final class PairingViewModel: Identifiable {
         penView = nil
         penError = message
         signal(.error)
+        revealPairingCard()
     }
 
     func signal(_ event: PairingFeedback) {
@@ -339,12 +389,27 @@ public final class PairingViewModel: Identifiable {
         advancedExpanded.toggle()
     }
 
+    /// "Enter link manually" on the scan card (ConnectionsNewRouteScreen.tsx:926-929).
+    public func enterManual() {
+        advancedExpanded = true
+        scrollRequest = .next(.manualInput, after: scrollRequest)
+    }
+
+    /// RN `revealPairingCardAtTop` (ConnectionsNewRouteScreen.tsx:336-350): the page dismisses the keyboard and
+    /// scrolls up to the pairing card, which sits above the scan card while the Pen field is at the bottom.
+    func revealPairingCard() {
+        scrollRequest = .next(.pairingCard, after: scrollRequest)
+    }
+
     public func hostChanged(_ value: String) {
+        // The field writes its unchanged text back when the keyboard goes away; RN onChangeText only fires on an edit.
+        guard value != hostInput else { return }
         lastEditedManualField = .hub
-        if PairingInputClassifier.isPenPairingQrPayload(value) {
+        let pen = withPenScheme(value)
+        if PairingInputClassifier.isPenPairingQrPayload(pen) {
             hostInput = value.pairingTrimmed
             codeInput = ""
-            startPenPairing(.payload(value.pairingTrimmed))
+            startPenPairing(.payload(pen.pairingTrimmed))
             return
         }
         let parsed = PairingAddress.parse(value)
@@ -358,16 +423,18 @@ public final class PairingViewModel: Identifiable {
     }
 
     public func codeChanged(_ value: String) {
+        guard value != codeInput else { return }
         lastEditedManualField = .hub
         codeInput = value
         clearAttempt()
     }
 
     public func penLinkChanged(_ value: String) {
+        guard value != penLinkInput else { return }
         lastEditedManualField = .pen
         penLinkInput = value
         penError = nil
-        if case .penLink(let payload, _, nil) = PairingInputClassifier.classify(value, currentChannel: currentChannel) {
+        if case .penLink(let payload, _, nil) = classifyPairingInput(value) {
             startPenPairing(.payload(payload))
         }
     }
@@ -388,7 +455,7 @@ public final class PairingViewModel: Identifiable {
 
     /// Address + Code (ConnectionsNewRouteScreen.tsx:774-795).
     public func submitHub() async {
-        let classified = PairingInputClassifier.classify(hostInput, currentChannel: currentChannel)
+        let classified = classifyPairingInput(hostInput)
         if case .penLink(let payload, _, _) = classified {
             startPenPairing(.payload(payload))
             return
@@ -472,6 +539,7 @@ public final class PairingViewModel: Identifiable {
         guard isCurrent() else { return false }
         do {
             try await client.removeMachine(id: replaceId)
+            DevicePullRequestRoutingStore.forget(environmentID: replaceId)
         } catch {
             guard isCurrent() else { return false }
             completionError = PairingCopy.hubRemovalFailed(label)

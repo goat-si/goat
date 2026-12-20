@@ -145,7 +145,10 @@ public final class GitCommitViewModel {
         guard featureBranch ? canCommitOnNewBranch : canCommit else { return false }
         isBusy = true
         defer { isBusy = false }
-        feedbackStore.dismiss(for: thread)
+        let token = feedbackStore.beginRunning(
+            label: ThreadGitActionFeedbackStore.runningLabel(for: .commit),
+            for: thread
+        )
 
         let message = trimmedMessage.isEmpty ? nil : trimmedMessage
         let hasExcludedFiles = selectedFiles.count < allFiles.count
@@ -158,14 +161,32 @@ public final class GitCommitViewModel {
         )
 
         do {
-            let outcome = try await client.runThreadGitAction(thread: thread, input: request)
+            let outcome = try await client.runThreadGitAction(
+                thread: thread,
+                input: request,
+                onProgress: { [feedbackStore, thread] event in
+                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
+                }
+            )
             status = outcome.updatedStatus
+            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            feedbackStore.recordSuccess(
+                title: title.isEmpty ? "Committed changes" : title,
+                description: outcome.description,
+                prUrl: outcome.prURL,
+                for: thread,
+                actionToken: token
+            )
             return true
+        } catch is CancellationError {
+            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            return false
         } catch {
             feedbackStore.recordFailure(
-                title: "Commit failed",
+                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread
+                for: thread,
+                actionToken: token
             )
             return false
         }

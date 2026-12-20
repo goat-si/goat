@@ -302,6 +302,7 @@ fn cache_shell_handle_exercises_cards_fts_kv_and_legacy_import_end_to_end() {
             FfiLegacyImportSources {
                 hot_shell_db_path: Some(legacy_db.to_string_lossy().into_owned()),
                 client_db_path: None,
+                conversations_db_path: None,
                 thread_outbox_dir: None,
                 app_group_entries: vec![FfiAppGroupEntry {
                     key: "ag.1".into(),
@@ -402,4 +403,114 @@ fn cache_shell_handle_stale_quiesce_reports_real_open_handles_and_rejects_genera
     let fg = handle.will_enter_foreground();
     assert_eq!(fg.generation, 1);
     assert_eq!(fg.outcome, CacheLifecycleOutcome::NoChange);
+}
+
+#[test]
+fn quiesce_and_shutdown_signal_store_immediately_without_stalling_behind_shell_writer() {
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut cfg = default_cache_shell_config();
+    cfg.drain_budget_ms = 25;
+    let handle = CacheShellHandle::new(
+        dir.path()
+            .join(SHELL_STORE_FILENAME)
+            .to_string_lossy()
+            .into_owned(),
+        cfg,
+    )
+    .expect("new");
+
+    // Materialize the store first.
+    handle
+        .kv_set(
+            1,
+            CacheWriteClass::Essential,
+            FfiKvWrite {
+                namespace: "ns".into(),
+                key: "k1".into(),
+                value: "v1".into(),
+                durability: FfiKvDurability::Durable,
+                expires_at_ms: None,
+                updated_at_ms: 10,
+            },
+        )
+        .expect("seed kv");
+
+    // Block `goat-shell-writer` inside an in-flight job, and verify `quiesce_and_close(1, 0)`
+    // transitions the store to Closed immediately at t = 0 (zero wait behind the worker) and
+    // rejects subsequent writes from that worker immediately.
+    let started = Arc::new((Mutex::new(false), Condvar::new()));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let s2 = Arc::clone(&started);
+    let r2 = Arc::clone(&release);
+    let h_clone = Arc::clone(&handle);
+    handle.shell_write_queue().enqueue(move || {
+        {
+            let (m, cv) = &*s2;
+            let mut g = m.lock().expect("lock");
+            *g = true;
+            cv.notify_all();
+        }
+        let (m, cv) = &*r2;
+        let mut g = m.lock().expect("lock");
+        while !*g {
+            let (ng, _) = cv.wait_timeout(g, Duration::from_secs(5)).expect("wait");
+            g = ng;
+        }
+        // Once released, any follow-up write must be rejected because quiesce already closed store.
+        let _ = h_clone.kv_set(
+            1,
+            CacheWriteClass::Optional,
+            FfiKvWrite {
+                namespace: "ns".into(),
+                key: "after_quiesce".into(),
+                value: "must_fail".into(),
+                durability: FfiKvDurability::Volatile,
+                expires_at_ms: None,
+                updated_at_ms: 20,
+            },
+        );
+    });
+
+    // Wait for worker job to become in-flight.
+    {
+        let (m, cv) = &*started;
+        let mut g = m.lock().expect("lock");
+        while !*g {
+            g = cv.wait(g).expect("wait");
+        }
+    }
+
+    // `quiesce_and_close(1, 0)` MUST close the store immediately without waiting on the blocked
+    // shell writer job!
+    let t0 = Instant::now();
+    let report = handle.quiesce_and_close(1, 0);
+    assert!(
+        t0.elapsed() < Duration::from_millis(250),
+        "quiesce_and_close(1, 0) must not stall behind in-flight shell writer: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(report.outcome, CacheQuiesceOutcome::Closed);
+    assert_eq!(report.open_connections_after, 0);
+
+    // `shutdown()` MUST also remain bounded by `drain_budget_ms` and never join unboundedly while
+    // the worker job is blocked.
+    let t1 = Instant::now();
+    let shut = handle.shutdown();
+    assert!(
+        t1.elapsed() < Duration::from_millis(250),
+        "shutdown() must never stall unboundedly behind a blocked shell writer: {:?}",
+        t1.elapsed()
+    );
+    assert_eq!(shut.open_connections_after, 0);
+
+    // Unblock worker so thread exits cleanly.
+    {
+        let (m, cv) = &*release;
+        let mut g = m.lock().expect("lock");
+        *g = true;
+        cv.notify_all();
+    }
 }

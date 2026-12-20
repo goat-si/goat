@@ -1,5 +1,91 @@
 import Foundation
 
+/// Host direct-connection listener mode (RN DirectConnectionView.tsx:180-221).
+public enum SettingsDirectMode: String, CaseIterable, Equatable, Sendable, Identifiable {
+    case off
+    case tailnet
+    case lanAndTailnet = "lan_tailnet"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: "Off (relay only)"
+        case .tailnet: "Tailnet direct"
+        case .lanAndTailnet: "LAN + Tailnet"
+        }
+    }
+}
+
+public struct SettingsDirectAddressEntry: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var address: String
+    public var subtitle: String
+    public var isUserAdded: Bool
+
+    public init(id: String? = nil, address: String, subtitle: String, isUserAdded: Bool) {
+        self.id = id ?? address
+        self.address = address
+        self.subtitle = subtitle
+        self.isUserAdded = isUserAdded
+    }
+}
+
+public struct SettingsDirectConnectionInfo: Equatable, Sendable {
+    public var symbol: String
+    public var title: String
+    public var detail: String
+    public var zeroDirectExplanation: String?
+    public var causeCode: String?
+    public var activePathLabel: String
+    public var relaysSummary: String?
+    public var canTryDirect: Bool
+    public var directMode: SettingsDirectMode?
+    public var directModeNotes: [String]
+    public var directModeUnavailableText: String?
+    public var directAddresses: [SettingsDirectAddressEntry]
+
+    public init(
+        symbol: String = "cloud",
+        title: String,
+        detail: String,
+        zeroDirectExplanation: String? = nil,
+        causeCode: String? = nil,
+        activePathLabel: String,
+        relaysSummary: String? = nil,
+        canTryDirect: Bool = true,
+        directMode: SettingsDirectMode? = nil,
+        directModeNotes: [String] = [],
+        directModeUnavailableText: String? = nil,
+        directAddresses: [SettingsDirectAddressEntry] = []
+    ) {
+        self.symbol = symbol
+        self.title = title
+        self.detail = detail
+        self.zeroDirectExplanation = zeroDirectExplanation
+        self.causeCode = causeCode
+        self.activePathLabel = activePathLabel
+        self.relaysSummary = relaysSummary
+        self.canTryDirect = canTryDirect
+        self.directMode = directMode
+        self.directModeNotes = directModeNotes
+        self.directModeUnavailableText = directModeUnavailableText
+        self.directAddresses = directAddresses
+    }
+}
+
+public struct SettingsComputerUseReadinessInfo: Equatable, Sendable {
+    public var summary: String
+    public var steps: [String]
+    public var error: String?
+
+    public init(summary: String, steps: [String] = [], error: String? = nil) {
+        self.summary = summary
+        self.steps = steps
+        self.error = error
+    }
+}
+
 /// A paired machine for the Machines page, mapped from MachineSummary.
 /// ConnectionEnvironmentRow shows the label, address, and status
 /// (apps/mobile/src/features/connection/ConnectionEnvironmentRow.tsx:155-199).
@@ -10,13 +96,39 @@ public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
     public var status: MachineConnectionStatus
     /// The saved route the client reports (one per machine today).
     public var routeKind: ConnectionRouteKind?
+    /// Whether this saved environment is enabled on the phone (RN ConnectionEnvironmentRow toggle).
+    public var enabled: Bool
+    /// True for GOAT Connect relay-managed environments (hides Hub role).
+    public var isRelayManaged: Bool
+    /// Direct connection diagnostics & host direct mode (RN DirectConnectionSection / DirectConnectionView).
+    public var directConnection: SettingsDirectConnectionInfo?
+    /// Computer Use readiness details when reported by the host.
+    public var computerUse: SettingsComputerUseReadinessInfo?
+    /// Optional granted/not-granted session permission summary for the Routes disclosure.
+    public var permissionScopes: [SettingsMachinePermissionScope]
 
-    public init(id: String, label: String, hostAddress: String = "", status: MachineConnectionStatus, routeKind: ConnectionRouteKind? = nil) {
+    public init(
+        id: String,
+        label: String,
+        hostAddress: String = "",
+        status: MachineConnectionStatus,
+        routeKind: ConnectionRouteKind? = nil,
+        enabled: Bool = true,
+        isRelayManaged: Bool = false,
+        directConnection: SettingsDirectConnectionInfo? = nil,
+        computerUse: SettingsComputerUseReadinessInfo? = nil,
+        permissionScopes: [SettingsMachinePermissionScope] = []
+    ) {
         self.id = id
         self.label = label
         self.hostAddress = hostAddress
         self.status = status
         self.routeKind = routeKind
+        self.enabled = enabled
+        self.isRelayManaged = isRelayManaged
+        self.directConnection = directConnection
+        self.computerUse = computerUse
+        self.permissionScopes = permissionScopes
     }
 
     /// Online and degraded count as connected, matching SettingsHubMachine.init(summary:).
@@ -26,6 +138,14 @@ public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
     }
 
     public var isOnline: Bool { status == .online || status == .degraded }
+
+    /// SF Symbol for the machine form factor (RN EnvironmentMachineSymbol).
+    public var machineSymbol: String {
+        if SettingsSleepProne.matches(label) { return "laptopcomputer" }
+        let lower = label.lowercased()
+        if lower.contains("linux") || lower.contains("server") || lower.contains("cloud") { return "server.rack" }
+        return "desktopcomputer"
+    }
 
     /// connectionStatusText (packages/client-runtime/src/connection/presentation.ts:193-214).
     /// Degraded has no RN phase; the hub treats it as connected, so the row says Connected.
@@ -39,6 +159,18 @@ public struct SettingsMachineRecord: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct SettingsMachinePermissionScope: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var label: String
+    public var granted: Bool
+
+    public init(id: String? = nil, label: String, granted: Bool) {
+        self.id = id ?? label
+        self.label = label
+        self.granted = granted
+    }
+}
+
 public struct SettingsMachineRowModel: Identifiable, Equatable, Sendable {
     public var id: String
     public var label: String
@@ -46,14 +178,27 @@ public struct SettingsMachineRowModel: Identifiable, Equatable, Sendable {
     public var statusText: String
     public var showsHubBadge: Bool
     public var accessibilityLabel: String
+    public var machineSymbol: String
+    public var enabled: Bool
 
-    public init(id: String, label: String, address: String, statusText: String, showsHubBadge: Bool, accessibilityLabel: String) {
+    public init(
+        id: String,
+        label: String,
+        address: String,
+        statusText: String,
+        showsHubBadge: Bool,
+        accessibilityLabel: String,
+        machineSymbol: String = "desktopcomputer",
+        enabled: Bool = true
+    ) {
         self.id = id
         self.label = label
         self.address = address
         self.statusText = statusText
         self.showsHubBadge = showsHubBadge
         self.accessibilityLabel = accessibilityLabel
+        self.machineSymbol = machineSymbol
+        self.enabled = enabled
     }
 }
 
@@ -108,7 +253,7 @@ public enum SettingsMachineCopy {
     public static let routingFooter = "Choose environments you trust to share PR data and use each other's source control access. Enable both environments. This applies only to this client."
     public static let routingSaveTitle = "Could not save pull request routing permission"
     public static let routingSaveMessage = "Try again before leaving this screen."
-    public static let executionFailed = "The computer did not save the setting."
+    public static var executionFailed: String { GoatL10n.string(.settingsHostSettingNotSaved) }
     public static let resetLastUsed = "Reset to Last used"
     public static let lastUsedID = "last"
 }
@@ -331,24 +476,135 @@ public protocol SettingsHostExecutionMachineServing: AnyObject {
     func save(machineID: String) async throws -> Bool
 }
 
+/// Persists phone-local Paired Hosts overrides (enable/disable, user-added direct LAN/Tailnet
+/// addresses, and selected Hub environment) across navigations and app launches (`P1-27`).
+@MainActor
+public final class SettingsMachineDeviceOverridesStore {
+    public static let shared = SettingsMachineDeviceOverridesStore()
+
+    private struct StoredAddress: Codable, Equatable {
+        let id: String
+        let address: String
+        let subtitle: String
+    }
+
+    private let defaults: UserDefaults
+    private let keyPrefix: String
+
+    public init(defaults: UserDefaults = .standard, keyPrefix: String = "goat.native.ios.machines.v1.") {
+        self.defaults = defaults
+        self.keyPrefix = keyPrefix
+    }
+
+    private var disabledKey: String { keyPrefix + "disabled" }
+    private var addressesKey: String { keyPrefix + "directAddresses" }
+    private var hubKey: String { keyPrefix + "selectedHubId" }
+
+    public func isEnabled(environmentID: String) -> Bool {
+        let disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
+        return !disabled.contains(environmentID)
+    }
+
+    public func setEnabled(_ enabled: Bool, for environmentID: String) {
+        var disabled = Set(defaults.stringArray(forKey: disabledKey) ?? [])
+        if enabled {
+            disabled.remove(environmentID)
+        } else {
+            disabled.insert(environmentID)
+        }
+        defaults.set(disabled.sorted(), forKey: disabledKey)
+    }
+
+    public func directAddresses(for environmentID: String) -> [SettingsDirectAddressEntry] {
+        guard let data = defaults.data(forKey: addressesKey),
+              let map = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data),
+              let rows = map[environmentID] else {
+            return []
+        }
+        return rows.map {
+            SettingsDirectAddressEntry(id: $0.id, address: $0.address, subtitle: $0.subtitle, isUserAdded: true)
+        }
+    }
+
+    public func saveDirectAddresses(_ entries: [SettingsDirectAddressEntry], for environmentID: String) {
+        var map: [String: [StoredAddress]] = [:]
+        if let data = defaults.data(forKey: addressesKey),
+           let decoded = try? JSONDecoder().decode([String: [StoredAddress]].self, from: data) {
+            map = decoded
+        }
+        let userOnly = entries.filter(\.isUserAdded).map {
+            StoredAddress(id: $0.id, address: $0.address, subtitle: $0.subtitle)
+        }
+        if userOnly.isEmpty {
+            map.removeValue(forKey: environmentID)
+        } else {
+            map[environmentID] = userOnly
+        }
+        if let encoded = try? JSONEncoder().encode(map) {
+            defaults.set(encoded, forKey: addressesKey)
+        }
+    }
+
+    public var selectedHubID: String? {
+        let raw = defaults.string(forKey: hubKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (raw?.isEmpty == false) ? raw : nil
+    }
+
+    public func setSelectedHubID(_ environmentID: String?) {
+        let trimmed = environmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            defaults.set(trimmed, forKey: hubKey)
+        } else {
+            defaults.removeObject(forKey: hubKey)
+        }
+    }
+
+    public func forget(environmentID: String) {
+        setEnabled(true, for: environmentID)
+        saveDirectAddresses([], for: environmentID)
+        if selectedHubID == environmentID {
+            setSelectedHubID(nil)
+        }
+    }
+}
+
 /// Workspace snapshot machines. removeMachine and reconnectMachine are the client calls this page can make.
 @MainActor
 public final class GoatCoreMachinesClient: SettingsMachinesClienting {
     private let client: any GoatCoreClientProtocol
+    private let overridesStore: SettingsMachineDeviceOverridesStore
 
-    public init(client: any GoatCoreClientProtocol) {
+    public init(
+        client: any GoatCoreClientProtocol,
+        overridesStore: SettingsMachineDeviceOverridesStore = .shared
+    ) {
         self.client = client
+        self.overridesStore = overridesStore
     }
 
     public func loadMachines() async throws -> [SettingsMachineRecord] {
-        try await client.loadWorkspaceSnapshot().machines.map(SettingsMachineRecord.init(summary:))
+        var records = try await client.loadWorkspaceSnapshot().machines.map { summary -> SettingsMachineRecord in
+            var record = SettingsMachineRecord(summary: summary)
+            record.enabled = overridesStore.isEnabled(environmentID: summary.id)
+            return record
+        }
+        if let live = try? await mobileLiveClient(client) {
+            records = await live.enrichSettingsMachineRecords(records)
+        }
+        return records
     }
 
     public func removeMachine(id: String) async throws {
         _ = try await client.removeMachine(id: id)
+        overridesStore.forget(environmentID: id)
     }
 
     public func reconnectMachine(id: String) async throws -> SettingsMachineRecord {
-        SettingsMachineRecord(summary: try await client.reconnectMachine(id: id))
+        var record = SettingsMachineRecord(summary: try await client.reconnectMachine(id: id))
+        record.enabled = overridesStore.isEnabled(environmentID: id)
+        if let live = try? await mobileLiveClient(client) {
+            record = (await live.enrichSettingsMachineRecords([record])).first ?? record
+        }
+        return record
     }
 }

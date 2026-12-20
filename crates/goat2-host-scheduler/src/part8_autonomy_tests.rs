@@ -47,6 +47,7 @@ async fn open_test_host(auto_finish: bool) -> (tempfile::TempDir, Host, FakeEngi
 
 async fn start_thread(host: &Host, key: &str, mode: RuntimeMode, cwd: &str) -> ThreadId {
     host.command(ClientFrame::StartThread {
+        additional_workspace_roots: None,
         context_records: None,
         interaction_mode: None,
         attachments: None,

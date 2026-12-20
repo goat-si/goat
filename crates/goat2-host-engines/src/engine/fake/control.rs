@@ -33,6 +33,23 @@ impl FakeEngine {
     pub fn set_supports_plan_mode(&self, supported: bool) {
         self.shared.lock().expect("fake").supports_plan_mode = supported;
     }
+
+    /// B-08: whether this fake runs bot API confined sessions.
+    pub fn set_bot_api_confinement(&self, supported: bool) {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .bot_api_confinement = supported;
+    }
+
+    /// B-08: the confined starts so far.
+    pub fn confined_starts(&self) -> Vec<super::FakeConfinedStart> {
+        self.shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .confined_starts
+            .clone()
+    }
     pub fn set_fork_capabilities(&self, capabilities: goat2_contracts::ProviderCapabilities) {
         self.shared.lock().expect("fake").fork_capabilities = Some(capabilities);
     }

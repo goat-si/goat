@@ -336,6 +336,7 @@ public struct FileVideoPreview: View {
     public let resolveURL: () async throws -> URL
     public let actions: FileMediaActionsModel?
     @State private var controller: FileVideoPlaybackController
+    @State private var poster = FileVideoPoster()
 
     public init(
         name: String,
@@ -361,7 +362,7 @@ public struct FileVideoPreview: View {
     }
 
     public var body: some View {
-        let ratio = controller.aspectRatio
+        let ratio = controller.phase == .poster ? poster.aspectRatio : controller.aspectRatio
         let maxWidth = CGFloat(FileVideoPlaybackController.resolveInlineVideoMaxWidth(aspectRatio: ratio))
 
         VStack {
@@ -377,7 +378,7 @@ public struct FileVideoPreview: View {
         .padding(16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.sheet.color)
-        .fileMediaActionsAlert(actions)
+        .task { await poster.load(resolveURL: resolveURL) }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase != .active && !controller.isFullscreen {
                 controller.pause()
@@ -396,7 +397,7 @@ public struct FileVideoPreview: View {
     private var videoCard: some View {
         if controller.phase == .poster {
             posterView
-                .modifier(FileVideoContextMenuModifier(actions: actions))
+                .fileMediaActionsMenu(actions)
         } else {
             ZStack {
                 Color.black
@@ -434,7 +435,7 @@ public struct FileVideoPreview: View {
                         .accessibilityLabel("Loading video")
                 }
             }
-            .modifier(FileVideoContextMenuModifier(actions: actions))
+            .fileMediaActionsMenu(actions)
         }
     }
 
@@ -444,6 +445,11 @@ public struct FileVideoPreview: View {
         } label: {
             ZStack {
                 Color.black
+                if let image = poster.image {
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                }
                 Circle()
                     .fill(Color.black.opacity(0.6))
                     .frame(width: 48, height: 48)
@@ -481,29 +487,7 @@ public struct FileVideoPreview: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Play \(name)")
-        .accessibilityHint((actions?.actions.isEmpty == false) ? "Touch and hold for media actions" : "")
-    }
-}
-
-private struct FileVideoContextMenuModifier: ViewModifier {
-    let actions: FileMediaActionsModel?
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if let actions, !actions.actions.isEmpty {
-            content.contextMenu {
-                ForEach(actions.actions) { action in
-                    Button {
-                        actions.start(action)
-                    } label: {
-                        Label(action.title, systemImage: action.systemImage)
-                    }
-                    .disabled(action.isDisabled)
-                }
-            }
-        } else {
-            content
-        }
+        .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: actions) ?? "")
     }
 }
 

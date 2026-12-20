@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="inbox_decision_submit">Enviar decisión</string>
+    <string name="inbox_decision_recommended">" (recomendado)"</string>
+    <string name="inbox_decision_waiting">Esperando a que se actualice la decisión…</string>
+    <string name="inbox_handoff_review">Revisar solicitud</string>
+    <string name="inbox_handoff_completed">Ya completé este paso</string>
+    <string name="inbox_handoff_cancel">Cancelar solicitud</string>
+    <string name="inbox_secret_username">Nombre de usuario</string>
+    <string name="inbox_secret_password">Contraseña</string>
+    <string name="inbox_secret_setup_key">Clave de configuración del autenticador (opcional)</string>
+    <string name="inbox_secret_card_number">Número de tarjeta</string>
+    <string name="inbox_secret_expiry_month">Mes de vencimiento</string>
+    <string name="inbox_secret_expiry_year">Año de vencimiento</string>
+    <string name="inbox_secret_cvc">CVC</string>
+    <string name="inbox_secret_card_name">Nombre en la tarjeta</string>
+    <string name="inbox_secret_save">Guardar de forma segura</string>
+    <string name="inbox_decision_unavailable">Esta conexión no puede responder decisiones.</string>
+    <string name="inbox_handoff_reconnect">Vuelve a conectar para responder.</string>
+    <string name="inbox_handoff_desktop">Completa este paso en el equipo que ejecuta GOAT y luego confirma abajo.</string>
+    <string name="inbox_handoff_browser">Completa este paso en la pestaña del navegador del agente y luego confirma abajo.</string>
+    <string name="inbox_handoff_key">Ya añadí la clave</string>
+    <string name="inbox_handoff_update">Actualizar ahora</string>
+    <string name="inbox_handoff_session">Permitir para esta conversación</string>
+    <string name="inbox_handoff_always">Permitir siempre %1$s</string>
+    <string name="inbox_handoff_cancel_update">Cancelar</string>
+    <string name="inbox_secret_direct">Introducir valor</string>
+    <string name="inbox_secret_placeholder">Pegar el secreto</string>
+</resources>

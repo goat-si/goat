@@ -91,8 +91,7 @@ pub(crate) mod pen_service {
 
 pub(crate) mod server {
     #[cfg(test)]
-    pub(crate) use goat2_host_service::host_process::HostJson;
-    pub(crate) use goat2_host_service::host_process::HostJsonSnapshots;
+    pub(crate) use goat2_host_service::host_process::{HostJson, HostJsonSnapshots};
 
     #[cfg(test)]
     pub(crate) mod test_support {

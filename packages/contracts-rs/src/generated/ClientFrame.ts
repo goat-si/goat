@@ -11,6 +11,7 @@ import type { AttachmentUploadRequest } from "./AttachmentUploadRequest.ts";
 import type { BoardEpoch } from "./BoardEpoch.ts";
 import type { BoardId } from "./BoardId.ts";
 import type { BoardWsAction } from "./BoardWsAction.ts";
+import type { BotApiOp } from "./BotApiOp.ts";
 import type { BotCachePolicyConfig } from "./BotCachePolicyConfig.ts";
 import type { BotChannelOp } from "./BotChannelOp.ts";
 import type { BotChatTabAction } from "./BotChatTabAction.ts";
@@ -658,7 +659,12 @@ machine?: MachineRef, } | { "type": "bot_channel", reqId: string, clientRequestI
  * Settings > Bots & Channels for another Pen-linked machine (only sent when
  * `host_status.remoteBots` and `host_status.botChannels` are true).
  */
-machine?: MachineRef, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
+machine?: MachineRef, } | { "type": "bot_api", reqId: string, clientRequestId: string,
+/**
+ * B-08 Settings > Bots > API: this computer's bots only. `enable` and
+ * `rotate_key` answer the new key once: never log, cache or persist the answer.
+ */
+request: BotApiOp, } | { "type": "proactive_action", reqId: string, clientRequestId: string, action: ProactiveAction, } | { "type": "update_bot", reqId: string, clientRequestId: string, botId: BotId, name?: string, purpose?: string, face?: BotFace, defaultModelSelection?: ModelSelection,
 /**
  * v1 `BotInstructions`: at most 16384 characters (as `BotProfile.instructions`).
  */
@@ -1208,7 +1214,11 @@ machine?: MachineRef, } | { "type": "merge_back", reqId: string, clientRequestId
 /**
  * Route to the thread owner when remoteMergeAndReceipts is advertised.
  */
-machine?: MachineRef, } | { "type": "start_thread", reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
+machine?: MachineRef, } | { "type": "start_thread",
+/**
+ * Additional local folders for the same agent session; cwd stays primary.
+ */
+additionalWorkspaceRoots?: Array<string>, reqId: string, clientRequestId: string, kind: ThreadKindKnown, title?: string, botId?: BotId, parent?: ThreadId, sideChatOf?: ThreadId,
 /**
  * Destination machine; omitted for the local host. If offline, the UI keeps the send
  * queued. It never automatically resends; `clientRequestId` makes execution at most once.
@@ -1574,7 +1584,7 @@ machine?: MachineRef, } | { "type": "memory_effective_prompt", reqId: string, cl
  * Settings > Memory for another Pen-linked machine (only sent when
  * `host_status.remoteMemory`): that machine's memory store answers.
  */
-machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
+machine?: MachineRef, } | { "type": "list_scheduled_tasks", reqId: string, clientRequestId: string, projectId?: string, } | { "type": "create_scheduled_task", reqId: string, clientRequestId: string, projectId?: string, title?: string, prompt: string, schedule: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string, freshSession?: boolean, gateScript?: string, gateTimeoutMs?: number, } | { "type": "update_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, title?: string, prompt?: string, schedule?: ScheduledTaskSchedule, notificationPolicy?: ScheduledTaskNotificationPolicy, enabled?: boolean, boundThreadId?: string | null, freshSession?: boolean, gateScript?: string | null, gateTimeoutMs?: number | null, } | { "type": "delete_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "run_scheduled_task", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "rotate_scheduled_task_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_webhook_deliveries", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId?: string, } | { "type": "test_webhook_task", reqId: string, clientRequestId: string, scheduledTaskId: string, body?: string, } | { "type": "replay_webhook_delivery", reqId: string, clientRequestId: string, scheduledTaskId: string, deliveryId: string, } | { "type": "rotate_webhook_token", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_app_event_catalog", reqId: string, clientRequestId: string, } | { "type": "test_app_event_task", reqId: string, clientRequestId: string, scheduledTaskId: string, text?: string, } | { "type": "list_app_event_attempts", reqId: string, clientRequestId: string, scheduledTaskId: string, } | { "type": "list_bot_waits", reqId: string, clientRequestId: string, botId?: BotId, } | { "type": "cancel_bot_wait", reqId: string, clientRequestId: string, waitId: string, } | { "type": "list_team_routines", reqId: string, clientRequestId: string, } | { "type": "ssh_host_prepare", reqId: string, clientRequestId: string, host: string, archive?: string, binary?: string, sha256?: string, baseUrl?: string, version?: string, dataDir?: string, joinCode?: string, port?: number, forceUpgrade?: boolean, } | { "type": "ssh_hosts_list", reqId: string, clientRequestId: string, } | { "type": "ssh_connect", reqId: string, clientRequestId: string, target: string, user?: string, port?: number,
 /**
  * The `trustToken` of the `needs_trust` result whose key the person approved.
  */

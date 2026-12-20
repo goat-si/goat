@@ -1,179 +1,191 @@
 package si.goat.mobile.ui.features.library
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.StateFlow
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.LibrarySectionId
-import si.goat.mobile.ui.components.GoatFeedbackBanner
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.core.*
+import si.goat.mobile.ui.components.GoatLibraryCard
+import si.goat.mobile.ui.components.GoatLibraryRow
+import si.goat.mobile.ui.components.GoatFilterPill
+import si.goat.mobile.ui.components.GoatLibraryChip
+import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
+import si.goat.mobile.ui.components.fleet.rememberFleetSelectionStore
 
+/** RN features/workspace/LibraryTabScreen.tsx:325-334. */
+@Composable
+fun LibraryTabHeaderTrailing(state: LibrarySearchState) {
+    val current by state.snapshot.collectAsStateWithLifecycle()
+    IconButton(onClick = state::toggleSearch) {
+        Icon(if (current.searchOpen) Icons.Rounded.Close else Icons.Rounded.Search, contentDescription = libraryText("Filter library"))
+    }
+}
+
+/** RN features/workspace/LibraryTabScreen.tsx:232-248,335-448,547-627. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     coreClient: GoatCoreClient,
-    cutoverStateFlow: StateFlow<CutoverMigrationState>,
-    onRetryCutover: () -> Unit,
-    onOpenPairing: () -> Unit,
-    isPreviewDemoActive: Boolean = false,
-    onTogglePreviewDemo: (() -> Unit)? = null,
-    selectedSectionOverride: LibrarySectionId? = null,
-    onSelectSectionCallback: ((LibrarySectionId?) -> Unit)? = null,
-    navigableSections: Set<LibrarySectionId> = DEFAULT_NAVIGABLE_LIBRARY_SECTIONS,
-    viewModel: LibraryViewModel? = null,
+    search: LibrarySearchState,
+    onOpenPairing: (() -> Unit)?,
+    fleetSelection: FleetSelectionStore = rememberFleetSelectionStore(),
+    remoteMachines: Map<String, String> = emptyMap(),
+    onOpenProjectFiles: ((LibraryProject) -> Unit)? = null,
+    artifactRefreshKey: Int = 0,
+    onOpenArtifact: (String, String, String, Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activeViewModel = viewModel ?: rememberLocalLibraryViewModel(
-        coreClient = coreClient,
-        cutoverStateFlow = cutoverStateFlow,
-        onRetryCutover = onRetryCutover,
-        isPreviewDemoActive = isPreviewDemoActive,
+    val current by search.snapshot.collectAsStateWithLifecycle()
+    val searchAccessibility = libraryText(current.segment.searchLabel)
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
+    val library = coreClient as? GoatLibraryClient
+    val capabilities by (library?.libraryPhoneCapabilities ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }).collectAsStateWithLifecycle()
+    val projects by (library?.libraryProjects ?: remember { kotlinx.coroutines.flow.MutableStateFlow(emptyList()) }).collectAsStateWithLifecycle()
+    val hosts = workspace.hosts
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("library", android.content.Context.MODE_PRIVATE) }
+    val selection = remember { LibraryMachineSelection(preferences.getString("goat.library.machine.v1", null)) }
+    val fleet = fleetSelection
+    val fleetState by fleet.stateFlow.collectAsStateWithLifecycle()
+    val sharedId = fleetState.selectedMachineId
+    val revision = fleetState.selectionRevision
+    var pickerOpen by remember { mutableStateOf(false) }
+    var selectionVersion by remember { mutableIntStateOf(0) }
+    val activity = workspace.threads.groupBy { it.environmentId }.mapValues { (_, threads) -> threads.maxOf { it.updatedEpochMs } }
+    val machines = orderedLibraryMachines(
+        workspace.fleetMachines() + remoteMachines.map { (id, name) -> FleetMachine(id, name, FleetStatus.OFFLINE) },
+        activity,
     )
-    LaunchedEffect(activeViewModel, isPreviewDemoActive) {
-        activeViewModel.setPreviewDemoActive(isPreviewDemoActive)
+    val activeId = remember(hosts, machines, sharedId, revision, selectionVersion, remoteMachines) {
+        val orderedHostIds = machines.map { it.id }.filter { id -> hosts.any { it.id == id } }
+        selection.resolve(sharedId, revision, orderedHostIds, remoteMachines.keys)
     }
-    val state by activeViewModel.uiState.collectAsStateWithLifecycle()
-    val colors = GoatTheme.colors
-    val effectiveSelectedSection = if (onSelectSectionCallback != null) {
-        selectedSectionOverride
-    } else {
-        state.selectedSection
+    val host = hosts.firstOrNull { it.id == activeId }
+    val remoteName = activeId?.let { remoteMachines[it] }
+    val machineProjects = projects.filter { it.environmentId == activeId }
+    val filtered = filterLibraryProjects(machineProjects, current.query)
+    if (pickerOpen) {
+        FleetSwitcherSheet(machines = machines, onClose = { pickerOpen = false }, onSelect = { id ->
+            if (id != null) {
+                val browsable = hosts.any { it.id == id }
+                selection.choose(id, revision, browsable)
+                fleet.recordRecent(id)
+                if (browsable) preferences.edit().putString("goat.library.machine.v1", id).apply()
+                selectionVersion++
+            }
+        }, onPair = onOpenPairing, selectedId = activeId, pinnedIds = fleetState.pinnedIds,
+            recentIds = fleetState.recentIds, allowAllOption = false, preserveOrder = true,
+            onTogglePin = fleet::togglePin)
     }
-
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.screen),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (state.feedbackMessage != null) {
-            item(key = "library-feedback", contentType = "feedback") {
-                GoatFeedbackBanner(
-                    message = state.feedbackMessage.orEmpty(),
-                    onDismiss = activeViewModel::dismissFeedback,
-                )
-            }
-        }
-
-        if (state.connectionState is CoreConnectionState.Unbound) {
-            item(key = "library-unbound-notice", contentType = "notice") {
-                Surface(
-                    onClick = onOpenPairing,
-                    shape = RoundedCornerShape(GoatTokens.CardRadius),
-                    color = colors.groupedCard,
-                    border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = "Unbound core runtime",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.foreground,
-                        )
-                        Text(
-                            text = (state.connectionState as CoreConnectionState.Unbound).reason,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.foregroundMuted,
-                        )
-                    }
-                }
-            }
-        }
-
-        item(key = "header-library", contentType = "section-header") {
-            LibrarySectionHeader("Workspace library")
-        }
-
-        items(
-            items = state.librarySections,
-            key = { section -> "library:${section.id.name}" },
-            contentType = { "library-section" },
-        ) { section ->
-            val isNavigable = onSelectSectionCallback != null && section.id in navigableSections
-            LibrarySectionCard(
-                section = section,
-                selected = isNavigable && section.id == effectiveSelectedSection,
-                navigable = isNavigable,
-                onClick = if (isNavigable) {
-                    { onSelectSectionCallback?.invoke(section.id) }
-                } else {
-                    null
-                },
+    val keyboard = LocalSoftwareKeyboardController.current
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+    BackHandler(enabled = current.searchOpen) {
+        if (keyboardVisible) keyboard?.hide() else search.toggleSearch()
+    }
+    Column(modifier = modifier.fillMaxSize()) {
+        if (current.searchOpen) {
+            OutlinedTextField(
+                value = current.query,
+                onValueChange = { search.query = it },
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).semantics { contentDescription = searchAccessibility },
+                placeholder = { Text(libraryText(current.segment.placeholder)) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = if (current.query.isNotEmpty()) ({
+                    IconButton(onClick = { search.query = "" }) { Icon(Icons.Rounded.Close, contentDescription = libraryText("Clear search")) }
+                }) else null,
             )
         }
-
-        item(key = "header-machines", contentType = "section-header") {
-            LibrarySectionHeader("Connected machines")
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            LibrarySegment.entries.forEachIndexed { index, segment ->
+                SegmentedButton(selected = current.segment == segment, onClick = { search.segment = segment }, shape = SegmentedButtonDefaults.itemShape(index, LibrarySegment.entries.size), icon = {}) { Text(libraryText(segment.title)) }
+            }
         }
-        item(key = "card-machines", contentType = "machines-card") {
-            ConnectedMachinesCard(
-                hosts = state.hosts,
-                onSwitchHost = activeViewModel::switchHost,
-                onDisconnectHost = activeViewModel::disconnectHost,
-                onRemoveHost = activeViewModel::removeHost,
-                onOpenPairing = onOpenPairing,
+        val label = host?.name ?: remoteName ?: libraryText("No machine")
+        val path = when (current.segment) {
+            LibrarySegment.MEMORY -> "~/.goat2/memory"
+            LibrarySegment.FILES -> machineProjects.firstOrNull()?.workspaceRoot ?: libraryText("No workspace")
+            LibrarySegment.ARTIFACTS -> libraryText("Artifacts")
+        }
+        val machineAccessibility = libraryFormat("Library machine, {machine}. Double tap to change.", "machine" to label)
+        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("$path · $label", maxLines = 1, style = MaterialTheme.typography.bodySmall)
+            }
+            if (host == null && remoteName == null && onOpenPairing != null) GoatFilterPill(label = libraryText("Pair machine"), selected = false, onClick = onOpenPairing)
+            else if (host == null && remoteName == null) Unit
+            else if (hosts.size + remoteMachines.size > 1) GoatLibraryChip(label = label, onClick = { pickerOpen = true }, modifier = Modifier.semantics { contentDescription = machineAccessibility })
+            else GoatLibraryChip(label)
+        }
+        when (current.segment) {
+            LibrarySegment.FILES -> LibraryFiles(filtered, machineProjects.size, host?.name, remoteName != null, current.query, workspace.isLoading, onOpenPairing, onOpenProjectFiles,
+                coreClient as? GoatBotLibraryClient, host?.id, host?.isOnline == true, activeId?.let { capabilities[it]?.supportsBotLibrary } == true)
+            LibrarySegment.MEMORY -> Box(Modifier.weight(1f)) {
+                val caps = activeId?.let { capabilities[it] }
+                MemoryBrowser(coreClient as? GoatMemoryClient, host?.id, host?.name ?: remoteName, host?.isOnline == true && (library == null || caps?.supportsHostMemory != null), if (library == null) false else caps?.supportsHostMemory, caps?.supportsBotNotes == true, current.query, { search.segment = LibrarySegment.FILES }, onOpenPairing, !current.searchOpen, host?.isOnline == true)
+            }
+            LibrarySegment.ARTIFACTS -> LibraryArtifacts(
+                coreClient, host, remoteName != null, current.query, artifactRefreshKey,
+                onOpenPairing, onOpenArtifact, Modifier.weight(1f),
             )
         }
     }
 }
 
-internal val DEFAULT_NAVIGABLE_LIBRARY_SECTIONS: Set<LibrarySectionId> = setOf(
-    LibrarySectionId.PULL_REQUESTS,
-    LibrarySectionId.ARCHIVE,
-)
-
+/** RN features/workspace/LibraryTabScreen.tsx:547-627. */
 @Composable
-private fun rememberLocalLibraryViewModel(
-    coreClient: GoatCoreClient,
-    cutoverStateFlow: StateFlow<CutoverMigrationState>,
-    onRetryCutover: () -> Unit,
-    isPreviewDemoActive: Boolean,
-): LibraryViewModel {
-    val latestRetryCutover by rememberUpdatedState(onRetryCutover)
-    val vmScope = remember(coreClient, cutoverStateFlow) {
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    }
-    DisposableEffect(vmScope) {
-        onDispose { vmScope.cancel() }
-    }
-    return remember(coreClient, cutoverStateFlow, vmScope) {
-        LibraryViewModel(
-            coreClient = coreClient,
-            cutoverStateFlow = cutoverStateFlow,
-            onRetryCutover = { latestRetryCutover() },
-            isPreviewDemoActive = isPreviewDemoActive,
-            scope = vmScope,
-        )
+private fun LibraryFiles(filtered: List<LibraryProject>, count: Int, machine: String?, remote: Boolean, query: String, loading: Boolean, onPair: (() -> Unit)?, onOpen: ((LibraryProject) -> Unit)?, botClient: GoatBotLibraryClient?, environmentId: String?, connected: Boolean, supportsBotLibrary: Boolean) {
+    val bottomClearance = si.goat.mobile.ui.workspace.LocalWorkspaceDockClearance.current
+    LazyColumn(contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = bottomClearance + 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (loading) items(3) {
+            Row(Modifier.fillMaxWidth().height(54.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(Modifier.size(36.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {}
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(Modifier.fillMaxWidth(.5f).height(12.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {}
+                    Surface(Modifier.fillMaxWidth(.75f).height(12.dp), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.surfaceVariant) {}
+                }
+            }
+        }
+        else if (filtered.isNotEmpty()) items(filtered, key = { it.environmentId + ":" + it.projectId }) { project ->
+            GoatLibraryRow(project.projectName, "${project.workspaceRoot} · ${project.threadCount} ${if (project.threadCount == 1) "thread" else "threads"}", modifier = if (onOpen == null) Modifier else Modifier.semantics { contentDescription = "Browse ${project.projectName}" }, onClick = onOpen?.let { { it(project) } }) {
+                Icon(Icons.Rounded.Folder, contentDescription = null)
+            }
+        } else item {
+            when (libraryFilesEmptyState(machine != null, remote, count, query)) {
+                FilesEmptyState.REMOTE -> Text(libraryText("Files are not available for this machine."))
+                else -> if (libraryFilesEmptyState(machine != null, remote, count, query) != FilesEmptyState.PAIR || onPair != null) GoatLibraryCard {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when (libraryFilesEmptyState(machine != null, remote, count, query)) {
+                            FilesEmptyState.NO_MATCH -> { Text(libraryText("No matching folders"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("No workspace folders match “{query}”.", "query" to query.trim())) }
+                            FilesEmptyState.EMPTY -> { Text(libraryText("No workspace folders yet"), style = MaterialTheme.typography.titleMedium); Text(libraryFormat("Projects opened on {machine} will appear here.", "machine" to machine.orEmpty())) }
+                            FilesEmptyState.PAIR -> { Text(libraryText("Pair a machine to browse files"), style = MaterialTheme.typography.titleMedium); Text(libraryText("Scan your desktop QR code to inspect workspace folders and files from your phone.")); if (onPair != null) Button(onClick = onPair) { Text(libraryText("Scan QR code")) } }
+                            FilesEmptyState.REMOTE -> Unit
+                        }
+                    }
+                }
+            }
+        }
+        if (supportsBotLibrary && environmentId != null && botClient != null) item {
+            BotLibrary(botClient, environmentId, connected)
+        }
     }
 }

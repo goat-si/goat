@@ -18,6 +18,8 @@ public struct ThreadChromeDestinations {
     public var runProjectScript: ((String) -> Void)?
     /// Opens the branch's open change request (RN `useOpenPullRequest`); false when it could not be opened.
     public var openChangeRequest: ((String) -> Bool)?
+    /// The thread ref the routed Git actions record their feedback under (set by the navigator wiring).
+    public var gitActionsThread: GoatThreadRef?
     public var pullBranch: (() -> Void)?
     public var runGitAction: ((ThreadGitStackedAction) -> Void)?
     /// Default-branch confirmation (RN `GitConfirm` route).
@@ -38,9 +40,15 @@ public struct ThreadChromeDestinations {
     /// Opens the branch's pull request in the thread's project (RN `useOpenPullRequest` with `thread.projectId`);
     /// `resolved(projectId:)` turns it into `openChangeRequest` once the chrome snapshot names the project.
     public var openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)?
+    /// View PR as RN's `useOpenPullRequest` does: the in-app PullRequest screen when the thread names its project and
+    /// the screen can draw the URL, else the URL outside the app (`useOpenPullRequest.ts:31-36`). False only for a URL
+    /// that may not be opened, which shows "Unable to open" (`ThreadGitControls.tsx:248-252`).
+    public var openChangeRequestWithFallback: ((_ url: String, _ projectId: String?, _ openExternalURL: @escaping (URL) -> Void) -> Bool)?
     /// Opens another thread on this thread's machine, e.g. the side chat a /side or /btw command started
     /// (RN `useSideChatCommand.ts` opens `{ environmentId: thread.environmentId, threadId }` with `useOpenLinkedThread`).
-    public var openThread: ((_ threadId: String) -> Void)?
+    public var openThread: ((_ threadId: String, _ environmentID: String) -> Void)?
+    /// The floating working control's segments (device, browser, agents, queue).
+    public var floating = ThreadFloatingControlDestinations()
 
     public init(
         openReview: (() -> Void)? = nil,
@@ -64,7 +72,7 @@ public struct ThreadChromeDestinations {
         startNewTask: (() -> Void)? = nil,
         openHistorySearch: ((String) -> Void)? = nil,
         openChangeRequestInProject: ((_ url: String, _ projectId: String) -> Bool)? = nil,
-        openThread: ((_ threadId: String) -> Void)? = nil
+        openThread: ((_ threadId: String, _ environmentID: String) -> Void)? = nil
     ) {
         self.openReview = openReview
         self.openGitOverview = openGitOverview
@@ -93,12 +101,23 @@ public struct ThreadChromeDestinations {
     /// No destination wired yet.
     public static var none: ThreadChromeDestinations { ThreadChromeDestinations() }
 
+    /// The thread the Git action feedback is read under (P13G-03). The header's Git actions and the Git screens it
+    /// opens record under the route's thread ref, whose machine can be empty when the thread was opened before the
+    /// snapshot named it; the toast reads the same key. Without routed Git actions it is the resolved machine.
+    public func gitFeedbackThread(resolvedMachineID: String?, threadID: String) -> GoatThreadRef {
+        gitActionsThread ?? GoatThreadRef(environmentId: resolvedMachineID ?? "", threadId: threadID)
+    }
+
     /// These destinations for a thread in `projectId`: View PR opens in the app only when the thread names its
     /// project, as RN's `useOpenPullRequest` needs `thread.projectId`. An explicit `openChangeRequest` wins.
-    public func resolved(projectId: String?) -> ThreadChromeDestinations {
+    /// `openExternalURL` is the screen's system URL opener; with it View PR falls back to the browser (P17B-08).
+    public func resolved(projectId: String?, openExternalURL: ((URL) -> Void)? = nil) -> ThreadChromeDestinations {
         var copy = self
         let trimmed = projectId?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if copy.openChangeRequest == nil, let open = openChangeRequestInProject, let trimmed, !trimmed.isEmpty {
+        if copy.openChangeRequest == nil, let open = openChangeRequestWithFallback, let openExternalURL {
+            let project = trimmed.flatMap { $0.isEmpty ? nil : $0 }
+            copy.openChangeRequest = { url in open(url, project, openExternalURL) }
+        } else if copy.openChangeRequest == nil, let open = openChangeRequestInProject, let trimmed, !trimmed.isEmpty {
             copy.openChangeRequest = { url in open(url, trimmed) }
         }
         return copy

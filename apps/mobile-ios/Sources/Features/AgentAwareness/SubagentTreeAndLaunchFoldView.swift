@@ -3,26 +3,37 @@ import SwiftUI
 public struct AgentStatusDot: View {
     var tone: AgentRowTone
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
 
     public init(tone: AgentRowTone) { self.tone = tone }
 
     public var body: some View {
-        let color = switch tone {
-        case .working: palette.foreground.color
-        case .completed: palette.iconMuted.color
-        case .failed: palette.danger.color
-        case .stopped: palette.iconMuted.color
-        }
-        Group {
-            if tone == .stopped {
-                Circle().strokeBorder(color, lineWidth: 1.5)
-            } else {
-                Circle().fill(color)
-            }
-        }
+        Circle().fill(agentToneColor(tone, palette: palette, scheme: colorScheme))
         .frame(width: 8, height: 8)
         .accessibilityHidden(true)
     }
+}
+
+/// RN's model label falls back to "Not reported" (`subagentDisplay.ts:79-83`), so the metadata line beside the
+/// provider icon is never empty (`SubagentRow.tsx:213-225`).
+func agentMetadataLabel(_ metadata: String?) -> String? {
+    let trimmed = metadata?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return trimmed.isEmpty ? "Not reported" : trimmed
+}
+
+/// RN SubagentStatusDot.tsx:6-18: adaptive-sky, -emerald and -rose (Tailwind 600 in Light, 400 in Dark), fixed
+/// across themes; stopped (nil) uses the muted foreground.
+func agentToneHex(_ tone: AgentRowTone, dark: Bool) -> GoatHexColor? {
+    switch tone {
+    case .working: GoatHexColor(hex: dark ? 0x38BDF8 : 0x0284C7)
+    case .completed: GoatHexColor(hex: dark ? 0x34D399 : 0x059669)
+    case .failed: GoatHexColor(hex: dark ? 0xFB7185 : 0xE11D48)
+    case .stopped: nil
+    }
+}
+
+private func agentToneColor(_ tone: AgentRowTone, palette: GoatColorPalette, scheme: ColorScheme) -> Color {
+    agentToneHex(tone, dark: scheme == .dark)?.color ?? palette.foregroundMuted.color
 }
 
 public struct SubagentRowStop {
@@ -40,12 +51,16 @@ public struct SubagentRowStop {
 
 public struct SubagentRowView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.colorScheme) private var colorScheme
     private let row: AgentRowModel
     private let elapsed: String?
     private let metadata: String?
     private let openHint: String
     private let onOpen: (() -> Void)?
     private let stop: SubagentRowStop?
+    private let workflowExpanded: Bool?
+    private let details: ThreadAgentRowDetails?
+    private let providerDriver: String?
     @State private var confirming = false
 
     public init(
@@ -54,7 +69,10 @@ public struct SubagentRowView: View {
         metadata: String?,
         openHint: String,
         onOpen: (() -> Void)?,
-        stop: SubagentRowStop?
+        stop: SubagentRowStop?,
+        workflowExpanded: Bool? = nil,
+        details: ThreadAgentRowDetails? = nil,
+        providerDriver: String? = nil
     ) {
         self.row = row
         self.elapsed = elapsed
@@ -62,6 +80,9 @@ public struct SubagentRowView: View {
         self.openHint = openHint
         self.onOpen = onOpen
         self.stop = stop
+        self.workflowExpanded = workflowExpanded
+        self.details = details
+        self.providerDriver = providerDriver
     }
 
     public var body: some View {
@@ -79,7 +100,7 @@ public struct SubagentRowView: View {
                 .buttonStyle(.plain)
                 .disabled(stop.stopping)
                 .accessibilityLabel(stop.confirmation.accessibilityLabel(stopping: stop.stopping))
-                .confirmationDialog(stop.confirmation.title, isPresented: $confirming, titleVisibility: .visible) {
+                .alert(stop.confirmation.title, isPresented: $confirming) {
                     Button(stop.confirmation.confirmLabel, role: .destructive) { stop.perform() }
                     Button("Cancel", role: .cancel) {}
                 } message: {
@@ -109,44 +130,61 @@ public struct SubagentRowView: View {
                 HStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(row.title)
-                            .agentText(size: 14, weight: .medium, relativeTo: .subheadline)
+                            .agentText(size: 15, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
                         Text("·")
-                            .agentText(size: 12, relativeTo: .caption)
+                            .agentText(size: 13, relativeTo: .caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .accessibilityHidden(true)
                         Text(row.statusLabel)
-                            .agentText(size: 12, weight: .medium, relativeTo: .caption)
-                            .foregroundStyle(row.tone == .failed ? palette.danger.color : palette.foreground.color)
+                            .agentText(size: 13, weight: .medium, relativeTo: .caption)
+                            .foregroundStyle(agentToneColor(row.tone, palette: palette, scheme: colorScheme))
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
                     Spacer(minLength: 0)
                     if let elapsed {
                         Text(elapsed)
-                            .agentText(size: 12, relativeTo: .caption, digits: true)
+                            .agentText(size: 13, relativeTo: .caption, digits: true)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                             .layoutPriority(1)
                     }
                     if onOpen != nil {
-                        Image(systemName: "chevron.right")
+                        Image(systemName: workflowExpanded.map { $0 ? "chevron.up" : "chevron.down" } ?? "chevron.right")
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.iconMuted.color)
                     }
                 }
                 .frame(minHeight: 20)
-                if let metadata, !metadata.isEmpty {
-                    Text(metadata)
-                        .agentText(size: 12, relativeTo: .caption)
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let driver = details?.providerDriver ?? providerDriver {
+                        GoatProviderGlyph(provider: driver, size: 13)
+                    } else {
+                        Image(systemName: "person.2").font(.system(size: 12))
+                    }
+                    if let label = agentMetadataLabel(metadata) {
+                        Text(label).agentText(size: 13, relativeTo: .caption).lineLimit(1)
+                    }
+                    if let branch = details?.branch, !branch.isEmpty {
+                        workspaceItem("Branch", value: branch, symbol: "arrow.triangle.branch")
+                    }
+                    if let folder = details?.folder, !folder.isEmpty {
+                        workspaceItem("Folder", value: folder, symbol: "folder")
+                    }
+                }
+                .foregroundStyle(palette.foregroundMuted.color)
+                if let memory = details?.memoryLabel {
+                    Text(memory).agentText(size: 13, relativeTo: .caption).foregroundStyle(palette.foregroundMuted.color)
                 }
                 if let detail = row.detail, !detail.isEmpty {
                     Text(detail)
-                        .agentText(size: 12, relativeTo: .caption)
-                        .foregroundStyle(row.tone == .failed ? palette.danger.color : palette.foregroundMuted.color)
+                        .agentText(size: 13, relativeTo: .caption)
+                        // RN colors a failed agent's detail with the failed tone's adaptive rose (SubagentRow.tsx:118-126).
+                        .foregroundStyle(row.tone == .failed
+                            ? agentToneColor(.failed, palette: palette, scheme: colorScheme)
+                            : palette.foregroundMuted.color)
                         .lineLimit(3)
                         .multilineTextAlignment(.leading)
                         .fixedSize(horizontal: false, vertical: true)
@@ -159,12 +197,22 @@ public struct SubagentRowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
+
+    private func workspaceItem(_ label: String, value: String, symbol: String) -> some View {
+        HStack(spacing: 6) {
+            Text("·").accessibilityHidden(true)
+            Image(systemName: symbol)
+            Text(value).lineLimit(1)
+        }.agentText(size: 12, relativeTo: .caption).accessibilityElement(children: .ignore).accessibilityLabel("\(label): \(value)")
+    }
 }
 
 
 public struct ThreadAgentsSheetView: View {
     @Environment(\.goatPalette) private var palette
     private let rows: [AgentSheetRow]
+    private let detailsByIndex: [Int: ThreadAgentRowDetails]
+    private let providerDriverByIndex: [Int: String]
     private let onClose: () -> Void
     private let onOpen: (AgentOpenTarget) -> Void
     private let onStop: (AgentStopTarget) -> Void
@@ -172,12 +220,16 @@ public struct ThreadAgentsSheetView: View {
 
     public init(
         rows: [AgentSheetRow],
+        detailsByIndex: [Int: ThreadAgentRowDetails] = [:],
+        providerDriverByIndex: [Int: String] = [:],
         stoppingAgentIDs: Set<String> = [],
         onClose: @escaping () -> Void,
         onOpen: @escaping (AgentOpenTarget) -> Void = { _ in },
         onStop: @escaping (AgentStopTarget) -> Void = { _ in }
     ) {
         self.rows = rows
+        self.detailsByIndex = detailsByIndex
+        self.providerDriverByIndex = providerDriverByIndex
         self.stoppingAgentIDs = stoppingAgentIDs
         self.onClose = onClose
         self.onOpen = onOpen
@@ -186,32 +238,42 @@ public struct ThreadAgentsSheetView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
+            ZStack {
                 Text("Agents")
                     .agentText(size: 18, weight: .semibold, relativeTo: .title3)
                     .foregroundStyle(palette.foreground.color)
-                    .padding(.leading, 20)
-                Spacer(minLength: 0)
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: 44, height: 44)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 36, height: 36)
+                            .background(palette.card.color, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
+                            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 1)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close agents")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close agents")
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
             if rows.isEmpty {
                 Text("No agents in this turn.")
                     .agentText(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
+                    .padding(.top, 24)
             } else {
                 agentSheetList {
                     VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                             SubagentRowView(
                                 row: row.model,
                                 elapsed: row.elapsedLabel,
@@ -220,7 +282,9 @@ public struct ThreadAgentsSheetView: View {
                                 onOpen: row.openTarget.map { target in { onOpen(target) } },
                                 stop: zip2(row.stop, row.stopConfirmation).map { target, confirmation in
                                     SubagentRowStop(confirmation: confirmation, stopping: stoppingAgentIDs.contains(target.subagentID)) { onStop(target) }
-                                }
+                                },
+                                details: detailsByIndex[index],
+                                providerDriver: providerDriverByIndex[index]
                             )
                             Rectangle()
                                 .fill(palette.hairlineColor)
@@ -265,15 +329,14 @@ struct LaunchStateDot: View {
     @Environment(\.goatPalette) private var palette
 
     var body: some View {
-        let muted = palette.iconMuted.color
         Group {
             switch state {
             case .attention:
-                Circle().fill(palette.foreground.color)
+                Circle().fill(palette.warning.color)
             case .working:
-                Circle().fill(muted)
+                Circle().fill(palette.focus.color)
             case .finished:
-                Circle().strokeBorder(muted, lineWidth: 1)
+                Circle().strokeBorder(palette.iconMuted.color, lineWidth: 1)
             }
         }
         .frame(width: 6, height: 6)
@@ -288,6 +351,7 @@ public struct ThreadLaunchGroupRowView: View {
     private let depth: Int
     private let expanded: Bool
     private let disabled: Bool
+    private let showsTrailingDivider: Bool
     private let onToggle: () -> Void
 
     public init(
@@ -296,6 +360,7 @@ public struct ThreadLaunchGroupRowView: View {
         depth: Int,
         expanded: Bool,
         disabled: Bool = false,
+        showsTrailingDivider: Bool = false,
         onToggle: @escaping () -> Void
     ) {
         self.label = label
@@ -303,42 +368,71 @@ public struct ThreadLaunchGroupRowView: View {
         self.depth = depth
         self.expanded = expanded
         self.disabled = disabled
+        self.showsTrailingDivider = showsTrailingDivider
         self.onToggle = onToggle
     }
 
+    private var clampedDepth: Int {
+        min(max(depth, 0), LaunchFoldConstants.maxIndent)
+    }
+
     public var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 6) {
-                Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .frame(width: 12)
-                Text(label)
-                    .agentText(size: 12, relativeTo: .caption, digits: true)
-                    .foregroundStyle(palette.foregroundMuted.color)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                HStack(spacing: 2) {
-                    ForEach(Array(states.enumerated()), id: \.offset) { _, state in
-                        LaunchStateDot(state: state)
+        VStack(spacing: 0) {
+            Button(action: onToggle) {
+                HStack(spacing: 0) {
+                    if clampedDepth > 0 {
+                        LaunchIndentGuideView(depth: clampedDepth)
                     }
+                    HStack(spacing: 6) {
+                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(palette.iconMuted.color)
+                            .frame(width: 11)
+                        Text(label)
+                            .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .lineLimit(1)
+                        if !states.isEmpty {
+                            HStack(spacing: 3) {
+                                ForEach(Array(states.enumerated()), id: \.offset) { _, state in
+                                    LaunchStateDot(state: state)
+                                }
+                            }
+                            .padding(.leading, 2)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(palette.groupedCard.color, in: Capsule())
+                    .overlay(
+                        Capsule()
+                            .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                    )
+                    Spacer(minLength: 0)
                 }
+                .padding(.leading, 20)
+                .padding(.trailing, 20)
+                .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .padding(.leading, CGFloat((depth + 1) * LaunchFoldConstants.indent + 4))
-            .padding(.trailing, 20)
-            .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.5 : 1)
+            .accessibilityLabel("Launched threads: \(label)")
+            .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(
+                expanded
+                    ? "Collapses the threads this thread launched."
+                    : "Expands the threads this thread launched."
+            )
+
+            if showsTrailingDivider {
+                Rectangle()
+                    .fill(palette.hairlineColor)
+                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                    .padding(.leading, 20 + CGFloat(clampedDepth * LaunchFoldConstants.indent))
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.5 : 1)
-        .accessibilityLabel("Launched threads: \(label)")
-        .accessibilityValue(expanded ? "Expanded" : "Collapsed")
-        .accessibilityHint(
-            expanded
-                ? "Collapses the threads this thread launched."
-                : "Expands the threads this thread launched."
-        )
     }
 }
 
@@ -354,17 +448,54 @@ public struct ThreadLaunchMoreRowView: View {
         self.onShowMore = onShowMore
     }
 
+    private var clampedDepth: Int {
+        min(max(depth, 0), LaunchFoldConstants.maxIndent)
+    }
+
     public var body: some View {
         let label = launchMoreLabel(hidden: hidden)
         Button(action: onShowMore) {
-            Text(label.text)
-                .agentText(size: 12, relativeTo: .caption, digits: true)
-                .foregroundStyle(palette.foregroundMuted.color)
-                .frame(maxWidth: .infinity, minHeight: 30, alignment: .leading)
-                .padding(.leading, CGFloat((depth + 1) * LaunchFoldConstants.indent + 18))
-                .contentShape(Rectangle())
+            HStack(spacing: 0) {
+                LaunchIndentGuideView(depth: clampedDepth + 1)
+                Text(label.text)
+                    .agentText(size: 12, weight: .medium, relativeTo: .caption, digits: true)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .padding(.leading, 4)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 20)
+            .padding(.trailing, 20)
+            .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label.accessibility)
+    }
+}
+
+/// Subtle vertical 0.5pt guide hairlines drawn in the leading gutter of nested child rows.
+public struct LaunchIndentGuideView: View {
+    @Environment(\.goatPalette) private var palette
+    public let depth: Int
+
+    public init(depth: Int) {
+        self.depth = depth
+    }
+
+    public var body: some View {
+        let levels = min(max(depth, 0), LaunchFoldConstants.maxIndent)
+        HStack(spacing: 0) {
+            ForEach(0..<levels, id: \.self) { _ in
+                HStack(spacing: 0) {
+                    Rectangle()
+                        .fill(palette.hairlineColor)
+                        .frame(width: GoatTokens.Layout.hairlineWidth)
+                        .padding(.leading, 5)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: CGFloat(LaunchFoldConstants.indent))
+            }
+        }
+        .accessibilityHidden(true)
     }
 }

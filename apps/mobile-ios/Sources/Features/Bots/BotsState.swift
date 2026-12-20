@@ -92,40 +92,6 @@ public struct BotRosterSections: Sendable, Equatable {
     }
 }
 
-/// Status line (BotsTabScreen.rosterStatus.ts:109-124) with the audit native mapping.
-public struct BotStatusLine: Sendable, Equatable {
-    public let needsYou: Bool
-    public let working: Bool
-    public let subtitle: String
-
-    public init(needsYou: Bool, working: Bool, subtitle: String) {
-        self.needsYou = needsYou
-        self.working = working
-        self.subtitle = subtitle
-    }
-
-    public static func resolve(_ bot: BotRosterItem, isMain: Bool) -> BotStatusLine {
-        let needsYou = bot.activityState == .needsAttention || bot.needsYou
-        let working = !needsYou && bot.activityState == .working
-        let subtitle: String
-        if bot.activityState == .needsAttention {
-            subtitle = "Needs you · \(bot.machineName)"
-        } else if bot.needsYou {
-            // RN counts the asks the bot owns ("{n} items need you", rosterStatus.ts:115-117); the roster item
-            // carries no owned-ask count (unreadCount is unread messages), so the waiting line is used.
-            subtitle = "Needs you · \(bot.machineName)"
-        } else if bot.activityState == .working {
-            subtitle = "Working · \(bot.machineName)"
-        } else if isMain {
-            subtitle = "Main assistant"
-        } else {
-            let purpose = bot.roleSummary.trimmingCharacters(in: .whitespacesAndNewlines)
-            subtitle = purpose.isEmpty ? "Member bot" : purpose
-        }
-        return BotStatusLine(needsYou: needsYou, working: working, subtitle: subtitle)
-    }
-}
-
 public struct BotsBodyInput: Sendable, Equatable {
     public enum Phase: Sendable, Equatable {
         case idle
@@ -141,6 +107,8 @@ public struct BotsBodyInput: Sendable, Equatable {
     public var activeMachineName: String?
     public var activeMachineOnline: Bool
     public var retryPossible: Bool
+    public var botsCount: Int
+    public var isBotsSyncing: Bool
 
     public init(
         phase: Phase,
@@ -149,7 +117,9 @@ public struct BotsBodyInput: Sendable, Equatable {
         onlineCount: Int = 0,
         activeMachineName: String? = nil,
         activeMachineOnline: Bool = false,
-        retryPossible: Bool = false
+        retryPossible: Bool = false,
+        botsCount: Int = 0,
+        isBotsSyncing: Bool = false
     ) {
         self.phase = phase
         self.hasSnapshot = hasSnapshot
@@ -158,6 +128,8 @@ public struct BotsBodyInput: Sendable, Equatable {
         self.activeMachineName = activeMachineName
         self.activeMachineOnline = activeMachineOnline
         self.retryPossible = retryPossible
+        self.botsCount = botsCount
+        self.isBotsSyncing = isBotsSyncing
     }
 }
 
@@ -231,7 +203,11 @@ public enum BotsBodyState: Sendable, Equatable {
         if input.machineCount == 0 {
             return .pairCard
         }
-        return .roster(strip: connectionStrip(for: input))
+        let strip = connectionStrip(for: input)
+        if input.botsCount == 0 && input.isBotsSyncing && strip == nil && input.onlineCount > 0 {
+            return .pending(pendingBody(for: input))
+        }
+        return .roster(strip: strip)
     }
 
     private static func pendingBody(for input: BotsBodyInput) -> BotsPendingBody {

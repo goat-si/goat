@@ -38,8 +38,9 @@ pub use goat2_board::delivery::DeliveryIntent;
 pub use goat2_board::store::{BoardStore, FileBoardStore, PostOutcome, TombstoneOutcome};
 pub use goat2_board::validate::{AdmittedAttachment, AttachmentAdmission, NoAttachments};
 pub use goat2_board::{
-    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, Clock, FixedClock,
-    SystemClock,
+    AuthenticatedPrincipal, BoardEffectiveWakePolicy, BoardError, BoardResult, BoardStallTracker,
+    Clock, FixedClock, StallDecision, StallDiagnosis, StallMemberInfo, StallMonitorConfig,
+    StallSnapshot, SystemClock, diagnose_stall,
 };
 pub use outbound_alerts::OutboundBoardAlerts;
 pub use runtime::HostBoardRuntime;

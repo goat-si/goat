@@ -1,5 +1,11 @@
+import SwiftUI
 import Testing
 @testable import GoatMobileiOSCore
+#if canImport(UIKit)
+import UIKit
+#elseif canImport(AppKit)
+import AppKit
+#endif
 
 /// Hub rows against RN SettingsRouteScreen.tsx:139-383 under the GOAT 2 visibility of SettingsRouteScreen.logic.ts:56-91.
 @Suite("Settings hub rows")
@@ -10,6 +16,15 @@ struct SettingsHubModelTests {
 
     private func titles(_ sections: [SettingsHubSection]) -> [[String]] {
         sections.map { [$0.title ?? ""] + $0.rows.map(\.title) }
+    }
+
+    @Test func searchMatchesVisibleScopedRowsAndClearsWithoutChangingDestinations() {
+        let sections = SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: .notExposed))
+        #expect(SettingsHubModel.filtered(sections, query: "  ") == sections)
+        #expect(titles(SettingsHubModel.filtered(sections, query: "connections MACHINES")) == [["Connections", "Paired hosts"]])
+        #expect(titles(SettingsHubModel.filtered(sections, query: "dark mode")) == [["Interface", "Appearance"]])
+        #expect(SettingsHubModel.filtered(sections, query: "sign out").isEmpty)
+        #expect(SettingsHubModel.filtered(sections, query: "Alerts").first?.rows.first?.request == SettingsRouteRequest(.settingsNotifications))
     }
 
     @Test func goat2ClientWithNothingExposedShowsTheRNList() {
@@ -128,5 +143,52 @@ struct SettingsHubModelTests {
             #expect(row.request.name.owner != .unreachableOnGoat2, "\(row.title) opens an unreachable route")
             #expect(row.request.name.owner != .hub)
         }
+    }
+
+    @MainActor
+    @Test func leadingTitlePreservesFullIntrinsicWidthUnderNarrowTopBarProposal() throws {
+        // R3: iOS 26 topBarLeading offered ~41.67pt and truncated "Settings" to "Set...".
+        final class WidthBox { var measured: CGFloat = 0 }
+        let box = WidthBox()
+        let narrowProposal: CGFloat = 41.67
+        let hostView = SettingsHubLeadingTitle()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { box.measured = $0 }
+            .frame(width: narrowProposal, height: 44, alignment: .leading)
+            .environment(\.goatPalette, .resolved(for: .light))
+
+        let size = CGSize(width: 200, height: 44)
+        #if canImport(UIKit)
+        let controller = UIHostingController(rootView: hostView)
+        let window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        controller.view.frame = window.bounds
+        controller.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        controller.view.layoutIfNeeded()
+        window.isHidden = true
+        #elseif canImport(AppKit)
+        _ = NSApplication.shared
+        let hosting = NSHostingView(rootView: hostView)
+        hosting.frame = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = hosting
+        hosting.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        hosting.layoutSubtreeIfNeeded()
+        #endif
+
+        #expect(box.measured > narrowProposal + 10,
+                "leading Settings title shrank to \(box.measured)pt under \(narrowProposal)pt topBarLeading proposal")
+
+        let source = try String(
+            contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+                .deletingLastPathComponent().appendingPathComponent("Sources/Features/SettingsSuite/SettingsHubView.swift"),
+            encoding: .utf8
+        )
+        #expect(source.contains("SettingsScopeMenu(model: model)"))
+        #expect(source.contains("Search settings"))
+        #expect(source.contains("Close search"))
+        #expect(source.contains(".accessibilityAddTraits(.isHeader)"))
     }
 }

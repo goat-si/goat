@@ -147,13 +147,15 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             let local_drain = local_status
                 .drain_state
                 .unwrap_or_else(|| machine_drain_state(host, &local_status.machine.node_id));
-            let entries = vec![entry_from_peer_status(
-                None,
-                &local_status,
-                None,
-                local_drain,
-                None,
-            )];
+            let mut local_entry =
+                entry_from_peer_status(None, &local_status, None, local_drain, None);
+            let local_label = host
+                .fleet_machine()
+                .and_then(Result::ok)
+                .map(|m| m.name)
+                .unwrap_or_else(|| local_status.machine.name.clone());
+            super::host_status_labels::apply_host_label(&mut local_entry.json, &local_label, None);
+            let entries = vec![local_entry];
             return build_response(entries, args.placement.as_ref());
         }
 
@@ -167,7 +169,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             );
         };
 
-        let (pen_node_id, device_id) = match links.resolve_host_target(target) {
+        let (pen_node_id, device_id, peer_name) = match links.resolve_host_target_named(target) {
             Ok(resolved) => resolved,
             Err(PeerStatusError::NotFound) => {
                 return SurfaceResult::err(
@@ -195,7 +197,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
             }
         };
 
-        let entry = match links
+        let mut entry = match links
             .fetch_host_status_for_member(&pen_node_id, &device_id)
             .await
         {
@@ -249,6 +251,15 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 );
             }
         };
+        let local_name = local_machine.as_ref().map(|m| m.name.as_str());
+        let labels =
+            super::host_status_labels::peer_labels_for_members(&links.bound_members(), local_name);
+        super::host_status_labels::apply_peer_label(
+            &mut entry.json,
+            &labels,
+            &device_id,
+            &peer_name,
+        );
         return build_response(vec![entry], args.placement.as_ref());
     }
 
@@ -257,13 +268,14 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     let local_drain = local_status
         .drain_state
         .unwrap_or_else(|| machine_drain_state(host, &local_status.machine.node_id));
-    let mut entries = vec![entry_from_peer_status(
-        None,
-        &local_status,
-        None,
-        local_drain,
-        None,
-    )];
+    let mut local_entry = entry_from_peer_status(None, &local_status, None, local_drain, None);
+    let local_label = host
+        .fleet_machine()
+        .and_then(Result::ok)
+        .map(|m| m.name)
+        .unwrap_or_else(|| local_status.machine.name.clone());
+    super::host_status_labels::apply_host_label(&mut local_entry.json, &local_label, None);
+    let mut entries = vec![local_entry];
 
     // Fan-out to bound Pen 2 mesh members unless `local: true`, with strict concurrency,
     // response-size cap, and overall wall-clock budget.
@@ -276,8 +288,12 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
     let mut hidden_hosts: Vec<Value> = Vec::new();
     if let Some(links) = pen_links {
         // A machine this hub hides (#4438) is neither asked nor ranked; it is only named in hiddenHosts.
-        let (hidden, members): (Vec<Member>, Vec<Member>) = links
-            .bound_members()
+        let all_bound = links.bound_members();
+        let labels = super::host_status_labels::peer_labels_for_members(
+            &all_bound,
+            Some(&local_status.machine.name),
+        );
+        let (hidden, members): (Vec<Member>, Vec<Member>) = all_bound
             .into_iter()
             .filter(|(_, device_id, _)| local_status.machine.node_id != *device_id)
             .partition(|(_, device_id, _)| links.machine_hidden(device_id));
@@ -345,7 +361,7 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
         let sem = Arc::new(Semaphore::new(MAX_FANOUT_CONCURRENCY));
         let deadline = tokio::time::Instant::now() + FANOUT_TOTAL_BUDGET;
         let mut futures = Vec::with_capacity(members.len());
-        for (pen_node_id, device_id, _name) in members {
+        for (pen_node_id, device_id, peer_name) in members {
             let links = links.clone();
             let sem = sem.clone();
             futures.push(async move {
@@ -367,12 +383,12 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 };
                 let cached = links.cached_host_status(&device_id);
                 let relay = links.relay_counters_for_device(&device_id);
-                (device_id, res, cached, relay)
+                (device_id, peer_name, res, cached, relay)
             });
         }
         let results = futures_util::future::join_all(futures).await;
-        for (device_id, res, cached, relay) in results {
-            let entry = match res {
+        for (device_id, peer_name, res, cached, relay) in results {
+            let mut entry = match res {
                 Ok(remote_status) => {
                     let compat = compatibility_for(&remote_status);
                     let local_drain = machine_drain_state(host, &device_id);
@@ -402,12 +418,25 @@ pub async fn execute(host: &Host, args: HostStatusArgs) -> SurfaceResult {
                 }
                 Err(PeerStatusError::NotFound | PeerStatusError::Ambiguous) => continue,
             };
+            super::host_status_labels::apply_peer_label(
+                &mut entry.json,
+                &labels,
+                &device_id,
+                &peer_name,
+            );
             entries.push(entry);
         }
         // Every member past the live budget is still listed (fleet of 100: none silently dropped).
         for (_, device_id, name) in listed {
             let cached = links.cached_host_status(&device_id);
-            entries.push(listed_entry(&device_id, &name, cached.as_ref()));
+            let mut entry = listed_entry(&device_id, &name, cached.as_ref());
+            super::host_status_labels::apply_peer_label(
+                &mut entry.json,
+                &labels,
+                &device_id,
+                &name,
+            );
+            entries.push(entry);
         }
     }
 

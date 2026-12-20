@@ -653,7 +653,9 @@ pub(super) async fn connection(
                             tokio::spawn(async move {
                                 let run_cmd = async {
                                     let execute = async {
-                                        if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
+                                        // B-08: Settings > Bots > API is answered here (keys never reach the command path).
+                                        if matches!(frame, ClientFrame::BotApi { .. }) { Box::pin(crate::bot_api_ws::command(&*host, frame)).await }
+                                        else if from_phone { Box::pin(host.command_from_phone_connection(conn_id, conn_alive, frame)).await }
                                         else { Box::pin(host.command_from_connection(conn_id, conn_alive, frame)).await }
                                     };
                                     if let Some(trace) = send_trace {
@@ -679,6 +681,9 @@ pub(super) async fn connection(
                                 };
                                 match reply {
                                     Ok(mut value) => {
+                                        if let Some(item) = value.turn_item.as_deref_mut() {
+                                            goat2_host_kit::genui_sanitize::sanitize_turn_item(item);
+                                        }
                                         if from_phone {
                                             goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(&mut value);
                                         }

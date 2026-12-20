@@ -701,12 +701,15 @@ impl HostClient {
             client_request_id,
         };
         let value = self.send_command(&req_id, &frame, COMMAND_TIMEOUT).await?;
-        value.and_then(|v| v.phone_invite).ok_or_else(|| {
-            CliOutcome::error(
-                "protocol_error",
-                "goat2-host returned an empty phone invite response",
-            )
-        })
+        value
+            .and_then(|v| v.phone_invite)
+            .map(|invite| *invite)
+            .ok_or_else(|| {
+                CliOutcome::error(
+                    "protocol_error",
+                    "goat2-host returned an empty phone invite response",
+                )
+            })
     }
 
     /// Gracefully closes the WebSocket connection.
@@ -759,6 +762,7 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::MachinesDecommissions { node_id } => {
             super::domains::decommission_cmd::execute_status(data_dir, node_id.as_deref()).await
         }
+        CliCommand::MachinesVoters(cmd) => super::domains::voters_cmd::execute(data_dir, cmd).await,
         CliCommand::ComputerUse { enabled } => execute_computer_use(data_dir, *enabled).await,
         CliCommand::ComputerUseInstallDriver => {
             super::computer_use_cmd::execute_install_driver(data_dir).await
@@ -812,6 +816,10 @@ pub async fn execute(data_dir: &Path, command: &CliCommand) -> CliOutcome {
         CliCommand::ThreadWait(_) => CliOutcome::error(
             "unsupported_dispatch",
             "wait commands must be executed via cli::domains::wait_cmd::execute_output",
+        ),
+        CliCommand::Board(_) => CliOutcome::error(
+            "unsupported_dispatch",
+            "board commands must be executed via cli::domains::board_cmd::execute_output",
         ),
     }
 }

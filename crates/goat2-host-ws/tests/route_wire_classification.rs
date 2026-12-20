@@ -99,6 +99,8 @@ const ROUTES: &[(&str, Wire)] = &[
         Wire::NoStore,
     ),
     ("/s/{token}", Wire::NoStore),
+    // B-08 external bot API: replies and refusals per caller, never cached.
+    ("/v1/bots/{bot_id}/messages", Wire::NoStore),
     ("/api/device/state", Wire::NoStore),
     ("/api/device/physical-ios/devices", Wire::NoStore),
     ("/api/device/physical-ios/agent-token", Wire::NoStore),

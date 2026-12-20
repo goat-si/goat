@@ -218,8 +218,9 @@ public enum GoatRoute: Sendable, Hashable {
     case settingsPage(GoatRouteName, GoatRouteParams)
     case settingsLegal
     case connections
-    case connectionsNew
-    case pair
+    /// RN `ConnectionsNew` and `Pair` (`Stack.tsx:1084-1107`): the pairing form as a sheet, with its route params.
+    case connectionsNew(GoatRouteParams)
+    case pair(GoatRouteParams)
 
     /// The RN route name, which keys the presentation table and the destination registry.
     public var name: GoatRouteName {

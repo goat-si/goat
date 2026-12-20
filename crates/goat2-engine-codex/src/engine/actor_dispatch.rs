@@ -84,6 +84,12 @@ impl Actor {
         } else {
             input
         };
+        // A confined session stays approval-required whatever the host's turn settings say.
+        let mut settings = settings;
+        if self.bot_api_confined {
+            settings.runtime_mode = RuntimeMode::ApprovalRequired;
+            settings.interaction_mode = goat2_contracts::ProviderInteractionMode::Default;
+        }
         // v1 endSessionApprovalsOnModeChange (CodexAdapterV2.ts:1150-1158): a mode change ends
         // every session allowance, so A -> B -> A does not bring A's allowances back.
         if settings.runtime_mode != self.runtime_mode {
@@ -652,7 +658,7 @@ impl Actor {
         dispatch.phase = DispatchPhase::Sending;
         let settings = &dispatch.settings;
         let selection = &settings.model_selection;
-        let defaults =
+        let mut defaults =
             runtime::turn_defaults(settings.runtime_mode.clone(), &settings.interaction_mode);
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
@@ -686,6 +692,11 @@ impl Actor {
         params.cwd = Some(PathBuf::from(&self.cwd));
         params.approval_policy = Some(defaults.approval_policy);
         params.approvals_reviewer = Some(defaults.approvals_reviewer.to_string());
+        if defaults.sandbox_policy["type"] == "workspaceWrite"
+            && !self.additional_workspace_roots.is_empty()
+        {
+            defaults.sandbox_policy["writableRoots"] = json!(self.additional_workspace_roots);
+        }
         params.sandbox_policy = Some(defaults.sandbox_policy);
         params.summary = Some(summary.unwrap_or_else(|| "auto".into()));
         params.service_tier = runtime::service_tier(selection);

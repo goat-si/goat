@@ -74,6 +74,7 @@ pub enum SocketEvictionReason {
     RaceLost,
     HostRemoved,
     Revoked,
+    KeepaliveTimeout,
 }
 
 /// OS / browser network reachability state observed by the supervisor.

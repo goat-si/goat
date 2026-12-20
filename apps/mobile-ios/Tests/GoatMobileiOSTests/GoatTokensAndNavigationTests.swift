@@ -259,7 +259,7 @@ final class GoatTokensAndNavigationTests: XCTestCase {
         XCTAssertEqual(vm1.draftText, "")
         vm1.draftText = "Follow-up typed while sending"
         client.resumePausedSend()
-        await sendTask.value
+        _ = await sendTask.value
 
         XCTAssertEqual(vm1.messages.count, 3)
         XCTAssertEqual(vm1.draftText, "Follow-up typed while sending")

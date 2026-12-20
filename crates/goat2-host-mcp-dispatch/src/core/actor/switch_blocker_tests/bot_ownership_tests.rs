@@ -49,6 +49,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // 1. Create a Worker under the isolated bot.
     let worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -81,6 +82,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     //    (multi-hop: launched User thread -> Worker -> isolated Bot).
     let launched_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -235,6 +237,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
     // Worker whose card names a deleted bot_id MUST fail closed!
     let user_parent_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -265,6 +268,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
 
     let user_worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,
@@ -332,6 +336,7 @@ async fn resolve_owning_bot_walks_launched_by_ancestors_and_enforces_mcp_isolati
 
     let orphaned_bot_worker_tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             attachments: None,
             machine: None,

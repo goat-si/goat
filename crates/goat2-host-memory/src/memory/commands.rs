@@ -175,7 +175,7 @@ pub async fn read_file(
         .await
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_file: Some(doc),
+        memory_file: Some(Box::new(doc)),
         ..CommandValue::default()
     })
 }
@@ -198,7 +198,7 @@ pub async fn write_file(
     };
     let res = service.write_file(req).await.map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_edit: Some(res),
+        memory_edit: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
@@ -273,7 +273,7 @@ pub async fn search(
             .await;
     }
     Ok(CommandValue {
-        memory_search: Some(res),
+        memory_search: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
@@ -295,7 +295,7 @@ pub async fn forget(
     };
     let res = service.forget(req).await.map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_forget: Some(res),
+        memory_forget: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
@@ -312,7 +312,7 @@ pub async fn sync_now(service: &MemoryService, device_id: Option<String>) -> Com
 pub async fn compact(service: &MemoryService) -> CommandReply {
     let res = service.compact().await.map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_compact: Some(res),
+        memory_compact: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
@@ -401,7 +401,7 @@ pub async fn dream_now(service: &MemoryService, dry_run: Option<bool>) -> Comman
         .await
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_dream: Some(outcome.report),
+        memory_dream: Some(Box::new(outcome.report)),
         ..CommandValue::default()
     })
 }
@@ -533,7 +533,7 @@ pub async fn revert_run(
         .await
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_revert: Some(res),
+        memory_revert: Some(Box::new(res)),
         ..CommandValue::default()
     })
 }
@@ -553,11 +553,11 @@ pub async fn remove_file(
         .map(|f| f.path.clone())
         .unwrap_or_default();
     Ok(CommandValue {
-        memory_remove: Some(goat2_contracts::MemoryRemoveResult {
+        memory_remove: Some(Box::new(goat2_contracts::MemoryRemoveResult {
             path: removed_path,
             run_id: run.run_id,
             removed: true,
-        }),
+        })),
         ..CommandValue::default()
     })
 }
@@ -568,7 +568,7 @@ pub async fn semantic_action(service: &MemoryService, action: String) -> Command
         .await
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_semantic: Some(status),
+        memory_semantic: Some(Box::new(status)),
         ..CommandValue::default()
     })
 }
@@ -583,7 +583,7 @@ pub async fn effective_prompt(
         .await
         .map_err(map_cmd_err)?;
     Ok(CommandValue {
-        memory_effective_prompt: Some(preview),
+        memory_effective_prompt: Some(Box::new(preview)),
         ..CommandValue::default()
     })
 }

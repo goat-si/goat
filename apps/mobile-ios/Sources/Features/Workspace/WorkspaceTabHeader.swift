@@ -88,34 +88,44 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
-        .background(palette.screen.color)
     }
 }
 
-/// RN `ThreadsTabTitle` (`ThreadsTabHeader.tsx:21-33`, `WorkspaceConnectionTitle.tsx:193-233`): the
-/// `CompactBrandTitle` wordmark (`GoatBotGlyph` 15pt + `"GOAT"` 18pt bold `+0.72` tracking) with a quiet status
-/// pill beside it only while the connection is not healthy. Only the pill is a button; it opens Environments.
+/// RN `ThreadsTabTitle` (`ThreadsTabHeader.tsx:21-33`, `CompactBrandTitle.tsx:21-75`,
+/// `WorkspaceConnectionTitle.tsx:193-233`): the `CompactBrandTitle` wordmark (`GoatWordmark` 15pt + `"GOAT"`
+/// 18pt bold `+0.72` tracking + optional `DEV` channel pill) with a quiet status pill beside it only while
+/// the connection is not healthy. Only the status pill is a button; it opens Environments.
 public struct WorkspaceCompactBrandTitle: View {
     @Environment(\.goatPalette) private var palette
     public let connectionSubtitle: String?
     public let isDegraded: Bool
+    public let penChannel: GoatPenChannel?
     public let onStatusTap: (() -> Void)?
 
-    public init(connectionSubtitle: String? = nil, isDegraded: Bool = false, onStatusTap: (() -> Void)? = nil) {
+    public init(
+        connectionSubtitle: String? = nil,
+        isDegraded: Bool = false,
+        penChannel: GoatPenChannel? = nil,
+        onStatusTap: (() -> Void)? = nil
+    ) {
         self.connectionSubtitle = connectionSubtitle
         self.isDegraded = isDegraded
+        self.penChannel = penChannel
         self.onStatusTap = onStatusTap
     }
 
     public var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                GoatBotGlyphView(size: 15, inkColor: palette.icon.color, eyeColor: palette.screen.color)
+                GoatWordmarkView(height: 15, color: palette.foreground.color)
                 Text("GOAT")
                     .font(.system(size: 18, weight: .bold))
                     .tracking(0.72)
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
+                if let penChannel {
+                    GoatBrandChannelPill(channel: penChannel)
+                }
             }
             .fixedSize()
             .accessibilityElement(children: .combine)
@@ -134,7 +144,7 @@ public struct WorkspaceCompactBrandTitle: View {
                                 .accessibilityHidden(true)
                         }
                         Text(connectionSubtitle)
-                            .font(.caption2.weight(.medium))
+                            .font(.caption.weight(.medium))
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                     }
