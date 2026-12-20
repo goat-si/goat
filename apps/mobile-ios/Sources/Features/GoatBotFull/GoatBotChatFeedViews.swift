@@ -45,7 +45,7 @@ struct GoatBotChatFeedContent: View {
     }
 }
 
-/// RN GoatBotDayStamp: centered, bold day lead and regular clock (GoatBotDayStamp.tsx:9-15).
+/// RN GoatBotDayStamp: centered timestamp flanked by subtle horizontal hairlines.
 struct GoatBotDayStampView: View {
     @Environment(\.goatPalette) private var palette
     let date: Date
@@ -54,11 +54,20 @@ struct GoatBotDayStampView: View {
 
     var body: some View {
         let lead = clock.dayLabel(date, now: now)
-        (Text(lead).fontWeight(.semibold) + Text(lead.isEmpty ? "" : " ") + Text(clock.time(date)))
-            .font(.footnote)
-            .foregroundStyle(palette.foregroundMuted.color)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 16)
+        HStack(spacing: 12) {
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+            (Text(lead).fontWeight(.semibold) + Text(lead.isEmpty ? "" : " ") + Text(clock.time(date)))
+                .font(.footnote)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle()
+                .fill(palette.hairlineColor)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 16)
     }
 }
 
@@ -143,11 +152,11 @@ struct GoatBotMarkdownBlocksView: View {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    Text(goatBotInlineMarkdown(text))
+                    Text(goatBotInlineMarkdown(text, palette: palette))
                         .font(level == 1 ? .title3.weight(.semibold) : .headline)
                         .foregroundStyle(ink)
                 case .paragraph(_, let text):
-                    Text(goatBotInlineMarkdown(text))
+                    Text(goatBotInlineMarkdown(text, palette: palette))
                         .font(.callout)
                         .lineSpacing(7)
                         .foregroundStyle(ink)
@@ -159,13 +168,13 @@ struct GoatBotMarkdownBlocksView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("•").foregroundStyle(palette.foregroundMuted.color)
-                                Text(goatBotInlineMarkdown(item)).foregroundStyle(ink)
+                                Text(goatBotInlineMarkdown(item, palette: palette)).foregroundStyle(ink)
                             }
                             .font(.callout)
                         }
                     }
                 case .blockquote(_, let text):
-                    Text(goatBotInlineMarkdown(text))
+                    Text(goatBotInlineMarkdown(text, palette: palette))
                         .font(.callout)
                         .italic()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -199,7 +208,7 @@ struct GoatBotMarkdownBlocksView: View {
     private func listRow(marker: String, text: String, indentLevel: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(marker).foregroundStyle(palette.foregroundMuted.color)
-            Text(goatBotInlineMarkdown(text)).foregroundStyle(ink)
+            Text(goatBotInlineMarkdown(text, palette: palette)).foregroundStyle(ink)
         }
         .font(.callout)
         .padding(.leading, CGFloat(min(indentLevel, 4)) * 14)
@@ -231,10 +240,20 @@ struct GoatBotCodeBlockView: View {
     }
 }
 
-/// Inline markdown runs; text that does not parse stays plain.
-func goatBotInlineMarkdown(_ text: String) -> AttributedString {
+/// Inline markdown runs with crisp inline-code badge styling; text that does not parse stays plain.
+func goatBotInlineMarkdown(_ text: String, palette: GoatColorPalette = .light) -> AttributedString {
     let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
-    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+    guard var attributed = try? AttributedString(markdown: text, options: options) else {
+        return AttributedString(text)
+    }
+    let codeBg = ThreadRNFeedStyle.mdCodeBg(for: palette).color
+    for run in attributed.runs {
+        if let intent = run.inlinePresentationIntent, intent.contains(.code) {
+            attributed[run.range].font = ThreadRNFeedStyle.inlineCodeFont
+            attributed[run.range].backgroundColor = codeBg
+        }
+    }
+    return attributed
 }
 
 /// The person's words: the native feed's 18pt bubble on the right (FeedCells.swift:244-284), then RN's caption.

@@ -91,10 +91,6 @@ public struct NewTaskProjectScreen: View {
                 } else if !state.visibleRows.isEmpty {
                     projectsCard(rows: state.visibleRows)
                 }
-
-                if state.showsAddProject && !state.allRows.isEmpty {
-                    addProjectRowCard
-                }
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)
@@ -205,18 +201,18 @@ public struct NewTaskProjectScreen: View {
                 .accessibilityLabel("Clear project search")
             }
         }
-        .padding(.leading, 12)
-        .padding(.trailing, showsClear ? 2 : 12)
+        .padding(.leading, 14)
+        .padding(.trailing, showsClear ? 4 : 14)
         .frame(minHeight: GoatChromeMetrics.minimumTouchTarget)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(style.background.color)
+            Capsule()
+                .fill(palette.sheet.color)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            Capsule()
                 .strokeBorder(style.border.color, lineWidth: GoatTokens.Layout.borderWidth)
         )
-        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .contentShape(Capsule())
         .onTapGesture {
             isSearchFocused = true
         }
@@ -245,7 +241,7 @@ public struct NewTaskProjectScreen: View {
                 isShowingFolderPrompt = true
             }
         }
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
     }
 
@@ -305,7 +301,7 @@ public struct NewTaskProjectScreen: View {
                 projectRow(row)
             }
         }
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
     }
 
@@ -323,7 +319,7 @@ public struct NewTaskProjectScreen: View {
             }
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: row.isPinned ? "pin.fill" : "folder")
+                Image(systemName: row.isPinned ? "pin.fill" : "folder.fill")
                     .font(.system(size: 17, weight: .medium))
                     .foregroundStyle(palette.iconMuted.color)
                     .frame(width: 28, height: 28)
@@ -356,39 +352,6 @@ public struct NewTaskProjectScreen: View {
         .accessibilityLabel(row.title)
     }
 
-    private var addProjectRowCard: some View {
-        Button {
-            haptics?.selectionTick()
-            onAddProject?()
-        } label: {
-            HStack(spacing: 12) {
-                Image(systemName: "plus")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
-
-                Text("Add new project")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.foreground.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(GoatPlainChromeButtonStyle())
-        .background(palette.groupedCard.color)
-        .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
-        .accessibilityLabel("Add new project")
-    }
-
     // MARK: - Empty & Loading States
 
     private func emptyCard(_ state: NewTaskProjectEmptyState, showsAddProject: Bool) -> some View {
@@ -413,7 +376,7 @@ public struct NewTaskProjectScreen: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
         .padding(.vertical, 32)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.pairingCard, style: .continuous))
     }
 

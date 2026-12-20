@@ -84,8 +84,18 @@ public struct NewTaskDraftScreen: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .toolbar {
-            if viewModel.canOpenFiles {
-                ToolbarItem(placement: Self.filesToolbarPlacement) {
+            ToolbarItemGroup(placement: Self.filesToolbarPlacement) {
+                Button {
+                    showRequiresSavedThreadAlert()
+                } label: {
+                    Image(systemName: "terminal")
+                        .foregroundStyle(palette.iconMuted.color.opacity(0.55))
+                }
+                .disabled(viewModel.isInteractionLocked)
+                .accessibilityLabel("Terminal")
+                .accessibilityHint("Available after the first message")
+
+                if viewModel.canOpenFiles {
                     Button {
                         openFiles()
                     } label: {
@@ -96,6 +106,16 @@ public struct NewTaskDraftScreen: View {
                     .accessibilityLabel("Open files")
                     .accessibilityIdentifier("new-task-files")
                 }
+
+                Button {
+                    showRequiresSavedThreadAlert()
+                } label: {
+                    Image(systemName: "arrow.triangle.branch")
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .disabled(viewModel.isInteractionLocked)
+                .accessibilityLabel("Git")
+                .accessibilityHint("Available after the first message")
             }
         }
         .task {
@@ -129,6 +149,7 @@ public struct NewTaskDraftScreen: View {
             VStack(spacing: 0) {
                 if placement == .hero {
                     ScrollView(showsIndicators: false) {
+                        let heroMinHeight = max(180, proxy.size.height - 200)
                         VStack(spacing: 0) {
                             Spacer(minLength: 24)
                             NewTaskDraftHeroView(
@@ -139,8 +160,9 @@ public struct NewTaskDraftScreen: View {
                                 onChooseEnvironment: openEnvironmentPicker
                             )
                             Spacer(minLength: 48)
+                            Spacer(minLength: 0)
                         }
-                        .frame(maxWidth: .infinity, minHeight: max(180, proxy.size.height - 200))
+                        .frame(maxWidth: .infinity, minHeight: heroMinHeight)
                     }
                     #if os(iOS)
                     .scrollDismissesKeyboard(.interactively)
@@ -304,6 +326,13 @@ public struct NewTaskDraftScreen: View {
         guard !viewModel.isInteractionLocked, viewModel.canOpenFiles else { return }
         dismissKeyboard()
         onNavigate(.newTaskFiles)
+    }
+
+    private func showRequiresSavedThreadAlert() {
+        viewModel.alert = NewTaskDraftAlert(
+            title: "Available after the first message",
+            message: "This action needs a saved thread."
+        )
     }
 
     private func openProjectPicker() {

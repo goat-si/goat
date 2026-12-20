@@ -305,13 +305,13 @@ struct NewTaskDraftHeroView: View {
                                     .foregroundStyle(palette.foreground.color)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
-                                    .padding(.bottom, 1)
+                                    .padding(.bottom, 2)
                                     .overlay(alignment: .bottom) {
                                         Rectangle()
                                             .fill(palette.foregroundMuted.color)
                                             .frame(height: 1)
                                     }
-                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                                    .frame(minHeight: GoatTokens.Layout.minTouchTarget, alignment: .center)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(GoatPlainChromeButtonStyle())
@@ -387,10 +387,12 @@ struct NewTaskDraftEnvironmentControl: View {
                     .foregroundStyle(palette.iconMuted.color)
                     .accessibilityHidden(true)
 
-                Circle()
-                    .fill(content.isConnected ? palette.statusOnline.color : palette.danger.color)
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
+                if !content.isConnected {
+                    Circle()
+                        .fill(palette.danger.color)
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                }
             }
             .padding(.horizontal, 12)
             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
