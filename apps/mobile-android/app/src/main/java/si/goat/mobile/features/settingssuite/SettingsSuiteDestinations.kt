@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -169,9 +170,13 @@ fun rememberSettingsSuiteViewModel(coreClient: GoatCoreClient): SettingsSuiteVie
     val appContext = activity.applicationContext
     // The navigation host gives each stack entry its own store; the shared model lives in the activity's.
     val holder: SettingsSuiteViewModelHolder = viewModel(viewModelStoreOwner = activity, key = HOLDER_KEY)
-    return remember(holder, coreClient) {
-        holder.forClient(coreClient, appContext) { activity.recreate() }
+    val vm = remember(holder, coreClient) { holder.forClient(coreClient, appContext) }
+    DisposableEffect(holder, activity) {
+        val weakActivity = java.lang.ref.WeakReference(activity)
+        holder.setLegacyLocaleChangedListener { weakActivity.get()?.recreate() }
+        onDispose { holder.setLegacyLocaleChangedListener(null) }
     }
+    return vm
 }
 
 private const val HOLDER_KEY = "goat-settings-suite"
@@ -184,11 +189,15 @@ class SettingsSuiteViewModelHolder : ViewModel() {
     private var client: GoatCoreClient? = null
     private var store = ViewModelStore()
     private var current: SettingsSuiteViewModel? = null
+    private var localeStore: AndroidSettingsAppLocaleStore? = null
+
+    fun setLegacyLocaleChangedListener(listener: ((SettingsLocale) -> Unit)?) {
+        localeStore?.setLegacyLocaleChangedListener(listener)
+    }
 
     fun forClient(
         coreClient: GoatCoreClient,
         appContext: Context? = null,
-        onLegacyLocaleChanged: ((SettingsLocale) -> Unit)? = null,
     ): SettingsSuiteViewModel {
         LiveSettingsSuiteRuntimeBindings.attach(appContext, coreClient)
         current?.takeIf { client === coreClient }?.let { return it }
@@ -196,16 +205,15 @@ class SettingsSuiteViewModelHolder : ViewModel() {
         store = ViewModelStore()
         client = coreClient
         val undoStore = appContext?.let(::SharedPreferencesMemoryUndoNoticeStore) ?: InMemoryUndoNoticeStore()
-        val localeStore = appContext?.let { ctx ->
-            AndroidSettingsAppLocaleStore(ctx, onLegacyLocaleChanged = onLegacyLocaleChanged)
-        }
+        val createdLocaleStore = appContext?.let(::AndroidSettingsAppLocaleStore)
+        localeStore = createdLocaleStore
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // The factory builds only SettingsSuiteViewModel for this private store.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(
                 service = coreClient.settingsSuite,
                 memoryUndoStore = undoStore,
                 appThemeStore = coreClient.settingsAppThemeStore(),
-                appLocaleStore = localeStore,
+                appLocaleStore = createdLocaleStore,
                 lockScreenStore = coreClient.settingsLockScreenStore(),
             ) as T
         }
@@ -213,6 +221,8 @@ class SettingsSuiteViewModelHolder : ViewModel() {
     }
 
     override fun onCleared() {
+        localeStore?.setLegacyLocaleChangedListener(null)
+        localeStore = null
         store.clear()
         current = null
         client = null

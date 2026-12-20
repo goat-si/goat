@@ -42,11 +42,16 @@ class AndroidSettingsAppLocaleStore(
     context: Context,
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     private val sdkInt: Int = Build.VERSION.SDK_INT,
-    private val onLegacyLocaleChanged: ((SettingsLocale) -> Unit)? = null,
+    onLegacyLocaleChanged: ((SettingsLocale) -> Unit)? = null,
 ) : SettingsAppLocaleStore {
     private val appContext = context.applicationContext
     private val state = MutableStateFlow(readCurrent())
+    @Volatile private var legacyLocaleListener: ((SettingsLocale) -> Unit)? = onLegacyLocaleChanged
     override val locale: StateFlow<SettingsLocale> = state.asStateFlow()
+
+    fun setLegacyLocaleChangedListener(listener: ((SettingsLocale) -> Unit)?) {
+        legacyLocaleListener = listener
+    }
 
     override fun setLocale(locale: SettingsLocale): String? {
         if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
@@ -59,7 +64,7 @@ class AndroidSettingsAppLocaleStore(
         writeStoredLocale(prefs, locale)
         state.value = locale
         if (previous != locale) {
-            onLegacyLocaleChanged?.invoke(locale)
+            legacyLocaleListener?.invoke(locale)
         }
         return null
     }

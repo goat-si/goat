@@ -34,16 +34,22 @@ import si.goat.mobile.cutover.SecureSecretStore
 import si.goat.mobile.features.cloudprojects.ApprovalCodec
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
+import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
+import si.goat.mobile.features.settingssuite.ScheduledTaskRuntimeMode
 import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
+import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspaceStrategy
 import si.goat.mobile.features.settingssuite.SettingsAccountPlan
 import si.goat.mobile.features.settingssuite.SettingsAgentAlertScope
 import si.goat.mobile.features.settingssuite.SettingsConfirmation
 import si.goat.mobile.features.settingssuite.SettingsConnectorAccess
+import si.goat.mobile.features.settingssuite.SettingsConnectorStatus
 import si.goat.mobile.features.settingssuite.SettingsControlIds
 import si.goat.mobile.features.settingssuite.SettingsDecisionState
 import si.goat.mobile.features.settingssuite.SettingsDesktopGrace
 import si.goat.mobile.features.settingssuite.SettingsFinishedTurnAlerts
 import si.goat.mobile.features.settingssuite.SettingsFollowUpBehavior
+import si.goat.mobile.features.settingssuite.SettingsLocale
 import si.goat.mobile.features.settingssuite.SettingsMutation
 import si.goat.mobile.features.settingssuite.SettingsNotificationPermission
 import si.goat.mobile.features.settingssuite.SettingsProjectGrouping
@@ -54,6 +60,9 @@ import si.goat.mobile.features.settingssuite.SettingsSurface
 import si.goat.mobile.features.settingssuite.SettingsThreadStreamDiagnosticsRegistry
 import si.goat.mobile.features.settingssuite.SettingsToolCallVisibility
 import si.goat.mobile.features.settingssuite.SettingsSuiteViewModelHolder
+import si.goat.mobile.features.settingssuite.WebhookFilterOp
+import si.goat.mobile.features.settingssuite.WebhookFilterValue
+import si.goat.mobile.features.settingssuite.WebhookSignatureConfig
 import java.io.File
 import java.util.Locale
 import javax.xml.XMLConstants
@@ -456,10 +465,10 @@ class LiveTF5FSettingsAndKoreanI18nTest {
                         "connections",
                         JSONArray().put(
                             JSONObject()
-                                .put("id", "ch-slack-1")
+                                .put("connectionId", "ch-slack-1")
                                 .put("platform", "slack")
                                 .put("status", "connected")
-                                .put("workspaceName", "GOAT Eng"),
+                                .put("displayName", "GOAT Eng"),
                         ),
                     ),
                 ).toString()
@@ -502,10 +511,11 @@ class LiveTF5FSettingsAndKoreanI18nTest {
                         JSONArray().put(
                             JSONObject()
                                 .put("id", "google-workspace")
-                                .put("name", "Google Workspace")
-                                .put("status", "connected")
+                                .put("displayName", "Google Workspace")
+                                .put("onboardingState", "connected")
                                 .put("access", "read_only")
-                                .put("enabled", true),
+                                .put("enabled", true)
+                                .put("spec", JSONObject().put("tierKind", "mcp").put("oauth_supported", true)),
                         ),
                     )
                     .toString()
@@ -1090,5 +1100,405 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         val koCtx = baseCtx.createConfigurationContext(koConfig)
         val koHubTitle = koCtx.getString(R.string.settings_title)
         assertTrue("Expected Korean settings title, got '$koHubTitle'", koHubTitle.any { it in '\uAC00'..'\uD7A3' })
+    }
+
+    @Test
+    fun r1_p0_1_p2_1_p2_2_accountDelete503ProbeStatusDeletingAndSessionNoticeReset() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { _ -> true to "{}" }
+        var statusMode = "error"
+        var pendingRevokes = true
+        val (client, socketId) = attachLiveClient(bridge, dispatcher) { method, path, _ ->
+            when {
+                method == "GET" && path == "/api/account/status" -> when (statusMode) {
+                    "error" -> 503 to JSONObject().put("error", "Host offline").toString()
+                    "deleting" -> 200 to JSONObject()
+                        .put("status", "deleting")
+                        .put("authenticated", true)
+                        .put("meshBound", true)
+                        .put("pendingDeletionEmail", "avery@example.com")
+                        .toString()
+                    else -> 200 to JSONObject()
+                        .put("status", "signed_in")
+                        .put("authenticated", true)
+                        .put("meshBound", true)
+                        .put("account", JSONObject().put("accountId", "acct_1").put("email", "avery@example.com"))
+                        .toString()
+                }
+                method == "GET" && path == "/api/account/web-sessions" -> 200 to JSONObject()
+                    .put("sessions", JSONArray())
+                    .put("pendingRevokeAll", pendingRevokes)
+                    .toString()
+                method == "POST" && path == "/api/account/delete" -> {
+                    statusMode = "deleting"
+                    // Simulate production LiveViewHostRpc discarding the non-2xx JSON body
+                    503 to JSONObject().put("deletionPending", true).toString()
+                }
+                else -> 404 to "{}"
+            }
+        }
+        seedStandardHostFrames(bridge, socketId = socketId)
+        val service = client.settingsSuite
+
+        // P2-2: Before /api/account/status succeeds, statusLoaded must be false (never fake "Not signed in")
+        val initial = (service.loadSnapshot() as M4CResult.Success).value
+        assertFalse("P2-2: failed /api/account/status must not report statusLoaded=true", initial.account.statusLoaded)
+        assertNotNull("P2-2: statusError should be set on load failure", initial.account.statusError)
+        assertTrue("pendingRevokeAll=true sets notice", initial.webSessionsPendingRevokeNotice)
+
+        // P2-1: Next refresh with pendingRevokeAll=false must clear webSessionsPendingRevokeNotice
+        statusMode = "signed_in"
+        pendingRevokes = false
+        val refreshed = (service.loadSnapshot() as M4CResult.Success).value
+        assertTrue(refreshed.account.statusLoaded)
+        assertTrue(refreshed.account.signedIn)
+        assertFalse("P2-1: pendingWebSessionRevokeNotice must clear when host reports none", refreshed.webSessionsPendingRevokeNotice)
+
+        // P0-1: Production 503 on POST /api/account/delete (body discarded by LiveViewHostRpc) recovers via GET /api/account/status
+        val delRes = service.deleteAccount("avery@example.com", "DELETE ACCOUNT")
+        assertTrue("P0-1: 503 with host status='deleting' must enter deletionPending state: $delRes", delRes is M4CResult.Success)
+        val delAccount = (delRes as M4CResult.Success).value.account
+        assertTrue("P0-1: status='deleting' must set deletionPending=true", delAccount.deletionPending)
+        assertFalse("P0-1: deletionPending=true must force signedIn=false", delAccount.signedIn)
+        assertEquals("avery@example.com", delAccount.pendingDeletionEmail)
+    }
+
+    @Test
+    fun r1_p0_2_performScopedRpc_injectsMachineOnlyForAllowedClosedFrameAllowlist() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { _ -> true to "{}" }
+        val (client, socketId) = attachLiveClient(bridge, dispatcher)
+        seedStandardHostFrames(bridge, socketId = socketId)
+        val service = client.settingsSuite
+
+        try {
+            LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope(selectedEnvironmentIds = setOf("node-linux-2")))
+            bridge.sentRpcs.clear()
+
+            service.loadSnapshot()
+            service.apply(SettingsMutation.Toggle(SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS, true))
+            service.apply(SettingsMutation.Act(SettingsControlIds.APPEARANCE_AGENT_RESET))
+            service.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + "node-linux-2"))
+            service.apply(SettingsMutation.RunConfirmed(SettingsConfirmation.RemoveProject("goat")))
+            service.checkEnvironmentUpdate("node-linux-2")
+
+            // Routable RPCs MUST include machine
+            val updateSettings = bridge.sentRpcs.last { it.method == "update_settings" }
+            assertNotNull("update_settings must include machine", JSONObject(updateSettings.paramsJson).optJSONObject("machine"))
+            val memList = bridge.sentRpcs.last { it.method == "memory_list_files" }
+            assertNotNull("memory_list_files must include machine", JSONObject(memList.paramsJson).optJSONObject("machine"))
+
+            // Closed frames MUST NOT include machine
+            for (closedMethod in listOf(
+                "list_scheduled_tasks",
+                "update_appearance",
+                "pool_primary_set",
+                "delete_project",
+                "fleet_update_check",
+            )) {
+                val rpc = bridge.sentRpcs.firstOrNull { it.method == closedMethod }
+                assertNotNull("Expected $closedMethod to be sent", rpc)
+                assertFalse(
+                    "P0-2: closed frame $closedMethod must NOT include machine, got ${rpc!!.paramsJson}",
+                    JSONObject(rpc.paramsJson).has("machine"),
+                )
+            }
+        } finally {
+            LiveSettingsSuiteRuntimeBindings.updateScope(SettingsScope())
+        }
+    }
+
+    @Test
+    fun r1_p0_3_p2_4_connectorsCanonicalSchemaApprovalHashAndFallbackMcp() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { _ -> true to "{}" }
+        val httpCalls = mutableListOf<RecordedHttp>()
+        var failApproval = true
+        val (client, socketId) = attachLiveClient(bridge, dispatcher) { method, path, body ->
+            httpCalls.add(RecordedHttp(method, path, body))
+            when {
+                method == "GET" && path == "/api/connectors/snapshot" -> 200 to JSONObject()
+                    .put(
+                        "connectors",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("id", "github-mcp")
+                                .put("displayName", "GitHub MCP")
+                                .put("onboardingState", "needs_auth")
+                                .put("enabled", true)
+                                .put("spec", JSONObject().put("tierKind", "mcp").put("oauth_supported", true)),
+                        ),
+                    )
+                    .put(
+                        "pendingApprovals",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("kind", "install_preview")
+                                .put("approvalId", "apr-99")
+                                .put("approvalHash", "sha256-deadbeef")
+                                .put("connectorId", "github-mcp")
+                                .put("displayName", "GitHub MCP")
+                                .put("readTools", JSONArray().put("list_prs").put("get_pr"))
+                                .put("writeTools", JSONArray().put("create_issue"))
+                                .put("origin", JSONObject().put("botName", "GOAT Bot").put("role", "main")),
+                        ),
+                    )
+                    .toString()
+                method == "POST" && path == "/api/connectors/approvals/approve" ->
+                    if (failApproval) 400 to JSONObject().put("error", "Hash mismatch").toString()
+                    else 200 to JSONObject().put("ok", true).toString()
+                method == "POST" && path == "/api/connectors/bot-scope" -> 404 to "{}"
+                else -> 404 to "{}"
+            }
+        }
+        seedStandardHostFrames(bridge, socketId = socketId)
+        val service = client.settingsSuite
+
+        val snap = (service.loadSnapshot() as M4CResult.Success).value
+        val conn = snap.connectors.first { it.id == "github-mcp" }
+        assertEquals("GitHub MCP", conn.name)
+        assertEquals(SettingsConnectorStatus.NEEDS_SIGN_IN, conn.status)
+        assertTrue("spec.oauth_supported must map to oauthSupported=true", conn.oauthSupported)
+
+        assertEquals("P0-3: pendingApprovals must not be dropped", 1, snap.connectorApprovals.size)
+        val appr = snap.connectorApprovals.first()
+        assertEquals("apr-99", appr.id)
+        assertEquals("sha256-deadbeef", appr.approvalHash)
+        assertEquals("GitHub MCP", appr.name)
+        assertEquals(2, appr.readToolCount)
+        assertEquals(1, appr.writeToolCount)
+        assertEquals("GOAT Bot", appr.originBotName)
+
+        // Failed approval must return Failure and NOT remove approval from cache
+        val failed = service.apply(SettingsMutation.Act("connector.approve.apr-99"))
+        assertTrue("Failed approval HTTP must propagate Failure: $failed", failed is M4CResult.Failure)
+        val approveBody = JSONObject(httpCalls.last { it.path == "/api/connectors/approvals/approve" }.body!!)
+        assertEquals("apr-99", approveBody.getString("approvalId"))
+        assertEquals("sha256-deadbeef", approveBody.getString("approvalHash"))
+        assertTrue(approveBody.getBoolean("approve"))
+        assertFalse("Must use canonical 'approve', not 'approved'", approveBody.has("approved"))
+
+        // Succeeding approval removes it cleanly
+        failApproval = false
+        val ok = service.apply(SettingsMutation.Act("connector.approve.apr-99"))
+        assertTrue("Succeeding approval must return Success: $ok", ok is M4CResult.Success)
+
+        // P2-4: Fallback patch_mcp_server must NOT send unsupported "access" field
+        bridge.sentRpcs.clear()
+        service.apply(SettingsMutation.SetConnectorAccess("github-mcp", SettingsConnectorAccess.READ))
+        val mcpRpc = bridge.sentRpcs.last { it.method == "patch_mcp_server" }
+        val mcpParams = JSONObject(mcpRpc.paramsJson)
+        assertEquals("github-mcp", mcpParams.getString("name"))
+        assertTrue(mcpParams.getBoolean("enabled"))
+        assertFalse("P2-4: patch_mcp_server must not send unsupported access field", mcpParams.has("access"))
+    }
+
+    @Test
+    fun r1_p1_1_p1_2_p1_3_botFastRoutingClearSessionCacheIntegrityAndChannelContract() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        var failNextUpdate = false
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "list_bots" -> true to JSONObject().put(
+                    "bots",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("botId", "goat")
+                            .put("sessionThreadId", "thr-goat-main")
+                            .put("fastRouting", JSONObject().put("enabled", false))
+                            .put(
+                                "approvedFallbacks",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "selection",
+                                        JSONObject().put("instanceId", "codex").put("model", "gpt-5"),
+                                    ),
+                                ),
+                            ),
+                    ),
+                ).toString()
+                "bot_channel" -> true to JSONObject().put(
+                    "botChannel",
+                    JSONObject().put(
+                        "connections",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("connectionId", "conn-slack-42")
+                                .put("platform", "slack")
+                                .put("status", "connected")
+                                .put("displayName", "Acme Corp"),
+                        ),
+                    ),
+                ).toString()
+                "update_bot", "update_settings", "pool_primary_set" ->
+                    if (failNextUpdate) false to "rejected by host" else true to "{}"
+                else -> true to "{}"
+            }
+        }
+        val (client, socketId) = attachLiveClient(bridge, dispatcher)
+        seedStandardHostFrames(bridge, socketId = socketId)
+        val service = client.settingsSuite
+
+        // P1-2: list_bots hydrates pre-existing approvedFallbacks; P1-3: canonical connectionId/displayName
+        val snap0 = (service.loadSnapshot() as M4CResult.Success).value
+        assertEquals(1, snap0.goatBot.backupModels.size)
+        assertEquals("gpt-5", snap0.goatBot.backupModels.first().model)
+        assertEquals("conn-slack-42", snap0.channels.first().connectionId)
+        assertEquals("Acme Corp", snap0.channels.first().workspaceLabel)
+
+        // P1-1: fastRouting must be { "enabled": bool }, and reset session must call clear_session with threadId
+        bridge.sentRpcs.clear()
+        service.apply(SettingsMutation.Toggle(SettingsControlIds.GOAT_BOT_SESSION_ROUTING, false))
+        val fastRpc = bridge.sentRpcs.last { it.method == "update_bot" }
+        val fastRoutingObj = JSONObject(fastRpc.paramsJson).optJSONObject("fastRouting")
+        assertNotNull("P1-1: update_bot.fastRouting must be a JSONObject {enabled}", fastRoutingObj)
+        assertTrue(fastRoutingObj!!.getBoolean("enabled"))
+
+        service.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX + "goat"))
+        assertFalse("reset_bot_session must never be sent", bridge.sentRpcs.any { it.method == "reset_bot_session" })
+        val clearRpc = bridge.sentRpcs.last { it.method == "clear_session" }
+        assertEquals("thr-goat-main", JSONObject(clearRpc.paramsJson).getString("threadId"))
+
+        // P1-2: Failed RPCs must NOT mutate cached host toggles, backup models, or chosenHomeEnvId
+        failNextUpdate = true
+        val failedToggle = service.apply(SettingsMutation.Toggle(SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS, true))
+        assertTrue(failedToggle is M4CResult.Failure)
+        val failedBackup = service.apply(SettingsMutation.AddBackupModel("claude:claude-sonnet-4", "claude-sonnet-4", "claude"))
+        assertTrue(failedBackup is M4CResult.Failure)
+        val failedHome = service.apply(SettingsMutation.Act(SettingsControlIds.GOAT_BOT_HOME_PREFIX + "node-linux-2"))
+        assertTrue(failedHome is M4CResult.Failure)
+
+        failNextUpdate = false
+        val afterFail = (service.loadSnapshot() as M4CResult.Success).value
+        assertFalse("Failed update_settings must not flip promptSuggestions", afterFail.keyboard.promptSuggestions)
+        assertEquals("Failed update_bot must not mutate backupModels", 1, afterFail.goatBot.backupModels.size)
+        assertEquals("env-hub-1", afterFail.goatBot.homeEnvironmentId)
+
+        // P1-2: Confirmed host toggle is overridden when desktop pushes a newer HostFrame::Settings
+        service.apply(SettingsMutation.Toggle(SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS, true))
+        assertTrue((service.loadSnapshot() as M4CResult.Success).value.keyboard.promptSuggestions)
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            socketId,
+            JSONObject()
+                .put("type", "settings")
+                .put("settings", JSONObject().put("promptSuggestions", false))
+                .toString(),
+        )
+        assertFalse(
+            "New HostFrame::Settings must supersede prior confirmed toggle without shadowing",
+            (service.loadSnapshot() as M4CResult.Success).value.keyboard.promptSuggestions,
+        )
+    }
+
+    @Test
+    fun r1_p1_4_p1_5_webhookScheduleSerializationAndLegacyLocaleListenerCleanup() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val webhookScheduleWire = JSONObject()
+            .put("type", "webhook")
+            .put("signature", JSONObject().put("header", "X-Hub-Signature-256").put("encoding", "hex").put("prefix", "sha256="))
+            .put("maxDeliveryAgeMinutes", 15)
+            .put("dedupe", JSONObject().put("replayKey", "delivery_id").put("coalesceKey", "pr.number").put("coalesceWindowSeconds", 60))
+            .put(
+                "filters",
+                JSONArray()
+                    .put(JSONObject().put("path", "action").put("op", "in").put("value", JSONArray().put("opened").put("reopened")))
+                    .put(JSONObject().put("path", "pull_request.id").put("op", "exists")),
+            )
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "list_scheduled_tasks" -> true to JSONObject().put(
+                    "scheduledTasks",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("scheduledTaskId", "st-wh-1")
+                            .put("title", "PR Webhook")
+                            .put("prompt", "Review PR")
+                            .put("enabled", true)
+                            .put("schedule", webhookScheduleWire),
+                    ),
+                ).toString()
+                "update_scheduled_task" -> true to JSONObject().put(
+                    "scheduledTask",
+                    JSONObject()
+                        .put("scheduledTaskId", "st-wh-1")
+                        .put("title", "PR Webhook")
+                        .put("prompt", "Review PR")
+                        .put("enabled", true)
+                        .put("schedule", webhookScheduleWire),
+                ).toString()
+                else -> true to "{}"
+            }
+        }
+        val (client, socketId) = attachLiveClient(bridge, dispatcher)
+        seedStandardHostFrames(bridge, socketId = socketId)
+        val service = client.settingsSuite
+
+        // P1-4 parseSchedule: "in" filter reads canonical "value" JSON array
+        val catalog = (service.loadScheduledTaskEditorData() as M4CResult.Success).value
+        val wh = catalog.tasks.first { it.id == "st-wh-1" }.schedule as ScheduledTaskSchedule.Webhook
+        assertEquals("X-Hub-Signature-256", wh.signature?.header)
+        assertEquals(15, wh.maxDeliveryAgeMinutes)
+        assertEquals("delivery_id", wh.replayKey)
+        assertEquals("pr.number", wh.coalesceKey)
+        assertEquals(60, wh.coalesceWindowSeconds)
+        val inFilter = wh.filters?.first { it.path == "action" } as WebhookFilterValue.InList
+        assertEquals(listOf("opened", "reopened"), inFilter.values)
+
+        // P1-4 encodeSchedule: upsert preserves signature, maxDeliveryAgeMinutes, dedupe, and filters with "value"
+        bridge.sentRpcs.clear()
+        val upsert = service.upsertScheduledTask(
+            "env-hub-1",
+            ScheduledTaskUpsertRequest(
+                id = "st-wh-1",
+                requireExisting = true,
+                title = "PR Webhook",
+                prompt = "Review PR",
+                enabled = true,
+                projectId = "proj-goat",
+                modelSelection = ScheduledTaskModelSelection("claude", "claude-opus-4"),
+                workspaceStrategy = ScheduledTaskWorkspaceStrategy.Root,
+                runtimeMode = ScheduledTaskRuntimeMode.FULL_ACCESS,
+                schedule = ScheduledTaskSchedule.Webhook(
+                    signature = WebhookSignatureConfig("X-Hub-Signature-256", "hex", "sha256="),
+                    maxDeliveryAgeMinutes = 15,
+                    replayKey = "delivery_id",
+                    coalesceKey = "pr.number",
+                    coalesceWindowSeconds = 60,
+                    filters = listOf(
+                        WebhookFilterValue.InList("action", listOf("opened", "reopened")),
+                        WebhookFilterValue.Text("repo", WebhookFilterOp.EQUALS, "goat"),
+                        WebhookFilterValue.Exists("pull_request.id"),
+                    ),
+                ),
+            ),
+        )
+        assertTrue("upsertScheduledTask failed: $upsert", upsert is M4CResult.Success)
+        val sentSchedule = JSONObject(bridge.sentRpcs.last { it.method == "update_scheduled_task" }.paramsJson)
+            .getJSONObject("schedule")
+        assertEquals("X-Hub-Signature-256", sentSchedule.getJSONObject("signature").getString("header"))
+        assertEquals(15, sentSchedule.getInt("maxDeliveryAgeMinutes"))
+        assertEquals("delivery_id", sentSchedule.getJSONObject("dedupe").getString("replayKey"))
+        val sentFilters = sentSchedule.getJSONArray("filters")
+        assertEquals(3, sentFilters.length())
+        assertEquals("opened", sentFilters.getJSONObject(0).getJSONArray("value").getString(0))
+        assertEquals("goat", sentFilters.getJSONObject(1).getString("value"))
+        assertFalse(sentFilters.getJSONObject(2).has("value"))
+
+        // P1-5: Legacy locale listener can be replaced and cleared without retaining an Activity
+        val appContext = RuntimeEnvironment.getApplication()
+        val store = AndroidSettingsAppLocaleStore(context = appContext, sdkInt = 31)
+        var calls = 0
+        store.setLegacyLocaleChangedListener { calls++ }
+        store.setLocale(SettingsLocale.KO)
+        assertEquals(1, calls)
+        store.setLegacyLocaleChangedListener(null)
+        store.setLocale(SettingsLocale.EN)
+        assertEquals("Cleared listener must not fire after detach", 1, calls)
     }
 }
