@@ -58,7 +58,8 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             reconnectAttemptByEnv[environmentID] = attempt
             let exponent = min(max(attempt - 1, 0), 5)
             let rawDelay = reconnectBaseDelaySeconds * pow(2.0, Double(exponent))
-            let delay = min(reconnectMaxDelaySeconds, max(0.01, rawDelay))
+            let jitterFactor = Double.random(in: 0.75...1.25)
+            let delay = min(reconnectMaxDelaySeconds, max(0.01, rawDelay * jitterFactor))
 
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             let token = UUID()
@@ -91,6 +92,62 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
         _ = try? connectMachineSocket(record)
     }
 
+    /// Orders offline machines with `activeMachineID` first, dials the first wave (<=4) immediately
+    /// so small fleets and active host reconnect with zero delay, and staggers remaining hosts across
+    /// bounded waves (3 per 100ms + 0..30ms jitter) so 21-host wakes never stampede the relay/socket pool.
+    func connectMachinesWithStagger(_ machines: [PersistedPairedMachineRecord], immediateWaveSize: Int = 4) {
+        guard !machines.isEmpty else { return }
+        let activeID = lock.withLock { activeMachineID }
+        let ordered: [PersistedPairedMachineRecord] = {
+            guard let activeID,
+                  let idx = machines.firstIndex(where: { $0.environmentID == activeID }),
+                  idx != 0 else {
+                return machines
+            }
+            var copy = machines
+            let active = copy.remove(at: idx)
+            copy.insert(active, at: 0)
+            return copy
+        }()
+
+        let immediateCount = min(max(1, immediateWaveSize), ordered.count)
+        for idx in 0..<immediateCount {
+            _ = try? connectMachineSocket(ordered[idx])
+        }
+        guard ordered.count > immediateCount else { return }
+
+        let waveSize = 3
+        var scheduled: [(delay: TimeInterval, item: DispatchWorkItem)] = []
+        scheduled.reserveCapacity(ordered.count - immediateCount)
+        lock.withLock {
+            for idx in immediateCount..<ordered.count {
+                let machine = ordered[idx]
+                let envID = machine.environmentID
+                guard pairedMachines[envID] != nil,
+                      !revokedEnvIDs.contains(envID),
+                      socketIDByEnv[envID] == nil,
+                      pendingSocketIDByEnv[envID] == nil else {
+                    continue
+                }
+                let waveIndex = (idx - immediateCount) / waveSize
+                let baseDelay = min(1.5, Double(waveIndex + 1) * 0.10)
+                let jitter = Double.random(in: 0.0...0.03)
+                let delay = baseDelay + jitter
+                reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
+                let token = UUID()
+                reconnectTokenByEnv[envID] = token
+                let item = DispatchWorkItem { [weak self] in
+                    self?.attemptScheduledReconnect(environmentID: envID, token: token)
+                }
+                reconnectWorkItemByEnv[envID] = item
+                scheduled.append((delay, item))
+            }
+        }
+        for entry in scheduled {
+            drainQueue.asyncAfter(deadline: .now() + entry.delay, execute: entry.item)
+        }
+    }
+
     func retryOfflineMachinesImmediately(reason: String) {
         drainQueue.async { [weak self] in
             guard let self else { return }
@@ -112,9 +169,7 @@ extension LiveGoatCoreClient: LiveReconnectLifecycleClient {
             }
             guard !machines.isEmpty else { return }
             GoatCoreLog.info("Immediate Pen reconnect triggered reason=\(reason) machines=\(machines.count)")
-            for machine in machines {
-                _ = try? self.connectMachineSocket(machine)
-            }
+            self.connectMachinesWithStagger(machines)
         }
     }
 

@@ -137,6 +137,9 @@ struct LivePoolOwnerRecord: Sendable, Equatable {
 final class LiveHostCatalogStore: @unchecked Sendable {
     private let lock = NSLock()
     private var projectsByEnv: [String: [LiveProjectDetail]] = [:]
+    private var openedFleetProjectsByNodeID: [String: [LiveProjectDetail]] = [:]
+    private var openedFleetProjectsOrder: [String] = []
+    private static let maxOpenedFleetProjectNodes = 8
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
     private var fleetPeersByTransport: [String: [String: LiveFleetPeerRecord]] = [:]
@@ -162,6 +165,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             poolOwnerByEnv.removeValue(forKey: environmentID)
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
+            // Prune cached fleet peer projects for nodes that are no longer known on any remaining transport.
+            let remainingPeerNodes = Set(fleetPeersByTransport.values.flatMap(\.keys))
+            for cachedNode in openedFleetProjectsOrder where !remainingPeerNodes.contains(cachedNode) {
+                openedFleetProjectsByNodeID.removeValue(forKey: cachedNode)
+            }
+            openedFleetProjectsOrder.removeAll { !remainingPeerNodes.contains($0) }
         }
     }
 
@@ -555,12 +564,38 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
+    /// Records projects returned by `get_machine_new_thread_options` for an opened fleet peer,
+    /// keeping an LRU cache of at most 8 machines (RN `new-task-fleet-machines.ts:34-46`).
+    func recordOpenedFleetProjects(_ details: [LiveProjectDetail], forNodeID nodeID: String) {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.withLock {
+            openedFleetProjectsByNodeID[trimmed] = details
+            openedFleetProjectsOrder.removeAll { $0 == trimmed }
+            openedFleetProjectsOrder.append(trimmed)
+            while openedFleetProjectsOrder.count > Self.maxOpenedFleetProjectNodes {
+                let evicted = openedFleetProjectsOrder.removeFirst()
+                openedFleetProjectsByNodeID.removeValue(forKey: evicted)
+            }
+        }
+    }
+
     func liveProjects(environmentID: String? = nil) -> [LiveProjectDetail] {
         lock.withLock {
             if let environmentID {
-                return projectsByEnv[environmentID] ?? []
+                if let direct = projectsByEnv[environmentID] {
+                    return direct
+                }
+                return openedFleetProjectsByNodeID[environmentID] ?? []
             }
-            return projectsByEnv.values.flatMap { $0 }
+            var out: [LiveProjectDetail] = projectsByEnv.values.flatMap { $0 }
+            let pairedEnvs = Set(projectsByEnv.keys)
+            for nodeID in openedFleetProjectsOrder where !pairedEnvs.contains(nodeID) {
+                if let cached = openedFleetProjectsByNodeID[nodeID] {
+                    out.append(contentsOf: cached)
+                }
+            }
+            return out
         }
     }
 

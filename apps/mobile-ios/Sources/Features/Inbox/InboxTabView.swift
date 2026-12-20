@@ -4,6 +4,7 @@ import SwiftUI
 /// Header clock opens the decision inbox when that route exists. There is no pull to refresh.
 public struct InboxTabView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.workspaceTabActive) private var isTabActive
     @Bindable public var workspace: WorkspaceViewModel
     @State private var viewModel: InboxViewModel
     private let routes: InboxRoutes
@@ -23,18 +24,21 @@ public struct InboxTabView: View {
     }
 
     public var body: some View {
-        let items = inboxOrderedQueue(workspace.snapshot?.inboxItems ?? [])
-        let machines = workspace.snapshot?.machines ?? []
-        let loading = workspace.loadState == .loading
-        let waiting = items.filter { !$0.routedToParent }.count
-        let countLabel = inboxCountLine(isPartial: loading, queueCount: items.count, waitingCount: waiting)
-        let machineFilter = inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID)
-        let filtered = inboxFilteredQueue(
+        let active = isTabActive
+        // Gate hidden-tab queue sorting/filtering/diffing on `workspaceTabActive` while keeping
+        // lifecycle flush modifiers attached so switching away from Inbox still flushes staged decisions.
+        let items = active ? inboxOrderedQueue(workspace.inboxItems) : []
+        let machines = active ? workspace.machines : []
+        let loading = active ? (workspace.loadPhase == .loading) : false
+        let waiting = active ? items.filter { !$0.routedToParent }.count : 0
+        let countLabel = active ? inboxCountLine(isPartial: loading, queueCount: items.count, waitingCount: waiting) : nil
+        let machineFilter = active ? inboxMachineFilter(routes: routes, localSelection: viewModel.selectedMachineID) : nil
+        let filtered = active ? inboxFilteredQueue(
             items: items,
             machines: machines,
             machineID: machineFilter,
             kindID: viewModel.kindFilter.chipID
-        )
+        ) : []
 
         VStack(spacing: 0) {
             WorkspaceTabHeader(
@@ -114,7 +118,7 @@ public struct InboxTabView: View {
                                         item: focus.item,
                                         position: focus.position,
                                         total: focus.total,
-                                        threadLabel: inboxThreadLabel(for: focus.item, threads: workspace.snapshot?.threads ?? []),
+                                        threadLabel: resolvedInboxThreadLabel(for: focus.item),
                                         machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
                                         queue: items,
                                         shownIDs: shown,
@@ -157,12 +161,20 @@ public struct InboxTabView: View {
 
     private var isOnScreen: Bool {
         let navigator = workspace.navigator
-        return inboxIsOnScreen(
+        return isTabActive && inboxIsOnScreen(
             activeSlotIsInbox: navigator.activeSlot == .tab(.inbox),
             pushedRouteCount: navigator.path.count,
             presentationCount: navigator.presentations.count,
             usesColumns: navigator.usesColumns
         )
+    }
+
+    private func resolvedInboxThreadLabel(for item: InboxDecisionItem) -> String {
+        if let title = workspace.threadTitle(forID: item.threadID)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !title.isEmpty {
+            return title
+        }
+        return inboxThreadLabel(for: item, threads: [])
     }
 
     private func countAndMode(countLabel: String?, queueCount: Int) -> some View {
@@ -293,7 +305,7 @@ public struct InboxTabView: View {
                             VStack(spacing: 0) {
                                 InboxRowHeader(
                                     title: inboxItemTitle(item),
-                                    subtitle: "\(inboxKindLabel(for: item)) · \(inboxThreadLabel(for: item, threads: workspace.snapshot?.threads ?? []))",
+                                    subtitle: "\(inboxKindLabel(for: item)) · \(resolvedInboxThreadLabel(for: item))",
                                     accessibilityLabel: "\(inboxItemTitle(item)), \(inboxKindLabel(for: item))",
                                     isExpanded: viewModel.expandedItemID == item.id
                                 ) {

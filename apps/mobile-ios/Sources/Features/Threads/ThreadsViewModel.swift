@@ -94,6 +94,10 @@ public final class ThreadsViewModel {
     /// failed has no entry and shows no badge.
     public internal(set) var linkedPullRequests: [String: [ThreadLinkedPullRequestRecord]] = [:]
     @ObservationIgnored var linkedPullRequestGeneration: UInt64 = 0
+    @ObservationIgnored internal var linkedPullRequestLoadedAt: [String: Date] = [:]
+    @ObservationIgnored internal var inFlightActionThreadIDs: Set<String> = []
+    @ObservationIgnored private var lastLiveLifecycleSignalAt: Date?
+    static let liveLifecycleThrottleSeconds: TimeInterval = 1.5
     /// Bumped when a sheet or pushed screen over the list closes, so the rows read their data again.
     public internal(set) var rowDataToken: UInt64 = 0
     /// Bumped when a live `.goatLiveWorkspaceDidChange` signal arrives so lifecycle refreshes even when summary fields match.
@@ -422,6 +426,7 @@ public final class ThreadsViewModel {
         }
         if pendingLifecycleRefreshOnActivate {
             pendingLifecycleRefreshOnActivate = false
+            lastLiveLifecycleSignalAt = now()
             liveLifecycleToken &+= 1
         }
         if pendingTerminalsRefreshOnActivate {
@@ -435,6 +440,12 @@ public final class ThreadsViewModel {
             pendingLifecycleRefreshOnActivate = true
             return
         }
+        let current = now()
+        if let last = lastLiveLifecycleSignalAt,
+           current.timeIntervalSince(last) < Self.liveLifecycleThrottleSeconds {
+            return
+        }
+        lastLiveLifecycleSignalAt = current
         liveLifecycleToken &+= 1
     }
 
@@ -590,19 +601,25 @@ public final class ThreadsViewModel {
             preferences.environmentId = nil
         }
         terminalSessions.removeAll { !validMachineIDs.contains($0.environmentID) }
+        linkedPullRequestLoadedAt = linkedPullRequestLoadedAt.filter { key, _ in
+            guard let envID = HostScopedThreadID.environmentID(from: key) else { return true }
+            return validMachineIDs.contains(envID)
+        }
     }
 
     public func loadLifecycle(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
         lifecycleGeneration &+= 1
         let generation = lifecycleGeneration
         guard let listClient = ThreadListClientResolver.resolve(client) else {
-            lifecycle = .empty
+            if lifecycle != .empty { lifecycle = .empty }
             return
         }
         do {
             let snapshot = try await listClient.loadThreadListLifecycle(threadIDs: threads.map(\.id))
             guard generation == lifecycleGeneration else { return }
-            lifecycle = snapshot
+            if lifecycle != snapshot {
+                lifecycle = snapshot
+            }
         } catch {
             // Keep the last known lifecycle; a failed refresh must not turn shelves and menus back to defaults.
             guard generation == lifecycleGeneration else { return }

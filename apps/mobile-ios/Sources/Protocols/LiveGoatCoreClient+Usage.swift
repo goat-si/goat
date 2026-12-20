@@ -3,17 +3,57 @@ import Foundation
 /// Live `query_usage` RPC binding on `LiveGoatCoreClient` powering `ClientUsageService`
 /// (Settings > Usage) with real token/cost/provider/model/daily/hourly telemetry instead of empty zeros.
 extension LiveGoatCoreClient {
+    static let usageLedgerCacheTTLSeconds: TimeInterval = 60.0
+
     func queryUsageLedgerRecord(
         environmentID: String,
         label: String,
-        window: UsageWindow
+        window: UsageWindow,
+        forceRefresh: Bool = false
     ) async throws -> UsageEnvironmentRecord {
         let envID = try resolveEnvironmentID(explicit: environmentID)
+        let raw = try await fetchRawUsageLedger(environmentID: envID, forceRefresh: forceRefresh)
+        return projectUsageEnvironmentRecord(
+            rawJSON: raw,
+            environmentID: envID,
+            label: label,
+            window: window
+        )
+    }
+
+    private func fetchRawUsageLedger(environmentID envID: String, forceRefresh: Bool) async throws -> String? {
+        let now = Date()
+        if !forceRefresh {
+            let cached: String? = lock.withLock {
+                guard let entry = cachedUsageLedgerByEnv[envID],
+                      now.timeIntervalSince(entry.fetchedAt) < Self.usageLedgerCacheTTLSeconds else {
+                    return nil
+                }
+                return entry.rawJSON
+            }
+            if let cached {
+                return cached
+            }
+        }
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "query_usage",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["refresh": false])
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(["refresh": forceRefresh])
         )
+        if let raw {
+            lock.withLock {
+                cachedUsageLedgerByEnv[envID] = (fetchedAt: Date(), rawJSON: raw)
+            }
+        }
+        return raw
+    }
+
+    private func projectUsageEnvironmentRecord(
+        rawJSON raw: String?,
+        environmentID envID: String,
+        label: String,
+        window: UsageWindow
+    ) -> UsageEnvironmentRecord {
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let ledger = (root["usageLedger"] as? [String: Any]) ?? root
         let bucket = Self.selectUsageBucket(from: ledger, window: window)
@@ -68,14 +108,8 @@ extension LiveGoatCoreClient {
         _ rows: [[String: Any]]?,
         machineLabel: String
     ) -> [UsageLimitAccount] {
-        let iso = ISO8601DateFormatter()
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         func parseDate(_ raw: Any?) -> Date? {
-            guard let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty else {
-                return nil
-            }
-            return isoFrac.date(from: str) ?? iso.date(from: str)
+            RFC3339FastParser.parseDate(raw as? String)
         }
         return (rows ?? []).compactMap { row -> UsageLimitAccount? in
             guard let provider = mapProvider((row["provider"] as? String) ?? (row["driver"] as? String) ?? (row["providerInstanceId"] as? String)) else {
@@ -159,11 +193,11 @@ extension LiveGoatCoreClient {
     }
 
     private static func daySpan(since: String, until: String) -> Int {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyy-MM-dd"
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        guard let s = fmt.date(from: since), let u = fmt.date(from: until) else { return 30 }
-        return max(1, Int(ceil(u.timeIntervalSince(s) / 86_400)) + 1)
+        guard let s = RFC3339FastParser.parseYMDToEpochDays(since),
+              let u = RFC3339FastParser.parseYMDToEpochDays(until) else {
+            return 30
+        }
+        return max(1, Int(u - s) + 1)
     }
 
     private static func mapProvider(_ raw: String?) -> UsageProviderKind? {

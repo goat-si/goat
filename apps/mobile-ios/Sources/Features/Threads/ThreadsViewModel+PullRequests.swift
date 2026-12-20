@@ -4,6 +4,10 @@ import Foundation
 /// list asks `loadThreadLinkedPullRequests` for each listed thread (missing host field: the thread's pull request
 /// links on the list summary).
 extension ThreadsViewModel {
+    /// Per-thread TTL for linked PR lookups so sheet dismissals and list updates do not
+    /// re-storm 24 `thread_pull_request` RPCs across 21 hosts within 60 seconds.
+    public static let linkedPullRequestTTL: TimeInterval = 60
+
     /// Changes whenever the rows' lifecycle and pull request links must be read again: other threads listed, or a
     /// workspace update (RN re-reads the thread shell on every update).
     public func rowDataKey(threads: [ThreadSummary]) -> String {
@@ -24,6 +28,15 @@ extension ThreadsViewModel {
         if presentations < previous.presentations || pathDepth < previous.path { rowDataToken &+= 1 }
     }
 
+    /// Invalidates cached PR TTL timestamps for a specific thread (or all threads if `threadID == nil`).
+    public func invalidateLinkedPullRequests(for threadID: String? = nil) {
+        if let threadID {
+            linkedPullRequestLoadedAt.removeValue(forKey: threadID)
+        } else {
+            linkedPullRequestLoadedAt.removeAll()
+        }
+    }
+
     /// Reads the listed rows' lifecycle and linked pull requests again (first load, workspace update, refresh).
     public func refreshRowData(threads: [ThreadSummary], client: any GoatCoreClientProtocol) async {
         await loadLifecycle(threads: threads, client: client)
@@ -37,23 +50,33 @@ extension ThreadsViewModel {
     ) async {
         linkedPullRequestGeneration &+= 1
         let generation = linkedPullRequestGeneration
-        let forceRefreshAll = forceRefresh || lastPRLoadedRowDataToken != rowDataToken
-        // Cap concurrent & total `thread_pull_request` RPCs so 19+ machines / 300+ threads never
-        // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`), and reuse cached entries when
-        // only list membership changed without an explicit refresh/navigation return.
+        let currentNow = now()
+        // Cap concurrent & total `thread_pull_request` RPCs so 21 machines / 1,000+ threads never
+        // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`), and enforce a 60s per-thread TTL
+        // so unrelated sheet/navigation pops do not re-fetch all 24 threads.
         let topRefs = threads
             .filter { !$0.isArchived }
             .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
             .prefix(24)
             .map { GoatThreadRef(environmentId: $0.machineID, threadId: $0.id) }
-        let refs = forceRefreshAll
-            ? topRefs
-            : topRefs.filter { linkedPullRequests[$0.threadId] == nil }
+        let refs: [GoatThreadRef]
+        if forceRefresh {
+            refs = topRefs
+        } else {
+            refs = topRefs.filter { ref in
+                guard linkedPullRequests[ref.threadId] != nil,
+                      let fetchedAt = linkedPullRequestLoadedAt[ref.threadId] else {
+                    return true
+                }
+                return currentNow.timeIntervalSince(fetchedAt) >= Self.linkedPullRequestTTL
+            }
+        }
         guard !refs.isEmpty else {
             lastPRLoadedRowDataToken = rowDataToken
             return
         }
         var loaded = linkedPullRequests
+        var loadedAt = linkedPullRequestLoadedAt
         let maxConcurrent = 3
         await withTaskGroup(of: (String, [ThreadLinkedPullRequestRecord]?).self) { group in
             var idx = 0
@@ -65,12 +88,18 @@ extension ThreadsViewModel {
             }
             for _ in 0..<min(maxConcurrent, refs.count) { enqueue() }
             for await (id, links) in group {
-                if let links { loaded[id] = links }
+                if let links {
+                    loaded[id] = links
+                    loadedAt[id] = currentNow
+                }
                 enqueue()
             }
         }
         guard generation == linkedPullRequestGeneration, !Task.isCancelled else { return }
         lastPRLoadedRowDataToken = rowDataToken
-        linkedPullRequests = loaded
+        linkedPullRequestLoadedAt = loadedAt
+        if linkedPullRequests != loaded {
+            linkedPullRequests = loaded
+        }
     }
 }

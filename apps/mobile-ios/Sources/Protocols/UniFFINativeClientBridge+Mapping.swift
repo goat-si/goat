@@ -1,5 +1,11 @@
 import Foundation
 
+/// Read-only wrapper around a single pre-parsed JSON object dictionary passed across Sendable boundaries
+/// so inbound WebSocket frames are parsed ONCE outside `UniFFINativeClientBridge.lock` instead of 3-5×.
+struct PreParsedJSONObject: @unchecked Sendable {
+    let dict: [String: Any]
+}
+
 extension UniFFINativeClientBridge {
     /// Structured error detail extracted from a failed `command_result` or request-correlated
     /// `error` frame before Rust FFI collapses it to a numeric code.
@@ -10,14 +16,9 @@ extension UniFFINativeClientBridge {
     }
 
     /// Extracts the host's structured `error.reason` (or `code`) and user-facing `error.message`
-    /// from a failed `command_result` or request-correlated `error` frame synchronously before
-    /// `ingestRawFrame` wakes the async drain queue.
-    static func extractRpcErrorDetail(from rawJSON: String) -> ExtractedRpcErrorDetail? {
-        guard rawJSON.contains("\"command_result\"") || rawJSON.contains("\"error\"") else {
-            return nil
-        }
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-              let frameType = root["type"] as? String,
+    /// from an already-parsed frame root with zero extra JSON parses.
+    static func extractRpcErrorDetail(from root: [String: Any]) -> ExtractedRpcErrorDetail? {
+        guard let frameType = root["type"] as? String,
               let reqID = (root["reqId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !reqID.isEmpty else {
             return nil
@@ -40,6 +41,19 @@ extension UniFFINativeClientBridge {
             return ExtractedRpcErrorDetail(requestID: reqID, reason: code, message: msg)
         }
         return nil
+    }
+
+    /// Extracts the host's structured `error.reason` (or `code`) and user-facing `error.message`
+    /// from a failed `command_result` or request-correlated `error` frame synchronously before
+    /// `ingestRawFrame` wakes the async drain queue.
+    static func extractRpcErrorDetail(from rawJSON: String) -> ExtractedRpcErrorDetail? {
+        guard rawJSON.contains("\"command_result\"") || rawJSON.contains("\"error\"") else {
+            return nil
+        }
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
+            return nil
+        }
+        return extractRpcErrorDetail(from: root)
     }
 
     private static func nonEmptyTrimmed(_ value: String?) -> String? {

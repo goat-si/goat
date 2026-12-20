@@ -16,6 +16,7 @@ public struct WorkspaceShellView: View {
     #endif
     @Bindable public var viewModel: WorkspaceViewModel
     @State private var pairAfterMachinesDismiss = false
+    @State private var didKickInitialRefresh = false
 
     public init(viewModel: WorkspaceViewModel) {
         self.viewModel = viewModel
@@ -60,6 +61,8 @@ public struct WorkspaceShellView: View {
         .onChange(of: viewModel.navigator.path) { _, _ in
             // RN closes the popover when its screen loses focus (`AccountMenuPopover.tsx:117-124`).
             if viewModel.isAccountMenuPresented { viewModel.dismissAccountMenu() }
+            // Enforce detail VM LRU cap after nested thread routes pop.
+            viewModel.trimDetailViewModelsToLRUCap()
         }
         // Add Environment is the RN `SettingsEnvironmentNew` card, opened through the navigator
         // (`WorkspaceViewModel.presentPairing(route:)`, registered in `GoatAppDestinations`).
@@ -67,7 +70,7 @@ public struct WorkspaceShellView: View {
             // Pair machine closes Machines first, then opens Add Environment (FleetSwitcherSheet.tsx:135-138).
             if pairAfterMachinesDismiss {
                 pairAfterMachinesDismiss = false
-                let hasMachines = !(viewModel.snapshot?.machines.isEmpty ?? true)
+                let hasMachines = !viewModel.machines.isEmpty
                 viewModel.presentPairing(route: AddEnvironmentRoute(intent: hasMachines ? .addServer : .hub))
             }
         }) {
@@ -76,11 +79,11 @@ public struct WorkspaceShellView: View {
             let fleetUI = viewModel.fleetUI
             let sheet = MachinesSheetConfiguration.make(
                 surface: surface,
-                machines: viewModel.snapshot?.machines ?? [],
-                threads: viewModel.snapshot?.threads ?? [],
+                machines: viewModel.machines,
+                threads: viewModel.threads,
                 sharedSelection: fleetUI.selectedEnvironmentId,
                 librarySelection: viewModel.librarySelectedMachineID?(),
-                activeMachineID: viewModel.snapshot?.activeMachine?.id
+                activeMachineID: viewModel.activeMachine?.id
             )
             FleetSwitcherSheetView(
                 machines: sheet.machines,
@@ -117,7 +120,8 @@ public struct WorkspaceShellView: View {
                 .environment(\.goatPalette, palette)
         }
         .task {
-            if case .idle = viewModel.loadState {
+            if !didKickInitialRefresh && (viewModel.loadPhase == .idle || viewModel.didHydrateFromHotShell) {
+                didKickInitialRefresh = true
                 await viewModel.refresh()
             }
         }

@@ -15,6 +15,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         .markRead,
         .autoSettle,
         .regenerateTitle,
+        .move,
     ]
 
     public func loadThreadListLifecycle(threadIDs: [String]) async throws -> ThreadListLifecycleSnapshot {
@@ -75,7 +76,7 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         var softDeleteReceipts: [String: Bool] = [:]
         let presets = LiveThreadListCatalogStore.defaultSnoozePresets(now: now)
         for (envID, hostCaps) in batch.hostStatusByEnv {
-            var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
+            var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .pinReorder, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
             }
@@ -89,6 +90,9 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             var caps: ThreadListCapabilities = [.settlement, .snooze, .pinning, .autoSettleOptOut, .titleRegeneration]
             if hostCaps.remoteThreadCommands {
                 caps.insert(.remoteThreadCommands)
+            }
+            if hostCaps.remoteMoreThreadCommands {
+                caps.insert(.pinReorder)
             }
             capabilities[remoteNodeID] = caps
             snoozePresets[remoteNodeID] = presets
@@ -324,7 +328,103 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     public func moveThread(threadID: String, direction: ThreadListMoveDirection) async throws {
-        throw GoatCoreError.rpcFailure(message: "Reordering threads is not exposed on this host protocol.")
+        let target = try resolveThreadListTarget(for: threadID, remoteCapability: \.remoteMoreThreadCommands)
+        let ownerMachineID = target.remoteMachineNodeID ?? target.transportEnvironmentID
+        let scoped = HostScopedThreadID.format(environmentID: ownerMachineID, threadID: target.rawThreadID)
+        let pinned = frames.pinnedEntriesInOrder(forMachineID: ownerMachineID)
+        guard let currentIndex = pinned.firstIndex(where: { $0.scopedID == scoped || $0.scopedID == threadID }) else {
+            throw GoatCoreError.rpcFailure(message: "Only pinned threads can be reordered on this host.")
+        }
+        let targetIndex: Int = switch direction {
+        case .up: currentIndex - 1
+        case .down: currentIndex + 1
+        }
+        guard targetIndex >= 0, targetIndex < pinned.count else {
+            return
+        }
+        var withoutCurrent = pinned
+        withoutCurrent.remove(at: currentIndex)
+        let beforeKey: String? = targetIndex > 0 ? withoutCurrent[targetIndex - 1].pinOrderKey : nil
+        let afterKey: String? = targetIndex < withoutCurrent.count ? withoutCurrent[targetIndex].pinOrderKey : nil
+        let orderKey = Self.pinOrderKeyBetween(before: beforeKey, after: afterKey)
+        var params: [String: Any] = [
+            "threadId": target.rawThreadID,
+            "orderKey": orderKey,
+        ]
+        if let machine = target.remoteMachineWire { params["machine"] = machine }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "reorder_pinned_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    /// Computes a lexicographically ordered key strictly between `before` and `after` using base-62
+    /// digits (`0-9A-Za-z`), matching RN `pinOrderKeyBetween` (`useThreadListActions.ts`).
+    static func pinOrderKeyBetween(before: String?, after: String?) -> String {
+        let alphabet: [UInt8] = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".utf8)
+        let base = alphabet.count
+        let indexOf: (UInt8) -> Int = { ch in
+            alphabet.firstIndex(of: ch) ?? (base / 2)
+        }
+        let aBytes: [UInt8] = before.flatMap { $0.isEmpty ? nil : Array($0.utf8) } ?? []
+        let bBytes: [UInt8] = after.flatMap { $0.isEmpty ? nil : Array($0.utf8) } ?? []
+
+        // Fast path: inserting at the very start before an existing key.
+        if aBytes.isEmpty, !bBytes.isEmpty {
+            let firstIdx = indexOf(bBytes[0])
+            if firstIdx > 0 {
+                return String(bytes: [alphabet[firstIdx / 2]], encoding: .utf8) ?? "a0"
+            }
+            var prefix: [UInt8] = []
+            for byte in bBytes {
+                let idx = indexOf(byte)
+                if idx > 0 {
+                    prefix.append(alphabet[idx / 2])
+                    return String(bytes: prefix, encoding: .utf8) ?? "0"
+                }
+                prefix.append(alphabet[0])
+            }
+            prefix.append(alphabet[0])
+            return String(bytes: prefix, encoding: .utf8) ?? "00"
+        }
+
+        // Fast path: inserting at the very end after an existing key.
+        if !aBytes.isEmpty, bBytes.isEmpty {
+            let lastIdx = indexOf(aBytes[0])
+            if lastIdx + 1 < base {
+                let mid = (lastIdx + base) / 2
+                return String(bytes: [alphabet[mid]], encoding: .utf8) ?? "z"
+            }
+            var out = aBytes
+            out.append(alphabet[base / 2])
+            return String(bytes: out, encoding: .utf8) ?? "zV"
+        }
+
+        // Empty list: midpoint key.
+        if aBytes.isEmpty && bBytes.isEmpty {
+            return "a0"
+        }
+
+        // General midpoint between `aBytes` and `bBytes`.
+        var result: [UInt8] = []
+        let maxLen = max(aBytes.count, bBytes.count)
+        for i in 0...maxLen {
+            let aVal = i < aBytes.count ? indexOf(aBytes[i]) : 0
+            let bVal = i < bBytes.count ? indexOf(bBytes[i]) : base
+            if aVal == bVal {
+                result.append(alphabet[aVal])
+                continue
+            }
+            if bVal - aVal > 1 {
+                result.append(alphabet[(aVal + bVal) / 2])
+                return String(bytes: result, encoding: .utf8) ?? "a0"
+            }
+            result.append(alphabet[aVal])
+        }
+        result.append(alphabet[base / 2])
+        return String(bytes: result, encoding: .utf8) ?? "a0"
     }
 
     public func turnThreadIntoProject(threadID: String) async throws {
@@ -398,9 +498,6 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     }
 
     private static func formatRFC3339UTC(_ date: Date) -> String {
-        let fmt = ISO8601DateFormatter()
-        fmt.timeZone = TimeZone(secondsFromGMT: 0)
-        fmt.formatOptions = [.withInternetDateTime]
-        return fmt.string(from: date)
+        LiveGoatCoreClientFrames.formatRFC3339UTC(date)
     }
 }

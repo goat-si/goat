@@ -255,6 +255,20 @@ extension LiveGoatCoreClient {
             }
         }
 
+        let cacheKey = Self.pullRequestListCacheKey(request: request, targetEnvs: targetEnvs)
+        if !request.refresh {
+            let now = Date()
+            if let cached: PullRequestListPage = lock.withLock({
+                guard let hit = cachedPRListPagesByKey[cacheKey],
+                      now.timeIntervalSince(hit.fetchedAt) < 20.0 else { return nil }
+                return hit.page
+            }) {
+                return cached
+            }
+        } else {
+            _ = lock.withLock { cachedPRListPagesByKey.removeValue(forKey: cacheKey) }
+        }
+
         let envsToQuery = targetEnvs.isEmpty ? [try resolveEnvironmentID(explicit: nil)] : targetEnvs
         var queryPlans: [(panel: PanelTransportContext, projectID: String, projectName: String?, cwd: String)] = []
         var errors: [String] = []
@@ -279,58 +293,92 @@ extension LiveGoatCoreClient {
         }
 
         let isSingleProjectQuery = queryPlans.count == 1
+        let maxConcurrentPRList = 4
+        struct PlanOutcome: Sendable {
+            let index: Int
+            let items: [PullRequestListEntry]
+            let nextCursor: String?
+            let error: String?
+        }
+        var planOutcomes: [PlanOutcome] = []
+        planOutcomes.reserveCapacity(queryPlans.count)
+        await withTaskGroup(of: PlanOutcome.self) { group in
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < queryPlans.count else { return }
+                let idx = nextIdx
+                let plan = queryPlans[idx]
+                nextIdx += 1
+                group.addTask { [weak self] in
+                    guard let self else {
+                        return PlanOutcome(index: idx, items: [], nextCursor: nil, error: nil)
+                    }
+                    var payload: [String: Any] = [
+                        "cwd": plan.cwd,
+                        "state": request.controls.state.rawValue,
+                        "involvement": request.controls.involvement.rawValue,
+                        "limit": max(1, min(50, request.limit)),
+                    ]
+                    let trimmedQuery = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmedQuery.isEmpty { payload["query"] = trimmedQuery }
+                    if let author = request.controls.filters.author, !author.isEmpty { payload["author"] = author }
+                    if let draft = request.controls.filters.draft { payload["draft"] = (draft == .only) }
+                    if let review = request.controls.filters.review { payload["review"] = review.rawValue }
+                    if let checks = request.controls.filters.checks { payload["checks"] = checks.rawValue }
+                    let labels = request.controls.filters.selectedLabels
+                    if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
+                    if request.refresh { payload["refresh"] = true }
+                    if isSingleProjectQuery, let cursor = request.cursor, !cursor.isEmpty,
+                       let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
+                        payload["cursor"] = cursorObj
+                    }
+                    do {
+                        let raw = try await self.performPullRequestRPC(
+                            panel: plan.panel,
+                            method: "pull_request_list",
+                            payload: payload
+                        )
+                        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+                        let envLabel = self.resolvedEnvironmentLabel(for: plan.panel)
+                        let parsed = Self.parsePullRequestListResponse(
+                            root,
+                            environmentID: plan.panel.logicalEnvironmentID,
+                            environmentLabel: envLabel,
+                            defaultProjectID: plan.projectID,
+                            defaultProjectName: plan.projectName
+                        )
+                        return PlanOutcome(index: idx, items: parsed.items, nextCursor: parsed.nextCursor, error: nil)
+                    } catch {
+                        return PlanOutcome(index: idx, items: [], nextCursor: nil, error: error.localizedDescription)
+                    }
+                }
+            }
+            for _ in 0..<min(maxConcurrentPRList, queryPlans.count) { enqueue() }
+            for await outcome in group {
+                planOutcomes.append(outcome)
+                enqueue()
+            }
+        }
+        planOutcomes.sort { $0.index < $1.index }
+
         var items: [PullRequestListEntry] = []
         var seenEntryIDs = Set<String>()
         var nextCursor: String?
-
-        for plan in queryPlans {
-            var payload: [String: Any] = [
-                "cwd": plan.cwd,
-                "state": request.controls.state.rawValue,
-                "involvement": request.controls.involvement.rawValue,
-                "limit": max(1, min(50, request.limit)),
-            ]
-            let trimmedQuery = request.query.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !trimmedQuery.isEmpty { payload["query"] = trimmedQuery }
-            if let author = request.controls.filters.author, !author.isEmpty { payload["author"] = author }
-            if let draft = request.controls.filters.draft { payload["draft"] = (draft == .only) }
-            if let review = request.controls.filters.review { payload["review"] = review.rawValue }
-            if let checks = request.controls.filters.checks { payload["checks"] = checks.rawValue }
-            let labels = request.controls.filters.selectedLabels
-            if !labels.isEmpty { payload["labels"] = Array(labels.prefix(10)) }
-            if request.refresh { payload["refresh"] = true }
-            if isSingleProjectQuery, let cursor = request.cursor, !cursor.isEmpty,
-               let cursorObj = LiveGoatCoreClientProjections.parseJSONObject(cursor) {
-                payload["cursor"] = cursorObj
+        for outcome in planOutcomes {
+            if let err = outcome.error {
+                errors.append(err)
+                continue
             }
-            do {
-                let raw = try await performPullRequestRPC(
-                    panel: plan.panel,
-                    method: "pull_request_list",
-                    payload: payload
-                )
-                let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-                let envLabel = resolvedEnvironmentLabel(for: plan.panel)
-                let parsed = Self.parsePullRequestListResponse(
-                    root,
-                    environmentID: plan.panel.logicalEnvironmentID,
-                    environmentLabel: envLabel,
-                    defaultProjectID: plan.projectID,
-                    defaultProjectName: plan.projectName
-                )
-                for item in parsed.items where seenEntryIDs.insert(item.id).inserted {
-                    items.append(item)
-                }
-                if isSingleProjectQuery && nextCursor == nil {
-                    nextCursor = parsed.nextCursor
-                }
-            } catch {
-                errors.append(error.localizedDescription)
+            for item in outcome.items where seenEntryIDs.insert(item.id).inserted {
+                items.append(item)
+            }
+            if isSingleProjectQuery && nextCursor == nil {
+                nextCursor = outcome.nextCursor
             }
         }
         let labelFacets = Dictionary(grouping: items.flatMap(\.labels), by: \.name).values.compactMap(\.first)
         let authorFacets = Array(Set(items.compactMap(\.author?.login))).sorted()
-        return PullRequestListPage(
+        let page = PullRequestListPage(
             items: items,
             nextCursor: nextCursor,
             environments: envOptions,
@@ -340,6 +388,39 @@ extension LiveGoatCoreClient {
             errors: errors,
             hasProviders: true
         )
+        if errors.isEmpty {
+            lock.withLock {
+                if cachedPRListPagesByKey.count > 32 {
+                    cachedPRListPagesByKey.removeAll()
+                }
+                cachedPRListPagesByKey[cacheKey] = (fetchedAt: Date(), page: page)
+            }
+        }
+        return page
+    }
+
+    private static func pullRequestListCacheKey(
+        request: PullRequestListRequest,
+        targetEnvs: [String]
+    ) -> String {
+        let envs = targetEnvs.joined(separator: ",")
+        let labels = request.controls.filters.selectedLabels.sorted().joined(separator: ",")
+        return [
+            envs,
+            request.environmentId ?? "*",
+            request.controls.projectEnvironmentId ?? "*",
+            request.controls.projectId ?? "*",
+            request.controls.state.rawValue,
+            request.controls.involvement.rawValue,
+            request.controls.filters.author ?? "",
+            request.controls.filters.draft?.rawValue ?? "",
+            request.controls.filters.review?.rawValue ?? "",
+            request.controls.filters.checks?.rawValue ?? "",
+            labels,
+            request.query.trimmingCharacters(in: .whitespacesAndNewlines),
+            "\(request.limit)",
+            request.cursor ?? "",
+        ].joined(separator: "|")
     }
 
     public func loadPullRequestListStats(
@@ -347,27 +428,67 @@ extension LiveGoatCoreClient {
         refs: [PullRequestReference]
     ) async throws -> [String: PullRequestDiffCounts] {
         let panel = try resolvePanelTransport(for: environmentID.isEmpty ? nil : environmentID)
+        let now = Date()
         var counts: [String: PullRequestDiffCounts] = [:]
-        for ref in refs {
-            let target = GoatPullRequestTarget(
-                environmentId: panel.logicalEnvironmentID,
-                projectId: ref.projectId,
-                repository: ref.repository,
-                number: ref.number,
-                host: ref.host
-            )
-            if let detail = try? await loadPullRequestDetailV2(target: target) {
-                counts[ref.key] = PullRequestDiffCounts(
-                    additions: detail.entry.additions,
-                    deletions: detail.entry.deletions,
-                    changedFiles: detail.entry.changedFiles
-                )
+        var missingRefs: [PullRequestReference] = []
+        lock.withLock {
+            for ref in refs {
+                let cacheKey = "\(panel.logicalEnvironmentID)::\(ref.key)"
+                if let hit = cachedPRStatsByKey[cacheKey], now.timeIntervalSince(hit.fetchedAt) < 30.0 {
+                    counts[ref.key] = hit.counts
+                } else {
+                    missingRefs.append(ref)
+                }
+            }
+        }
+        guard !missingRefs.isEmpty else { return counts }
+        let maxConcurrentStats = 4
+        await withTaskGroup(of: (String, PullRequestDiffCounts?).self) { group in
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < missingRefs.count else { return }
+                let ref = missingRefs[nextIdx]
+                nextIdx += 1
+                group.addTask { [weak self] in
+                    guard let self else { return (ref.key, nil) }
+                    let target = GoatPullRequestTarget(
+                        environmentId: panel.logicalEnvironmentID,
+                        projectId: ref.projectId,
+                        repository: ref.repository,
+                        number: ref.number,
+                        host: ref.host
+                    )
+                    guard let detail = try? await self.loadPullRequestDetailV2(target: target) else {
+                        return (ref.key, nil)
+                    }
+                    let diffCounts = PullRequestDiffCounts(
+                        additions: detail.entry.additions,
+                        deletions: detail.entry.deletions,
+                        changedFiles: detail.entry.changedFiles
+                    )
+                    return (ref.key, diffCounts)
+                }
+            }
+            for _ in 0..<min(maxConcurrentStats, missingRefs.count) { enqueue() }
+            for await (key, diffCounts) in group {
+                if let diffCounts {
+                    counts[key] = diffCounts
+                    lock.withLock {
+                        if cachedPRStatsByKey.count > 128 { cachedPRStatsByKey.removeAll() }
+                        cachedPRStatsByKey["\(panel.logicalEnvironmentID)::\(key)"] = (fetchedAt: Date(), counts: diffCounts)
+                    }
+                }
+                enqueue()
             }
         }
         return counts
     }
 
     public func invalidatePullRequests(environmentID: String, reference: PullRequestReference?) async throws {
+        lock.withLock {
+            cachedPRListPagesByKey.removeAll()
+            cachedPRStatsByKey.removeAll()
+        }
         let envID = try resolveEnvironmentID(explicit: environmentID.isEmpty ? nil : environmentID)
         let panel = PanelTransportContext(
             transportEnvironmentID: envID,
@@ -396,18 +517,32 @@ extension LiveGoatCoreClient {
                 environmentID: panel.logicalEnvironmentID,
                 projectID: nil
             )
-            for proj in projectTargets {
-                _ = try await performPullRequestRPC(
-                    panel: panel,
-                    method: "pull_request_list",
-                    payload: [
-                        "cwd": proj.cwd,
-                        "state": "open",
-                        "involvement": "all",
-                        "limit": 1,
-                        "refresh": true,
-                    ]
-                )
+            let maxConcurrentInvalidate = 4
+            try await withThrowingTaskGroup(of: Void.self) { group in
+                var nextIdx = 0
+                func enqueue() {
+                    guard nextIdx < projectTargets.count else { return }
+                    let proj = projectTargets[nextIdx]
+                    nextIdx += 1
+                    group.addTask { [weak self] in
+                        guard let self else { return }
+                        _ = try await self.performPullRequestRPC(
+                            panel: panel,
+                            method: "pull_request_list",
+                            payload: [
+                                "cwd": proj.cwd,
+                                "state": "open",
+                                "involvement": "all",
+                                "limit": 1,
+                                "refresh": true,
+                            ]
+                        )
+                    }
+                }
+                for _ in 0..<min(maxConcurrentInvalidate, projectTargets.count) { enqueue() }
+                for try await _ in group {
+                    enqueue()
+                }
             }
         }
     }
@@ -647,17 +782,32 @@ extension LiveGoatCoreClient {
         updates: [String: Bool]
     ) async throws -> Set<String> {
         let (panel, cwd, rawThreadID) = try prTargetContext(target)
-        for (path, viewed) in updates {
-            _ = try await performPullRequestRPC(
-                panel: panel,
-                method: "pull_request_set_file_viewed",
-                payload: [
-                    "cwd": cwd,
-                    "pullRequest": pullRequestWireTarget(target),
-                    "input": ["path": path, "viewed": viewed],
-                ],
-                threadID: rawThreadID
-            )
+        let pairs = Array(updates)
+        let maxConcurrentUpdates = 4
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < pairs.count else { return }
+                let (path, viewed) = pairs[nextIdx]
+                nextIdx += 1
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    _ = try await self.performPullRequestRPC(
+                        panel: panel,
+                        method: "pull_request_set_file_viewed",
+                        payload: [
+                            "cwd": cwd,
+                            "pullRequest": self.pullRequestWireTarget(target),
+                            "input": ["path": path, "viewed": viewed],
+                        ],
+                        threadID: rawThreadID
+                    )
+                }
+            }
+            for _ in 0..<min(maxConcurrentUpdates, pairs.count) { enqueue() }
+            for try await _ in group {
+                enqueue()
+            }
         }
         return try await loadPullRequestFilesViewed(target: target)
     }
