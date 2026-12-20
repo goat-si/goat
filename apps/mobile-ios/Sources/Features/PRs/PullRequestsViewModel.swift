@@ -69,7 +69,7 @@ public final class PullRequestsViewModel {
     }
 
     public var filteredEntries: [PullRequestListEntry] {
-        PullRequestFilterRules.filterList(
+        coordinator.prStore.filterEntries(
             rawEntries,
             controls: activeControls,
             query: searchQuery,
@@ -371,19 +371,10 @@ public final class PullRequestsViewModel {
             rawEntries = rawEntries.map { item in
                 let ref = PullRequestReference(projectId: item.projectId, repository: item.repository, number: item.number, host: item.host)
                 guard item.environmentId == envID, let counts = stats[ref.key] else { return item }
-                return PullRequestListEntry(
-                    environmentId: item.environmentId, environmentLabel: item.environmentLabel,
-                    projectId: item.projectId, projectName: item.projectName, repository: item.repository,
-                    number: item.number, host: item.host, providerName: item.providerName,
-                    changeRequestSingular: item.changeRequestSingular, changeRequestPlural: item.changeRequestPlural,
-                    shortLabel: item.shortLabel, title: item.title, url: item.url, state: item.state,
-                    isDraft: item.isDraft, mergeability: item.mergeability, author: item.author,
-                    headBranch: item.headBranch, baseBranch: item.baseBranch, headSha: item.headSha,
-                    labels: item.labels, checksState: item.checksState, reviewDecision: item.reviewDecision,
-                    viewerReviewRequested: item.viewerReviewRequested, viewerIsAuthor: item.viewerIsAuthor,
-                    additions: counts.additions, deletions: counts.deletions,
-                    changedFiles: counts.changedFiles > 0 ? counts.changedFiles : item.changedFiles,
-                    stack: item.stack, createdAtMs: item.createdAtMs, updatedAtMs: item.updatedAtMs, canWrite: item.canWrite
+                return item.updating(
+                    additions: counts.additions,
+                    deletions: counts.deletions,
+                    changedFiles: counts.changedFiles > 0 ? counts.changedFiles : item.changedFiles
                 )
             }
         }
@@ -402,6 +393,7 @@ public final class PullRequestsViewModel {
             listErrors = page.errors
             hasProviders = page.hasProviders
         }
+        coordinator.prStore.syncEntries(rawEntries, replacingAll: !appending)
         nextCursor = page.nextCursor
         mergeFacets(from: page)
     }
@@ -447,6 +439,7 @@ public final class PullRequestsViewModel {
         if let idx = rawEntries.firstIndex(where: { $0.id == updated.id }) {
             rawEntries[idx] = updated
         }
+        coordinator.prStore.syncEntries([updated], replacingAll: false)
     }
 
     // MARK: - PAR-11 Live PR Refresh Subscription

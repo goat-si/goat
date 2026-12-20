@@ -48,9 +48,7 @@ extension PullRequestRoutingClient {
 
     public func invalidatePullRequests(environmentID: String, reference: PullRequestReference?) async throws {
         try await underlying.invalidatePullRequests(environmentID: environmentID, reference: reference)
-        let matching = matchingRecordedReaders(origin: environmentID, filter: reference)
-        guard !matching.isEmpty else { return }
-        for (targetID, ref) in matching {
+        for (targetID, ref) in matchingRecordedReaders(origin: environmentID, filter: reference) {
             if targetID != environmentID, !(await isRoutingAllowed(originID: environmentID, destinationID: targetID, isWrite: false)) {
                 continue
             }
@@ -61,152 +59,101 @@ extension PullRequestRoutingClient {
     // MARK: - Routed Reads (`pullRequestRouting.ts:32-45`)
 
     public func loadPullRequestDetailV2(target: GoatPullRequestTarget) async throws -> PullRequestDetailRecord {
-        let (detail, routedFrom) = try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestDetailV2(target: dispatched)
-        }
+        let (detail, routedFrom) = try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestDetailV2(target: $0) }
         guard let (destID, identity) = routedFrom else { return detail }
         let normalized = Self.normalizeDetail(detail, for: target, identity: identity)
         if let verifier = underlying as? any PullRequestRoutingVerifying, destID != target.environmentId {
-            try await reportRoutedStateBounded(
-                verifier: verifier,
-                target: target,
-                state: normalized.entry.state,
-                isDraft: normalized.entry.isDraft
-            )
+            try await reportRoutedStateBounded(verifier: verifier, target: target, state: normalized.entry.state, isDraft: normalized.entry.isDraft)
         }
         return normalized
     }
 
     public func loadPullRequestChecks(target: GoatPullRequestTarget) async throws -> [PrCheckRunItem] {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestChecks(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestChecks(target: $0) }.result
     }
 
     public func loadPullRequestActivity(target: GoatPullRequestTarget) async throws -> PullRequestActivityRecord {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestActivity(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestActivity(target: $0) }.result
     }
 
     public func loadPullRequestDiff(target: GoatPullRequestTarget, commit: String?, cursor: String?) async throws -> PullRequestDiffPage {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestDiff(target: dispatched, commit: commit, cursor: cursor)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestDiff(target: $0, commit: commit, cursor: cursor) }.result
     }
 
     public func loadPullRequestWithheldDiff(target: GoatPullRequestTarget, path: String, revision: String?) async throws -> DiffFileDetail {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestWithheldDiff(target: dispatched, path: path, revision: revision)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestWithheldDiff(target: $0, path: path, revision: revision) }.result
     }
 
     public func loadPullRequestChangeBreakdown(target: GoatPullRequestTarget) async throws -> [PullRequestChangeBreakdownItem] {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestChangeBreakdown(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestChangeBreakdown(target: $0) }.result
     }
 
     public func loadPullRequestFilesViewed(target: GoatPullRequestTarget) async throws -> Set<String> {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestFilesViewed(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestFilesViewed(target: $0) }.result
     }
 
     public func loadPullRequestStack(target: GoatPullRequestTarget) async throws -> PullRequestStackRecord? {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestStack(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestStack(target: $0) }.result
     }
 
     public func loadPullRequestThreadComments(target: GoatPullRequestTarget, threadID: String, cursor: String) async throws -> PullRequestThreadCommentsPage {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestThreadComments(target: dispatched, threadID: threadID, cursor: cursor)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestThreadComments(target: $0, threadID: threadID, cursor: cursor) }.result
     }
 
     public func loadPullRequestLabelCandidates(target: GoatPullRequestTarget) async throws -> PullRequestLabelCandidatesResult {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestLabelCandidates(target: dispatched)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestLabelCandidates(target: $0) }.result
     }
 
     public func loadPullRequestReviewerCandidates(target: GoatPullRequestTarget, query: String?) async throws -> PullRequestReviewerCandidatesResult {
-        try await executeRoutedRead(target: target) { dispatched in
-            try await self.underlying.loadPullRequestReviewerCandidates(target: dispatched, query: query)
-        }.result
+        try await executeRoutedRead(target: target) { try await self.underlying.loadPullRequestReviewerCandidates(target: $0, query: query) }.result
     }
 
     // MARK: - Routed Writes (`pullRequestRouting.ts:48-60`)
 
     public func setPullRequestFilesViewed(target: GoatPullRequestTarget, updates: [String: Bool]) async throws -> Set<String> {
-        try await executeRoutedWrite(target: target, invalidateOnFailure: true) { dispatched in
-            try await self.underlying.setPullRequestFilesViewed(target: dispatched, updates: updates)
-        }.result
+        try await executeRoutedWrite(target: target, invalidateOnFailure: true) { try await self.underlying.setPullRequestFilesViewed(target: $0, updates: updates) }.result
     }
 
     public func runPullRequestAction(target: GoatPullRequestTarget, action: PullRequestMutationAction) async throws -> PullRequestDetailRecord {
-        let (detail, routedFrom) = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.runPullRequestAction(target: dispatched, action: action)
-        }
-        guard let (_, identity) = routedFrom else { return detail }
-        return Self.normalizeDetail(detail, for: target, identity: identity)
+        let (detail, routedFrom) = try await executeRoutedWrite(target: target) { try await self.underlying.runPullRequestAction(target: $0, action: action) }
+        return routedFrom.map { Self.normalizeDetail(detail, for: target, identity: $0.1) } ?? detail
     }
 
     public func updatePullRequest(target: GoatPullRequestTarget, update: PullRequestFieldUpdate) async throws -> PullRequestDetailRecord {
-        let (detail, routedFrom) = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.updatePullRequest(target: dispatched, update: update)
-        }
-        guard let (_, identity) = routedFrom else { return detail }
-        return Self.normalizeDetail(detail, for: target, identity: identity)
+        let (detail, routedFrom) = try await executeRoutedWrite(target: target) { try await self.underlying.updatePullRequest(target: $0, update: update) }
+        return routedFrom.map { Self.normalizeDetail(detail, for: target, identity: $0.1) } ?? detail
     }
 
     public func submitPullRequestReview(target: GoatPullRequestTarget, submission: PRReviewSubmission) async throws {
-        _ = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.submitPullRequestReview(target: dispatched, submission: submission)
-        }
+        _ = try await executeRoutedWrite(target: target) { try await self.underlying.submitPullRequestReview(target: $0, submission: submission) }
     }
 
     public func postPullRequestComment(target: GoatPullRequestTarget, body: String) async throws {
-        _ = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.postPullRequestComment(target: dispatched, body: body)
-        }
+        _ = try await executeRoutedWrite(target: target) { try await self.underlying.postPullRequestComment(target: $0, body: body) }
     }
 
     public func updatePullRequestComment(target: GoatPullRequestTarget, commentID: String, kind: PullRequestCommentKind, body: String) async throws {
-        _ = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.updatePullRequestComment(target: dispatched, commentID: commentID, kind: kind, body: body)
-        }
+        _ = try await executeRoutedWrite(target: target) { try await self.underlying.updatePullRequestComment(target: $0, commentID: commentID, kind: kind, body: body) }
     }
 
     public func replyToPullRequestThread(target: GoatPullRequestTarget, threadID: String, body: String) async throws -> ReviewThreadComment {
-        try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.replyToPullRequestThread(target: dispatched, threadID: threadID, body: body)
-        }.result
+        try await executeRoutedWrite(target: target) { try await self.underlying.replyToPullRequestThread(target: $0, threadID: threadID, body: body) }.result
     }
 
     public func setPullRequestThreadResolution(target: GoatPullRequestTarget, threadID: String, resolved: Bool) async throws -> ReviewThread {
-        try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.setPullRequestThreadResolution(target: dispatched, threadID: threadID, resolved: resolved)
-        }.result
+        try await executeRoutedWrite(target: target) { try await self.underlying.setPullRequestThreadResolution(target: $0, threadID: threadID, resolved: resolved) }.result
     }
 
     public func setPullRequestReaction(target: GoatPullRequestTarget, subjectID: String?, content: PullRequestReactionKind, reacted: Bool) async throws {
-        _ = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.setPullRequestReaction(target: dispatched, subjectID: subjectID, content: content, reacted: reacted)
-        }
+        _ = try await executeRoutedWrite(target: target) { try await self.underlying.setPullRequestReaction(target: $0, subjectID: subjectID, content: content, reacted: reacted) }
     }
 
     public func setPullRequestLabels(target: GoatPullRequestTarget, labels: [String], applied: Bool) async throws -> [PullRequestLabelItem] {
-        try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.setPullRequestLabels(target: dispatched, labels: labels, applied: applied)
-        }.result
+        try await executeRoutedWrite(target: target) { try await self.underlying.setPullRequestLabels(target: $0, labels: labels, applied: applied) }.result
     }
 
     public func requestPullRequestReviewers(target: GoatPullRequestTarget, reviewers: [PullRequestReviewerInput], requested: Bool) async throws {
-        _ = try await executeRoutedWrite(target: target) { dispatched in
-            try await self.underlying.requestPullRequestReviewers(target: dispatched, reviewers: reviewers, requested: requested)
-        }
+        _ = try await executeRoutedWrite(target: target) { try await self.underlying.requestPullRequestReviewers(target: $0, reviewers: reviewers, requested: requested) }
     }
 
     /// Preserves the origin environment/project identity on routed PR detail answers (`pullRequestRouting.ts:375-384`).
@@ -215,53 +162,17 @@ extension PullRequestRoutingClient {
         for originTarget: GoatPullRequestTarget,
         identity: PullRequestRoutingOriginIdentity
     ) -> PullRequestDetailRecord {
-        let e = detail.entry
-        let entry = PullRequestListEntry(
+        let entry = detail.entry.updating(
             environmentId: originTarget.environmentId,
-            environmentLabel: e.environmentLabel,
             projectId: originTarget.projectId,
-            projectName: identity.projectTitle ?? e.projectName,
-            repository: e.repository,
-            number: e.number,
-            host: e.host ?? identity.host,
-            providerName: e.providerName,
-            changeRequestSingular: e.changeRequestSingular,
-            changeRequestPlural: e.changeRequestPlural,
-            shortLabel: e.shortLabel,
-            title: e.title,
-            url: e.url,
-            state: e.state,
-            isDraft: e.isDraft,
-            mergeability: e.mergeability,
-            author: e.author,
-            headBranch: e.headBranch,
-            baseBranch: e.baseBranch,
-            headSha: e.headSha,
-            labels: e.labels,
-            checksState: e.checksState,
-            reviewDecision: e.reviewDecision,
-            viewerReviewRequested: e.viewerReviewRequested,
-            viewerIsAuthor: e.viewerIsAuthor,
-            additions: e.additions,
-            deletions: e.deletions,
-            changedFiles: e.changedFiles,
-            stack: e.stack,
-            createdAtMs: e.createdAtMs,
-            updatedAtMs: e.updatedAtMs,
-            canWrite: e.canWrite
+            projectName: identity.projectTitle ?? detail.entry.projectName,
+            host: detail.entry.host ?? identity.host
         )
         return PullRequestDetailRecord(
-            entry: entry,
-            body: detail.body,
-            checks: detail.checks,
-            checksUrl: detail.checksUrl,
-            reviewers: detail.reviewers,
-            maintainerCanModify: detail.maintainerCanModify,
-            autoMergeMethod: detail.autoMergeMethod,
-            mergeBlockedReason: detail.mergeBlockedReason,
-            behindBy: detail.behindBy,
-            reactions: detail.reactions,
-            capabilities: detail.capabilities,
+            entry: entry, body: detail.body, checks: detail.checks, checksUrl: detail.checksUrl,
+            reviewers: detail.reviewers, maintainerCanModify: detail.maintainerCanModify,
+            autoMergeMethod: detail.autoMergeMethod, mergeBlockedReason: detail.mergeBlockedReason,
+            behindBy: detail.behindBy, reactions: detail.reactions, capabilities: detail.capabilities,
             isConnected: detail.isConnected
         )
     }

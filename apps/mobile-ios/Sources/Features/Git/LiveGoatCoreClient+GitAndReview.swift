@@ -122,16 +122,10 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Enter a valid pull request URL or number.")
         }
         let defaultHost = fallbackHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "github.com" : fallbackHost
-
-        // URL form: https://host/owner/repo/pull/123 (or /merge_requests/123)
-        if let parsedURL = URL(string: trimmed), let host = parsedURL.host, !host.isEmpty {
-            let parts = parsedURL.pathComponents.filter { $0 != "/" }
-            if parts.count >= 4, let number = Int(parts[3]), number > 0 {
-                let repo = "\(parts[0])/\(parts[1])"
-                return (["host": host, "repository": repo, "number": number], trimmed)
-            }
+        if let parsed = ThreadGitPullRequestRouting.parseChangeRequestURL(trimmed),
+           let host = URL(string: trimmed)?.host, !host.isEmpty {
+            return (["host": host, "repository": parsed.repository, "number": parsed.number], trimmed)
         }
-        // owner/repo#123
         if let hashIdx = trimmed.lastIndex(of: "#") {
             let repoPart = String(trimmed[..<hashIdx]).trimmingCharacters(in: .whitespacesAndNewlines)
             let numPart = String(trimmed[trimmed.index(after: hashIdx)...]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -143,7 +137,6 @@ extension LiveGoatCoreClient {
                 return (["host": defaultHost, "repository": repo, "number": number], nil)
             }
         }
-        // Bare positive integer
         if let number = Int(trimmed), number > 0 {
             guard let repo = fallbackRepo, !repo.isEmpty else {
                 throw GoatCoreError.rpcFailure(message: "Specify owner/repo#number or a full pull request URL.")

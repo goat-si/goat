@@ -8,6 +8,7 @@ public final class GitBranchesViewModel {
     public let thread: GoatThreadRef
     private let client: any GoatCoreClientProtocol
     public let feedbackStore: ThreadGitActionFeedbackStore
+    public let gitWriteStore: RustGitWriteStoreBridge
 
     public private(set) var status: ThreadGitStatusSnapshot?
     public private(set) var branches: [ThreadGitBranchEntry] = []
@@ -33,9 +34,14 @@ public final class GitBranchesViewModel {
         self.thread = thread
         self.client = client
         self.feedbackStore = feedbackStore
+        self.gitWriteStore = RustGitWriteStoreBridge(
+            environmentID: thread.environmentId,
+            repoPath: initialStatus?.worktreePath ?? "."
+        )
         self.status = initialStatus
         self.branches = initialBranches
         self.nextCursor = initialNextCursor
+        self.gitWriteStore.applySnapshot(status: initialStatus, branches: initialBranches)
     }
 
     public var currentBranchLabel: String {
@@ -108,6 +114,7 @@ public final class GitBranchesViewModel {
             let page = try await client.loadThreadGitBranches(thread: thread, cursor: nil)
             branches = page.branches
             nextCursor = page.nextCursor
+            gitWriteStore.applySnapshot(status: status, branches: branches)
             loadErrorMessage = nil
             allowsLoadRetry = true
         } catch {
@@ -141,26 +148,18 @@ public final class GitBranchesViewModel {
         }
     }
 
-    @discardableResult
-    public func createBranch() async -> Bool {
-        guard canCreateBranch else { return false }
-        let sanitized = ThreadGitActionsLogic.sanitizeFeatureBranchName(
-            newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
-        guard !sanitized.isEmpty else { return false }
-
+    private func runBranchMutation<T>(label: String, _ work: () async throws -> T) async -> T? {
         isBusy = true
         defer { isBusy = false }
-        let token = feedbackStore.beginRunning(label: "Creating branch", for: thread)
+        let token = feedbackStore.beginRunning(label: label, for: thread)
         do {
-            status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
-            newBranchName = ""
+            let result = try await work()
             feedbackStore.recordStatusChange(for: thread)
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return true
+            return result
         } catch is CancellationError {
             feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return false
+            return nil
         } catch {
             feedbackStore.recordFailure(
                 title: ThreadGitActionFeedbackStore.defaultFailureTitle,
@@ -168,8 +167,28 @@ public final class GitBranchesViewModel {
                 for: thread,
                 actionToken: token
             )
-            return false
+            return nil
         }
+    }
+
+    @discardableResult
+    public func createBranch() async -> Bool {
+        guard canCreateBranch else { return false }
+        let sanitized = ThreadGitActionsLogic.sanitizeFeatureBranchName(
+            newBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        guard !sanitized.isEmpty else { return false }
+        gitWriteStore.applySnapshot(status: status, branches: branches)
+        return await runBranchMutation(label: "Creating branch") {
+            _ = try gitWriteStore.validateCreateBranch(name: sanitized, baseRef: nil, checkout: true)
+            status = try await client.createThreadGitBranch(thread: thread, branchName: sanitized)
+            if !branches.contains(where: { $0.name == sanitized }) {
+                branches.append(ThreadGitBranchEntry(name: sanitized, current: true, isDefault: false, isRemote: false, worktreePath: status?.worktreePath))
+            }
+            gitWriteStore.applySnapshot(status: status, branches: branches)
+            newBranchName = ""
+            return true
+        } ?? false
     }
 
     @discardableResult
@@ -178,56 +197,31 @@ public final class GitBranchesViewModel {
         let baseBranch = worktreeBaseBranch.trimmingCharacters(in: .whitespacesAndNewlines)
         let newBranch = worktreeBranchName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !baseBranch.isEmpty, !newBranch.isEmpty else { return false }
-
-        isBusy = true
-        defer { isBusy = false }
-        let token = feedbackStore.beginRunning(label: "Creating worktree", for: thread)
-        do {
+        gitWriteStore.applySnapshot(status: status, branches: branches)
+        let trimmedWT = status?.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveWT = trimmedWT.isEmpty ? "." : trimmedWT
+        return await runBranchMutation(label: "Creating worktree") {
+            _ = try gitWriteStore.validateCreateWorktree(branch: newBranch, worktreePath: effectiveWT, baseRef: baseBranch)
             status = try await client.createThreadGitWorktree(
                 thread: thread,
                 input: ThreadGitCreateWorktreeInput(baseBranch: baseBranch, newBranch: newBranch)
             )
+            gitWriteStore.applySnapshot(status: status, branches: branches)
             worktreeBranchName = ""
-            feedbackStore.recordStatusChange(for: thread)
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return true
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return false
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return false
-        }
+        } ?? false
     }
 
     @discardableResult
     public func checkoutBranch(_ branch: ThreadGitBranchEntry) async -> Bool {
         guard !isBranchDisabled(branch) else { return false }
-        isBusy = true
-        defer { isBusy = false }
-        let token = feedbackStore.beginRunning(label: "Switching branch", for: thread)
-        do {
+        gitWriteStore.applySnapshot(status: status, branches: branches)
+        return await runBranchMutation(label: "Switching branch") {
+            _ = try gitWriteStore.validateCheckoutBranch(name: branch.name)
             status = try await client.checkoutThreadGitBranch(thread: thread, branchName: branch.name)
-            feedbackStore.recordStatusChange(for: thread)
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
+            gitWriteStore.applySnapshot(status: status, branches: branches)
             return true
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return false
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return false
-        }
+        } ?? false
     }
 
     // MARK: - PAR-11 Live VCS Branch Subscription & PAR-13 Branch Delete / PR Thread Prep
@@ -238,19 +232,10 @@ public final class GitBranchesViewModel {
     public func observeLiveBranchChanges(cwdOverride: String? = nil) async {
         guard let liveSubs = client as? any GoatLiveSubscriptionsClientProtocol,
               let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !cwd.isEmpty else {
-            return
-        }
-        let scopedThread = HostScopedThreadID.format(
-            environmentID: thread.environmentId,
-            threadID: thread.threadId
-        )
+              !cwd.isEmpty else { return }
+        let scopedThread = HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
         var seenInitial = false
-        for await event in liveSubs.subscribeVcsBranch(
-            environmentID: thread.environmentId,
-            cwd: cwd,
-            threadID: scopedThread
-        ) {
+        for await event in liveSubs.subscribeVcsBranch(environmentID: thread.environmentId, cwd: cwd, threadID: scopedThread) {
             if Task.isCancelled { break }
             let previous = liveBranchName ?? status?.refName
             liveBranchName = event.refName
@@ -271,35 +256,14 @@ public final class GitBranchesViewModel {
         guard canManageBranchRefs, !isBusy, !branch.current,
               let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
               let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !cwd.isEmpty else {
-            return nil
-        }
-        isBusy = true
-        defer { isBusy = false }
-        let token = feedbackStore.beginRunning(label: "Deleting branch", for: thread)
-        do {
+              !cwd.isEmpty else { return nil }
+        return await runBranchMutation(label: "Deleting branch") {
             let outcome = try await ops.deleteGitBranch(
-                environmentID: thread.environmentId,
-                cwd: cwd,
-                branch: branch.name,
-                force: force,
+                environmentID: thread.environmentId, cwd: cwd, branch: branch.name, force: force,
                 threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
             )
             branches.removeAll { $0.name == outcome.branch }
-            feedbackStore.recordStatusChange(for: thread)
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             return outcome
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return nil
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return nil
         }
     }
 
@@ -313,34 +277,12 @@ public final class GitBranchesViewModel {
         guard !trimmedRef.isEmpty, !isBusy,
               let ops = client as? any GoatGitAndWorkspaceOpsClientProtocol,
               let cwd = (cwdOverride ?? status?.worktreePath)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !cwd.isEmpty else {
-            return nil
-        }
-        isBusy = true
-        defer { isBusy = false }
-        let token = feedbackStore.beginRunning(label: "Preparing pull request branch", for: thread)
-        do {
-            let outcome = try await ops.preparePullRequestThread(
-                environmentID: thread.environmentId,
-                cwd: cwd,
-                reference: trimmedRef,
-                mode: mode,
+              !cwd.isEmpty else { return nil }
+        return await runBranchMutation(label: "Preparing pull request branch") {
+            try await ops.preparePullRequestThread(
+                environmentID: thread.environmentId, cwd: cwd, reference: trimmedRef, mode: mode,
                 threadID: HostScopedThreadID.format(environmentID: thread.environmentId, threadID: thread.threadId)
             )
-            feedbackStore.recordStatusChange(for: thread)
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return outcome
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return nil
-        } catch {
-            feedbackStore.recordFailure(
-                title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                description: error.localizedDescription,
-                for: thread,
-                actionToken: token
-            )
-            return nil
         }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 /// Per-PR pending review & comment draft state (RN `usePullRequestReviewDraft`, `pullRequestReviewDrafts.ts`).
-public struct PullRequestReviewDraftState: Sendable, Equatable {
+public struct PullRequestReviewDraftState: Sendable, Equatable, Codable {
     public var summary: String
     public var comment: String
     public var comments: [PendingReviewComment]
@@ -33,88 +33,16 @@ public struct PullRequestReviewDraftState: Sendable, Equatable {
     }
 }
 
-private struct PersistedReviewComment: Codable {
-    let id: String
-    let path: String
-    let oldPath: String?
-    let positionKind: String
-    let oldLine: Int?
-    let newLine: Int?
-    let side: String
-    let headSHA: String
-    let code: String
-    let body: String
-
-    init(from comment: PendingReviewComment) {
-        self.id = comment.id
-        self.path = comment.path
-        self.oldPath = comment.oldPath
-        self.headSHA = comment.headSHA
-        self.code = comment.code
-        self.body = comment.body
-        switch comment.position {
-        case .added(let newLine):
-            self.positionKind = "added"; self.oldLine = nil; self.newLine = newLine; self.side = "right"
-        case .deleted(let oldLine):
-            self.positionKind = "deleted"; self.oldLine = oldLine; self.newLine = nil; self.side = "left"
-        case .context(let oldLine, let newLine, let side):
-            self.positionKind = "context"; self.oldLine = oldLine; self.newLine = newLine; self.side = side.rawValue
-        }
-    }
-
-    func toPendingReviewComment() -> PendingReviewComment? {
-        let position: ReviewPosition
-        switch positionKind {
-        case "added":
-            guard let newLine else { return nil }
-            position = .added(newLine: newLine)
-        case "deleted":
-            guard let oldLine else { return nil }
-            position = .deleted(oldLine: oldLine)
-        default:
-            guard let oldLine, let newLine else { return nil }
-            let diffSide = ReviewDiffSide(rawValue: side) ?? .right
-            position = .context(oldLine: oldLine, newLine: newLine, side: diffSide)
-        }
-        return PendingReviewComment(
-            id: id, path: path, oldPath: oldPath, position: position,
-            headSHA: headSHA, code: code, body: body
-        )
-    }
-}
-
-private struct PersistedReviewDraftState: Codable {
-    let summary: String
-    let comment: String
-    let comments: [PersistedReviewComment]
-    let replacingDraftID: String?
-
-    init(from state: PullRequestReviewDraftState) {
-        self.summary = state.summary
-        self.comment = state.comment
-        self.comments = state.comments.map(PersistedReviewComment.init(from:))
-        self.replacingDraftID = state.replacingDraftID
-    }
-
-    func toDraftState() -> PullRequestReviewDraftState {
-        PullRequestReviewDraftState(
-            summary: summary,
-            comment: comment,
-            comments: comments.compactMap { $0.toPendingReviewComment() },
-            replacingDraftID: replacingDraftID
-        )
-    }
-}
-
 /// Shared coordinator state across all 13 Pull Request routes in one workspace session.
-/// Persists pending review drafts atomically across app restarts (P6G4-10, RN `usePullRequestReviewDraft.ts`)
-/// and keeps file jump requests, filter search selections and refresh signals in sync.
+/// Owns the authoritative `RustPrStoreBridge` (`PrStoreHandle`), persists pending review drafts
+/// atomically across app restarts, and keeps file jumps and refresh signals in sync.
 @Observable
 @MainActor
 public final class PullRequestCoordinatorStore {
     public let underlyingClient: any GoatCoreClientProtocol
     public let client: PullRequestRoutingClient
     public let preferences: PullRequestPreferencesStore
+    public let prStore = RustPrStoreBridge()
 
     public private(set) var draftsByKey: [String: PullRequestReviewDraftState] = [:]
     public private(set) var fileJumpByKey: [String: (path: String, token: String)] = [:]
@@ -130,13 +58,8 @@ public final class PullRequestCoordinatorStore {
         self.client = PullRequestRoutingClient(underlying: client, routingStore: routingStore)
         self.preferences = preferences
         if let data = preferences.loadReviewDraftsData(),
-           let decoded = try? JSONDecoder().decode([String: PersistedReviewDraftState].self, from: data) {
-            var restored: [String: PullRequestReviewDraftState] = [:]
-            for (key, value) in decoded {
-                let state = value.toDraftState()
-                if !state.isEmpty { restored[key] = state }
-            }
-            self.draftsByKey = restored
+           let decoded = try? JSONDecoder().decode([String: PullRequestReviewDraftState].self, from: data) {
+            self.draftsByKey = decoded.filter { !$0.value.isEmpty }
         }
     }
 
@@ -147,12 +70,10 @@ public final class PullRequestCoordinatorStore {
     public func updateDraft(for target: GoatPullRequestTarget, _ mutate: (inout PullRequestReviewDraftState) -> Void) {
         var next = draftsByKey[target.storageKey] ?? PullRequestReviewDraftState()
         mutate(&next)
-        if next.isEmpty {
-            draftsByKey.removeValue(forKey: target.storageKey)
-        } else {
-            draftsByKey[target.storageKey] = next
+        if next.isEmpty { draftsByKey.removeValue(forKey: target.storageKey) } else { draftsByKey[target.storageKey] = next }
+        if let data = try? JSONEncoder().encode(draftsByKey) {
+            preferences.saveReviewDraftsData(data)
         }
-        persistDrafts()
     }
 
     public func requestFileJump(for target: GoatPullRequestTarget, path: String, token: String = UUID().uuidString) {
@@ -170,20 +91,8 @@ public final class PullRequestCoordinatorStore {
         listRefreshNonce += 1
     }
 
-    public func bumpListRefresh() {
-        listRefreshNonce += 1
-    }
-
-    public func refreshNonce(for target: GoatPullRequestTarget) -> Int {
-        refreshNonceByKey[target.storageKey] ?? 0
-    }
-
-    private func persistDrafts() {
-        let encodedMap = draftsByKey.mapValues(PersistedReviewDraftState.init(from:))
-        if let data = try? JSONEncoder().encode(encodedMap) {
-            preferences.saveReviewDraftsData(data)
-        }
-    }
+    public func bumpListRefresh() { listRefreshNonce += 1 }
+    public func refreshNonce(for target: GoatPullRequestTarget) -> Int { refreshNonceByKey[target.storageKey] ?? 0 }
 }
 
 /// Bridges `PullRequestRoutingClient` to Wave 12E's `PRInlineReviewService` for a specific `GoatPullRequestTarget`.
@@ -208,19 +117,13 @@ public struct GoatCorePRInlineReviewService: PRInlineReviewService {
         async let detailTask = client.loadPullRequestDetailV2(target: target)
         async let diffTask = client.loadPullRequestDiff(target: target, commit: commit, cursor: nil)
         async let activityTask = client.loadPullRequestActivity(target: target)
-
         let detail = try await detailTask
         let diff = try await diffTask
         let activity = (try? await activityTask) ?? PullRequestActivityRecord()
-
         return PRInlineReviewContext(
-            prID: prID,
-            number: target.number,
-            repository: target.repository,
-            title: detail.entry.title,
+            prID: prID, number: target.number, repository: target.repository, title: detail.entry.title,
             headSHA: diff.headSha.isEmpty ? detail.entry.headSha : diff.headSha,
-            files: diff.files,
-            threads: activity.discussions.map(\.thread),
+            files: diff.files, threads: activity.discussions.map(\.thread),
             permissions: detail.capabilities.reviewPermissions
         )
     }

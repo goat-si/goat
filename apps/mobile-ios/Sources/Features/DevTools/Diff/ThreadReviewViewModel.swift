@@ -332,6 +332,9 @@ public final class ThreadReviewViewModel {
             let snapshot = try await client.loadThreadReview(thread: thread)
             guard !Task.isCancelled else { return }
             sections = snapshot.sections
+            for section in snapshot.sections {
+                selectionStore.syncDiff(section.diff, thread: thread, sectionID: section.id)
+            }
             gitStatus = snapshot.gitStatus
             pendingReviewCommentCount = snapshot.pendingReviewCommentCount
             isEnvironmentConnected = snapshot.isEnvironmentConnected
@@ -541,22 +544,8 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
-            let token = feedbackStore.beginRunning(label: "Pulling latest changes", for: thread)
-            do {
-                let outcome = try await client.pullThreadGitBranch(thread: thread)
+            if let outcome = await feedbackStore.runTrackedPull(client: client, thread: thread) {
                 gitStatus = outcome.updatedStatus
-                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                feedbackStore.recordSuccess(
-                    title: title.isEmpty ? "Pulled latest" : title,
-                    description: outcome.description, prUrl: outcome.prURL, for: thread, actionToken: token
-                )
-            } catch is CancellationError {
-                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            } catch {
-                feedbackStore.recordFailure(
-                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: error.localizedDescription, for: thread, actionToken: token
-                )
             }
         case .runAction:
             guard let action = quick.action else { return }
@@ -570,36 +559,12 @@ public final class ThreadReviewViewModel {
             }
             isRunningGitAction = true
             defer { isRunningGitAction = false }
-            let token = feedbackStore.beginRunning(
-                label: ThreadGitActionFeedbackStore.runningLabel(for: action),
-                for: thread
-            )
-            do {
-                let outcome = try await client.runThreadGitAction(
-                    thread: thread,
-                    input: ThreadGitActionRequest(action: action),
-                    onProgress: { [feedbackStore, thread] event in
-                        feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
-                    }
-                )
+            if let outcome = await feedbackStore.runTrackedAction(
+                client: client,
+                thread: thread,
+                input: ThreadGitActionRequest(action: action)
+            ) {
                 gitStatus = outcome.updatedStatus
-                let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-                feedbackStore.recordSuccess(
-                    title: title.isEmpty ? "Source control updated" : title,
-                    description: outcome.description,
-                    prUrl: outcome.prURL,
-                    for: thread,
-                    actionToken: token
-                )
-            } catch is CancellationError {
-                feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            } catch {
-                feedbackStore.recordFailure(
-                    title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: error.localizedDescription,
-                    for: thread,
-                    actionToken: token
-                )
             }
         }
     }

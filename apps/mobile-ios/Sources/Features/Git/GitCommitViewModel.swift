@@ -8,6 +8,7 @@ public final class GitCommitViewModel {
     public let thread: GoatThreadRef
     private let client: any GoatCoreClientProtocol
     public let feedbackStore: ThreadGitActionFeedbackStore
+    public let gitWriteStore: RustGitWriteStoreBridge
 
     public private(set) var status: ThreadGitStatusSnapshot?
     public private(set) var isLoading = false
@@ -27,7 +28,12 @@ public final class GitCommitViewModel {
         self.thread = thread
         self.client = client
         self.feedbackStore = feedbackStore
+        self.gitWriteStore = RustGitWriteStoreBridge(
+            environmentID: thread.environmentId,
+            repoPath: initialStatus?.worktreePath ?? "."
+        )
         self.status = initialStatus
+        self.gitWriteStore.applySnapshot(status: initialStatus)
     }
 
     public var branchSubtitle: String {
@@ -128,7 +134,9 @@ public final class GitCommitViewModel {
         loadErrorMessage = nil
         allowsLoadRetry = true
         do {
-            status = try await client.loadThreadGitStatus(thread: thread)
+            let loaded = try await client.loadThreadGitStatus(thread: thread)
+            status = loaded
+            gitWriteStore.applySnapshot(status: loaded)
             loadErrorMessage = nil
             allowsLoadRetry = true
         } catch {
@@ -138,57 +146,55 @@ public final class GitCommitViewModel {
         isLoading = false
     }
 
-    /// Submits a commit. Returns `true` on success (caller dismisses sheet); on failure, records
-    /// error in `feedbackStore` and preserves `commitMessage` so the user can edit & retry.
+    /// Submits a commit. Validates selected paths & commit draft through Rust `GitWriteStoreHandle`,
+    /// returns `true` on success, and preserves `commitMessage` on failure.
     @discardableResult
     public func submitCommit(featureBranch: Bool) async -> Bool {
         guard featureBranch ? canCommitOnNewBranch : canCommit else { return false }
-        isBusy = true
-        defer { isBusy = false }
-        let token = feedbackStore.beginRunning(
-            label: ThreadGitActionFeedbackStore.runningLabel(for: .commit),
-            for: thread
-        )
-
-        let message = trimmedMessage.isEmpty ? nil : trimmedMessage
-        let hasExcludedFiles = selectedFiles.count < allFiles.count
-        let filePaths = hasExcludedFiles ? selectedFiles.map(\.path) : nil
-        let request = ThreadGitActionRequest(
-            action: .commit,
-            commitMessage: message,
-            featureBranch: featureBranch,
-            filePaths: filePaths
-        )
-
+        gitWriteStore.applySnapshot(status: status)
+        let selectedPaths = selectedFiles.map(\.path)
         do {
-            let outcome = try await client.runThreadGitAction(
-                thread: thread,
-                input: request,
-                onProgress: { [feedbackStore, thread] event in
-                    feedbackStore.applyProgressEvent(event, for: thread, actionToken: token)
-                }
-            )
-            status = outcome.updatedStatus
-            let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-            feedbackStore.recordSuccess(
-                title: title.isEmpty ? "Committed changes" : title,
-                description: outcome.description,
-                prUrl: outcome.prURL,
-                for: thread,
-                actionToken: token
-            )
-            return true
-        } catch is CancellationError {
-            feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
-            return false
+            // Only pass non-glob paths to Rust's strict pathspec validator so valid repo paths
+            // like Next.js/SvelteKit `app/users/[id]/page.tsx` are never blocked from committing.
+            let pathspecSafePaths = selectedPaths.filter { !$0.contains(where: { "*?[".contains($0) }) }
+            if !pathspecSafePaths.isEmpty {
+                _ = try gitWriteStore.validateStagePaths(pathspecSafePaths)
+            }
+            if !trimmedMessage.isEmpty || !gitTextGenerationAvailable {
+                let lines = trimmedMessage.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+                let subject = lines.first.map(String.init) ?? trimmedMessage
+                let body = lines.count > 1 ? String(lines[1]) : ""
+                _ = try gitWriteStore.validateCommitDraft(subject: subject, body: body, amend: false)
+            }
         } catch {
             feedbackStore.recordFailure(
                 title: ThreadGitActionFeedbackStore.defaultFailureTitle,
                 description: error.localizedDescription,
-                for: thread,
-                actionToken: token
+                for: thread
             )
             return false
         }
+
+        isBusy = true
+        defer { isBusy = false }
+        let message = trimmedMessage.isEmpty ? nil : trimmedMessage
+        let hasExcludedFiles = selectedFiles.count < allFiles.count
+        let request = ThreadGitActionRequest(
+            action: .commit,
+            commitMessage: message,
+            featureBranch: featureBranch,
+            filePaths: hasExcludedFiles ? selectedPaths : nil
+        )
+        guard let outcome = await feedbackStore.runTrackedAction(
+            client: client,
+            thread: thread,
+            input: request,
+            fallbackSuccessTitle: "Committed changes"
+        ) else {
+            return false
+        }
+        status = outcome.updatedStatus
+        gitWriteStore.applySnapshot(status: outcome.updatedStatus)
+        return true
     }
 }
