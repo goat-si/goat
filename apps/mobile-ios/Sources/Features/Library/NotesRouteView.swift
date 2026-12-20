@@ -331,15 +331,18 @@ public struct NotesRouteScreen: View {
     public var body: some View {
         NotesRouteView(viewModel: viewModel) { hubID, row in
             if row.sync == .pending {
-                let store = GoatNotesOutboxStore.shared
-                if store.entry(environmentID: hubID, path: row.path) == nil {
-                    store.upsert(GoatNoteOutboxEntry(
+                let store = GoatNotesOutboxStore.forClient(workspace.client)
+                if store.entry(environmentID: hubID, path: row.path) == nil,
+                   (try? store.isRevokedEnv(environmentID: hubID)) != true
+                {
+                    _ = try? store.enqueue(
                         environmentID: hubID,
                         path: row.path,
+                        title: row.title,
                         body: "",
                         status: .idea,
                         baseRevision: nil
-                    ))
+                    )
                 }
             }
             if workspace.navigator.canOpen(.note),
@@ -400,7 +403,8 @@ public struct NotesRouteScreen: View {
     @MainActor
     private func mergeOutboxRows(for hubID: String, base: [NotesListRow]) {
         var byPath: [String: NotesListRow] = Dictionary(uniqueKeysWithValues: base.map { ($0.path, $0) })
-        for draft in GoatNotesOutboxStore.shared.entries(environmentID: hubID) {
+        let store = GoatNotesOutboxStore.forClient(workspace.client)
+        for draft in store.entries(environmentID: hubID) {
             let sync: NotesListRow.SyncState = draft.isConflict ? .conflict : .pending
             let existing = byPath[draft.path]
             let parts = draft.path.split(separator: "/").map(String.init)

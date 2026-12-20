@@ -525,6 +525,22 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         }
     }
 
+    func cachedParsedPage(scopedThreadID: String) -> ThreadParsedPage? {
+        lock.withLock { entries[scopedThreadID]?.asParsedPage }
+    }
+
+    private func encodePage(_ page: ThreadParsedPage, rawThreadID: String) -> String? {
+        ThreadHistoryPageMerger.encodeMergedPageJSON(
+            lines: page.lines,
+            hasMore: page.hasMore,
+            threadID: rawThreadID,
+            foldedTurns: page.foldedTurns,
+            inheritedSegments: page.inheritedSegments,
+            inheritedNextCursor: page.inheritedNextCursor,
+            inheritedStatus: page.inheritedStatus
+        )
+    }
+
     func mergeLatestPage(
         scopedThreadID: String,
         rawThreadID: String,
@@ -534,16 +550,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
         guard !parsed.lines.isEmpty || !parsed.inheritedSegments.isEmpty || parsed.inheritedNextCursor != nil else {
             return (pageJSON, parsed.hasMore, parsed.oldestSeq)
         }
-        let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
-            lines: parsed.lines,
-            hasMore: parsed.hasMore,
-            threadID: rawThreadID,
-            foldedTurns: parsed.foldedTurns,
-            inheritedSegments: parsed.inheritedSegments,
-            inheritedNextCursor: parsed.inheritedNextCursor,
-            inheritedStatus: parsed.inheritedStatus
-        ) ?? pageJSON
-        return (encoded, parsed.hasMore, parsed.oldestSeq)
+        return (encodePage(parsed, rawThreadID: rawThreadID) ?? pageJSON, parsed.hasMore, parsed.oldestSeq)
     }
 
     /// Prepends an older page fetched via `read_page(before: beforeSeq, limit:)`, including ancestor
@@ -631,16 +638,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             olderPageJSON: olderPageJSON,
             includedInherited: includedInherited
         )
-        let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
-            lines: result.page.lines,
-            hasMore: result.page.hasMore,
-            threadID: rawThreadID,
-            foldedTurns: result.page.foldedTurns,
-            inheritedSegments: result.page.inheritedSegments,
-            inheritedNextCursor: result.page.inheritedNextCursor,
-            inheritedStatus: result.page.inheritedStatus
-        )
-        return (encoded, result.loadedLineCount, result.page.hasMore, result.page.oldestSeq)
+        return (encodePage(result.page, rawThreadID: rawThreadID), result.loadedLineCount, result.page.hasMore, result.page.oldestSeq)
     }
 
     /// Looks up the stored `(fromSeq, toSeq)` range for a deferred `foldedTurns` digest by `runID`.
@@ -717,16 +715,7 @@ final class ThreadHistoryPageStore: @unchecked Sendable {
             runID: runID,
             rangePageJSON: rangePageJSON
         )
-        let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
-            lines: result.page.lines,
-            hasMore: result.page.hasMore,
-            threadID: rawThreadID,
-            foldedTurns: result.page.foldedTurns,
-            inheritedSegments: result.page.inheritedSegments,
-            inheritedNextCursor: result.page.inheritedNextCursor,
-            inheritedStatus: result.page.inheritedStatus
-        )
-        return (encoded, result.loadedLineCount, result.page.hasMore, result.page.oldestSeq)
+        return (encodePage(result.page, rawThreadID: rawThreadID), result.loadedLineCount, result.page.hasMore, result.page.oldestSeq)
     }
 
     func clearThread(_ scopedThreadID: String) {
@@ -879,14 +868,104 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         return trimmed.isEmpty ? fallback : trimmed
     }
 
+    public func threadBaselineScopeKey(environmentID: String, threadID: String) -> String {
+        if let cache = bridge as? any NativeThreadBaselineCacheBridge {
+            return cache.threadBaselineScopeKey(environmentID: environmentID, threadID: threadID)
+        }
+        return "\(environmentID):\(threadID)"
+    }
+
+    public func loadPersistedThreadBaseline(
+        environmentID: String,
+        threadID: String
+    ) throws -> NativeThreadBaselineRecord? {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return nil
+        }
+        return try cache.loadThreadBaseline(environmentID: environmentID, threadID: threadID)
+    }
+
+    public func savePersistedThreadBaseline(
+        environmentID: String,
+        threadID: String,
+        seq: UInt64,
+        payloadJSON: String,
+        essential: Bool = false
+    ) throws {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return
+        }
+        try cache.saveThreadBaseline(
+            environmentID: environmentID,
+            threadID: threadID,
+            seq: seq,
+            payloadJSON: payloadJSON,
+            essential: essential
+        )
+    }
+
+    public func removePersistedThreadBaseline(environmentID: String, threadID: String) throws {
+        guard let cache = bridge as? any NativeThreadBaselineCacheBridge else {
+            return
+        }
+        try cache.removeThreadBaseline(environmentID: environmentID, threadID: threadID)
+    }
+
+    private static func isValidBaselineIdentifier(_ value: String) -> Bool {
+        !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !value.contains("\0")
+    }
+
     func mergeLatestPageParsedWithHistoryCache(
         scoped: String,
         pageJSON: String?
     ) -> ThreadParsedPage {
-        historyPages.mergeLatestPageParsed(
-            scopedThreadID: scoped,
-            pageJSON: pageJSON
-        )
+        let envID = HostScopedThreadID.environmentID(from: scoped)
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: scoped)
+        let hasValidScope = envID.map(Self.isValidBaselineIdentifier) == true
+            && Self.isValidBaselineIdentifier(rawThreadID)
+
+        if let pageJSON, !pageJSON.isEmpty {
+            let parsed = historyPages.mergeLatestPageParsed(
+                scopedThreadID: scoped,
+                pageJSON: pageJSON
+            )
+            if hasValidScope, let envID, !parsed.lines.isEmpty {
+                do {
+                    try savePersistedThreadBaseline(
+                        environmentID: envID,
+                        threadID: rawThreadID,
+                        seq: parsed.newestSeq ?? 0,
+                        payloadJSON: pageJSON,
+                        essential: false
+                    )
+                } catch {
+                    GoatCoreLog.warning("ConversationCache.saveThreadBaseline skipped for \(scoped): \(error)")
+                }
+            }
+            return parsed
+        }
+
+        if let cached = historyPages.cachedParsedPage(scopedThreadID: scoped),
+           !cached.lines.isEmpty || !cached.inheritedSegments.isEmpty
+        {
+            return cached
+        }
+
+        if hasValidScope, let envID {
+            do {
+                if let persisted = try loadPersistedThreadBaseline(environmentID: envID, threadID: rawThreadID),
+                   !persisted.payloadJSON.isEmpty
+                {
+                    return historyPages.mergeLatestPageParsed(
+                        scopedThreadID: scoped,
+                        pageJSON: persisted.payloadJSON
+                    )
+                }
+            } catch {
+                GoatCoreLog.warning("ConversationCache.loadThreadBaseline failed for \(scoped): \(error)")
+            }
+        }
+        return .empty
     }
 
     func mergeLatestPageWithHistoryCache(
@@ -894,11 +973,20 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         rawThreadID: String,
         pageJSON: String?
     ) -> (mergedPageJSON: String?, hasMoreHistory: Bool, oldestSeq: UInt64?) {
-        historyPages.mergeLatestPage(
-            scopedThreadID: scoped,
-            rawThreadID: rawThreadID,
-            pageJSON: pageJSON
-        )
+        let parsed = mergeLatestPageParsedWithHistoryCache(scoped: scoped, pageJSON: pageJSON)
+        guard !parsed.lines.isEmpty || !parsed.inheritedSegments.isEmpty || parsed.inheritedNextCursor != nil else {
+            return (pageJSON, parsed.hasMore, parsed.oldestSeq)
+        }
+        let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
+            lines: parsed.lines,
+            hasMore: parsed.hasMore,
+            threadID: rawThreadID,
+            foldedTurns: parsed.foldedTurns,
+            inheritedSegments: parsed.inheritedSegments,
+            inheritedNextCursor: parsed.inheritedNextCursor,
+            inheritedStatus: parsed.inheritedStatus
+        ) ?? pageJSON
+        return (encoded, parsed.hasMore, parsed.oldestSeq)
     }
 
     public func loadOlderThreadHistory(

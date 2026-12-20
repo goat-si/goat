@@ -126,18 +126,19 @@ public final class NoteDetailViewModel {
         environmentID: String,
         path: String,
         client: any GoatCoreClientProtocol,
-        outbox: GoatNotesOutboxStore = .shared,
+        outbox: GoatNotesOutboxStore? = nil,
         startEditing: Bool = false
     ) {
         self.environmentID = environmentID
         self.path = path
         self.client = client
-        self.outbox = outbox
+        let resolvedOutbox = outbox ?? GoatNotesOutboxStore.forClient(client)
+        self.outbox = resolvedOutbox
         self.canEdit = client.canEditNotes
         let last = path.split(separator: "/").last.map(String.init) ?? path
         self.title = last.hasSuffix(".md") ? String(last.dropLast(3)) : last
         self.isEditing = startEditing && client.canEditNotes
-        if let draft = outbox.entry(environmentID: environmentID, path: path) {
+        if let draft = resolvedOutbox.entry(environmentID: environmentID, path: path) {
             self.body = draft.body
             self.status = draft.status
             self.revision = draft.baseRevision
@@ -198,51 +199,109 @@ public final class NoteDetailViewModel {
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
+        let draftTitle = title
+        let draftBody = body
+        let draftStatus = status
+        let draftRevision = revision
+        let inFlightEntry: GoatNoteOutboxEntry
+        do {
+            if try outbox.isRevokedEnv(environmentID: environmentID) {
+                errorMessage = "This hub was revoked. Re-pair to edit notes."
+                return false
+            }
+            if let existing = outbox.entry(environmentID: environmentID, path: path) {
+                if existing.isConflict {
+                    _ = try outbox.resolveConflict(
+                        environmentID: environmentID,
+                        path: path,
+                        keepMine: true,
+                        newBaseRevision: draftRevision
+                    )
+                } else if existing.inFlight {
+                    // Recover any stale in-flight flag left behind by an interrupted save attempt.
+                    _ = try outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+                }
+            }
+            _ = try outbox.enqueue(
+                environmentID: environmentID,
+                path: path,
+                title: draftTitle,
+                body: draftBody,
+                status: draftStatus,
+                baseRevision: draftRevision
+            )
+            inFlightEntry = try outbox.markInFlight(environmentID: environmentID, path: path)
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+
         do {
             let outcome = try await client.writeNote(
                 environmentID: environmentID,
                 path: path,
-                body: body,
-                status: status,
-                baseRevision: revision
+                body: draftBody,
+                status: draftStatus,
+                baseRevision: draftRevision
             )
             switch outcome {
             case .saved(let doc):
+                let trimmedRev = doc.revision?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let ackRevision = (trimmedRev?.isEmpty == false) ? trimmedRev! : "saved-\(inFlightEntry.localUpdatedAtMs)"
+                let remaining = try? outbox.ack(
+                    environmentID: environmentID,
+                    path: path,
+                    sentUpdatedAtMs: inFlightEntry.localUpdatedAtMs,
+                    newRevision: ackRevision
+                )
                 title = doc.title
-                body = doc.body
-                status = doc.status
                 revision = doc.revision
-                savedBody = doc.body
-                savedStatus = doc.status
                 conflictCurrent = nil
-                outbox.remove(environmentID: environmentID, path: path)
-                isEditing = false
+                if let remaining {
+                    body = remaining.body
+                    status = remaining.status
+                    savedBody = doc.body
+                    savedStatus = doc.status
+                } else {
+                    body = doc.body
+                    status = doc.status
+                    savedBody = doc.body
+                    savedStatus = doc.status
+                    isEditing = false
+                }
                 return true
             case .conflict(let current):
                 conflictCurrent = current
-                outbox.upsert(GoatNoteOutboxEntry(
+                _ = try? outbox.markConflict(
                     environmentID: environmentID,
                     path: path,
-                    body: body,
-                    status: status,
-                    baseRevision: revision,
-                    conflictCurrent: current,
-                    lastError: "This note changed on the hub. Compare versions to resolve."
-                ))
+                    remote: current
+                )
                 errorMessage = "This note changed on the hub. Compare versions to resolve."
                 return false
             }
         } catch {
             let msg = error.localizedDescription
-            outbox.upsert(GoatNoteOutboxEntry(
-                environmentID: environmentID,
-                path: path,
-                body: body,
-                status: status,
-                baseRevision: revision,
-                conflictCurrent: conflictCurrent,
-                lastError: msg
-            ))
+            // Clear `inFlight` so the durable pending entry in Rust `NotesStoreHandle` remains retryable
+            // (unless the environment was revoked while this write was in flight).
+            if (try? outbox.isRevokedEnv(environmentID: environmentID)) != true {
+                _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
+                _ = try? outbox.enqueue(
+                    environmentID: environmentID,
+                    path: path,
+                    title: draftTitle,
+                    body: draftBody,
+                    status: draftStatus,
+                    baseRevision: draftRevision
+                )
+                if let conflictCurrent {
+                    _ = try? outbox.markConflict(
+                        environmentID: environmentID,
+                        path: path,
+                        remote: conflictCurrent
+                    )
+                }
+            }
             errorMessage = msg
             return false
         }
@@ -262,7 +321,7 @@ public final class NoteDetailViewModel {
         defer { isDeleting = false }
         do {
             try await client.deleteNote(environmentID: environmentID, path: path, baseRevision: revision)
-            outbox.remove(environmentID: environmentID, path: path)
+            _ = try? outbox.removeNoteOutbox(environmentID: environmentID, path: path)
             return true
         } catch {
             errorMessage = error.localizedDescription
