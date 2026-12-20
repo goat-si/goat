@@ -58,7 +58,6 @@ import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.domainkit.DomainButton
 import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainHeader
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
@@ -216,12 +215,11 @@ fun GitCommitDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        DomainHeader(
+        GitModalSheetHeader(
             title = commitTitle,
             subtitle = subtitle,
             onClose = { navigator.goBack() },
             closeLabel = stringResource(R.string.a8_git_cancel_commit),
-            showBottomBorder = false,
         )
 
         Column(

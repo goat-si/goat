@@ -2,17 +2,22 @@ package si.goat.mobile.features.pullrequests.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,6 +29,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +42,7 @@ import si.goat.mobile.ui.components.GoatMenu
 import si.goat.mobile.ui.components.GoatMenuAction
 import si.goat.mobile.ui.components.GoatSheetHeader
 import si.goat.mobile.ui.components.GoatTabHeader
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 
 /**
@@ -72,20 +79,76 @@ fun PullRequestMenuItem.toGoatMenuAction(onSelect: (PullRequestMenuItem) -> Unit
     destructive = destructive,
 )
 
-/** Card header: back circle, centred title with an optional subtitle, trailing circles (iOS navigation bar). */
+/** Card header: circular `<` back button, title (left-aligned or centered), trailing circles. */
 @Composable
 fun PullRequestCardHeader(
     title: String,
     onBack: (() -> Unit)?,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    titleAlignedStart: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    if (titleAlignedStart) {
+        val colors = GoatTheme.colors
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .background(colors.screen)
+                .windowInsetsPadding(WindowInsets.statusBars),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(GoatLayout.HeaderHeight)
+                    .padding(horizontal = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (onBack != null) {
+                    GoatHeaderCircleButton(
+                        icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                        contentDescription = "Back",
+                        onClick = onBack,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = if (onBack == null) 5.dp else 0.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (subtitle != null) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, content = actions)
+            }
+        }
+        return
+    }
     GoatTabHeader(
         modifier = modifier,
         leading = {
             if (onBack != null) {
-                GoatHeaderCircleButton(icon = Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", onClick = onBack)
+                GoatHeaderCircleButton(
+                    icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                    contentDescription = "Back",
+                    onClick = onBack,
+                )
             }
         },
         trailing = { Row(verticalAlignment = Alignment.CenterVertically, content = actions) },
@@ -202,7 +265,7 @@ fun PullRequestMenu(
     )
 }
 
-/** RN EmptyState (components/ui/EmptyState.tsx): centered title, detail and an optional action. */
+/** RN EmptyState (`PullRequests--empty-no-remote.png`): centered bold title, muted detail, optional action. */
 @Composable
 fun PullRequestEmptyState(
     title: String,
@@ -212,13 +275,13 @@ fun PullRequestEmptyState(
     onAction: (() -> Unit)? = null,
 ) {
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 48.dp),
+        modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 72.dp, bottom = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.SemiBold),
             color = GoatTheme.colors.foreground,
             textAlign = TextAlign.Center,
             modifier = Modifier.semantics { heading() },
@@ -226,10 +289,10 @@ fun PullRequestEmptyState(
         if (detail != null) {
             Text(
                 detail,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyLarge,
                 color = GoatTheme.colors.foregroundMuted,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 320.dp),
+                modifier = Modifier.widthIn(max = 300.dp),
             )
         }
         if (actionLabel != null && onAction != null) {

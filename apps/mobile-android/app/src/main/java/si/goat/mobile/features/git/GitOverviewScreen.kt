@@ -45,11 +45,6 @@ import si.goat.mobile.core.GitStackedAction
 import si.goat.mobile.core.GitStackedActionRequest
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.domainkit.DomainHeader
-import si.goat.mobile.features.domainkit.DomainHeaderIconButton
-import si.goat.mobile.features.domainkit.DomainListRow
-import si.goat.mobile.features.domainkit.DomainRowDivider
-import si.goat.mobile.features.domainkit.DomainSection
 import si.goat.mobile.features.pullrequests.thread.LinkedPullRequestRow
 import si.goat.mobile.features.pullrequests.thread.ThreadPullRequestsStateHolder
 import si.goat.mobile.features.pullrequests.ui.rememberRetained
@@ -58,6 +53,7 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
 
 data class GitOverviewUiState(
@@ -243,14 +239,13 @@ fun GitOverviewDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        DomainHeader(
+        GitModalSheetHeader(
             title = currentBranchLabel,
             subtitle = currentStatusSummary,
-            onBack = { navigator.goBack() },
-            showBottomBorder = false,
+            onClose = { navigator.goBack() },
             trailing = {
                 Box {
-                    DomainHeaderIconButton(
+                    GoatHeaderCircleButton(
                         icon = Icons.Rounded.MoreHoriz,
                         contentDescription = stringResource(R.string.a8_git_repo_options),
                         onClick = { optionsMenuOpen = true },
@@ -277,16 +272,16 @@ fun GitOverviewDestination(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             GitActionFailureCard(
                 notification = notification,
                 onDismiss = { GitActionStateStore.dismissNotification(route.ref) },
             )
 
-            DomainSection {
+            GitOverviewSectionCard {
                 var hasRows = false
 
                 menuItems.forEach { item ->
@@ -302,15 +297,16 @@ fun GitOverviewDestination(
                             hasOriginRemote = hasPrimaryRemote,
                         )
                     }
-                    if (hasRows) DomainRowDivider()
+                    if (hasRows) GitOverviewRowDivider()
                     hasRows = true
-                    DomainListRow(
+                    GitOverviewActionRow(
                         label = item.label.resolve(),
                         description = (disabledReason ?: gitOverviewRowStatusDetail(item, status))?.resolve(),
                         icon = gitMenuItemIcon(item.icon),
                         enabled = !effectiveDisabled,
+                        showChevron = true,
                         onClick = {
-                            if (effectiveDisabled) return@DomainListRow
+                            if (effectiveDisabled) return@GitOverviewActionRow
                             when {
                                 item.kind == GitMenuItemKind.OPEN_PR -> {
                                     val prUrl = status?.pr?.takeIf { it.state == "open" }?.url
@@ -340,21 +336,22 @@ fun GitOverviewDestination(
                         isRepo = isRepo,
                         gitPullSupported = gitPullSupported,
                     )
-                    if (hasRows) DomainRowDivider()
+                    if (hasRows) GitOverviewRowDivider()
                     hasRows = true
-                    DomainListRow(
+                    GitOverviewActionRow(
                         label = stringResource(R.string.a8_git_pull_latest),
                         description = pullState.description.resolve(),
                         icon = PullIcon,
                         enabled = !pullState.disabled,
+                        showChevron = true,
                         onClick = { controller.pullLatest() },
                     )
                 }
 
                 if (canOpenReview) {
-                    if (hasRows) DomainRowDivider()
+                    if (hasRows) GitOverviewRowDivider()
                     hasRows = true
-                    DomainListRow(
+                    GitOverviewActionRow(
                         label = stringResource(R.string.a8_git_review_changes),
                         description = stringResource(R.string.a8_git_review_changes_desc),
                         icon = Icons.Rounded.RateReview,
@@ -374,9 +371,9 @@ fun GitOverviewDestination(
                     )
                 }
 
-                if (hasRows) DomainRowDivider()
+                if (hasRows) GitOverviewRowDivider()
                 hasRows = true
-                DomainListRow(
+                GitOverviewActionRow(
                     label = stringResource(R.string.a8_git_branches_and_worktrees),
                     description = stringResource(
                         if (canManageBranchRefs) {
@@ -399,13 +396,14 @@ fun GitOverviewDestination(
                 // performs the link, so its gate decides (a hidden row is better than a dialog that does nothing).
                 if (linkedPrState.canLink) {
                     val singular = stringResource(terminology.singularRes)
-                    if (hasRows) DomainRowDivider()
+                    if (hasRows) GitOverviewRowDivider()
                     hasRows = true
-                    DomainListRow(
+                    GitOverviewActionRow(
                         label = stringResource(R.string.a8_git_link_cr, singular),
                         description = stringResource(R.string.a8_git_link_cr_desc, singular),
                         icon = Icons.Rounded.Link,
                         enabled = !busy,
+                        showChevron = true,
                         onClick = { linkDialogOpen = true },
                     )
                 }
@@ -413,7 +411,7 @@ fun GitOverviewDestination(
 
             if (linkedPrState.lines.isNotEmpty()) {
                 // RN ListSection "Linked {plural}" with LinkedPullRequestRow (GitOverviewSheet.tsx:354-366).
-                DomainSection(title = stringResource(R.string.a8_git_linked_crs, linkedPrState.terminology.plural)) {
+                GitOverviewSectionCard(title = stringResource(R.string.a8_git_linked_crs, linkedPrState.terminology.plural)) {
                     linkedPrState.lines.forEachIndexed { index, line ->
                         LinkedPullRequestRow(
                             line = line,
@@ -436,7 +434,7 @@ fun GitOverviewDestination(
             }
 
             if (!status?.worktreePath.isNullOrBlank()) {
-                DomainSection(title = stringResource(R.string.a8_git_worktree)) {
+                GitOverviewSectionCard(title = stringResource(R.string.a8_git_worktree)) {
                     SelectionContainer {
                         Text(
                             text = status!!.worktreePath!!,

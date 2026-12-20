@@ -1,5 +1,6 @@
 package si.goat.mobile.features.git
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.ViewColumn
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -26,7 +28,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -47,11 +48,11 @@ import si.goat.mobile.core.GitRefKind
 import si.goat.mobile.core.GitThreadStatusSnapshot
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.domainkit.DomainButtonTone
-import si.goat.mobile.features.domainkit.DomainHeader
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
 
 data class GitBranchesUiState(
     val status: GitThreadStatusSnapshot? = null,
@@ -323,19 +324,18 @@ fun GitBranchesDestination(
             .fillMaxWidth()
             .background(colors.card),
     ) {
-        DomainHeader(
+        GitModalSheetHeader(
             title = stringResource(R.string.a8_git_branches_and_worktrees),
-            onBack = { navigator.goBack() },
-            showBottomBorder = false,
+            onClose = { navigator.goBack() },
         )
 
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp)
+                .padding(horizontal = 16.dp)
                 .padding(top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             GitActionFailureCard(
                 notification = notification,
@@ -343,11 +343,7 @@ fun GitBranchesDestination(
             )
 
             GitSheetCard {
-                Text(
-                    text = newBranchHeading,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                )
+                GitSheetCardSectionLabel(text = newBranchHeading)
                 GitSheetTextField(
                     value = uiState.newBranchName,
                     onValueChange = controller::updateNewBranchName,
@@ -355,10 +351,9 @@ fun GitBranchesDestination(
                     accessibilityLabel = stringResource(R.string.a8_git_new_branch_name),
                     enabled = !busy,
                 )
-                GitSheetActionButton(
+                GitInlineActionButton(
                     label = stringResource(R.string.a8_git_create_and_checkout),
                     icon = Icons.Rounded.Add,
-                    tone = DomainButtonTone.Primary,
                     enabled = uiState.canManageBranchRefs && !busy && uiState.newBranchName.trim().isNotEmpty(),
                     onClick = {
                         controller.createAndCheckoutBranch(
@@ -370,27 +365,13 @@ fun GitBranchesDestination(
             }
 
             GitSheetCard {
-                Text(
-                    text = stringResource(R.string.a8_git_new_worktree),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
-                )
-                Text(
-                    text = stringResource(R.string.a8_git_base_branch),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foregroundMuted,
-                )
+                GitSheetCardSectionLabel(text = stringResource(R.string.a8_git_new_worktree))
                 GitSheetTextField(
                     value = uiState.worktreeBaseBranch,
                     onValueChange = controller::updateWorktreeBaseBranch,
                     placeholder = stringResource(R.string.a8_git_placeholder_base_branch),
                     accessibilityLabel = stringResource(R.string.a8_git_worktree_base_branch),
                     enabled = !busy,
-                )
-                Text(
-                    text = newBranchHeading,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.foregroundMuted,
                 )
                 GitSheetTextField(
                     value = uiState.worktreeBranchName,
@@ -399,10 +380,9 @@ fun GitBranchesDestination(
                     accessibilityLabel = stringResource(R.string.a8_git_worktree_branch_name),
                     enabled = !busy,
                 )
-                GitSheetActionButton(
+                GitInlineActionButton(
                     label = stringResource(R.string.a8_git_create_worktree),
                     icon = Icons.Rounded.ViewColumn,
-                    tone = DomainButtonTone.Primary,
                     enabled = uiState.canCreateWorktree &&
                         !busy &&
                         uiState.worktreeBaseBranch.trim().isNotEmpty() &&
@@ -419,9 +399,9 @@ fun GitBranchesDestination(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = stringResource(R.string.a8_git_existing_branches),
-                    style = MaterialTheme.typography.labelLarge,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foregroundMuted,
-                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                 )
                 when {
                     uiState.branchesLoading -> {
@@ -429,7 +409,7 @@ fun GitBranchesDestination(
                             text = stringResource(R.string.a8_git_loading_branches),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                         )
                     }
                     uiState.localBranches.isEmpty() -> {
@@ -437,7 +417,7 @@ fun GitBranchesDestination(
                             text = stringResource(R.string.a8_git_no_local_branches),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                         )
                     }
                     else -> {
@@ -445,11 +425,15 @@ fun GitBranchesDestination(
                             val occupiedElsewhere = uiState.isBranchOccupiedElsewhere(branch)
                             val rowEnabled = uiState.canManageBranchRefs && !busy && !occupiedElsewhere
                             val subtitle = uiState.branchSubtitle(branch).resolve()
-                            Column(
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = if (branch.current) colors.navSelectedIndicator else colors.card,
+                                border = BorderStroke(
+                                    GoatTokens.BorderWidth,
+                                    if (branch.current) colors.foregroundMuted else colors.border,
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (branch.current) colors.navSelectedIndicator else colors.groupedCard)
                                     .alpha(if (rowEnabled) 1f else 0.45f)
                                     .clickable(enabled = rowEnabled, role = Role.Button) {
                                         controller.checkoutBranch(
@@ -458,20 +442,25 @@ fun GitBranchesDestination(
                                             onSuccess = { navigator.goBack() },
                                         )
                                     }
-                                    .semantics(mergeDescendants = true) { selected = branch.current }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    .semantics(mergeDescendants = true) { selected = branch.current },
                             ) {
-                                Text(
-                                    text = branch.name,
-                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.foreground,
-                                )
-                                Text(
-                                    text = subtitle,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = colors.foregroundMuted,
-                                )
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = branch.name,
+                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.foreground,
+                                    )
+                                    Text(
+                                        text = subtitle,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foregroundMuted,
+                                    )
+                                }
                             }
                         }
                     }
