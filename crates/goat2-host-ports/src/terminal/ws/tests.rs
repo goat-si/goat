@@ -337,7 +337,7 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut slow) = mpsc::channel::<crate::ws::Tagged>(2);
+    let (frames, mut slow) = mpsc::channel::<crate::ws::TaggedTerminal>(2);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -382,7 +382,8 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
             .await
             .unwrap()
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         assert_eq!(frame["type"], expected, "{frame}");
         if expected == "terminal_status" {
             assert_eq!(frame["status"], "running", "{frame}");
@@ -396,7 +397,8 @@ async fn a_slow_client_holds_two_frames_and_catches_up_from_the_buffer_with_a_ga
             .await
             .unwrap()
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         assert_eq!(frame["type"], "terminal_output");
         delivered += frame["data"].as_str().unwrap().len();
         gap |= frame["gap"] == true;
@@ -430,7 +432,7 @@ async fn lifecycle_frames(
     terminal_id: &str,
     after: Option<TerminalCursor>,
 ) -> (Value, Value) {
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -450,6 +452,7 @@ async fn lifecycle_frames(
             .unwrap()
             .unwrap()
             .0
+            .into_json_value()
     };
     let status = next().await;
     let resume = next().await;
@@ -498,8 +501,8 @@ async fn viewer(
     sub_id: &str,
     resizes: bool,
     grid: (u16, u16),
-) -> mpsc::Receiver<crate::ws::Tagged> {
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+) -> mpsc::Receiver<crate::ws::TaggedTerminal> {
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -518,7 +521,8 @@ async fn viewer(
             .await
             .expect("first paint")
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break;
         }
@@ -536,10 +540,13 @@ async fn viewer(
 }
 
 /// The next `terminal_resized` frame, or None when none comes within `wait`.
-async fn next_resized(rx: &mut mpsc::Receiver<crate::ws::Tagged>, wait: Duration) -> Option<Value> {
+async fn next_resized(
+    rx: &mut mpsc::Receiver<crate::ws::TaggedTerminal>,
+    wait: Duration,
+) -> Option<Value> {
     tokio::time::timeout(wait, async {
         loop {
-            let f = rx.recv().await?.0;
+            let f = rx.recv().await?.0.into_json_value();
             if f["type"] == "terminal_resized" {
                 return Some(f);
             }
@@ -664,7 +671,7 @@ async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
         .await
         .unwrap();
     // One frame of room and nobody reading: the stream blocks on its first frames.
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(1);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -691,7 +698,8 @@ async fn output_after_a_resize_follows_the_resize_frame_for_a_slow_viewer() {
             .await
             .expect("the stream goes on")
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         if f["type"] == "terminal_resized" && f["cols"] == 132 {
             shown_at_resize = Some(shown.clone());
         }
@@ -712,7 +720,7 @@ async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(1);
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(1);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -740,7 +748,8 @@ async fn a_clear_then_a_resize_keep_their_order_for_a_slow_viewer() {
             .await
             .expect("the stream goes on")
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         let data = f["data"].as_str().unwrap_or_default().to_owned();
         if f["reset"] == true {
             order.push("reset".to_owned());
@@ -780,7 +789,7 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -799,7 +808,8 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
             .await
             .unwrap()
             .unwrap()
-            .0;
+            .0
+            .into_json_value();
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break f;
         }
@@ -809,7 +819,8 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
         .await
         .unwrap()
         .unwrap()
-        .0;
+        .0
+        .into_json_value();
     assert_eq!(reset["reset"], true, "{reset}");
     assert_eq!(reset["data"], "");
     assert_eq!(reset["cursor"]["position"], 0);
@@ -819,10 +830,47 @@ async fn a_clear_resets_every_open_view_then_output_continues() {
         .await
         .unwrap()
         .unwrap()
-        .0;
+        .0
+        .into_json_value();
     assert_eq!(next["data"], "after");
     assert_eq!(next["cursor"]["epoch"], reset["cursor"]["epoch"]);
     assert!(next.get("reset").is_none());
+}
+
+#[tokio::test]
+async fn streams_raw_pty_bytes_preserving_split_korean_and_emoji_utf8_across_chunks() {
+    let core = FakeCore::start(vec![]).await;
+    let service = resize_test_service(&core);
+    let info = service
+        .open("thr_1", "/work", vec![], 80, 24)
+        .await
+        .unwrap();
+    let mut rx = viewer(&service, &info.address, "utf8-sub", false, (80, 24)).await;
+
+    // Emit 3-byte Korean ("안녕") and 4-byte emoji ("🚀") split mid-character across PTY writes.
+    let expected = "안녕🚀끝".as_bytes();
+    core.emit(&info.address, &expected[..2]); // partial '안' (2/3 bytes)
+    core.emit(&info.address, &expected[2..8]); // remainder of '안' + '녕' + 2/4 bytes of '🚀'
+    core.emit(&info.address, &expected[8..]); // remainder of '🚀' + '끝'
+
+    let mut received = Vec::new();
+    while received.len() < expected.len() {
+        let frame = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("utf8 output frame")
+            .expect("stream open")
+            .0;
+        if let crate::ws::TerminalOutFrame::Output { data, .. } = frame {
+            // Every chunk emitted while running is valid UTF-8 (no mid-character split / U+FFFD).
+            assert!(
+                std::str::from_utf8(&data).is_ok(),
+                "chunk must never split a multi-byte UTF-8 sequence: {data:?}"
+            );
+            received.extend_from_slice(&data);
+        }
+    }
+    assert_eq!(received, expected);
+    assert_eq!(std::str::from_utf8(&received).unwrap(), "안녕🚀끝");
 }
 
 #[tokio::test]
@@ -839,7 +887,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
         .open("thr_1", "/work", vec![], 80, 24)
         .await
         .unwrap();
-    let (frames, mut rx) = mpsc::channel::<crate::ws::Tagged>(64);
+    let (frames, mut rx) = mpsc::channel::<crate::ws::TaggedTerminal>(64);
     tokio::spawn(stream(
         service.clone(),
         Out {
@@ -854,7 +902,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
         24,
     ));
     loop {
-        let f = rx.recv().await.unwrap().0;
+        let f = rx.recv().await.unwrap().0.into_json_value();
         if f["data"].as_str().is_some_and(|d| d.contains("PAINT")) {
             break;
         }
@@ -862,7 +910,7 @@ async fn a_restart_the_core_cannot_attach_yet_is_not_retried_in_a_spin() {
     core.refuse_attach(true);
     core.close_streams(&info.address, json!({"reason": "signaled", "signal": 9}));
     loop {
-        if rx.recv().await.unwrap().0["type"] == "terminal_exited" {
+        if rx.recv().await.unwrap().0.into_json_value()["type"] == "terminal_exited" {
             break;
         }
     }

@@ -646,7 +646,7 @@ async fn upgrade(
 /// One frame on a connection's outgoing queue, with the subscription that queued it.
 // `Tagged` lives in goat2-host-ports (PART_HOT Wave 2 W2-ports): the terminal and forge WebSocket handlers
 // moved there send it.
-pub(crate) use goat2_host_ports::ws::Tagged;
+pub(crate) use goat2_host_ports::ws::{Tagged, TaggedTerminal, TerminalOutFrame};
 
 // The per-host test-only overflow trigger lives in goat2-host-peer (PART_HOT Wave 0b).
 pub use goat2_host_peer::overflow::OverflowTrigger;

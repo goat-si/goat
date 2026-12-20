@@ -64,7 +64,7 @@ fn exit_frame(sub_id: &str, terminal_id: &str, reason: &Value) -> HostFrame {
 /// One subscription's frames: through the connection's bounded terminal queue, so a slow client makes
 /// the stream wait (and later catch up from the buffer) instead of growing host memory.
 pub(super) struct Out {
-    pub(super) frames: mpsc::Sender<crate::ws::Tagged>,
+    pub(super) frames: mpsc::Sender<crate::ws::TaggedTerminal>,
     /// This subscription is still current ([crate::ws::Sub]): it stops sending once it is not.
     pub(super) live: Arc<AtomicBool>,
     pub(super) sub_id: String,
@@ -81,7 +81,10 @@ impl Out {
         match serde_json::to_value(frame) {
             Ok(value) => self
                 .frames
-                .send((value, Some(self.live.clone())))
+                .send((
+                    crate::ws::TerminalOutFrame::Json(value),
+                    Some(self.live.clone()),
+                ))
                 .await
                 .is_ok(),
             Err(_) => false,
@@ -101,18 +104,24 @@ impl Out {
     }
 
     async fn output(&self, epoch: u64, read: &HistoryRead, reset: bool) -> bool {
-        self.send(HostFrame::TerminalOutput {
-            sub_id: self.sub_id.clone(),
-            terminal_id: self.terminal_id.clone(),
-            cursor: WireCursor {
-                epoch,
-                position: read.position,
-            },
-            data: String::from_utf8_lossy(&read.data).into_owned(),
-            gap: read.gap.then_some(true),
-            reset: reset.then_some(true),
-        })
-        .await
+        if !self.live.load(Ordering::SeqCst) {
+            return false;
+        }
+        self.frames
+            .send((
+                crate::ws::TerminalOutFrame::Output {
+                    sub_id: self.sub_id.clone(),
+                    terminal_id: self.terminal_id.clone(),
+                    epoch,
+                    position: read.position,
+                    gap: read.gap,
+                    reset,
+                    data: read.data.clone(),
+                },
+                Some(self.live.clone()),
+            ))
+            .await
+            .is_ok()
     }
 
     /// The terminal's grid, for a client that asked for it, unless a newer one of this attach was

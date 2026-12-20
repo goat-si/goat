@@ -434,7 +434,7 @@ export class GhosttyTerminalCore {
     }
   }
 
-  resetAndWrite(data: string): void {
+  resetAndWrite(data: string | Uint8Array): void {
     this.ensureActive();
     this.runtime.call("ghostty_terminal_reset", this.terminal);
     // RIS restores the built-in steady cursor; reapply the embedder default before replay.

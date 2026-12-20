@@ -4,7 +4,12 @@ import { HostClient } from "../host/client.ts";
 import { memoryStorage } from "../host/outbox.ts";
 import type { Transport } from "../host/transport.ts";
 import type { ClientFrame, HostFrame } from "../host/wire.ts";
-import { terminalOutputReplay } from "../../../../packages/client-runtime/src/state/terminalSession";
+import {
+  INITIAL_TERMINAL_OUTPUT_CURSOR,
+  readTerminalOutputBytesUpdate,
+  terminalOutputReplay,
+} from "../../../../packages/client-runtime/src/state/terminalSession";
+import { terminalRuntime } from "../terminal/terminalRuntime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
 import { GOAT2_ENVIRONMENT_ID } from "../environment";
 import { installTerminalHost, setTerminalVisible, terminalEnvironment } from "./terminal";
@@ -210,4 +215,120 @@ it("keeps a remote_unreachable subscription error recoverable (starting) instead
     expect(error()).toBe("Studio is offline");
     expect(replay()).toBe("$ ");
   });
+});
+
+it("streams raw Uint8Array terminal_output across split Korean and emoji UTF-8 boundaries and distinguishes binary reset from clear", () => {
+  const sent: ClientFrame[] = [];
+  const receivers = new Set<(frame: HostFrame) => void>();
+  const transport: Transport = {
+    state: "open",
+    send: (frame) => { sent.push(frame); },
+    onFrame(receive) {
+      receivers.add(receive);
+      return () => { receivers.delete(receive); };
+    },
+    onState: () => () => {},
+    close: () => {},
+  };
+  const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+  const threadId = ThreadId.make("t-binary-utf8");
+  const terminalId = "t-bin";
+  const removeHost = installTerminalHost(client);
+  setTerminalVisible(threadId, true);
+  const atom = terminalEnvironment.attach({ environmentId: GOAT2_ENVIRONMENT_ID, input: { threadId, terminalId } });
+  const unmount = appAtomRegistry.mount(atom);
+  try {
+    const subscribe = sent.find((frame) => frame.type === "subscribe_terminal");
+    expect(subscribe?.terminalId).toBe(terminalId);
+    const subId = subscribe!.subId;
+    const emit = (frame: unknown) => {
+      for (const receive of receivers) receive(frame as HostFrame);
+    };
+    const buffer = () => {
+      const result = appAtomRegistry.get(atom);
+      if (result._tag !== "Success") throw new Error("Expected an attached terminal");
+      return result.value;
+    };
+
+    const full = new TextEncoder().encode("안녕하세요 🚀 완료");
+    const c1 = full.subarray(0, 2); // splits '안'
+    const c2 = full.subarray(2, 18); // spans into '🚀'
+    const c3 = full.subarray(18); // finishes '🚀 완료'
+
+    // Initial binary reset frame (data is empty string; bytes carries payload) must NOT be misclassified as clear.
+    emit({
+      type: "terminal_output",
+      subId,
+      terminalId,
+      cursor: { epoch: 1, position: c1.byteLength },
+      data: "",
+      bytes: c1,
+      reset: true,
+    });
+    let cursor = readTerminalOutputBytesUpdate(buffer().output, INITIAL_TERMINAL_OUTPUT_CURSOR);
+    expect(cursor.type).toBe("reset");
+    expect(cursor.type === "reset" ? Array.from(cursor.bytes) : []).toEqual(Array.from(c1));
+
+    emit({
+      type: "terminal_output",
+      subId,
+      terminalId,
+      cursor: { epoch: 1, position: c1.byteLength + c2.byteLength },
+      data: "",
+      bytes: c2,
+    });
+    const u2 = readTerminalOutputBytesUpdate(buffer().output, cursor.cursor);
+    expect(u2.type).toBe("append");
+    expect(u2.type === "append" ? Array.from(u2.bytes) : []).toEqual(Array.from(c2));
+
+    emit({
+      type: "terminal_output",
+      subId,
+      terminalId,
+      cursor: { epoch: 1, position: full.byteLength },
+      data: "",
+      bytes: c3,
+    });
+    const u3 = readTerminalOutputBytesUpdate(buffer().output, u2.cursor);
+    expect(u3.type).toBe("append");
+    expect(u3.type === "append" ? Array.from(u3.bytes) : []).toEqual(Array.from(c3));
+
+    // Reassembled replay and terminalRuntime tail both have zero replacement characters.
+    expect(terminalOutputReplay(buffer().output)).toBe("안녕하세요 🚀 완료");
+    expect(terminalRuntime.tail(threadId, terminalId)).toContain("안녕하세요 🚀 완료");
+    expect(terminalRuntime.tail(threadId, terminalId)).not.toContain("\uFFFD");
+
+    // Non-empty binary reset starts a fresh generation with its payload (never a clear).
+    const beforeGen = buffer().output.generation;
+    const nextResetBytes = new TextEncoder().encode("재시작 🎉");
+    emit({
+      type: "terminal_output",
+      subId,
+      terminalId,
+      cursor: { epoch: 2, position: nextResetBytes.byteLength },
+      data: "",
+      bytes: nextResetBytes,
+      reset: true,
+    });
+    expect(buffer().output.generation).not.toBe(beforeGen);
+    expect(terminalOutputReplay(buffer().output)).toBe("재시작 🎉");
+
+    // Empty binary reset (bytes.byteLength === 0) IS treated as an in-place clear.
+    const clearedGen = buffer().output.generation;
+    emit({
+      type: "terminal_output",
+      subId,
+      terminalId,
+      cursor: { epoch: 3, position: 0 },
+      data: "",
+      bytes: new Uint8Array(0),
+      reset: true,
+    });
+    expect(buffer().output.generation).toBe(clearedGen);
+    expect(terminalOutputReplay(buffer().output)).toContain("\u001b[H\u001b[2J\u001b[3J");
+  } finally {
+    unmount();
+    setTerminalVisible(threadId, false);
+    removeHost();
+  }
 });

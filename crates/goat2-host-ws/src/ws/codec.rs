@@ -60,6 +60,19 @@ impl ConnTransport {
     /// Takes one binary frame from the client, demultiplexing `Z1` (`client_ws.zstd/1`) and
     /// `GSB1` (SchemaBinary) by magic without collision.
     pub(super) fn inbound_binary(&mut self, bytes: &[u8]) -> Inbound {
+        if bytes.starts_with(&crate::terminal::ws::binary::MAGIC) {
+            return if self.terminal_ws_binary() {
+                close(
+                    CLOSE_PROTOCOL_ERROR,
+                    "terminal_ws.binary/1 is host-to-client only",
+                )
+            } else {
+                close(
+                    CLOSE_UNSUPPORTED_DATA,
+                    "terminal_ws.binary/1 was not negotiated",
+                )
+            };
+        }
         if bytes.starts_with(&client_compression::MAGIC) {
             return match client_compression::decode_binary_envelope(
                 bytes,

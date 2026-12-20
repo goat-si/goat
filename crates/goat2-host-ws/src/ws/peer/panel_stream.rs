@@ -37,7 +37,7 @@ pub(super) async fn panel_stream_connection(
     let providers_subs: crate::ws::ProvidersFlush = Arc::new(std::sync::Mutex::new(HashMap::new()));
     let refresh_permits = Arc::new(tokio::sync::Semaphore::new(MAX_PEER_RPC_IN_FLIGHT));
     let (terminal_tx, mut terminal_rx) =
-        mpsc::channel::<crate::ws::Tagged>(crate::terminal::ws::TERMINAL_FRAMES);
+        mpsc::channel::<crate::ws::TaggedTerminal>(crate::terminal::ws::TERMINAL_FRAMES);
     let mut terminal_conn = crate::terminal::ws::Conn::new(terminal_tx);
     let mut files_conn = crate::files::ws::Conn::default();
     let (terminal_ctrl_tx, mut terminal_ctrl_rx) = mpsc::unbounded_channel::<crate::ws::Tagged>();
@@ -808,11 +808,11 @@ pub(super) async fn panel_stream_connection(
                 if !ok { break; }
                 last_seen = Instant::now();
             }
-            Some((value, live)) = terminal_rx.recv() => {
+            Some((frame, live)) = terminal_rx.recv() => {
                 if !crate::ws::retired(&live) {
                     let ok = write_panel_frame(
                         &mut sink,
-                        crate::ws::within_frame_cap(value.to_string()),
+                        crate::ws::within_frame_cap(frame.into_json_value().to_string()),
                         &panel_peer,
                         &mut members,
                         &mut timer,

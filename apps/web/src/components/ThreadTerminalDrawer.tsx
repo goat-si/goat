@@ -19,7 +19,8 @@ import {
 } from "~/lib/atomCommands.ts";
 import {
   INITIAL_TERMINAL_OUTPUT_CURSOR,
-  readTerminalOutputUpdate,
+  readTerminalOutputBytesUpdate,
+  type TerminalOutputBytesUpdate,
   type TerminalOutputCursor,
   type TerminalOutputUpdate,
   type TerminalSessionState,
@@ -125,12 +126,12 @@ function writeSystemMessage(
 
 export function writeTerminalOutputUpdate(
   terminal: Pick<GhosttyTerminalSurface, "resetAndWrite" | "write">,
-  update: TerminalOutputUpdate,
+  update: TerminalOutputUpdate | TerminalOutputBytesUpdate,
 ): void {
   if (update.type === "reset") {
-    terminal.resetAndWrite(update.data);
+    terminal.resetAndWrite("bytes" in update ? update.bytes : update.data);
   } else if (update.type === "append") {
-    terminal.write(update.data);
+    terminal.write("bytes" in update ? update.bytes : update.data);
   }
 }
 
@@ -155,7 +156,7 @@ export function synchronizeTerminalOutput(
   cursor: TerminalOutputCursor,
 ): TerminalOutputCursor {
   if (session.version === 0) return cursor;
-  const update = readTerminalOutputUpdate(session.output, cursor);
+  const update = readTerminalOutputBytesUpdate(session.output, cursor);
   if (update.type === "none") return update.cursor;
   const cells = terminal.getSelectionCellCount();
   const compared = cells <= MAX_COMPARED_SELECTION_CELLS;
@@ -694,11 +695,11 @@ function TerminalSessionViewport({
       }
       const latestSession = readTerminalSession();
       terminal.setSharedGrid(latestSession.grid);
-      const initialOutput = readTerminalOutputUpdate(
+      const initialOutput = readTerminalOutputBytesUpdate(
         latestSession.output,
         INITIAL_TERMINAL_OUTPUT_CURSOR,
       );
-      if (initialOutput.type === "reset" && initialOutput.data.length > 0) {
+      if (initialOutput.type === "reset" && initialOutput.bytes.byteLength > 0) {
         writeTerminalOutputUpdate(terminal, initialOutput);
       }
       outputCursorRef.current = initialOutput.cursor;

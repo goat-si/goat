@@ -2,7 +2,15 @@
 // Wake policy adapts v1 supervisor.ts:380-400,760-790,1195 and connectedLease.ts:45-70 @ 502ef3875c5.
 // GOAT 2 has no client probe: a host frame within one ping interval plus 3s proves liveness.
 import { PING_INTERVAL_SECS } from "@goat2/contracts-rs";
-import { createReconnectBackoff, createSilenceWatchdog, parseInboundWireMessage, type BackoffPolicy } from "@goat2/client";
+import {
+  TERMINAL_WS_BINARY_CAP,
+  createReconnectBackoff,
+  createSilenceWatchdog,
+  decodeTerminalBinaryFrame,
+  isTerminalBinaryFrame,
+  parseInboundWireMessage,
+  type BackoffPolicy,
+} from "@goat2/client";
 import type { ClientWsZstdCodec, ClientWsZstdGrantedMode } from "@goat2/client/client-ws-zstd";
 import type { DesktopWakeup } from "./desktopWakeups.ts";
 import type { ClientFrame, HostFrame } from "./wire.ts";
@@ -101,9 +109,14 @@ export class WebSocketTransport implements Transport {
   private token: string;
   private stopEndpointUpdates: (() => void) | null = null;
   private zstdCodec: ClientWsZstdCodec | null = null;
+  private zstdLoadSettled = false;
   private zstdMode: ClientWsZstdGrantedMode = "off";
-  private zstdOfferedForWs: WebSocket | null = null;
   private zstdDisabled = false;
+  private terminalBinaryGranted = false;
+  private terminalBinaryDisabled = false;
+  private transportOfferedForWs: WebSocket | null = null;
+  private zstdOfferedForWs: WebSocket | null = null;
+  private terminalBinaryOfferedForWs: WebSocket | null = null;
   private readonly loadZstdCodec: () => Promise<ClientWsZstdCodec | null>;
 
   constructor(
@@ -271,22 +284,52 @@ export class WebSocketTransport implements Transport {
     ws.binaryType = "arraybuffer";
     this.ws = ws;
     this.zstdMode = "off";
+    this.terminalBinaryGranted = false;
+    this.transportOfferedForWs = null;
     this.zstdOfferedForWs = null;
-    if (!this.zstdDisabled && this.zstdCodec === null) {
+    this.terminalBinaryOfferedForWs = null;
+    if (!this.zstdDisabled && !this.zstdLoadSettled) {
       void this.warmZstdCodec(ws);
     }
     ws.onopen = () => {
       if (this.ws !== ws) return;
       this.backoff.reset();
-      // If the lazy codec is already resident, negotiate ahead of initial subscriptions;
-      // otherwise open immediately in identity mode and negotiate once the chunk resolves.
-      this.maybeOfferClientWsZstd(ws);
+      // Host latches on the first valid `transport_negotiate` frame; send one combined
+      // offer as soon as the lazy zstd codec load has settled (or immediately if settled).
+      this.maybeOfferTransportCapabilities(ws);
       this.setState("open");
     };
     ws.onmessage = (ev) => {
       if (this.ws !== ws) return;
       this.stopProbe();
       const isBinary = typeof ev.data !== "string";
+      if (isBinary) {
+        const rawBytes =
+          ev.data instanceof Uint8Array
+            ? ev.data
+            : ev.data instanceof ArrayBuffer
+              ? new Uint8Array(ev.data)
+              : ArrayBuffer.isView(ev.data)
+                ? new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength)
+                : null;
+        if (rawBytes !== null && isTerminalBinaryFrame(rawBytes)) {
+          if (!this.terminalBinaryGranted) {
+            this.terminalBinaryDisabled = true;
+            ws.close(4007, "terminal_ws_binary_unnegotiated");
+            return;
+          }
+          const decoded = decodeTerminalBinaryFrame(rawBytes);
+          if (!decoded.ok) {
+            this.terminalBinaryDisabled = true;
+            this.terminalBinaryGranted = false;
+            ws.close(4007, "terminal_ws_binary_decode_error");
+            return;
+          }
+          const frame = decoded.frame as unknown as HostFrame;
+          for (const cb of this.frameCbs) cb(frame);
+          return;
+        }
+      }
       const parsed = parseInboundWireMessage(ev.data, (bytes) => {
         if (this.zstdCodec === null || this.zstdMode === "off") return null;
         const decoded = this.zstdCodec.decodeBinary(bytes, this.zstdMode);
@@ -304,10 +347,17 @@ export class WebSocketTransport implements Transport {
         return;
       }
       if (parsed.frame.type === "transport_negotiated") {
-        if (this.zstdCodec !== null) {
+        if (this.zstdCodec !== null && this.zstdOfferedForWs === ws) {
           const negotiated = this.zstdCodec.parseNegotiated(parsed.frame);
           this.zstdMode = negotiated.mode;
+        } else {
+          this.zstdMode = "off";
         }
+        const granted = (parsed.frame as { granted?: unknown }).granted;
+        this.terminalBinaryGranted =
+          this.terminalBinaryOfferedForWs === ws &&
+          Array.isArray(granted) &&
+          granted.includes(TERMINAL_WS_BINARY_CAP);
         return;
       }
       const frame = parsed.frame as unknown as HostFrame;
@@ -317,7 +367,10 @@ export class WebSocketTransport implements Transport {
       if (this.ws !== ws) return;
       this.ws = null;
       this.zstdMode = "off";
+      this.terminalBinaryGranted = false;
+      this.transportOfferedForWs = null;
       this.zstdOfferedForWs = null;
+      this.terminalBinaryOfferedForWs = null;
       this.stopProbe();
       this.setState("closed");
       this.scheduleReconnect();
@@ -325,24 +378,54 @@ export class WebSocketTransport implements Transport {
   }
 
   private async warmZstdCodec(ws: WebSocket) {
-    const codec = await this.loadZstdCodec();
+    let codec: ClientWsZstdCodec | null = null;
+    try {
+      codec = await this.loadZstdCodec();
+    } catch {
+      codec = null;
+    }
+    this.zstdLoadSettled = true;
     if (codec === null) {
       this.zstdDisabled = true;
-      return;
+    } else {
+      this.zstdCodec = codec;
     }
-    this.zstdCodec = codec;
     if (this.closed || this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    this.maybeOfferClientWsZstd(ws);
+    this.maybeOfferTransportCapabilities(ws);
   }
 
-  private maybeOfferClientWsZstd(ws: WebSocket) {
-    if (this.zstdDisabled || this.zstdCodec === null || this.zstdOfferedForWs === ws) return;
+  private maybeOfferTransportCapabilities(ws: WebSocket) {
+    if (this.transportOfferedForWs === ws) return;
     if (this.ws !== ws || ws.readyState !== WebSocket.OPEN) return;
-    this.zstdOfferedForWs = ws;
+    if (!this.zstdDisabled && !this.zstdLoadSettled) return;
+
+    const offer: string[] = [];
+    let offeredZstd = false;
+    let offeredTerminalBinary = false;
+    if (!this.zstdDisabled && this.zstdCodec !== null) {
+      const zstdOffer = JSON.parse(this.zstdCodec.offerFrame()) as { offer?: unknown };
+      if (Array.isArray(zstdOffer.offer)) {
+        for (const token of zstdOffer.offer) {
+          if (typeof token === "string") offer.push(token);
+        }
+        offeredZstd = offer.length > 0;
+      }
+    }
+    if (!this.terminalBinaryDisabled) {
+      offer.push(TERMINAL_WS_BINARY_CAP);
+      offeredTerminalBinary = true;
+    }
+    if (offer.length === 0) return;
+
+    this.transportOfferedForWs = ws;
+    this.zstdOfferedForWs = offeredZstd ? ws : null;
+    this.terminalBinaryOfferedForWs = offeredTerminalBinary ? ws : null;
     try {
-      ws.send(this.zstdCodec.offerFrame());
+      ws.send(JSON.stringify({ type: "transport_negotiate", offer }));
     } catch {
+      this.transportOfferedForWs = null;
       this.zstdOfferedForWs = null;
+      this.terminalBinaryOfferedForWs = null;
     }
   }
 

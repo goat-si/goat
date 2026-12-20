@@ -21,6 +21,9 @@ describe("terminal selection actions", () => {
   });
 });
 
+const decodeOutput = (value: unknown): unknown =>
+  value instanceof Uint8Array ? new TextDecoder().decode(value) : value;
+
 it("retains visible output and selection until a replacement subscription receives its snapshot", () => {
   const terminal = {
     resetAndWrite: vi.fn(),
@@ -47,7 +50,7 @@ it("retains visible output and selection until a replacement subscription receiv
     snapshot,
   });
   const cursor = synchronizeTerminalOutput(terminal, attached, INITIAL_TERMINAL_OUTPUT_CURSOR);
-  expect(terminal.resetAndWrite).toHaveBeenLastCalledWith("host output");
+  expect(decodeOutput(terminal.resetAndWrite.mock.calls.at(-1)?.[0])).toBe("host output");
   terminal.resetAndWrite.mockClear();
   terminal.clearSelection.mockClear();
 
@@ -66,7 +69,9 @@ it("retains visible output and selection until a replacement subscription receiv
     snapshot: { ...snapshot, history: "host output\nobserved output" },
   });
   const observedCursor = synchronizeTerminalOutput(terminal, observed, cursor);
-  expect(terminal.resetAndWrite).toHaveBeenLastCalledWith("host output\nobserved output");
+  expect(decodeOutput(terminal.resetAndWrite.mock.calls.at(-1)?.[0])).toBe(
+    "host output\nobserved output",
+  );
 
   const cleared = applyTerminalAttachStreamEvent(observed, {
     type: "cleared",
@@ -76,7 +81,7 @@ it("retains visible output and selection until a replacement subscription receiv
   terminal.resetAndWrite.mockClear();
   synchronizeTerminalOutput(terminal, cleared, observedCursor);
   expect(terminal.resetAndWrite).not.toHaveBeenCalled();
-  expect(terminal.write).toHaveBeenLastCalledWith("\u001b[H\u001b[2J\u001b[3J");
+  expect(decodeOutput(terminal.write.mock.calls.at(-1)?.[0])).toBe("\u001b[H\u001b[2J\u001b[3J");
 });
 
 it("reports an attach failure that leaves the output unchanged", () => {

@@ -5,6 +5,7 @@ import type { ResizeVeil } from "./resizeVeil";
 export { isTerminalCopyShortcut } from "./surfaceShortcuts";
 import { shouldBlinkTerminalCursor, terminalContentOriginY } from "./surfaceGeometry";
 export { terminalContentOriginY } from "./surfaceGeometry";
+import { createOsc52Scanner, type Osc52Scanner } from "../osc52";
 import {
   ensureTerminalSymbolsFont,
   terminalFontFamily,
@@ -68,6 +69,11 @@ export interface GhosttyTerminalSurfaceOptions {
    * screen, or for keys the host has not yet echoed in the current line (a password prompt).
    */
   readonly predictiveEcho?: boolean;
+  /**
+   * Viewer-scoped OSC 52 clipboard write handler; defaults to `navigator.clipboard?.writeText`.
+   * Invoked ONLY when this surface is the active, focused, visible terminal viewer and NOT replaying.
+   */
+  readonly onClipboardWrite?: (text: string) => void | Promise<void>;
 }
 
 // GOAT 2 adaptation (P3-T TUI hand-off grid, docs/PROVENANCE.md): each live surface by its mount, so the seam can size
@@ -125,6 +131,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   private resizeNotified = false;
   private canvasConfigured = false;
   private canvasDevicePixelRatio = 0;
+  private metricsDevicePixelRatio: number;
   private pendingCanvasConfiguration: {
     readonly width: number;
     readonly height: number;
@@ -136,6 +143,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   private inputLeft = -1;
   private inputTop = -1;
   protected readonly predictor: TerminalPredictiveEcho | null;
+  private predictorDecoder: TextDecoder | null = null;
+  private readonly osc52: Osc52Scanner = createOsc52Scanner();
 
   private constructor(
     mount: HTMLElement,
@@ -147,6 +156,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     context: CanvasRenderingContext2D,
     core: GhosttyTerminalCore,
     metrics: GhosttyCellMetrics,
+    metricsDevicePixelRatio: number,
     fontFamily: string,
     options: GhosttyTerminalSurfaceOptions,
     stopObservingI18n: () => void,
@@ -164,6 +174,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.core = core;
     this.mouseAnyEventTracking = core.isMouseAnyEventTracking();
     this.metrics = metrics;
+    this.metricsDevicePixelRatio = metricsDevicePixelRatio;
     this.options = options;
     this.visible = options.visible ?? true;
     this.theme = options.theme;
@@ -174,6 +185,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     const echo = options.predictiveEcho === true ? presentation.createPredictiveEcho(mount) : null;
     this.predictor = echo?.predictor ?? null;
     this.prediction = echo?.prediction ?? null;
+    this.predictorDecoder = this.predictor ? new TextDecoder("utf-8", { ignoreBOM: true }) : null;
     const { TerminalRenderer, OutputPacer, CursorOverlay, ResizeVeil } = presentation;
     this.renderer = new TerminalRenderer(
       mount,
@@ -183,8 +195,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       },
       () => this.visible && this.hasSize && !document.hidden && !this.disposed,
     );
-    this.pacer = new OutputPacer(!this.visible || document.hidden, (data, deferred) =>
-      this.applyOutput(data, deferred),
+    this.pacer = new OutputPacer(!this.visible || document.hidden, (data, deferred, returning) =>
+      this.applyOutput(data, deferred, returning),
     );
     this.cursor = new CursorOverlay(mount);
     this.veil = new ResizeVeil(mount);
@@ -264,7 +276,8 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         import("./presentation"),
       ]);
       const { measureGhosttyCell, terminalGridSize, GhosttyTerminalCore } = presentation;
-      const metrics = measureGhosttyCell(context, fontSize, fontFamily);
+      const initialDpr = window.devicePixelRatio || 1;
+      const metrics = measureGhosttyCell(context, fontSize, fontFamily, initialDpr);
       const grid = terminalGridSize(
         mount.clientWidth,
         mount.clientHeight,
@@ -289,6 +302,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         context,
         core,
         metrics,
+        initialDpr,
         fontFamily,
         options,
         stopObservingI18n,
@@ -327,7 +341,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.fit();
   };
 
-  write(data: string): void {
+  write(data: string | Uint8Array): void {
     if (this.disposed) return;
     this.pacer.write(data);
     if (this.pacer.pending && this.predictor) this.resetPrediction();
@@ -337,7 +351,24 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     this.cursor.restart();
   }
 
-  private applyOutput(data: string, deferred: boolean): void {
+  private isActiveClipboardViewer(): boolean {
+    if (this.disposed || !this.focused || !this.visible || document.hidden) return false;
+    if (document.activeElement !== this.input) return false;
+    return typeof document.hasFocus !== "function" || document.hasFocus();
+  }
+
+  private writeOsc52Clipboard(text: string): void {
+    if (this.options.onClipboardWrite) {
+      void Promise.resolve(this.options.onClipboardWrite(text)).catch(() => {});
+      return;
+    }
+    const clipboard = navigator.clipboard;
+    if (typeof clipboard?.writeText === "function") {
+      void Promise.resolve(clipboard.writeText(text)).catch(() => {});
+    }
+  }
+
+  private applyOutput(data: Uint8Array, deferred: boolean, returning: boolean): void {
     // ThreadTerminalDrawer.synchronizeTerminalOutput compares the selection
     // across synchronous writes. Mirror its 3,000-cell bound on deferred ones.
     const cells = deferred ? this.getSelectionCellCount() : 0;
@@ -348,16 +379,23 @@ export class GhosttyTerminalSurface extends SurfacePointer {
         ? undefined
         : () => this.cancelSynchronizedRenderTimer(),
     );
+    const osc52Writes = this.osc52.scan(data);
+    const latestOsc52 = osc52Writes.at(-1);
+    if (latestOsc52 !== undefined && !returning && this.isActiveClipboardViewer()) {
+      // Only write the latest validated clipboard payload in this chunk for the active viewer.
+      this.writeOsc52Clipboard(latestOsc52);
+    }
     if (this.synchronizedTail > 0) {
-      this.synchronizedTail = Math.max(0, this.synchronizedTail - data.length);
+      this.synchronizedTail = Math.max(0, this.synchronizedTail - data.byteLength);
       if (!this.synchronizedTail) this.core.endSynchronizedOutput();
     }
     if (cells > 3000 || (cells > 0 && this.getSelection() !== selection)) {
       this.clearSelection({ source: "output" });
     }
     this.restartCursor();
-    if (this.predictor) {
-      this.predictor.noteOutput(data, Date.now());
+    if (this.predictor && this.predictorDecoder) {
+      const text = this.predictorDecoder.decode(data, { stream: true });
+      if (text.length > 0) this.predictor.noteOutput(text, Date.now());
       // Full-screen programs draw their own echo anywhere on the screen: never predict there.
       if (this.pacer.pending || this.core.isAlternateScreen()) this.predictor.reset();
       this.renderPrediction();
@@ -368,10 +406,13 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     for (const listener of this.outputListeners) listener();
   }
 
-  resetAndWrite(data: string): void {
+  resetAndWrite(data: string | Uint8Array): void {
     if (this.disposed) return;
     this.cancelSynchronizedRenderTimer();
     this.pacer.reset();
+    // Replay / reset never writes to the system clipboard and discards any partial OSC 52.
+    this.osc52.reset();
+    if (this.predictor) this.predictorDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
     this.lastMouseMotionData = "";
     this.core.resetAndWrite(data);
     this.predictor?.reset();
@@ -413,7 +454,14 @@ export class GhosttyTerminalSurface extends SurfacePointer {
   }
 
   private applyFontMetrics(): void {
-    this.metrics = this.presentation.measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
+    const ratio = window.devicePixelRatio || 1;
+    this.metrics = this.presentation.measureGhosttyCell(
+      this.context,
+      this.fontSize,
+      this.fontFamily,
+      ratio,
+    );
+    this.metricsDevicePixelRatio = ratio;
     this.metricsChanged = true;
     this.inputLeft = -1;
     this.inputTop = -1;
@@ -438,8 +486,15 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       this.applyFontMetrics();
       return;
     }
-    const metrics = this.presentation.measureGhosttyCell(this.context, this.fontSize, this.fontFamily);
+    const ratio = window.devicePixelRatio || 1;
+    const metrics = this.presentation.measureGhosttyCell(
+      this.context,
+      this.fontSize,
+      this.fontFamily,
+      ratio,
+    );
     if (
+      ratio === this.metricsDevicePixelRatio &&
       metrics.width === this.metrics.width &&
       metrics.height === this.metrics.height &&
       metrics.baseline === this.metrics.baseline
@@ -471,9 +526,26 @@ export class GhosttyTerminalSurface extends SurfacePointer {
     }
     this.hasSize = true;
     const ratio = window.devicePixelRatio || 1;
+    let shouldRender = false;
+    // Re-snap cell metrics whenever devicePixelRatio changes (monitor move or zoom), tracked
+    // independently of canvasDevicePixelRatio which lags while synchronized output (mode 2026) is open.
+    if (this.metricsDevicePixelRatio !== ratio) {
+      this.metrics = this.presentation.measureGhosttyCell(
+        this.context,
+        this.fontSize,
+        this.fontFamily,
+        ratio,
+      );
+      this.metricsDevicePixelRatio = ratio;
+      this.metricsChanged = true;
+      this.inputLeft = -1;
+      this.inputTop = -1;
+      this.forceFullRender = true;
+      this.scrollbarDirty = true;
+      shouldRender = true;
+    }
     const pixelWidth = Math.max(1, Math.round(width * ratio));
     const pixelHeight = Math.max(1, Math.round(height * ratio));
-    let shouldRender = false;
     // First fit must install DPR even if backing size matches the canvas default.
     if (
       this.canvas.width !== pixelWidth ||
@@ -713,6 +785,7 @@ export class GhosttyTerminalSurface extends SurfacePointer {
       this.rows,
       this.metrics.height,
       anchorBottom,
+      this.canvasDevicePixelRatio || window.devicePixelRatio || 1,
     );
     const geometryChanged = canvasConfiguration !== null || nextOriginY !== this.originY;
     if (nextOriginY !== this.originY) {

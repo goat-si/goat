@@ -419,7 +419,7 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     await until(() => sent.length > 0, "transport_negotiate offer");
     const offer = JSON.parse(sent[0] ?? "{}") as { type?: string; offer?: string[] };
     expect(offer.type).toBe("transport_negotiate");
-    expect(offer.offer).toEqual(["client_ws.zstd/1", `dict:${codec.dictHash}`]);
+    expect(offer.offer).toEqual(["client_ws.zstd/1", `dict:${codec.dictHash}`, "terminal_ws.binary/1"]);
 
     // Host grants client_ws.zstd/1 + dict hash; transport consumes it internally without emitting to frameCbs.
     socket.emitMessage(
@@ -470,11 +470,130 @@ describe("WebSocketTransport client_ws.zstd/1 (P14-3)", () => {
     transport.onFrame((f) => frames.push(f));
     const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
     socket.open();
-    await drainEventLoop();
+    await until(() => sent.length > 0, "standalone terminal_ws.binary/1 offer");
 
-    expect(sent).toEqual([]);
+    expect(JSON.parse(sent[0] ?? "{}")).toEqual({
+      type: "transport_negotiate",
+      offer: ["terminal_ws.binary/1"],
+    });
     socket.emitMessage(JSON.stringify({ type: "ping", at: "now" }));
     expect(frames).toEqual([{ type: "ping", at: "now" }]);
+    transport.close();
+  });
+
+  it("negotiates terminal_ws.binary/1 standalone when zstd is unavailable and decodes T1 split UTF-8 frames zero-copy", async () => {
+    const sent: string[] = [];
+    class RecordingSocket extends FakeSocket {
+      binaryType = "blob";
+      override send(data: string) {
+        sent.push(data);
+      }
+      emitMessage(data: unknown) {
+        (this.onmessage as ((ev: { data: unknown }) => void) | null)?.({ data });
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingSocket);
+
+    const buildT1 = (
+      subId: string,
+      terminalId: string,
+      epoch: number,
+      position: number,
+      payload: Uint8Array,
+      flags = 0,
+    ): ArrayBuffer => {
+      const enc = new TextEncoder();
+      const subBytes = enc.encode(subId);
+      const termBytes = enc.encode(terminalId);
+      const buf = new Uint8Array(28 + subBytes.byteLength + termBytes.byteLength + payload.byteLength);
+      const view = new DataView(buf.buffer);
+      buf[0] = 0x54; // 'T'
+      buf[1] = 0x31; // '1'
+      buf[2] = 0x01;
+      buf[3] = flags;
+      view.setBigUint64(4, BigInt(epoch), false);
+      view.setBigUint64(12, BigInt(position), false);
+      view.setUint16(20, subBytes.byteLength, false);
+      view.setUint16(22, termBytes.byteLength, false);
+      view.setUint32(24, payload.byteLength, false);
+      buf.set(subBytes, 28);
+      buf.set(termBytes, 28 + subBytes.byteLength);
+      buf.set(payload, 28 + subBytes.byteLength + termBytes.byteLength);
+      return buf.buffer;
+    };
+
+    const frames: Array<{ type: string; data?: string; bytes?: Uint8Array; reset?: boolean }> = [];
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+      loadZstdCodec: async () => null,
+    });
+    transport.onFrame((f) => frames.push(f as unknown as typeof frames[number]));
+
+    const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+    socket.open();
+    await until(() => sent.length === 1, "single transport_negotiate offer");
+    expect(JSON.parse(sent[0] ?? "{}")).toEqual({
+      type: "transport_negotiate",
+      offer: ["terminal_ws.binary/1"],
+    });
+
+    socket.emitMessage(
+      JSON.stringify({
+        type: "transport_negotiated",
+        granted: ["terminal_ws.binary/1"],
+      }),
+    );
+    expect(frames).toHaveLength(0);
+
+    const full = new TextEncoder().encode("한글🚀");
+    const part1 = full.subarray(0, 2); // split inside '한'
+    const part2 = full.subarray(2, 8); // rest of '한' + '글' + first 2 bytes of '🚀'
+    const part3 = full.subarray(8); // final 2 bytes of '🚀'
+
+    socket.emitMessage(buildT1("sub-1", "term-1", 7, part1.byteLength, part1, 0x02));
+    socket.emitMessage(buildT1("sub-1", "term-1", 7, part1.byteLength + part2.byteLength, part2));
+    socket.emitMessage(buildT1("sub-1", "term-1", 7, full.byteLength, part3));
+
+    expect(frames).toHaveLength(3);
+    expect(frames[0]).toMatchObject({ type: "terminal_output", data: "", reset: true });
+    const reassembled = new Uint8Array(full.byteLength);
+    let offset = 0;
+    for (const frame of frames) {
+      expect(frame.bytes).toBeInstanceOf(Uint8Array);
+      reassembled.set(frame.bytes!, offset);
+      offset += frame.bytes!.byteLength;
+    }
+    expect(new TextDecoder().decode(reassembled)).toBe("한글🚀");
+    transport.close();
+  });
+
+  it("closes with 4007 fail-closed on unnegotiated or malformed T1 frames", async () => {
+    const closes: Array<{ code?: number; reason?: string }> = [];
+    class RecordingSocket extends FakeSocket {
+      binaryType = "blob";
+      override close(code?: number, reason?: string) {
+        closes.push({ ...(code !== undefined ? { code } : {}), ...(reason !== undefined ? { reason } : {}) });
+        super.close();
+      }
+      emitMessage(data: unknown) {
+        (this.onmessage as ((ev: { data: unknown }) => void) | null)?.({ data });
+      }
+    }
+    vi.stubGlobal("WebSocket", RecordingSocket);
+
+    const transport = new WebSocketTransport("ws://127.0.0.1:4123/ws", "", {
+      loadZstdCodec: async () => null,
+    });
+    const socket = FakeSocket.instances[0] as unknown as RecordingSocket;
+    socket.open();
+    await drainEventLoop();
+
+    // T1 frame arriving before transport_negotiated grant must fail closed.
+    const unnegotiated = new Uint8Array(28);
+    unnegotiated[0] = 0x54;
+    unnegotiated[1] = 0x31;
+    unnegotiated[2] = 0x01;
+    socket.emitMessage(unnegotiated.buffer);
+    expect(closes).toEqual([{ code: 4007, reason: "terminal_ws_binary_unnegotiated" }]);
     transport.close();
   });
 

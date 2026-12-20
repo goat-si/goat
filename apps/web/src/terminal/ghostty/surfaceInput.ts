@@ -92,6 +92,7 @@ export abstract class SurfaceInput {
   protected disposed = false;
   protected forceFullRender = true;
   private compositionInputToSuppress: string | null = null;
+  private compositionEndToSuppress: string | null = null;
   private compositionSuppressionTimer: number | null = null;
   private composing = false;
   protected focused = false;
@@ -348,7 +349,24 @@ export abstract class SurfaceInput {
     }
     // IME candidates belong to the textarea, even if the key also resembles
     // a local shortcut. Safari signals the initial composition with code 229.
-    if (isTerminalCompositionKey(event, this.composing)) {
+    // Some Korean IMEs commit on Return without firing a trailing compositionend,
+    // delivering a non-composing Enter keydown while this.composing is still true:
+    // flush any uncommitted syllable once and let Enter flow to the key encoder.
+    if (
+      this.composing &&
+      !event.isComposing &&
+      event.keyCode !== 229 &&
+      (event.key === "Enter" || event.code === "Enter" || event.code === "NumpadEnter")
+    ) {
+      const committed = (this.input.value || this.preedit.textContent || "").replace(/\r?\n$/, "");
+      this.composing = false;
+      this.hidePreedit();
+      this.input.value = "";
+      if (committed.length > 0) {
+        this.sendInput(committed);
+        this.armCompositionSuppression(committed, true);
+      }
+    } else if (isTerminalCompositionKey(event, this.composing)) {
       return;
     }
     const mac = isMacPlatform(navigator.platform);
@@ -608,20 +626,40 @@ export abstract class SurfaceInput {
   private readonly onCompositionEnd = (event: CompositionEvent) => {
     this.composing = false;
     this.hidePreedit();
-    const data = this.input.value || event.data;
+    const data = this.input.value || event.data || "";
+    this.input.value = "";
+    if (data.length > 0 && data === this.compositionEndToSuppress) {
+      this.compositionEndToSuppress = null;
+      return;
+    }
     // A commit is never predicted, even an ASCII one: sendInput ends the line of trust.
     if (data.length > 0) this.sendInput(data);
-    this.input.value = "";
-    this.compositionInputToSuppress = data;
-    this.compositionSuppressionTimer = window.setTimeout(() => {
-      this.compositionInputToSuppress = null;
-      this.compositionSuppressionTimer = null;
-    }, 100);
+    this.armCompositionSuppression(data, false);
   };
 
   private readonly onInput = (event: Event) => {
     const inputEvent = event as InputEvent;
-    if (this.composing || inputEvent.isComposing) return;
+    if (inputEvent.isComposing) return;
+    if (this.composing) {
+      // Korean IMEs can deliver insertLineBreak / insertFromComposition with isComposing=false
+      // without a preceding compositionend. Flush pending text (+ CR for line break) once and
+      // suppress any late duplicate compositionend/input carrying the same syllable.
+      const raw = this.input.value || inputEvent.data || this.preedit.textContent || "";
+      const isLineBreak =
+        inputEvent.inputType === "insertLineBreak" ||
+        (inputEvent.inputType === "insertText" && /[\r\n]/.test(raw));
+      if (!isLineBreak && inputEvent.inputType !== "insertFromComposition") return;
+      this.composing = false;
+      this.hidePreedit();
+      this.input.value = "";
+      const stripped = raw.replace(/\r?\n$/, "");
+      if (stripped.length > 0) {
+        this.sendInput(stripped);
+        this.armCompositionSuppression(stripped, true);
+      }
+      if (isLineBreak) this.sendInput("\r");
+      return;
+    }
     const data = this.input.value || inputEvent.data || "";
     if (data === this.compositionInputToSuppress && isTerminalCompositionCommitInput(inputEvent)) {
       this.clearCompositionInputSuppression();
@@ -633,12 +671,25 @@ export abstract class SurfaceInput {
     this.input.value = "";
   };
 
+  private armCompositionSuppression(data: string, suppressLateCompositionEnd: boolean): void {
+    this.clearCompositionInputSuppression();
+    if (data.length === 0) return;
+    this.compositionInputToSuppress = data;
+    if (suppressLateCompositionEnd) this.compositionEndToSuppress = data;
+    this.compositionSuppressionTimer = window.setTimeout(() => {
+      this.compositionInputToSuppress = null;
+      this.compositionEndToSuppress = null;
+      this.compositionSuppressionTimer = null;
+    }, 100);
+  }
+
   private clearCompositionInputSuppression(): void {
     if (this.compositionSuppressionTimer !== null) {
       window.clearTimeout(this.compositionSuppressionTimer);
       this.compositionSuppressionTimer = null;
     }
     this.compositionInputToSuppress = null;
+    this.compositionEndToSuppress = null;
   }
 
   private hidePreedit(): void {

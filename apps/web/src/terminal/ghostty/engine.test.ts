@@ -2,6 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createHarness, key } from "./test/surfaceHarness";
 import { GhosttyTerminalCore } from "./core";
 
+const decodeChunk = (data: string | Uint8Array | undefined): string =>
+  typeof data === "string" ? data : data ? new TextDecoder().decode(data) : "";
+
+const chunkByteLength = (data: string | Uint8Array | undefined): number =>
+  typeof data === "string" ? new TextEncoder().encode(data).byteLength : (data?.byteLength ?? 0);
+
 describe("terminal presentation and scheduling", () => {
   it("has no cursor tick, idle draw, or hidden document draw", async () => {
     const h = createHarness();
@@ -31,10 +37,11 @@ describe("terminal presentation and scheduling", () => {
     const s = await h.create({ beforeKey: () => true });
     const writes = vi.spyOn(GhosttyTerminalCore.prototype, "write");
     s.write("a");
-    expect(writes).toHaveBeenCalledWith("a", undefined);
+    expect(writes).toHaveBeenCalledWith(expect.any(Uint8Array), undefined);
+    expect(decodeChunk(writes.mock.calls[0]?.[0])).toBe("a");
     const flood = "한🙂".repeat(12000);
     s.write(flood);
-    const text = () => writes.mock.calls.map(([data]) => data).join("");
+    const text = () => writes.mock.calls.map(([data]) => decodeChunk(data)).join("");
     expect(new TextEncoder().encode(text()).length).toBeLessThanOrEqual(16384);
     key(s, "d", "KeyD", { ctrlKey: true });
     expect(h.onData).toHaveBeenCalledWith("\x04");
@@ -61,7 +68,7 @@ describe("terminal presentation and scheduling", () => {
     const s = await h.create({ visible: false });
     const writes = vi.spyOn(GhosttyTerminalCore.prototype, "write");
     s.write("b".repeat(600000) + "\r\nlast");
-    expect(String(writes.mock.calls[0]?.[0]).length).toBeLessThanOrEqual(16384);
+    expect(chunkByteLength(writes.mock.calls[0]?.[0])).toBeLessThanOrEqual(16384);
     vi.advanceTimersByTime(1000);
     expect(h.frames.size).toBe(0);
     expect(h.snapshot).not.toHaveBeenCalled();
@@ -113,8 +120,8 @@ it("finishes hidden backlog in capped bursts without presenting intermediate fra
   for (let i = 0; i < 6; i++) h.flushFrame();
   expect(h.snapshot).toHaveBeenCalledTimes(1);
   expect(h.renderedSnapshot.rowData.at(-1)?.text).toContain("returned");
-  expect(Math.max(...write.mock.calls.map(([part]) => part.length))).toBe(256 * 1024);
-  expect(write.mock.calls.map(([part]) => part).join("")).toBe(stream);
+  expect(Math.max(...write.mock.calls.map(([part]) => chunkByteLength(part)))).toBe(256 * 1024);
+  expect(write.mock.calls.map(([part]) => decodeChunk(part)).join("")).toBe(stream);
 });
 
 it("preserves the watchdog for a genuinely unfinished group", async () => {
@@ -204,6 +211,29 @@ it("bounds a hidden backlog even when the timer is throttled", async () => {
   try {
     for (let i = 0; i < 32; i++) pacer.write(chunk);
     expect(32 * chunk.length - consumed).toBeLessThanOrEqual(1024 * 1024);
+  } finally {
+    pacer.reset();
+  }
+});
+
+it("keeps multi-byte Korean and emoji characters intact across the 16 KiB OutputPacer budget", async () => {
+  const h = createHarness();
+  const { OutputPacer } = await import("./outputPacer");
+  const chunks: Uint8Array[] = [];
+  const pacer = new OutputPacer(false, (data) => {
+    chunks.push(data.slice());
+  });
+  const encoder = new TextEncoder();
+  const strictDecoder = new TextDecoder("utf-8", { fatal: true });
+  // Place a 3-byte '한' starting at byte 16383 and a 4-byte '🚀' straddling the next 16 KiB boundary.
+  const payload = "a".repeat(16383) + "한" + "b".repeat(16380) + "🚀" + "end";
+  try {
+    pacer.write(encoder.encode(payload));
+    for (let i = 0; i < 6; i += 1) h.flushFrame();
+    expect(chunks.length).toBeGreaterThanOrEqual(3);
+    // Every individual paced burst must be valid complete UTF-8 (no split lead/continuation bytes).
+    const decoded = chunks.map((chunk) => strictDecoder.decode(chunk)).join("");
+    expect(decoded).toBe(payload);
   } finally {
     pacer.reset();
   }

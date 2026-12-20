@@ -645,4 +645,167 @@ describe("GhosttyTerminalSurface visibility", () => {
       expect(harness.onData.mock.calls).toEqual([["echo hi"], ["echo hi"]]);
     },
   );
+
+  it("commits Korean IME text and sends Return once when Return ends composition without compositionend", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "한");
+    surface.input.value = "한";
+    // Browser delivers non-composing Enter keydown without a preceding compositionend.
+    const enter = key(surface, "Enter", "Enter", { isComposing: false, keyCode: 13 });
+    expect(enter.defaultPrevented).toBe(true);
+    expect(surface.preedit.hidden).toBe(true);
+    expect(surface.input.value).toBe("");
+    // Late duplicate compositionend or commit input for the same syllable must not double-send.
+    compose(surface, "compositionend", "한");
+    surface.input.value = "한";
+    surface.input.dispatchEvent(
+      Object.assign(new Event("input"), {
+        data: "한",
+        inputType: "insertFromComposition",
+        isComposing: false,
+      }),
+    );
+    expect(harness.onData.mock.calls).toEqual([["한"], ["\r"]]);
+
+    // A fresh composition of the same syllable right after still commits cleanly.
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "한");
+    surface.input.value = "한";
+    compose(surface, "compositionend", "한");
+    expect(harness.onData.mock.calls).toEqual([["한"], ["\r"], ["한"]]);
+  });
+
+  it("handles compositionend-less Return delivered via insertLineBreak input without double CR or duplication", async () => {
+    vi.stubGlobal("navigator", { platform: "MacIntel" });
+    const harness = createHarness();
+    const surface = await harness.create({ beforeKey: () => true });
+
+    compose(surface, "compositionstart", "");
+    compose(surface, "compositionupdate", "글");
+    surface.input.value = "글\n";
+    surface.input.dispatchEvent(
+      Object.assign(new Event("input"), {
+        data: null,
+        inputType: "insertLineBreak",
+        isComposing: false,
+      }),
+    );
+    // Late trailing compositionend for "글" must be suppressed.
+    compose(surface, "compositionend", "글");
+    expect(surface.preedit.hidden).toBe(true);
+    expect(surface.input.value).toBe("");
+    expect(harness.onData.mock.calls).toEqual([["글"], ["\r"]]);
+  });
+
+  it("executes viewer-scoped OSC 52 copies only for the active focused viewer and refuses queries, clears, replay, and >100 KiB", async () => {
+    const copied: string[] = [];
+    const harness = createHarness();
+    let windowFocused = true;
+    Object.assign(document, { hasFocus: () => windowFocused });
+    const surface = await harness.create({
+      beforeKey: () => true,
+      onClipboardWrite: (text) => {
+        copied.push(text);
+      },
+    });
+    const toB64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+
+    // Unfocused viewer: refused.
+    surface.write(`\x1b]52;c;${toB64("unfocused")}\x07`);
+    expect(copied).toEqual([]);
+
+    // Focused viewer: allowed.
+    surface.focus();
+    surface.input.dispatchEvent(new Event("focus"));
+    surface.write(`\x1b]52;c;${toB64("focused-한글-🚀")}\x07`);
+    expect(copied).toEqual(["focused-한글-🚀"]);
+
+    // Window unfocused: refused even when textarea is activeElement.
+    windowFocused = false;
+    surface.write(`\x1b]52;c;${toB64("window-blurred")}\x07`);
+    expect(copied).toEqual(["focused-한글-🚀"]);
+    windowFocused = true;
+
+    // History replay / reset: refused.
+    surface.resetAndWrite(`\x1b]52;c;${toB64("replayed")}\x07`);
+    expect(copied).toEqual(["focused-한글-🚀"]);
+
+    // Query (?) and clear (""): refused, and Ghostty WASM emits zero PTY response.
+    surface.write("\x1b]52;c;?\x07\x1b]52;c;?\x1b\\\x1b]52;c;\x07\x1b]52;;\x1b\\");
+    expect(copied).toEqual(["focused-한글-🚀"]);
+    expect(harness.onData).not.toHaveBeenCalled();
+
+    // >100 KiB payload: refused; exact 100 KiB payload: accepted (even paced across multiple frames).
+    const drain = () => {
+      for (let i = 0; i < 20; i += 1) harness.flushFrame();
+    };
+    const over100k = Buffer.alloc(100 * 1024 + 1, 0x61).toString("base64");
+    surface.write(`\x1b]52;c;${over100k}\x07`);
+    drain();
+    expect(copied).toEqual(["focused-한글-🚀"]);
+    const exact100k = Buffer.alloc(100 * 1024, 0x62).toString("base64");
+    surface.write(`\x1b]52;c;${exact100k}\x07`);
+    drain();
+    expect(copied).toHaveLength(2);
+    expect(copied[1]!.length).toBe(100 * 1024);
+  });
+
+  it("does not execute queued hidden-tab OSC 52 copies when returning to visibility, then resumes live copies", async () => {
+    const copied: string[] = [];
+    const harness = createHarness();
+    Object.assign(document, { hasFocus: () => true });
+    const surface = await harness.create({
+      beforeKey: () => true,
+      onClipboardWrite: (text) => {
+        copied.push(text);
+      },
+    });
+    const toB64 = (s: string) => Buffer.from(s, "utf8").toString("base64");
+    surface.focus();
+    surface.input.dispatchEvent(new Event("focus"));
+
+    // Hide the document while the terminal textarea remains activeElement/focused.
+    Object.assign(document, { hidden: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    // Exceed initial 16 KiB background budget so the OSC 52 lands in the queued hidden backlog
+    // (<= 256 KiB single return burst) AND test a > 256 KiB final return burst as well.
+    surface.write("x".repeat(20_000) + `\x1b]52;c;${toB64("stale-single-burst")}\x07`);
+    expect(copied).toEqual([]);
+
+    // Return to visibility: single-burst drain must still suppress stale OSC 52.
+    Object.assign(document, { hidden: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    harness.flushFrame();
+    expect(copied).toEqual([]);
+
+    // Multi-burst hidden backlog (> 256 KiB): final return burst must also suppress stale OSC 52.
+    Object.assign(document, { hidden: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    surface.write("y".repeat(300_000) + `\x1b]52;c;${toB64("stale-final-burst")}\x07`);
+    Object.assign(document, { hidden: false });
+    document.dispatchEvent(new Event("visibilitychange"));
+    for (let i = 0; i < 6; i += 1) harness.flushFrame();
+    expect(copied).toEqual([]);
+
+    // Fresh live OSC 52 after return completes executes normally.
+    surface.write(`\x1b]52;c;${toB64("live-after-return")}\x07`);
+    expect(copied).toEqual(["live-after-return"]);
+  });
+
+  it("renders raw Uint8Array chunks cleanly across split Korean and emoji UTF-8 byte boundaries", async () => {
+    const harness = createHarness();
+    const surface = await harness.create();
+    const bytes = new TextEncoder().encode("안녕🚀OK");
+    // Split mid-Korean (after 2 bytes of '안') and mid-emoji (after 2 bytes of '🚀').
+    surface.write(bytes.subarray(0, 2));
+    surface.write(bytes.subarray(2, 8));
+    surface.write(bytes.subarray(8));
+    harness.flushFrame();
+    surface.selectAll();
+    expect(surface.getSelection().trim()).toBe("안녕🚀OK");
+  });
 });

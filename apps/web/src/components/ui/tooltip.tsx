@@ -11,11 +11,37 @@ import {
 
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
+import { TooltipDefaultsContext } from "./tooltipConfig.tsx";
 
 // Base UI's default, restated because a padding object zeroes the sides it omits.
 const COLLISION_PADDING = 5;
 
-const TooltipProvider = TooltipPrimitive.Provider;
+const HasLocalTooltipProviderContext = createContext(false);
+
+function TooltipProvider({
+  delay,
+  closeDelay,
+  timeout,
+  children,
+  ...props
+}: TooltipPrimitive.Provider.Props) {
+  const defaults = use(TooltipDefaultsContext);
+  const resolvedDelay = delay ?? defaults.delay;
+  const resolvedCloseDelay = closeDelay ?? defaults.closeDelay;
+  const resolvedTimeout = timeout ?? defaults.timeout;
+  return (
+    <HasLocalTooltipProviderContext value={true}>
+      <TooltipPrimitive.Provider
+        {...props}
+        {...(resolvedDelay !== undefined ? { delay: resolvedDelay } : {})}
+        {...(resolvedCloseDelay !== undefined ? { closeDelay: resolvedCloseDelay } : {})}
+        {...(resolvedTimeout !== undefined ? { timeout: resolvedTimeout } : {})}
+      >
+        {children}
+      </TooltipPrimitive.Provider>
+    </HasLocalTooltipProviderContext>
+  );
+}
 
 type TooltipActionsRef = RefObject<TooltipPrimitive.Root.Actions | null>;
 
@@ -89,13 +115,22 @@ function Tooltip<Payload>(props: TooltipPrimitive.Root.Props<Payload>) {
 function TooltipTrigger(props: TooltipPrimitive.Trigger.Props) {
   const tracker = use(TooltipScrollContext);
   const actionsRef = use(TooltipHoverContext);
+  const hasLocalProvider = use(HasLocalTooltipProviderContext);
+  const defaults = use(TooltipDefaultsContext);
+  const delay = props.delay ?? (hasLocalProvider ? undefined : defaults.delay);
+  const closeDelay = props.closeDelay ?? (hasLocalProvider ? undefined : defaults.closeDelay);
+  const timingProps = {
+    ...(delay !== undefined ? { delay } : {}),
+    ...(closeDelay !== undefined ? { closeDelay } : {}),
+  };
   if (!tracker || !actionsRef) {
-    return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />;
+    return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} {...timingProps} />;
   }
   return (
     <TooltipPrimitive.Trigger
       data-slot="tooltip-trigger"
       {...props}
+      {...timingProps}
       onMouseEnter={(event) => {
         props.onMouseEnter?.(event);
         tracker.hover(event.currentTarget, actionsRef);
