@@ -397,12 +397,13 @@ extension LiveGoatCoreClient {
                     progress: { _ in }
                 )
                 if uploaded.metadata.type == "image" {
-                    totalUploadedImageBytes &+= uploaded.metadata.sizeBytes
-                    guard totalUploadedImageBytes <= Self.maxImageBytesPerInput else {
+                    let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(uploaded.metadata.sizeBytes)
+                    guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
                         throw GoatCoreError.rpcFailure(
                             message: "Attached images exceed the 80 MB per-message limit."
                         )
                     }
+                    totalUploadedImageBytes = nextTotal
                 }
                 uploadedWire.append(uploaded.metadata.wireDictionary())
                 optimisticAttachments.append(

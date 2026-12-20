@@ -99,12 +99,13 @@ extension LiveGoatCoreClient {
             }
             let classified = try classifyAttachmentUpload(attachment: item, sizeBytes: sizeBytes)
             if classified.wireType == "image" {
-                totalImageBytes &+= sizeBytes
-                guard totalImageBytes <= maxImageBytesPerInput else {
+                let (nextTotal, overflow) = totalImageBytes.addingReportingOverflow(sizeBytes)
+                guard !overflow, nextTotal <= maxImageBytesPerInput else {
                     throw GoatCoreError.rpcFailure(
                         message: "Attached images exceed the 80 MB per-message limit."
                     )
                 }
+                totalImageBytes = nextTotal
             }
         }
     }
@@ -361,7 +362,11 @@ extension LiveGoatCoreClient {
             ) else {
                 return nil
             }
-            let props: [CFString: Any] = hasAlpha ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.9]
+            var props: [CFString: Any] = hasAlpha ? [:] : [kCGImageDestinationLossyCompressionQuality: 0.9]
+            if let sourceProps = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let orientation = sourceProps[kCGImagePropertyOrientation] {
+                props[kCGImagePropertyOrientation] = orientation
+            }
             CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
             guard CGImageDestinationFinalize(dest) else {
                 try? FileManager.default.removeItem(at: destURL)
