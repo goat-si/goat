@@ -31,13 +31,13 @@
   - Fixed P1 (real-device thread-ordering race where `LiveGoatCoreClientFrames.handleInboundFrame` recorded `CommandError.reason` *after* `UniFFINativeClientBridge` called `ingestRawFrame`): extracted structured `(reason, message)` synchronously inside `UniFFINativeClientBridge.extractRpcErrorDetail(from:)` / `recordInboundRpcErrorIfPresent` *before* `ingestRawFrame`, carried `resolvedCode` on `NativeClientChange.rpcResponseReceived`, and propagated `LiveStructuredRPCError` directly in `LiveGoatCoreClient+Transport.swift` (`performCanonicalRPCWithStructuredError` preserves it; `performCanonicalRPC` unwraps to `GoatCoreError.rpcFailure`). Removed the racy side-table in `LiveGoatCoreClientFrames.swift`.
   - Fixed P2 (`goat.json` legacy refusal): classified `deleted_on_disk` / `"deleted on disk"` as `.missing` and `exists: true` with omitted `contents` as `.unreadable`.
   - Added end-to-end async drain-loop refusal and legacy `deleted_on_disk` tests in `apps/mobile-ios/Tests/GoatMobileiOSTests/LiveTF3APreviewNotesOverviewTests.swift`.
-- **Round 3:** Pending final C-Gate re-review on the commit below.
+- **Round 3 (`197420361fa`, PASS — 0 P0, 0 P1):** Verified Round 2 P1/P2 fixes, end-to-end drain-loop tests, and zero diff on `ThreadListPager.swift` / `ThreadsViewModel+Paging.swift`.
 
 ## Verification
 
-- `cd apps/mobile-ios && swift test -j 2 -Xswiftc -warnings-as-errors --filter 'LiveTF3APreviewNotesOverviewTests|M3IntiOSBotSettingsDeviceFixesTests|SettingsProjectOverview|S13aLiveSurfaceWiringTests|S13aDevicePreview|NewTaskMemoryBotParityTests|CutoverGatePreCutoverSafetyTests|GoatNavigationTests|LiveTF2UnwiredSweepTests|SettingsHub|NativeDesignGateTests|RemoteBrowser|DevicePreview|ThreadFloatingControl'`:
+- `cd apps/mobile-ios && swift test -j 2 -Xswiftc -warnings-as-errors --filter 'LiveTF3APreviewNotesOverviewTests|M3IntiOSBotSettingsDeviceFixesTests|SettingsProjectOverview|S13aLiveSurfaceWiringTests|S13aDevicePreview|NewTaskMemoryBotParityTests|CutoverGatePreCutoverSafetyTests|GoatNavigationTests|LiveTF2UnwiredSweepTests|SettingsHub|NativeDesignGateTests|RemoteBrowser|DevicePreview|ThreadFloatingControl'` (on code SHA `197420361fab59d7b65005076efdb9738aa104ce`):
   - PASS (0 warnings, 0 failures): `LiveTF3APreviewNotesOverviewTests` 7/7 passed; XCTest 181 tests executed (0 failures, 5 existing macOS/UIKit-conditional skips in unrelated suites); Swift Testing 44 tests in 6 suites passed.
 - `git diff --check`: PASS (exit 0).
-- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_ios_tf2_base HEAD`: verified after final commit.
+- `node --experimental-strip-types scripts/check-discipline.ts origin/goat2_ios_tf2_base HEAD`: PASS (`discipline: 0 finding(s)`).
 - Verified untouched: `ThreadListPager.swift` and `ThreadsViewModel+Paging.swift`.
 - `NOT RUN: xcodebuild / iOS Simulator runtime / TestFlight archive / full workspace Rust cargo test` (per lane brief: SPM Swift tests + discipline + Neon C-Gate only; no Simulator/Xcode build).
