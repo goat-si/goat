@@ -196,10 +196,9 @@ class NewTaskDraftController(
             val existingIds = state.attachments.mapTo(HashSet()) { it.id }
             var seq = state.nextAttachmentSeq
             val normalized = accepted.map { item ->
-                val uniqueId = if (item.id.isBlank() || item.id in existingIds) {
-                    "att-${seq++}"
-                } else {
-                    item.id
+                var uniqueId = item.id
+                while (uniqueId.isBlank() || uniqueId in existingIds) {
+                    uniqueId = "att-${seq++}"
                 }
                 existingIds += uniqueId
                 item.copy(id = uniqueId)
