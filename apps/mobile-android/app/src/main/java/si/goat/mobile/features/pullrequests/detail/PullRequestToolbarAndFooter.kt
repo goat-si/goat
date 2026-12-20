@@ -74,11 +74,11 @@ internal fun PullRequestReactionsRow(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         reactions.forEach { reaction ->
-            val selectedBg = if (reaction.viewerHasReacted) colors.primary.copy(alpha = 0.12f) else colors.groupedCard
-            val borderColor = if (reaction.viewerHasReacted) colors.primary else colors.border
+            val badge = si.goat.mobile.features.pullrequests.ui.pullRequestReactionBadgeColors(colors, reaction.viewerHasReacted)
+            val borderColor = if (reaction.viewerHasReacted) colors.focus else colors.border
             Surface(
                 shape = RoundedCornerShape(50),
-                color = selectedBg,
+                color = badge.background,
                 border = BorderStroke(GoatTokens.BorderWidth, borderColor),
                 modifier = Modifier
                     .heightIn(min = 32.dp)
@@ -99,7 +99,7 @@ internal fun PullRequestReactionsRow(
                     Text(
                         text = reaction.count.toString(),
                         style = GoatTokens.TabularNumericStyle,
-                        color = colors.foregroundMuted,
+                        color = badge.foreground,
                     )
                 }
             }

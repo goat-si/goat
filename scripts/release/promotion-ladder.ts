@@ -669,7 +669,7 @@ export function createLivePromotionPorts(input: {
       if (makeLatest === "false" && !prerelease) throw new PromotionGateError("Non-prerelease promotion must set make_latest=true.");
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to mutate GitHub releases.");
       const rel = mapRelease(ghJson(`repos/${input.releasesRepo}/releases/tags/${encodeURIComponent(tag)}`));
-      await releasesClient.publishDraft({ id: rel.id, prerelease, name: rel.name, body: body ?? rel.body ?? "" });
+      await releasesClient.publishDraft({ id: rel.id, tag: rel.tagName, prerelease, makeLatest, name: rel.name, body: body ?? rel.body ?? "" });
     },
     syncRepoFile: async (repoPath, bytes, tag) => {
       if (!releasesClient) throw new PromotionGateError("GOAT_RELEASES_TOKEN is required to sync feeds.");

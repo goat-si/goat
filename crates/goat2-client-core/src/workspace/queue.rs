@@ -7,7 +7,7 @@ use crate::contracts::DEFAULT_DRAIN_BATCH_BYTES;
 use crate::cursor::utf16_len;
 use crate::workspace::session_types::ThreadSessionKey;
 use crate::workspace::types::{WorkspaceChange, WorkspaceChangeBatch};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Upper bound on queued changes before compacting into resnapshot invalidations.
 pub const MAX_PENDING_CHANGES: usize = 4_096;
@@ -29,6 +29,7 @@ pub enum SessionBaseLookup {
 #[derive(Debug, Clone, Default)]
 pub struct WorkspaceChangeQueue {
     pending: VecDeque<WorkspaceChange>,
+    pending_thread_upserts: BTreeSet<ThreadSessionKey>,
     pending_bytes: u64,
     revision: u64,
     delivered_revision: u64,
@@ -127,6 +128,29 @@ impl WorkspaceChangeQueue {
             }
         }
 
+        // Coalesce pending `ThreadUpserted` changes by `(environment_id, thread_id)`, removing any
+        // superseded earlier upsert and appending the latest state at the tail so revisions stay
+        // strictly monotonic and repeated upserts never inflate the queue or trigger compaction.
+        if let WorkspaceChange::ThreadUpserted { ref thread, .. } = change {
+            let key = thread.key();
+            if self.pending_thread_upserts.contains(&key) {
+                if let Some(pos) = self.pending.iter().rposition(|existing| {
+                    matches!(
+                        existing,
+                        WorkspaceChange::ThreadUpserted { thread: prev, .. }
+                            if prev.environment_id == key.environment_id
+                                && prev.thread_id == key.thread_id
+                    )
+                }) && let Some(removed) = self.pending.remove(pos)
+                {
+                    self.pending_bytes =
+                        self.pending_bytes.saturating_sub(removed.estimated_bytes());
+                }
+            } else {
+                self.pending_thread_upserts.insert(key);
+            }
+        }
+
         let cost = change.estimated_bytes();
         self.pending.push_back(change);
         self.pending_bytes = self.pending_bytes.saturating_add(cost);
@@ -200,6 +224,7 @@ impl WorkspaceChangeQueue {
         }
 
         self.pending_bytes = 0;
+        self.pending_thread_upserts.clear();
         if saw_full_resync {
             let full = WorkspaceChange::FullResyncRequired { revision: max_rev };
             self.pending_bytes = full.estimated_bytes();
@@ -278,6 +303,9 @@ impl WorkspaceChangeQueue {
             let cost = front.estimated_bytes();
             if used_bytes.saturating_add(cost) <= budget {
                 if let Some(popped) = self.pending.pop_front() {
+                    if let WorkspaceChange::ThreadUpserted { ref thread, .. } = popped {
+                        self.pending_thread_upserts.remove(&thread.key());
+                    }
                     self.pending_bytes = self.pending_bytes.saturating_sub(cost);
                     used_bytes = used_bytes.saturating_add(cost);
                     changes.push(popped);
@@ -290,6 +318,9 @@ impl WorkspaceChangeQueue {
                     used_bytes = used_bytes.saturating_add(piece.estimated_bytes());
                     changes.push(piece);
                 } else if let Some(popped) = self.pending.pop_front() {
+                    if let WorkspaceChange::ThreadUpserted { ref thread, .. } = popped {
+                        self.pending_thread_upserts.remove(&thread.key());
+                    }
                     self.pending_bytes = self.pending_bytes.saturating_sub(cost);
                     let bounded = downgrade_oversized(popped, budget, &session_lookup);
                     used_bytes = used_bytes.saturating_add(bounded.estimated_bytes());

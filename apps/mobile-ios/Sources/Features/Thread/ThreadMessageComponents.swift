@@ -193,12 +193,15 @@ public struct ThreadMessageCardView: View, Equatable {
 
     private var flatCanvasBody: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if message.role == .system {
-                messageBodyContent(isMutedProse: true, insideBorderedSurface: false)
-                    .threadMessageAttachments(message.attachments, threadRef: activeThreadRef)
-            } else {
-                messageBodyContent(isMutedProse: false, insideBorderedSurface: false)
-            }
+            messageBodyContent(
+                isMutedProse: message.role == .system,
+                insideBorderedSurface: false
+            )
+            .threadMessageAttachments(
+                message.attachments,
+                threadRef: activeThreadRef,
+                inlineAttachmentIDs: message.inlineAttachmentIDs
+            )
 
             // Pending approvals and questions sit above the composer (ThreadPendingRequestsView), as in RN.
             // Tool calls and the diff preview render as work-log rows before the reply (ThreadFeedPresenter).
@@ -213,6 +216,15 @@ public struct ThreadMessageCardView: View, Equatable {
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// Returns attachments rendered on a message card across all roles (`.user`, `.assistant`, `.tool`, `.system`),
+    /// excluding any IDs already rendered inline inside markdown prose (`P0-15`).
+    public nonisolated static func visibleAttachments(for message: ThreadMessageItem) -> [ThreadMessageAttachment] {
+        guard !message.attachments.isEmpty else { return [] }
+        let inlineIDs = message.inlineAttachmentIDs
+        guard !inlineIDs.isEmpty else { return message.attachments }
+        return message.attachments.filter { !inlineIDs.contains($0.id) }
     }
 
     @ViewBuilder

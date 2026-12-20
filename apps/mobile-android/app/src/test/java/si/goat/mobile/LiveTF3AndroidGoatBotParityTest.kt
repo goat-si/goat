@@ -1111,11 +1111,11 @@ class LiveTF3AndroidGoatBotParityTest {
         remoteSvc.loadSnapshot()
         runCurrent()
 
-        // Closed-schema RPCs (list_scheduled_tasks / list_bot_notes / list_bot_work) MUST NOT be sent with machine!
+        // Closed-schema RPCs (list_scheduled_tasks / list_bot_notes / list_bot_work) and subscribe_providers MUST NOT be sent with machine (Audit #1 P1-16)!
         assertFalse("Must never send list_scheduled_tasks on remote Hub", bridge.sentRpcs.any { it.method == "list_scheduled_tasks" })
         assertFalse("Must never send list_bot_notes on remote Hub", bridge.sentRpcs.any { it.method == "list_bot_notes" })
         assertFalse("Must never send list_bot_work on remote Hub", bridge.sentRpcs.any { it.method == "list_bot_work" })
-        assertTrue("Remote Hub load must subscribe_providers for target nodeId", bridge.sentSubscriptions.any {
+        assertFalse("P1-16: Remote Hub load must NOT send subscribe_providers with machine", bridge.sentSubscriptions.any {
             it.topic == "subscribe_providers" &&
                 it.paramsJson?.let { raw -> JSONObject(raw).optJSONObject("machine")?.optString("nodeId") } == "hub-mac-studio"
         })

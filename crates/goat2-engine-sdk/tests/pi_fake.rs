@@ -459,6 +459,9 @@ fn attachment(id: &str, kind: ChatAttachmentType, mime: &str) -> ChatAttachment 
         mime_type: mime.into(),
         size_bytes: 4,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     }
 }
 

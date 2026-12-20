@@ -382,7 +382,8 @@ extension LiveGoatCoreClient {
         guard value.hasPrefix("goat2-remote:") else { return nil }
         let rest = value.dropFirst("goat2-remote:".count)
         guard let colon = rest.firstIndex(of: ":") else { return nil }
-        let nodeID = String(rest[..<colon])
+        let rawNode = String(rest[..<colon])
+        let nodeID = rawNode.removingPercentEncoding ?? rawNode
         let inner = String(rest[rest.index(after: colon)...])
         guard !nodeID.isEmpty, !inner.isEmpty else { return nil }
         return (nodeID, inner)
@@ -392,6 +393,10 @@ extension LiveGoatCoreClient {
         if let peer = frames.catalog.fleetPeer(nodeID: nodeID, connectedTransports: connectedTransports),
            !peer.label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return peer.label
+        }
+        if let directName = lock.withLock({ pairedMachines[nodeID]?.displayName }),
+           !directName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return directName
         }
         if let pairedName = lock.withLock({ pairedMachines.values.first(where: { $0.nodeID == nodeID })?.displayName }),
            !pairedName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -968,7 +973,7 @@ extension LiveGoatCoreClient {
             let canOperate = snap.scopes.map { $0.contains("terminal:operate") } ?? true
             return TerminalLauncherMachineInfo(
                 id: envID,
-                nodeId: record.nodeID,
+                nodeId: envID,
                 label: frames.hostLabel(for: envID) ?? record.displayName,
                 transportEnvironmentId: envID,
                 isAwake: awake,
@@ -1047,7 +1052,7 @@ extension LiveGoatCoreClient {
         let primarySnap = primaryID.map { frames.botSettings.snapshot(for: $0) }
         let executionConfig = TerminalLauncherExecutionConfig(
             primaryEnvironmentId: primaryID,
-            localNodeId: primaryID.flatMap { state.records[$0]?.nodeID },
+            localNodeId: primaryID,
             localName: primaryID.flatMap { frames.hostLabel(for: $0) ?? state.records[$0]?.displayName } ?? "",
             hubNodeId: primarySnap?.fleetHomeNodeID,
             fleetKnown: primarySnap?.fleetReceived ?? false,

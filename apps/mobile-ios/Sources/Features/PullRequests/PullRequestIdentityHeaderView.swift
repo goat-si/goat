@@ -46,7 +46,7 @@ public struct PullRequestIdentityHeaderView: View {
                         .lineLimit(1)
                     Text("·")
                         .foregroundStyle(palette.foregroundMuted.color)
-                    Text("Updated \(PullRequestTimeFormatting.relativeLabel(fromMs: entry.updatedAtMs))")
+                    Text(GoatDateFormatters.updatedRelativeLabel(PullRequestTimeFormatting.relativeLabel(fromMs: entry.updatedAtMs)))
                         .font(GoatTokens.Typography.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
@@ -56,7 +56,7 @@ public struct PullRequestIdentityHeaderView: View {
                 HStack(spacing: 6) {
                     branchCopyButton(branch: entry.baseBranch, roleLabel: "base branch")
                     Image(systemName: "arrow.left")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(palette.iconMuted.color)
                         .accessibilityHidden(true)
                     branchCopyButton(branch: entry.headBranch, roleLabel: "head branch")
@@ -80,7 +80,7 @@ public struct PullRequestIdentityHeaderView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Image(systemName: "doc.on.doc")
-                    .font(.system(size: 10, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(palette.iconMuted.color)
             }
             .padding(.horizontal, 8)
@@ -97,7 +97,7 @@ public struct PullRequestIdentityHeaderView: View {
     private func statusMenu(entry: PullRequestListEntry, canWrite: Bool) -> some View {
         let isOpen = entry.state == .open || entry.state == .draft
         let isDraft = entry.isDraft || entry.state == .draft
-        let tint = statusTint(entry)
+        let badgeColors = palette.prStatusBadgeColors(state: entry.state, isDraft: entry.isDraft)
         let badge = HStack(spacing: 6) {
             PullRequestStatusGlyphView(
                 state: entry.state,
@@ -106,17 +106,17 @@ public struct PullRequestIdentityHeaderView: View {
                 size: 14
             )
             Text(isDraft && isOpen ? "Draft" : entry.state.rawValue)
-                .font(GoatTokens.Typography.badge)
-                .foregroundStyle(tint)
+                .goatFont(.badge)
+                .foregroundStyle(badgeColors.foreground.color)
             if canWrite {
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(palette.iconMuted.color)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(badgeColors.foreground.color)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .background(tint.opacity(0.14))
+        .background(badgeColors.background.color)
         .clipShape(Capsule())
 
         if canWrite {
@@ -162,15 +162,6 @@ public struct PullRequestIdentityHeaderView: View {
             .disabled(viewModel.isPerformingAction)
         } else {
             badge
-        }
-    }
-
-    private func statusTint(_ entry: PullRequestListEntry) -> Color {
-        switch entry.state {
-        case .merged: return palette.prMerged.color
-        case .closed: return palette.prClosed.color
-        case .draft: return palette.prDraft.color
-        case .open: return entry.isDraft ? palette.prDraft.color : palette.prOpen.color
         }
     }
 }

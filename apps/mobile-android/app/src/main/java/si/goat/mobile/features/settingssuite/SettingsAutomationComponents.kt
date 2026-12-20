@@ -97,10 +97,10 @@ internal fun GoatBotProfileEditDialog(
         },
         confirmButton = {
             TextButton(onClick = { onSave(name.trim(), purpose.trim()) }, enabled = canSave) {
-                Text("Save", color = if (canSave) colors.foreground else colors.foregroundMuted)
+                Text(localizedSettingsText("Save"), color = if (canSave) colors.foreground else colors.foregroundMuted)
             }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(localizedSettingsText("Cancel")) } },
         containerColor = colors.card,
     )
 }
@@ -113,11 +113,11 @@ internal fun AutomationInsetSection(
 ) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
+        title?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted) }
         Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
-        footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        footer?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
     }
 }
 
@@ -142,12 +142,12 @@ internal fun AutomationValueRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         value?.let {
             Text(
-                text = it,
+                text = localizedSettingsText(it),
                 style = MaterialTheme.typography.bodyMedium,
                 color = if (destructive) colors.danger else colors.foregroundMuted,
                 maxLines = 1,
@@ -176,8 +176,8 @@ internal fun AutomationToggleRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+            Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
         }
         Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }

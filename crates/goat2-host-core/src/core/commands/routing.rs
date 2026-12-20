@@ -151,8 +151,13 @@ pub(super) fn box_handle_merge_back_inner<'a>(
     // An approval lets repository code run on the thread's machine: that machine checks the
     // sender's trust and keeps the receipt (peer-scoped), so a replay is never answered from this
     // host's cache after the owner narrowed its trust (ui_thread_control.worktree_scripts/1).
+    // Remote clear_session follows the same rule so a secondary never caches or replays a Hub
+    // bot session clear after phone/Hub authority changes.
     if caller_run.is_none()
-        && matches!(frame, Command::ApproveWorktreeScript { .. })
+        && matches!(
+            frame,
+            Command::ApproveWorktreeScript { .. } | Command::ClearSession { .. }
+        )
         && is_remote_control(host, &frame)
     {
         return Box::pin(forward_thread_command(host, frame, false));

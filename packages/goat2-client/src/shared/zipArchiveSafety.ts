@@ -1,5 +1,6 @@
 // Pure Zone-A (ESNext-only, zero external/DOM dependencies) ZIP archive security guards
 // and read-only tree helpers shared across Web, Desktop, and Mobile.
+import { trimEndChars } from "./linearText.ts";
 
 export const SAFE_ARCHIVE_MAX_BYTES = 50 * 1024 * 1024;
 export const SAFE_ARCHIVE_ENTRY_MAX_BYTES = 10 * 1024 * 1024;
@@ -145,7 +146,8 @@ function hasForbiddenArchiveControlChar(text: string): boolean {
 
 function isWindowsReservedSegment(segment: string): boolean {
   const withoutStream = segment.split(":", 1)[0] ?? segment;
-  const trimmed = withoutStream.replace(/[. ]+$/u, "");
+  // One backward pass replaces the unanchored trailing dot-or-space regex.
+  const trimmed = trimEndChars(withoutStream, ". ");
   if (trimmed.length === 0) return false;
   const dot = trimmed.indexOf(".");
   const stem = (dot >= 0 ? trimmed.slice(0, dot) : trimmed).toLowerCase();
@@ -198,7 +200,8 @@ export function validateArchiveEntryPath(rawPath: string): ArchivePathValidation
   }
 
   const isDirectory = rawPath.endsWith("/");
-  const withoutTrailingSlash = isDirectory ? rawPath.replace(/\/+$/u, "") : rawPath;
+  // The trailing slash run is removed in one backward pass.
+  const withoutTrailingSlash = isDirectory ? trimEndChars(rawPath, "/") : rawPath;
   if (withoutTrailingSlash.length === 0) {
     return { ok: false, reason: "Archive contains an empty directory entry." };
   }

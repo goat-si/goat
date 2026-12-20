@@ -75,6 +75,9 @@ internal object UniFFINativeClientParsers {
             itemId = readString(raw, "itemId"),
             text = readString(raw, "text"),
             isFinal = readBoolean(raw, "isFinal"),
+            streamKind = readNullableString(raw, "streamKind")?.takeIf { it.isNotBlank() },
+            replace = readBoolean(raw, "replace", false),
+            machineNodeId = readNullableString(raw, "machineNodeId")?.takeIf { it.isNotBlank() },
             revision = readLong(raw, "revision"),
         )
 
@@ -103,16 +106,25 @@ internal object UniFFINativeClientParsers {
             revision = readLong(raw, "revision"),
         )
 
-        "RpcResponseReceived" -> NativeClientChange(
-            kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
-            environmentId = readString(raw, "environmentId"),
-            requestId = readString(raw, "requestId"),
-            method = readString(raw, "method"),
-            ok = readBoolean(raw, "ok", true),
-            resultJson = readNullableString(raw, "resultJson"),
-            errorCode = readNullableLong(raw, "errorCode"),
-            revision = readLong(raw, "revision"),
-        )
+        "RpcResponseReceived" -> {
+            val rawErrorCode = readProperty(raw, "errorCode")
+            val parsedErrorCodeLong = UniFFIReflectionSupport.toLongOrNull(rawErrorCode)
+                ?: (rawErrorCode as? String)?.trim()?.toLongOrNull()
+            val parsedErrorCodeText = (rawErrorCode as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: parsedErrorCodeLong?.toString()
+            NativeClientChange(
+                kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                environmentId = readString(raw, "environmentId"),
+                requestId = readString(raw, "requestId"),
+                method = readString(raw, "method"),
+                ok = readBoolean(raw, "ok", true),
+                resultJson = readNullableString(raw, "resultJson"),
+                errorCode = parsedErrorCodeLong,
+                errorCodeText = parsedErrorCodeText,
+                errorMessage = readNullableString(raw, "errorMessage")?.takeIf { it.isNotBlank() },
+                revision = readLong(raw, "revision"),
+            )
+        }
 
         "RpcProgressReceived" -> NativeClientChange(
             kind = NativeChangeKind.RPC_PROGRESS_RECEIVED,
@@ -130,6 +142,7 @@ internal object UniFFINativeClientParsers {
 
         "ResyncRequested" -> NativeClientChange(
             kind = NativeChangeKind.RESYNC_REQUESTED,
+            environmentId = readString(raw, "environmentId"),
             threadId = readString(raw, "threadId"),
             itemId = readString(raw, "itemId"),
             revision = readLong(raw, "revision"),

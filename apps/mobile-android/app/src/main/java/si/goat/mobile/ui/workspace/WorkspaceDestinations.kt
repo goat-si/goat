@@ -146,6 +146,7 @@ internal fun rememberWorkspaceComposerHooks(
     coreClient: GoatCoreClient,
     selectedMachineId: String?,
     machineName: String?,
+    terminalsFilterOn: Boolean = false,
 ): WorkspaceComposerHooks {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -164,14 +165,17 @@ internal fun rememberWorkspaceComposerHooks(
         openTerminalLauncher = if (!canOpenTerminal) null else ({
             val ws = coreClient.workspace.value
             val targetRef = navigator.stack.asReversed()
-                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef }
+                .firstNotNullOfOrNull { (it.route as? GoatRoute.Thread)?.threadRef?.takeIf { r -> r.threadId.isNotBlank() } }
+                ?: ws.threads.firstOrNull { selectedMachineId == null || it.environmentId == selectedMachineId }
+                    ?.let { threadRefFor(it.id, ws) }
                 ?: ws.threads.firstOrNull()?.let { threadRefFor(it.id, ws) }
-                ?: selectedMachineId?.let { si.goat.mobile.navigation.GoatThreadRef(it, "") }
-                ?: ws.hosts.firstOrNull()?.let { si.goat.mobile.navigation.GoatThreadRef(it.id, "") }
-            if (targetRef != null) {
+            if (targetRef != null && targetRef.threadId.isNotBlank()) {
                 navigator.navigate(GoatRoute.ThreadTerminal(targetRef))
+            } else {
+                Toast.makeText(context, "Open or start a thread before opening a terminal.", Toast.LENGTH_SHORT).show()
             }
         }),
+        terminalsFilterOn = terminalsFilterOn,
         selectedMachineId = selectedMachineId,
     )
 }

@@ -1,10 +1,12 @@
 package si.goat.mobile.features.diffviewer
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.getValue
@@ -13,7 +15,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.features.filesbrowser.FilesBrowserScreen
 import si.goat.mobile.features.filesbrowser.ProjectFilesScreen
@@ -21,21 +25,136 @@ import si.goat.mobile.features.terminal.TerminalScreen
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.navigation.GoatTerminalTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
+import si.goat.mobile.ui.components.GoatFeedbackBanner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.sheet
 
+internal data class ResolvedThreadReviewArgs(
+    val environmentId: String,
+    val scopedThreadId: String,
+)
+
+internal data class ResolvedThreadTerminalArgs(
+    val environmentId: String,
+    val scopedThreadId: String,
+    val terminalTarget: GoatTerminalTarget,
+)
+
+internal data class ResolvedThreadFilesArgs(
+    val environmentId: String,
+    val scopedThreadId: String?,
+    val projectId: String?,
+    val cwd: String?,
+    val machineId: String?,
+    val projectSubtitle: String?,
+    val scopeKey: String?,
+)
+
+internal data class ResolvedThreadFileArgs(
+    val environmentId: String,
+    val scopedThreadId: String?,
+    val projectId: String?,
+    val cwd: String?,
+    val machineId: String?,
+    val initialFilePath: String,
+    val initialLine: Int?,
+    val projectSubtitle: String?,
+    val scopeKey: String,
+)
+
+internal data class ResolvedProjectFilesArgs(
+    val environmentId: String,
+    val projectId: String,
+    val cwd: String?,
+    val projectName: String?,
+)
+
+internal fun resolveThreadReviewArgs(
+    route: GoatRoute.ThreadReview,
+    coreClient: GoatCoreClient,
+): ResolvedThreadReviewArgs = ResolvedThreadReviewArgs(
+    environmentId = route.ref.environmentId,
+    scopedThreadId = coreClient.threadKey(route.ref.environmentId, route.ref.threadId),
+)
+
+internal fun resolveThreadTerminalArgs(
+    route: GoatRoute.ThreadTerminal,
+    coreClient: GoatCoreClient,
+): ResolvedThreadTerminalArgs = ResolvedThreadTerminalArgs(
+    environmentId = route.ref.environmentId,
+    scopedThreadId = coreClient.threadKey(route.ref.environmentId, route.ref.threadId),
+    terminalTarget = route.terminal,
+)
+
+internal fun resolveThreadFilesArgs(
+    route: GoatRoute.ThreadFiles,
+    coreClient: GoatCoreClient,
+): ResolvedThreadFilesArgs {
+    val scope = route.scope
+    val scopedThreadId = scope.threadId?.takeIf { it.isNotBlank() }?.let { tid ->
+        coreClient.threadKey(scope.environmentId, tid)
+    }
+    return ResolvedThreadFilesArgs(
+        environmentId = scope.environmentId,
+        scopedThreadId = scopedThreadId,
+        projectId = scope.projectId?.takeIf { it.isNotBlank() },
+        cwd = scope.cwd?.takeIf { it.isNotBlank() },
+        machineId = scope.machineId?.takeIf { it.isNotBlank() },
+        projectSubtitle = scope.projectName?.takeIf { it.isNotBlank() },
+        scopeKey = scopedThreadId
+            ?: scope.projectId?.let { "project:${scope.environmentId}:$it:${scope.cwd.orEmpty()}" }
+            ?: scope.cwd?.let { "cwd:${scope.environmentId}:$it" }
+            ?: scope.environmentId,
+    )
+}
+
+internal fun resolveThreadFileArgs(
+    route: GoatRoute.ThreadFile,
+    coreClient: GoatCoreClient,
+): ResolvedThreadFileArgs {
+    val scope = route.scope
+    val scopedThreadId = scope.threadId?.takeIf { it.isNotBlank() }?.let { tid ->
+        coreClient.threadKey(scope.environmentId, tid)
+    }
+    val relativePath = route.path
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .joinToString("/")
+    return ResolvedThreadFileArgs(
+        environmentId = scope.environmentId,
+        scopedThreadId = scopedThreadId,
+        projectId = scope.projectId?.takeIf { it.isNotBlank() },
+        cwd = scope.cwd?.takeIf { it.isNotBlank() },
+        machineId = scope.machineId?.takeIf { it.isNotBlank() },
+        initialFilePath = relativePath,
+        initialLine = route.line?.takeIf { it >= 1 },
+        projectSubtitle = relativePath.ifBlank { scope.projectName },
+        scopeKey = "file:${scope.environmentId}:${scopedThreadId ?: scope.projectId.orEmpty()}:$relativePath:${route.line ?: 0}",
+    )
+}
+
+internal fun resolveProjectFilesArgs(route: GoatRoute.ProjectFiles): ResolvedProjectFilesArgs =
+    ResolvedProjectFilesArgs(
+        environmentId = route.environmentId,
+        projectId = route.projectId,
+        cwd = route.cwd?.takeIf { it.isNotBlank() },
+        projectName = route.projectName?.takeIf { it.isNotBlank() },
+    )
+
 /**
  * Registers Android Wave 3-C developer surface routes (`ThreadReview`, `ThreadReviewComment`,
- * `ThreadTerminal`, `ThreadFiles`, `ProjectFiles`) against [GoatDestinationRegistry].
+ * `ThreadTerminal`, `ThreadFiles`, `ThreadFile`, `ProjectFiles`) against [GoatDestinationRegistry].
  */
 fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreClient) {
     register(GoatRouteName.ThreadReview) { route ->
         val reviewRoute = route as GoatRoute.ThreadReview
         val navigator = LocalGoatNavigator.current
+        val args = resolveThreadReviewArgs(reviewRoute, coreClient)
         DiffViewerScreen(
-            threadId = reviewRoute.ref.threadId,
-            environmentId = reviewRoute.ref.environmentId,
+            threadId = args.scopedThreadId,
+            environmentId = args.environmentId,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
             onOpenGitOverview = if (navigator.canOpen(GoatRouteName.GitOverview)) {
@@ -50,41 +169,91 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val commentRoute = route as GoatRoute.ThreadReviewComment
         val navigator = LocalGoatNavigator.current
         val scope = rememberCoroutineScope()
+        val activeSelection = remember { ReviewCommentSelectionStore.get() }
         var draft by remember { mutableStateOf("") }
         var submitting by remember { mutableStateOf(false) }
-        ReviewAddCommentSheetBody(
-            target = null,
-            commentText = draft,
-            onCommentTextChange = { draft = it },
-            onDismiss = { navigator.goBack() },
-            onSubmit = {
-                val trimmed = draft.trim()
-                if (trimmed.isEmpty()) {
-                    navigator.goBack()
-                } else if (!submitting) {
-                    submitting = true
-                    val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
-                    scope.launch {
-                        coreClient.sendMessage(key, trimmed)
-                        navigator.goBack()
-                    }
-                }
-            },
-            showGrabber = false,
+        var errorMessage by remember { mutableStateOf<String?>(null) }
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(GoatTheme.colors.sheet)
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .navigationBarsPadding()
                 .imePadding(),
-        )
+        ) {
+            if (errorMessage != null) {
+                GoatFeedbackBanner(
+                    message = errorMessage.orEmpty(),
+                    isDanger = true,
+                    onDismiss = { errorMessage = null },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+                )
+            }
+            ReviewAddCommentSheetBody(
+                target = activeSelection?.target,
+                filePathFallback = activeSelection?.filePath,
+                scopeTitleFallback = activeSelection?.scopeTitle ?: "Review",
+                allowGeneralComment = true,
+                commentText = draft,
+                onCommentTextChange = {
+                    draft = it
+                    if (errorMessage != null) errorMessage = null
+                },
+                onDismiss = {
+                    ReviewCommentSelectionStore.clear()
+                    navigator.goBack()
+                },
+                onSubmit = {
+                    val trimmed = draft.trim()
+                    if (trimmed.isEmpty()) {
+                        navigator.goBack()
+                    } else if (!submitting) {
+                        submitting = true
+                        errorMessage = null
+                        val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
+                        val formatted = ReviewCommentFormatter.format(
+                            scopeId = activeSelection?.scopeId ?: "uncommitted",
+                            scopeTitle = activeSelection?.scopeTitle ?: "Review",
+                            filePath = activeSelection?.filePath,
+                            target = activeSelection?.target,
+                            commentBody = trimmed,
+                        )
+                        scope.launch {
+                            try {
+                                when (val res = coreClient.sendMessage(key, formatted)) {
+                                    is CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> {
+                                        ReviewCommentSelectionStore.clear()
+                                        navigator.goBack()
+                                    }
+                                    is CoreActionResult.Rejected -> {
+                                        errorMessage = res.message.ifBlank { res.reason ?: "Comment was rejected." }
+                                    }
+                                    is CoreActionResult.Unavailable -> {
+                                        errorMessage = res.reason
+                                    }
+                                }
+                            } catch (ex: Exception) {
+                                errorMessage = ex.message ?: "Failed to submit review comment."
+                            } finally {
+                                submitting = false
+                            }
+                        }
+                    }
+                },
+                showGrabber = false,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 
     register(GoatRouteName.ThreadTerminal) { route ->
         val termRoute = route as GoatRoute.ThreadTerminal
         val navigator = LocalGoatNavigator.current
+        val args = resolveThreadTerminalArgs(termRoute, coreClient)
         TerminalScreen(
-            threadId = termRoute.ref.threadId,
+            threadId = args.scopedThreadId,
+            environmentId = args.environmentId,
+            terminalTarget = args.terminalTarget,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
         )
@@ -93,36 +262,48 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
     register(GoatRouteName.ThreadFiles) { route ->
         val filesRoute = route as GoatRoute.ThreadFiles
         val navigator = LocalGoatNavigator.current
+        val args = resolveThreadFilesArgs(filesRoute, coreClient)
         FilesBrowserScreen(
-            threadId = filesRoute.scope.threadId,
+            threadId = args.scopedThreadId,
+            environmentId = args.environmentId,
+            projectId = args.projectId,
+            cwd = args.cwd,
+            machineId = args.machineId,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
-            projectSubtitle = filesRoute.scope.projectName,
-            scopeKey = filesRoute.scope.threadId
-                ?: filesRoute.scope.projectId?.let { "project:${filesRoute.scope.environmentId}:$it" }
-                ?: filesRoute.scope.cwd,
+            projectSubtitle = args.projectSubtitle,
+            scopeKey = args.scopeKey,
         )
     }
 
     register(GoatRouteName.ThreadFile) { route ->
         val fileRoute = route as GoatRoute.ThreadFile
         val navigator = LocalGoatNavigator.current
-        val pathLabel = fileRoute.path.joinToString("/")
+        val args = resolveThreadFileArgs(fileRoute, coreClient)
         FilesBrowserScreen(
-            threadId = fileRoute.scope.threadId,
+            threadId = args.scopedThreadId,
+            environmentId = args.environmentId,
+            projectId = args.projectId,
+            cwd = args.cwd,
+            machineId = args.machineId,
+            initialFilePath = args.initialFilePath,
+            initialLine = args.initialLine,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
-            projectSubtitle = pathLabel.ifBlank { fileRoute.scope.projectName },
-            scopeKey = "file:${fileRoute.scope.threadId ?: fileRoute.scope.projectId.orEmpty()}:$pathLabel:${fileRoute.line ?: 0}",
+            projectSubtitle = args.projectSubtitle,
+            scopeKey = args.scopeKey,
         )
     }
 
     register(GoatRouteName.ProjectFiles) { route ->
         val projectRoute = route as GoatRoute.ProjectFiles
         val navigator = LocalGoatNavigator.current
+        val args = resolveProjectFilesArgs(projectRoute)
         ProjectFilesScreen(
-            environmentId = projectRoute.environmentId,
-            projectId = projectRoute.projectId,
+            environmentId = args.environmentId,
+            projectId = args.projectId,
+            cwd = args.cwd,
+            projectName = args.projectName,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
         )

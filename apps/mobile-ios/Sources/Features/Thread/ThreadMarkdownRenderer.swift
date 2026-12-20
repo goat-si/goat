@@ -103,6 +103,10 @@ public struct ThreadMarkdownRendererView: View {
         // even when its last fence never closed (RN isFinal = closed || !streaming).
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
+        let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = {
+            guard precomputedBlocks == nil, markdown.contains("|") else { return [:] }
+            return MarkdownBlockParser.parseWithTableAlignments(markdown, preserveSoftBreaks: preserveSoftBreaks).alignmentsByBlockID
+        }()
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks) { block in
@@ -273,12 +277,31 @@ public struct ThreadMarkdownRendererView: View {
                         )
                     }
 
-                case .table(_, let headers, let rows):
+                case .table(let id, let headers, let rows):
+                    let resolvedAlignments = tableAlignmentsByBlockID[id]
+                        ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
+                        ?? Array(repeating: .leading, count: headers.count)
                     ThreadMarkdownTableView(
                         headers: headers,
+                        alignments: resolvedAlignments,
                         rows: rows,
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference
+                    )
+
+                case .details(_, let summary, let body, let initiallyOpen):
+                    MarkdownDetailsFoldView(
+                        summary: summary,
+                        bodyMarkdown: body,
+                        initiallyOpen: initiallyOpen,
+                        insideBorderedSurface: insideBorderedSurface,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+
+                case .mathBlock(_, let latex):
+                    MarkdownMathBlockView(
+                        latex: latex,
+                        insideBorderedSurface: insideBorderedSurface
                     )
 
                 case .horizontalRule(_):
@@ -291,17 +314,174 @@ public struct ThreadMarkdownRendererView: View {
     }
 }
 
-/// Horizontally scrollable bounded GFM table (`DESIGN.md §9`, `>= 12pt` reading floor, sparse rows, `LazyVStack`).
+/// Computes synchronized per-column widths across header + rows with CJK full-width measurement (`P0-05`),
+/// eliminating unsynchronized per-row staircase columns in Markdown tables.
+public enum MarkdownTableColumnLayout {
+    public static let minColumnWidth: CGFloat = 96
+    public static let maxColumnWidth: CGFloat = 220
+
+    public static func columnWidths(headers: [String], rows: [[String]]) -> [CGFloat] {
+        guard !headers.isEmpty else { return [] }
+        var widths = headers.map { estimateWidth($0, isHeader: true) }
+        for row in rows {
+            for col in 0..<headers.count {
+                let text = col < row.count ? row[col] : ""
+                let w = estimateWidth(text, isHeader: false)
+                if w > widths[col] {
+                    widths[col] = w
+                }
+            }
+        }
+        return widths.map { min(maxColumnWidth, max(minColumnWidth, $0)) }
+    }
+
+    private static func estimateWidth(_ raw: String, isHeader: Bool) -> CGFloat {
+        // Strip common inline markdown wrappers for visual width estimation.
+        let stripped = raw
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "__", with: "")
+            .replacingOccurrences(of: "`", with: "")
+        var units: CGFloat = 0
+        for scalar in stripped.unicodeScalars {
+            let v = scalar.value
+            let isWide = (0x1100...0x11FF).contains(v)
+                || (0x3000...0x30FF).contains(v)
+                || (0x3130...0x318F).contains(v)
+                || (0x4E00...0x9FFF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+                || (0xFF00...0xFFEF).contains(v)
+            units += isWide ? 14.0 : 8.0
+        }
+        let padding: CGFloat = isHeader ? 28 : 24
+        return ceil(units + padding)
+    }
+}
+
+/// Collapsible `<details><summary>...</summary>...</details>` fold view (`P0-04`).
+private struct MarkdownDetailsFoldView: View {
+    @Environment(\.goatPalette) private var palette
+    let summary: String
+    let bodyMarkdown: String
+    let insideBorderedSurface: Bool
+    let onOpenThreadReference: ((String) -> Void)?
+    @State private var isExpanded: Bool
+
+    init(
+        summary: String,
+        bodyMarkdown: String,
+        initiallyOpen: Bool,
+        insideBorderedSurface: Bool,
+        onOpenThreadReference: ((String) -> Void)?
+    ) {
+        self.summary = summary
+        self.bodyMarkdown = bodyMarkdown
+        self.insideBorderedSurface = insideBorderedSurface
+        self.onOpenThreadReference = onOpenThreadReference
+        _isExpanded = State(initialValue: initiallyOpen)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .frame(width: 14)
+                    ThreadInlineProseView(
+                        source: summary,
+                        baseFont: GoatTokens.Typography.sectionTitle,
+                        baseColor: palette.foreground.color,
+                        lineSpacing: 2,
+                        insideBorderedSurface: true,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                    Spacer(minLength: 0)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded, !bodyMarkdown.isEmpty {
+                Divider().overlay(palette.hairlineColor)
+                ThreadMarkdownRendererView(
+                    markdown: bodyMarkdown,
+                    isMutedProse: false,
+                    insideBorderedSurface: true,
+                    onOpenThreadReference: onOpenThreadReference
+                )
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(insideBorderedSurface ? palette.screen.color : palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+}
+
+/// Display LaTeX math block (`$$...$$` / `\[...\]`) (`P0-04`).
+private struct MarkdownMathBlockView: View {
+    @Environment(\.goatPalette) private var palette
+    let latex: String
+    let insideBorderedSurface: Bool
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            Text(latex)
+                .font(GoatTokens.Typography.mono)
+                .foregroundStyle(palette.foreground.color)
+                .textSelection(.enabled)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .background(insideBorderedSurface ? palette.screen.color : palette.recessedTray.color)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+        )
+    }
+}
+
+/// Horizontally scrollable bounded GFM table with synchronized per-column widths & GFM column alignment (`P0-05`).
 private struct ThreadMarkdownTableView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenThreadReference) private var envOpenThreadReference
+    @Environment(\.goatOpenFeedFile) private var openFeedFile
     let headers: [String]
+    let alignments: [MarkdownTableAlignment]
     let rows: [[String]]
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
 
     private var activeThreadHandler: ((String) -> Void)? {
         onOpenThreadReference ?? envOpenThreadReference
+    }
+
+    private func swiftUIAlignment(for colIndex: Int) -> Alignment {
+        guard colIndex < alignments.count else { return .leading }
+        switch alignments[colIndex] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
+    }
+
+    private func textAlignment(for colIndex: Int) -> TextAlignment {
+        guard colIndex < alignments.count else { return .leading }
+        switch alignments[colIndex] {
+        case .leading: return .leading
+        case .center: return .center
+        case .trailing: return .trailing
+        }
     }
 
     var body: some View {
@@ -316,19 +496,22 @@ private struct ThreadMarkdownTableView: View {
                 .textSelection(.enabled)
         } else {
             let cornerRadius: CGFloat = insideBorderedSurface ? 8 : 10
+            let widths = MarkdownTableColumnLayout.columnWidths(headers: headers, rows: rows)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 0) {
-                        ForEach(Array(headers.enumerated()), id: \.offset) { _, header in
+                        ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
                             Text(
                                 ThreadInlineMarkdownRenderer.attributedString(
                                     for: header,
                                     palette: palette,
-                                    baseFont: Font.system(size: 13, weight: .semibold),
-                                    baseColor: palette.foreground.color
+                                    baseFont: GoatTokens.Typography.caption.weight(.semibold),
+                                    baseColor: palette.foreground.color,
+                                    canOpenFeedFile: openFeedFile != nil
                                 )
                             )
-                            .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                            .multilineTextAlignment(textAlignment(for: colIndex))
+                            .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                         }
@@ -345,10 +528,12 @@ private struct ThreadMarkdownTableView: View {
                                         for: cell,
                                         palette: palette,
                                         baseFont: GoatTokens.Typography.caption,
-                                        baseColor: palette.foreground.color
+                                        baseColor: palette.foreground.color,
+                                        canOpenFeedFile: openFeedFile != nil
                                     )
                                 )
-                                .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                                .multilineTextAlignment(textAlignment(for: colIndex))
+                                .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 7)
                                 .textSelection(.enabled)
@@ -367,10 +552,16 @@ private struct ThreadMarkdownTableView: View {
                     )
             )
             .environment(\.openURL, OpenURLAction { url in
+                if case .file(let path, let line) = ThreadFeedLink.classify(url.absoluteString),
+                   let openFeedFile
+                {
+                    openFeedFile(path, line)
+                    return .handled
+                }
                 switch ThreadInlineMarkdownRenderer.resolveOpenURL(url, handler: activeThreadHandler) {
-                case .handledInternally: .handled
-                case .fallbackToSystemURL: .systemAction
-                case .discarded: .discarded
+                case .handledInternally: return .handled
+                case .fallbackToSystemURL: return .systemAction
+                case .discarded: return .discarded
                 }
             })
         }

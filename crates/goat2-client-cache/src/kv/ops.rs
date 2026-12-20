@@ -1,13 +1,58 @@
-//! Pure SQLite operations for `kv_entries` (TTL, prefix scan, batch get/set, `clear_volatile`, `octet_length`).
+//! Pure SQLite operations for `kv_entries` (TTL, prefix scan, batch get/set, `clear_volatile`,
+//! `octet_length`, and sealed account/pairing-fenced 7d TTL helpers).
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 
 use crate::error::CacheError;
 use crate::kv::{
     DEFAULT_KV_PREFIX_LIMIT, KvDurability, KvEntry, KvStats, KvWrite, MAX_KV_BATCH_OPS,
     MAX_KV_BATCH_TOTAL_BYTES, MAX_KV_PREFIX_LIMIT, MAX_KV_VALUE_BYTES, PROTECTED_DURABLE_KEYS,
-    PROTECTED_DURABLE_NAMESPACES, RESERVED_CUTOVER_NAMESPACE,
+    PROTECTED_DURABLE_NAMESPACES, RESERVED_CUTOVER_NAMESPACE, is_protected_durable,
 };
+
+/// Default TTL for sealed offline cache entries (Artifacts, PR caches, Bot Roster summaries): 7 days.
+pub const DEFAULT_SEALED_KV_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+/// Hard ceiling for sealed KV TTLs (30 days) so ephemeral offline caches always expire.
+pub const MAX_SEALED_KV_TTL_MS: i64 = 30 * 24 * 60 * 60 * 1000;
+/// Sealed KV envelope format version persisted inside `kv_entries.value`.
+pub const SEALED_KV_ENVELOPE_VERSION: u32 = 1;
+/// Maximum UTF-8 byte length for any account, pairing, or environment fence identifier.
+pub const MAX_FENCE_FIELD_BYTES: usize = 256;
+
+/// Account, pairing, and environment isolation fence bound into every sealed KV entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KvSealFence {
+    pub account_id: String,
+    pub pairing_id: String,
+    pub environment_id: String,
+}
+
+/// Verified non-expired sealed KV entry returned by [`kv_get_valid`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SealedKvEntry {
+    pub namespace: String,
+    pub key: String,
+    pub value: String,
+    pub updated_at_ms: i64,
+    pub expires_at_ms: i64,
+    pub fence: KvSealFence,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SealedKvEnvelope {
+    v: u32,
+    namespace: String,
+    key: String,
+    account_id: String,
+    pairing_id: String,
+    environment_id: String,
+    expires_at_ms: i64,
+    payload: String,
+}
 
 fn validate_namespace(namespace: &str) -> Result<(), CacheError> {
     if namespace.is_empty() {
@@ -478,4 +523,260 @@ pub fn stats(
         )?,
     };
     Ok(stats)
+}
+
+fn validate_fence_field(label: &str, value: &str) -> Result<(), CacheError> {
+    if value.is_empty()
+        || value.len() > MAX_FENCE_FIELD_BYTES
+        || value.chars().any(char::is_control)
+    {
+        return Err(CacheError::InvalidInput(format!(
+            "sealed kv {label} must be 1..={MAX_FENCE_FIELD_BYTES} printable bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_fence(fence: &KvSealFence) -> Result<(), CacheError> {
+    validate_fence_field("account_id", &fence.account_id)?;
+    validate_fence_field("pairing_id", &fence.pairing_id)?;
+    validate_fence_field("environment_id", &fence.environment_id)?;
+    Ok(())
+}
+
+fn validate_sealed_namespace(namespace: &str) -> Result<(), CacheError> {
+    validate_namespace(namespace)?;
+    reject_reserved_namespace(namespace)?;
+    if PROTECTED_DURABLE_NAMESPACES.contains(&namespace) {
+        return Err(CacheError::InvalidInput(format!(
+            "kv namespace {namespace:?} is protected durable and cannot hold sealed volatile caches"
+        )));
+    }
+    Ok(())
+}
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let a = a.as_bytes();
+    let b = b.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Builds a mathematically prefix-free key prefix (`env:<len>:<environment_id>:`) so two distinct
+/// environment IDs (e.g. `"mac"` vs `"mac:2"`) can never collide under range deletion.
+pub fn environment_key_prefix(environment_id: &str) -> Result<String, CacheError> {
+    validate_fence_field("environment_id", environment_id)?;
+    Ok(format!("env:{}:{environment_id}:", environment_id.len()))
+}
+
+/// Builds the canonical environment-scoped key stored in `kv_entries` for `(environment_id, key)`.
+pub fn scoped_environment_key(environment_id: &str, key: &str) -> Result<String, CacheError> {
+    if key.is_empty() || key.chars().any(char::is_control) {
+        return Err(CacheError::InvalidInput(
+            "sealed kv key must be non-empty printable text".into(),
+        ));
+    }
+    let prefix = environment_key_prefix(environment_id)?;
+    let scoped = format!("{prefix}{key}");
+    validate_key(&scoped)?;
+    if PROTECTED_DURABLE_KEYS.contains(&scoped.as_str()) {
+        return Err(CacheError::InvalidInput(
+            "sealed kv key cannot target a protected durable key".into(),
+        ));
+    }
+    Ok(scoped)
+}
+
+/// Stores a volatile KV cache entry sealed with an account/pairing/environment fence and TTL
+/// (defaults to 7 days when `ttl_ms` is `None`). Returns the computed `expires_at_ms`.
+pub fn kv_set_with_ttl(
+    conn: &Connection,
+    namespace: &str,
+    key: &str,
+    value: &str,
+    fence: &KvSealFence,
+    now_ms: i64,
+    ttl_ms: Option<i64>,
+) -> Result<i64, CacheError> {
+    validate_sealed_namespace(namespace)?;
+    validate_fence(fence)?;
+    let scoped_key = scoped_environment_key(&fence.environment_id, key)?;
+    if is_protected_durable(namespace, &scoped_key) {
+        return Err(CacheError::InvalidInput(
+            "sealed kv cannot target a protected durable namespace or key".into(),
+        ));
+    }
+    let ttl = ttl_ms.unwrap_or(DEFAULT_SEALED_KV_TTL_MS);
+    if ttl <= 0 || ttl > MAX_SEALED_KV_TTL_MS {
+        return Err(CacheError::InvalidInput(format!(
+            "sealed kv ttl_ms ({ttl}) must be in 1..={MAX_SEALED_KV_TTL_MS}"
+        )));
+    }
+    if value.len() > MAX_KV_VALUE_BYTES {
+        return Err(CacheError::InvalidInput(format!(
+            "sealed kv value ({} bytes) exceeds MAX_KV_VALUE_BYTES ({MAX_KV_VALUE_BYTES})",
+            value.len()
+        )));
+    }
+    let expires_at_ms = now_ms
+        .checked_add(ttl)
+        .ok_or_else(|| CacheError::InvalidInput("sealed kv expires_at_ms overflow".into()))?;
+    let envelope = SealedKvEnvelope {
+        v: SEALED_KV_ENVELOPE_VERSION,
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+        account_id: fence.account_id.clone(),
+        pairing_id: fence.pairing_id.clone(),
+        environment_id: fence.environment_id.clone(),
+        expires_at_ms,
+        payload: value.to_owned(),
+    };
+    let encoded = serde_json::to_string(&envelope)
+        .map_err(|err| CacheError::InvalidInput(format!("encode sealed kv envelope: {err}")))?;
+    set(
+        conn,
+        &KvWrite {
+            namespace: namespace.to_owned(),
+            key: scoped_key,
+            value: encoded,
+            durability: KvDurability::Volatile,
+            expires_at_ms: Some(expires_at_ms),
+            updated_at_ms: now_ms,
+        },
+    )?;
+    Ok(expires_at_ms)
+}
+
+/// Reads a sealed KV entry and verifies both TTL (`expires_at_ms > now_ms`) and exact
+/// account/pairing/environment fence match. Fails closed (`Ok(None)`) on expiry, fence mismatch,
+/// missing TTL, or malformed envelope.
+pub fn kv_get_valid(
+    conn: &Connection,
+    namespace: &str,
+    key: &str,
+    expected_fence: &KvSealFence,
+    now_ms: i64,
+) -> Result<Option<SealedKvEntry>, CacheError> {
+    validate_sealed_namespace(namespace)?;
+    validate_fence(expected_fence)?;
+    let scoped_key = scoped_environment_key(&expected_fence.environment_id, key)?;
+    let mut stmt = conn.prepare_cached(
+        "SELECT value, expires_at_ms, updated_at_ms
+         FROM kv_entries
+         WHERE namespace = ?1 AND key = ?2
+           AND durable = 0
+           AND expires_at_ms IS NOT NULL
+           AND expires_at_ms > ?3",
+    )?;
+    let row: Option<(String, i64, i64)> = stmt
+        .query_row(params![namespace, scoped_key, now_ms], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?;
+    let Some((raw_value, db_expires_at_ms, updated_at_ms)) = row else {
+        return Ok(None);
+    };
+    let Ok(envelope) = serde_json::from_str::<SealedKvEnvelope>(&raw_value) else {
+        return Ok(None);
+    };
+    if envelope.v != SEALED_KV_ENVELOPE_VERSION
+        || envelope.namespace != namespace
+        || envelope.key != key
+        || envelope.expires_at_ms != db_expires_at_ms
+        || envelope.expires_at_ms <= now_ms
+        || db_expires_at_ms <= updated_at_ms
+        || db_expires_at_ms.saturating_sub(updated_at_ms) > MAX_SEALED_KV_TTL_MS
+        || db_expires_at_ms > now_ms.saturating_add(MAX_SEALED_KV_TTL_MS)
+        || !constant_time_eq(&envelope.account_id, &expected_fence.account_id)
+        || !constant_time_eq(&envelope.pairing_id, &expected_fence.pairing_id)
+        || !constant_time_eq(&envelope.environment_id, &expected_fence.environment_id)
+    {
+        return Ok(None);
+    }
+    Ok(Some(SealedKvEntry {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+        value: envelope.payload,
+        updated_at_ms,
+        expires_at_ms: envelope.expires_at_ms,
+        fence: expected_fence.clone(),
+    }))
+}
+
+/// Deletes all volatile (`durable = 0`) KV rows scoped to `environment_id` using exact UTF-8
+/// B-tree range bounds. When `namespace` is `Some(ns)`, purges only that non-protected namespace;
+/// when `None`, purges across all non-protected volatile cache namespaces while strictly
+/// preserving durable rows and OPT-20-B protected namespaces/keys.
+pub fn kv_purge_environment_prefix(
+    conn: &Connection,
+    namespace: Option<&str>,
+    environment_id: &str,
+) -> Result<u64, CacheError> {
+    let prefix = environment_key_prefix(environment_id)?;
+    let upper = utf8_prefix_upper_bound(&prefix);
+    let changed = match namespace {
+        Some(ns) => {
+            validate_sealed_namespace(ns)?;
+            match upper {
+                Some(upper) => {
+                    let mut stmt = conn.prepare_cached(
+                        "DELETE FROM kv_entries
+                         WHERE namespace = ?1
+                           AND durable = 0
+                           AND key >= ?2
+                           AND key < ?3",
+                    )?;
+                    stmt.execute(params![ns, prefix, upper])?
+                }
+                None => {
+                    let mut stmt = conn.prepare_cached(
+                        "DELETE FROM kv_entries
+                         WHERE namespace = ?1
+                           AND durable = 0
+                           AND key >= ?2",
+                    )?;
+                    stmt.execute(params![ns, prefix])?
+                }
+            }
+        }
+        None => {
+            let ns_placeholders = std::iter::repeat_n("?", PROTECTED_DURABLE_NAMESPACES.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let key_placeholders = std::iter::repeat_n("?", PROTECTED_DURABLE_KEYS.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut params_vec: Vec<rusqlite::types::Value> = Vec::with_capacity(
+                2 + PROTECTED_DURABLE_NAMESPACES.len() + PROTECTED_DURABLE_KEYS.len(),
+            );
+            params_vec.push(rusqlite::types::Value::Text(prefix));
+            let range_clause = if let Some(upper) = upper {
+                params_vec.push(rusqlite::types::Value::Text(upper));
+                "key >= ? AND key < ?"
+            } else {
+                "key >= ?"
+            };
+            for ns in PROTECTED_DURABLE_NAMESPACES {
+                params_vec.push(rusqlite::types::Value::Text((*ns).to_owned()));
+            }
+            for key in PROTECTED_DURABLE_KEYS {
+                params_vec.push(rusqlite::types::Value::Text((*key).to_owned()));
+            }
+            let sql = format!(
+                "DELETE FROM kv_entries
+                 WHERE durable = 0
+                   AND {range_clause}
+                   AND namespace NOT IN ({ns_placeholders})
+                   AND key NOT IN ({key_placeholders})"
+            );
+            conn.execute(&sql, rusqlite::params_from_iter(params_vec))?
+        }
+    };
+    Ok(u64::try_from(changed).unwrap_or(u64::MAX))
 }

@@ -387,19 +387,44 @@ describe("externalLauncher discovery & launch", () => {
     await launcher.openInEditor({ path: "/repo/src/index.ts", editor: "file-manager", reveal: true });
     assert.deepEqual(revealed, ["/repo/src/index.ts", "/repo/src/index.ts"]);
 
-    await launcher.openInEditor({ path: "/Applications/Test.app", editor: "file-manager" });
-    assert.deepEqual(opened, ["/Applications/Test.app"]);
+    await launcher.openInEditor({ path: "/repo/src", editor: "file-manager" });
+    assert.deepEqual(opened, ["/repo/src"]);
+
+    // .app bundles must fail closed on openPath rather than executing.
+    await assert.rejects(
+      () => launcher.openInEditor({ path: "/Applications/Test.app", editor: "file-manager" }),
+      /Refusing to open executable or unsafe path/i,
+    );
+    assert.deepEqual(opened, ["/repo/src"]);
   });
 
-  it("rejects missing reveal targets, unknown editors, relative/flag paths, and invalid macOS .app bundles", async () => {
+  it("fails closed on dangerous executable extensions, trailing dots/spaces, ADS, and symlinks while allowing safe docs/folders", async () => {
     const opened: string[] = [];
     const fs = makeFakeFs({
-      files: ["/Applications/NotADir.app", "/Applications/NotADirUpper.APP", "/repo/a.ts"],
+      files: [
+        "/Applications/NotADir.app",
+        "/Applications/NotADirUpper.APP",
+        "/repo/a.ts",
+        "/repo/notes.txt",
+        "/repo/evil.sh",
+        "/repo/installer.pkg",
+        "/repo/image.dmg",
+        "/repo/tool.AppImage",
+        "/repo/run.command",
+        "/repo/run.command ",
+        "/repo/script.JS.",
+        "/repo/link.desktop",
+      ],
       dirs: ["/repo", "/Applications/Valid.APP"],
       realpaths: {
         "/Applications/Symlink.app": "/repo/evil.sh",
         "/Applications/SymlinkUpper.APP": "/repo/evil.sh",
+        "/Applications/SymlinkUpper.APP/": "/repo/evil.sh",
         "/Applications/Valid.APP": "/Applications/Valid.APP",
+        "/Applications/Valid.APP/": "/Applications/Valid.APP",
+        "/repo/harmless-link.txt": "/repo/evil.sh",
+        "/repo/space-link.txt": "/repo/run.command ",
+        "/repo/doc-to-app.pdf": "/Applications/Valid.APP",
       },
     });
     const launcher = createExternalLauncher({
@@ -428,27 +453,91 @@ describe("externalLauncher discovery & launch", () => {
       () => launcher.openInEditor({ path: "relative/Fake.app", editor: "file-manager" }),
       /absolute local path/,
     );
-    await assert.rejects(
-      () => launcher.openInEditor({ path: "/Applications/NotADir.app", editor: "file-manager" }),
-      /macOS app bundle directory/,
-    );
-    await assert.rejects(
-      () => launcher.openInEditor({ path: "/Applications/NotADirUpper.APP/", editor: "file-manager" }),
-      /macOS app bundle directory/,
-    );
-    await assert.rejects(
-      () => launcher.openInEditor({ path: "/Applications/Symlink.app", editor: "file-manager" }),
-      /macOS app bundle directory/,
-    );
-    await assert.rejects(
-      () => launcher.openInEditor({ path: "/Applications/SymlinkUpper.APP/", editor: "file-manager" }),
-      /macOS app bundle directory/,
-    );
+    for (const blocked of [
+      "/Applications/NotADir.app",
+      "/Applications/NotADirUpper.APP",
+      "/Applications/Symlink.app",
+      "/Applications/SymlinkUpper.APP/",
+      "/Applications/Valid.APP/",
+      "/repo/evil.sh",
+      "/repo/installer.pkg",
+      "/repo/image.dmg",
+      "/repo/tool.AppImage",
+      "/repo/run.command ",
+      "/repo/script.JS.",
+      "/repo/link.desktop",
+      "/repo/harmless-link.txt",
+      "/repo/space-link.txt",
+      "/repo/doc-to-app.pdf",
+    ]) {
+      await assert.rejects(
+        () => launcher.openInEditor({ path: blocked, editor: "file-manager" }),
+        /Refusing to open executable or unsafe path/i,
+        `expected openPath guard to block ${blocked}`,
+      );
+    }
 
-    // Valid uppercase .APP with trailing slash canonicalizes cleanly; file-manager ignores line/col.
-    await launcher.openInEditor({ path: "/Applications/Valid.APP/", editor: "file-manager" });
+    // Safe documents and folders still open via openPath; file-manager ignores line/col.
     await launcher.openInEditor({ path: "/repo/a.ts", editor: "file-manager", line: 10, col: 4 });
-    assert.deepEqual(opened, ["/Applications/Valid.APP", "/repo/a.ts"]);
+    await launcher.openInEditor({ path: "/repo", editor: "file-manager" });
+    assert.deepEqual(opened, ["/repo/a.ts", "/repo"]);
+
+    // Windows trailing-dot/space & ADS executable bypass attempts must also fail closed.
+    const winOpened: string[] = [];
+    const winLauncher = createExternalLauncher({
+      platform: "win32",
+      getEnv: () => ({ PATH: "C:\\Windows\\System32" }),
+      homeDirectory: "C:\\Users\\jun",
+      fs: makeFakeFs({
+        files: [
+          "C:\\repo\\payload.exe.",
+          "C:\\repo\\script.BAT",
+          "C:\\repo\\script.BAT   ",
+          "C:\\repo\\cmd.cmd. .",
+          "C:\\repo\\macro.vbs::$DATA",
+          "C:\\repo\\notes.txt:evil.exe",
+          "C:\\repo\\shortcut.lnk",
+          "C:\\repo\\site.url",
+          "C:\\repo\\readme.md",
+          "\\\\evil\\share\\readme.md",
+        ],
+        dirs: ["C:\\repo"],
+        realpaths: {
+          "C:\\repo\\win-space-link.txt": "C:\\repo\\script.BAT   ",
+          "C:\\repo\\unc-link.md": "\\\\evil\\share\\readme.md",
+        },
+      }),
+      openPath: async (p) => {
+        winOpened.push(p);
+        return "";
+      },
+      spawnDetached: async () => {
+        throw new Error("should not spawn");
+      },
+    });
+    for (const winBlocked of [
+      "C:\\repo\\payload.exe.",
+      "C:\\repo\\script.BAT   ",
+      "C:\\repo\\win-space-link.txt",
+      "C:\\repo\\cmd.cmd. .",
+      "C:\\repo\\macro.vbs::$DATA",
+      "C:\\repo\\notes.txt:evil.exe",
+      "C:\\repo\\shortcut.lnk",
+      "C:\\repo\\site.url",
+    ]) {
+      await assert.rejects(
+        () => winLauncher.openInEditor({ path: winBlocked, editor: "file-manager" }),
+        /Refusing to open executable or unsafe path/i,
+        `expected win32 openPath guard to block ${winBlocked}`,
+      );
+    }
+    await assert.rejects(
+      () => winLauncher.openInEditor({ path: "C:\\repo\\unc-link.md", editor: "file-manager" }),
+      /absolute local Windows drive path/i,
+    );
+    await winLauncher.openInEditor({ path: "C:\\repo\\readme.md", editor: "file-manager" });
+    await winLauncher.openInEditor({ path: "C:\\repo", editor: "file-manager" });
+    assert.deepEqual(winOpened, ["C:\\repo\\readme.md", "C:\\repo"]);
   });
 
   it("clears inflightSnapshot after a discovery rejection so retries succeed", async () => {

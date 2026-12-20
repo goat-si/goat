@@ -20,9 +20,11 @@ use crate::domains_parity_ffi::{
     NotesStoreHandle,
 };
 use crate::engine::ClientCoreEngine;
+use crate::error::redact_error_message;
 use crate::markdown_ffi::FfiMarkdownSnapshot;
 use crate::notifications_ffi::NotificationCoordinatorHandle;
-use crate::pen_transport_ffi::PenTransportManager;
+use crate::pen_http_media_ffi::set_shared_direct_hint_cache;
+use crate::pen_transport_ffi::{PenTransportManager, pen_direct_hint_cache_open};
 use crate::rpc_ffi::{FfiRpcAttachOutcome, HostRpcClientHandle};
 use crate::supervisor_ffi::SupervisorHandle;
 use crate::thread_session_ffi::{FfiClientSurface, ThreadSessionHandle};
@@ -33,8 +35,49 @@ use super::super::metrics::AtomicBoundaryMetrics;
 use super::super::types::{FfiNativeClientConfig, FfiNativeClientError, NativeClientWakeListener};
 use super::{ActiveMarkdownMap, DbPersistWorker, MegazordInner, PendingWake, RuntimeState};
 
+fn resolve_direct_hints_path(
+    top_level: Option<&str>,
+    pen_transport: Option<&str>,
+) -> Result<Option<String>, FfiNativeClientError> {
+    if let Some(path) = top_level
+        && path.trim().is_empty()
+    {
+        return Err(FfiNativeClientError::InvalidConfig {
+            reason: "direct_hints_path must not be empty".into(),
+        });
+    }
+    if let Some(path) = pen_transport
+        && path.trim().is_empty()
+    {
+        return Err(FfiNativeClientError::InvalidConfig {
+            reason: "pen_transport.direct_hints_path must not be empty".into(),
+        });
+    }
+    match (top_level, pen_transport) {
+        (Some(top), Some(pen)) if top != pen => Err(FfiNativeClientError::InvalidConfig {
+            reason: "conflicting direct_hints_path in FfiNativeClientConfig and PenTransportConfig"
+                .into(),
+        }),
+        (Some(path), _) | (None, Some(path)) => Ok(Some(path.to_owned())),
+        (None, None) => Ok(None),
+    }
+}
+
 impl MegazordInner {
     pub(crate) fn new(config: FfiNativeClientConfig) -> Result<Arc<Self>, FfiNativeClientError> {
+        // Validate transport config and direct hint path BEFORE opening SQLite stores or latching
+        // the process-wide direct hint owner so invalid configs never leave partial state behind.
+        config
+            .pen_transport
+            .validate()
+            .map_err(|e| FfiNativeClientError::InvalidConfig {
+                reason: redact_error_message(&e.to_string()),
+            })?;
+        let direct_hints_path = resolve_direct_hints_path(
+            config.direct_hints_path.as_deref(),
+            config.pen_transport.direct_hints_path.as_deref(),
+        )?;
+
         let engine = ClientCoreEngine::new(config.engine).map_err(|e| {
             FfiNativeClientError::InvalidConfig {
                 reason: e.to_string(),
@@ -63,11 +106,30 @@ impl MegazordInner {
         .map_err(|e| FfiNativeClientError::InvalidConfig {
             reason: e.to_string(),
         })?;
-        let pen = PenTransportManager::new(config.pen_transport).map_err(|e| {
-            FfiNativeClientError::InvalidConfig {
-                reason: e.to_string(),
+        let pen = match direct_hints_path {
+            Some(path) => {
+                let channel = config.pen_transport.channel;
+                let cache = pen_direct_hint_cache_open(path, channel).map_err(|e| {
+                    FfiNativeClientError::InvalidConfig {
+                        reason: redact_error_message(&e.to_string()),
+                    }
+                })?;
+                let mgr = PenTransportManager::new_with_direct_hint_cache(
+                    config.pen_transport,
+                    Arc::clone(&cache),
+                )
+                .map_err(|e| FfiNativeClientError::InvalidConfig {
+                    reason: redact_error_message(&e.to_string()),
+                })?;
+                set_shared_direct_hint_cache(channel, cache);
+                mgr
             }
-        })?;
+            None => PenTransportManager::new(config.pen_transport).map_err(|e| {
+                FfiNativeClientError::InvalidConfig {
+                    reason: redact_error_message(&e.to_string()),
+                }
+            })?,
+        };
 
         Ok(Arc::new_cyclic(|weak| Self {
             lifecycle: Mutex::new(()),
@@ -510,5 +572,72 @@ impl MegazordInner {
         guard.known_shell_cards.clear();
         guard.deferred_supervisor_commands.shrink_to_fit();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native_client_ffi::types::default_native_client_config;
+    use crate::pen_http_media_ffi::{PenHttpMedia, default_pen_http_media_config};
+    use crate::pen_transport_ffi::{MAX_CONFIG_SOCKETS, PenChannel};
+
+    #[test]
+    fn megazord_direct_hints_validation_and_defaults_never_latch_global_owner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("conversations.sqlite");
+        let hints_path = dir.path().join("goat-pen-direct-addrs.json");
+        let hints_str = hints_path.to_string_lossy().into_owned();
+
+        // 1. Default config keeps direct_hints_path = None (backwards compat) and safe >= 64 caps.
+        let default_cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        assert_eq!(default_cfg.direct_hints_path, None);
+        assert_eq!(default_cfg.pen_transport.direct_hints_path, None);
+        assert!(default_cfg.pen_transport.max_active_sockets >= 64);
+        assert!(default_cfg.pen_transport.max_active_sockets <= MAX_CONFIG_SOCKETS);
+        assert!(default_cfg.pen_transport.max_pending_opens >= 64);
+        assert!(default_cfg.pen_transport.max_pending_opens <= MAX_CONFIG_SOCKETS);
+
+        let inner_no_hints = MegazordInner::new(default_cfg).expect("default megazord");
+        assert!(!inner_no_hints.pen.stats().direct_hint_cache);
+        assert!(inner_no_hints.pen.direct_hint_cache().is_none());
+        let media_before = PenHttpMedia::new(default_pen_http_media_config(PenChannel::Release));
+        assert!(!media_before.has_direct_hint_cache());
+        media_before.shutdown();
+        drop(inner_no_hints);
+
+        // 2. Invalid configs fail BEFORE latching process-wide direct hint owner or PenHttpMedia.
+        let mut empty_cfg = default_native_client_config(conv_path.to_string_lossy().into_owned());
+        empty_cfg.direct_hints_path = Some("   ".into());
+        assert!(matches!(
+            MegazordInner::new(empty_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+
+        let mut conflict_cfg =
+            default_native_client_config(conv_path.to_string_lossy().into_owned());
+        conflict_cfg.direct_hints_path = Some(hints_str.clone());
+        conflict_cfg.pen_transport.direct_hints_path =
+            Some(dir.path().join("other.json").to_string_lossy().into_owned());
+        assert!(matches!(
+            MegazordInner::new(conflict_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+
+        let mut bad_cap_cfg =
+            default_native_client_config(conv_path.to_string_lossy().into_owned());
+        bad_cap_cfg.direct_hints_path = Some(hints_str);
+        bad_cap_cfg.pen_transport.max_active_sockets = 0;
+        assert!(matches!(
+            MegazordInner::new(bad_cap_cfg),
+            Err(FfiNativeClientError::InvalidConfig { .. })
+        ));
+        let media_still_none =
+            PenHttpMedia::new(default_pen_http_media_config(PenChannel::Release));
+        assert!(
+            !media_still_none.has_direct_hint_cache(),
+            "failed MegazordInner::new must not latch PenHttpMedia direct hint cache"
+        );
+        media_still_none.shutdown();
     }
 }

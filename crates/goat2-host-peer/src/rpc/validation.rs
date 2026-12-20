@@ -261,6 +261,7 @@ pub(super) fn deserialize_ui_thread_control<'de, D: serde::Deserializer<'de>>(
             "expectedRunId",
             "skipSetup",
         ],
+        Some("clear_session") => &["type", "reqId", "clientRequestId", "threadId", "reason"],
         Some("stop_agents") => &["type", "reqId", "clientRequestId", "threadId", "targets"],
         Some("rename_thread") => &["type", "reqId", "clientRequestId", "threadId", "title"],
         Some("regenerate_thread_title") => &["type", "reqId", "clientRequestId", "threadId"],

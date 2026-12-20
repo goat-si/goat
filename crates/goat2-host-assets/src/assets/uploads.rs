@@ -153,6 +153,12 @@ struct Upload {
     /// undone when it is not ([AttachmentUploads::settle_binding]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     binding: Option<Binding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    height: Option<u32>,
 }
 
 /// A tentative binding: the thread and the input (its clientRequestId) that names the draft.
@@ -223,6 +229,9 @@ impl Upload {
             mime_type: self.mime_type.clone(),
             size_bytes: self.size_bytes,
             blob: Some(self.blob.clone()?),
+            duration_ms: self.duration_ms,
+            width: self.width,
+            height: self.height,
         })
     }
 
@@ -256,6 +265,9 @@ pub struct PendingUpload {
     pub metadata: AttachmentUploadRequest,
     pub expires_at: u64,
     pub uploaded: bool,
+    pub duration_ms: Option<u64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

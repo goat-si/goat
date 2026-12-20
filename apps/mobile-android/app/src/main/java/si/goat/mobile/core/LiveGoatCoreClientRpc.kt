@@ -63,10 +63,14 @@ internal class LiveGoatCoreClientRpc(
         val result: CoreValueResult<String> = if (change.ok) {
             CoreValueResult.Success(change.resultJson ?: "{}")
         } else {
-            val codeSuffix = change.errorCode?.let { " (code $it)" }.orEmpty()
+            val codeText = change.effectiveErrorCode
             CoreValueResult.Failure(
-                message = "Host rejected '${change.method}'$codeSuffix.",
-                errorCode = change.errorCode?.toString(),
+                message = formatUserFacingHostRejection(
+                    method = change.method,
+                    errorCode = codeText,
+                    errorMessage = change.errorMessage,
+                ),
+                errorCode = codeText,
             )
         }
         val waiter = synchronized(lock) {
@@ -148,7 +152,7 @@ internal class LiveGoatCoreClientRpc(
                 )
             } catch (error: Throwable) {
                 val failure = CoreValueResult.Failure(
-                    "Failed to send '$canonicalMethod' (${error::class.simpleName}).",
+                    formatUserFacingRpcTransportError(error, canonicalMethod),
                     isUnavailable = true,
                 )
                 finishFlight(flight, failure)
@@ -237,7 +241,7 @@ internal class LiveGoatCoreClientRpc(
             )
         } catch (error: Throwable) {
             return CoreValueResult.Failure(
-                "Failed to send '$canonicalMethod' (${error::class.simpleName}).",
+                formatUserFacingRpcTransportError(error, canonicalMethod),
                 isUnavailable = true,
             )
         }
@@ -313,6 +317,78 @@ internal class LiveGoatCoreClientRpc(
     companion object {
         const val DEFAULT_RPC_TIMEOUT_MS: Long = 15_000L
         private const val MAX_EARLY_RPC_RESPONSES: Int = 128
+
+        internal fun localizedBackpressureMessage(
+            locale: java.util.Locale = java.util.Locale.getDefault(),
+        ): String = when (locale.language.lowercase(java.util.Locale.US)) {
+            "ko" -> "연결이 잠시 혼잡해요. 잠시 후 다시 시도해 주세요."
+            "ja" -> "接続が一時的に混雑しています。少し待ってからもう一度お試しください。"
+            "zh" -> "连接暂时繁忙，请稍后再试。"
+            "de" -> "Die Verbindung ist gerade ausgelastet. Bitte versuche es gleich noch einmal."
+            "es" -> "La conexión está ocupada en este momento. Inténtalo de nuevo en un momento."
+            "fr" -> "La connexion est occupée pour le moment. Réessayez dans un instant."
+            "pt" -> "A conexão está ocupada no momento. Tente novamente em instantes."
+            "ru" -> "Соединение сейчас перегружено. Повторите попытку через мгновение."
+            else -> "Connection is busy right now. Please try again in a moment."
+        }
+
+        internal fun isBackpressureText(raw: String?): Boolean {
+            if (raw.isNullOrBlank()) return false
+            val lower = raw.lowercase(java.util.Locale.US)
+            return lower.contains("outbound queue full") ||
+                lower.contains("queue full") ||
+                lower.contains("queue_full") ||
+                lower.contains("backpressure") ||
+                lower.contains("too many pending") ||
+                lower.contains("max_pending") ||
+                lower.contains("pending_limit") ||
+                lower.contains("rate_limited") ||
+                lower.contains("subsystemfailed")
+        }
+
+        internal fun formatUserFacingRpcTransportError(
+            error: Throwable,
+            canonicalMethod: String,
+            locale: java.util.Locale = java.util.Locale.getDefault(),
+        ): String {
+            var cursor: Throwable? = error
+            var depth = 0
+            while (cursor != null && depth < 8) {
+                val className = cursor::class.java.name
+                val msg = cursor.message
+                if (isBackpressureText(className) || isBackpressureText(msg)) {
+                    return localizedBackpressureMessage(locale)
+                }
+                cursor = (cursor as? java.lang.reflect.InvocationTargetException)?.targetException ?: cursor.cause
+                depth++
+            }
+            return when (locale.language.lowercase(java.util.Locale.US)) {
+                "ko" -> "호스트에 요청을 보내지 못했어요. 잠시 후 다시 시도해 주세요."
+                "ja" -> "ホストへリクエストを送信できませんでした。もう一度お試しください。"
+                "zh" -> "无法向主机发送请求，请稍后再试。"
+                "de" -> "Anfrage an den Host konnte nicht gesendet werden. Bitte erneut versuchen."
+                "es" -> "No se pudo enviar la solicitud al host. Inténtalo de nuevo."
+                "fr" -> "Impossible d'envoyer la requête à l'hôte. Réessayez."
+                "pt" -> "Não foi possível enviar a solicitação ao host. Tente novamente."
+                "ru" -> "Не удалось отправить запрос на хост. Повторите попытку."
+                else -> "Could not send request '$canonicalMethod'. Please try again."
+            }
+        }
+
+        internal fun formatUserFacingHostRejection(
+            method: String,
+            errorCode: String?,
+            errorMessage: String?,
+            locale: java.util.Locale = java.util.Locale.getDefault(),
+        ): String {
+            if (isBackpressureText(errorCode) || isBackpressureText(errorMessage)) {
+                return localizedBackpressureMessage(locale)
+            }
+            val cleanMsg = errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanMsg != null) return cleanMsg
+            val codeSuffix = errorCode?.let { " (code $it)" }.orEmpty()
+            return "Host rejected '$method'$codeSuffix."
+        }
 
         private val SINGLE_FLIGHT_READ_METHODS: Set<String> = setOf(
             "read_page",

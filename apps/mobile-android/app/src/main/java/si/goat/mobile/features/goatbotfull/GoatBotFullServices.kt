@@ -39,9 +39,51 @@ interface GoatBotFullService {
     suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("reopenClosedChat"))
 
+    /** Closes an open chat tab (`MobileBotChatSwitcher.tsx:140`, `bot_chat_tab` op=close; `S3-04`). */
+    suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("closeChatTab"))
+
     /** Switches to a specific bot chat tab (supports >32 tabs). */
     suspend fun selectChatTab(tabId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
         loadSnapshot()
+
+    /** Proactive bot actions (`proactive_action`; `S3-08`). */
+    suspend fun loadProactiveBriefings(limit: Int = 10): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun runProactiveNow(forceIncludeRecent: Boolean = false): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun dismissProactiveBriefing(briefingId: String): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun markProactiveBriefingRead(briefingId: String): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun snoozeProactiveItem(causeKey: String, untilMs: Long): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun muteProactiveSource(
+        kind: GoatBotProactiveSourceKind,
+        sourceId: String,
+        muted: Boolean,
+    ): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun prepareProactiveDraftSend(draftId: String): M4CResult<GoatBotProactiveDraftChallenge> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun sendProactiveDraftConfirmed(
+        draftId: String,
+        approvalNonce: String,
+        expectedChannelId: String,
+        expectedThreadTs: String? = null,
+        text: String,
+    ): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
+
+    suspend fun discardProactiveDraft(draftId: String): M4CResult<GoatBotProactiveState> =
+        M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("proactive_action"))
 
     /** Loads an earlier page of conversation history (`read_page` with `before` cursor). */
     suspend fun loadOlderHistory(): M4CResult<GoatBotFullSnapshot> =
@@ -434,6 +476,16 @@ open class PreviewGoatBotFullService(
         current = current.copy(
             entries = previous,
             canReopenClosedChat = closedChats.isNotEmpty(),
+        )
+        return M4CResult.Success(current)
+    }
+
+    override suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> {
+        val remaining = current.chatTabs.filterNot { it.threadId == threadId }
+        current = current.copy(
+            chatTabs = remaining,
+            activeChatTabId = remaining.firstOrNull()?.tabId,
+            canReopenClosedChat = true,
         )
         return M4CResult.Success(current)
     }

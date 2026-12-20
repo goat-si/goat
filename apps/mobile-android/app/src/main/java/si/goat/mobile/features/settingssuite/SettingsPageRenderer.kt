@@ -57,17 +57,17 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
     LazyColumn(contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         if (shouldShowEmptyState(page)) item {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                page.emptyTitle?.let { Text(it, style = MaterialTheme.typography.titleMedium, color = colors.foreground) }
-                page.emptyDetail?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                page.emptyTitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.titleMedium, color = colors.foreground) }
+                page.emptyDetail?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
             }
         }
         renderedSections(page, actions).forEach { (section, controls) ->
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    section.title?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp)) }
+                    section.title?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted, modifier = Modifier.padding(horizontal = 8.dp)) }
                     section.error?.let {
                         Text(
-                            it,
+                            localizedSettingsText(it),
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
@@ -81,7 +81,7 @@ internal fun SettingsPageContent(page: SettingsPage, viewModel: SettingsSuiteVie
                             } }
                         }
                     }
-                    section.footer?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                    section.footer?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
                 }
             }
         }
@@ -174,8 +174,8 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(option, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                        description?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+                        Text(localizedSettingsText(option), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                        description?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
                     }
                     Icon(
                         imageVector = if (isSelected) Icons.Rounded.RadioButtonChecked else Icons.Rounded.RadioButtonUnchecked,
@@ -209,7 +209,7 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
                 }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f), control.destructive) }
             }
         }
-        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Text(control.value, color = colors.foregroundMuted) }
+        is SettingsControl.Info -> Row(row.padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ControlLabel(control.label, control.subtitle, Modifier.weight(1f)); Text(localizedSettingsText(control.value), color = colors.foregroundMuted) }
         is SettingsControl.Navigate -> if (actions.canOpen(SettingsTarget.Page(control.route))) Row(row.clickable { actions.open(SettingsTarget.Page(control.route)) }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             ControlLabel(control.label, control.value, Modifier.weight(1f)); Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = colors.foregroundMuted)
         }
@@ -245,7 +245,7 @@ private fun SettingsControlRow(control: SettingsControl, sectionTitle: String?, 
 private fun ControlLabel(label: String, subtitle: String?, modifier: Modifier = Modifier, destructive: Boolean = false) {
     val colors = GoatTheme.colors
     Column(modifier.padding(vertical = 10.dp)) {
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
-        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
+        Text(localizedSettingsText(label), style = MaterialTheme.typography.bodyLarge, color = if (destructive) colors.danger else colors.foreground)
+        subtitle?.let { Text(localizedSettingsText(it), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted) }
     }
 }

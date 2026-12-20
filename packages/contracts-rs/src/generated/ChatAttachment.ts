@@ -5,4 +5,16 @@ import type { ChatAttachmentType } from "./ChatAttachmentType.ts";
 /**
  * v1 `ChatImageAttachment` / `ChatFileAttachment`, plus where the bytes live.
  */
-export type ChatAttachment = { type: ChatAttachmentType, id: string, name: string, mimeType: string, sizeBytes: number, blob?: BlobRef, };
+export type ChatAttachment = { type: ChatAttachmentType, id: string, name: string, mimeType: string, sizeBytes: number, blob?: BlobRef,
+/**
+ * Container duration in milliseconds, sniffed from video headers when available.
+ */
+durationMs?: number,
+/**
+ * Display/frame width in pixels, sniffed from video container headers when available.
+ */
+width?: number,
+/**
+ * Display/frame height in pixels, sniffed from video container headers when available.
+ */
+height?: number, };

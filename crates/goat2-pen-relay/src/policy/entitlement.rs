@@ -136,6 +136,7 @@ pub struct Entitlement {
     pub allow_proxy: bool,
     pub allow_proxy_snake: bool,
     pub node_id: String,
+    pub route_token_hash: String,
     pub audience: String,
     pub issued_at: i64,
     pub not_before: i64,
@@ -163,6 +164,7 @@ const ENT_FIELDS: &[&str] = &[
     "allowProxy",
     "allow_proxy",
     "nodeId",
+    "routeTokenHash",
     "aud",
     "iat",
     "nbf",
@@ -194,10 +196,11 @@ impl Entitlement {
             14 => gojson::set_bool(&mut e.allow_proxy, v),
             15 => gojson::set_bool(&mut e.allow_proxy_snake, v),
             16 => gojson::set_string(&mut e.node_id, v),
-            17 => gojson::set_string(&mut e.audience, v),
-            18 => gojson::set_i64(&mut e.issued_at, v),
-            19 => gojson::set_i64(&mut e.not_before, v),
-            20 => gojson::set_i64(&mut e.expires_at, v),
+            17 => gojson::set_string(&mut e.route_token_hash, v),
+            18 => gojson::set_string(&mut e.audience, v),
+            19 => gojson::set_i64(&mut e.issued_at, v),
+            20 => gojson::set_i64(&mut e.not_before, v),
+            21 => gojson::set_i64(&mut e.expires_at, v),
             _ => gojson::set_string(&mut e.issuer, v),
         })?;
         e.scopes = scopes.items().unwrap_or_default();
@@ -249,7 +252,11 @@ impl Entitlement {
                 m.push((k.into(), Value::Bool(true)));
             }
         }
-        for (k, v) in [("nodeId", &self.node_id), ("aud", &self.audience)] {
+        for (k, v) in [
+            ("nodeId", &self.node_id),
+            ("routeTokenHash", &self.route_token_hash),
+            ("aud", &self.audience),
+        ] {
             if !v.is_empty() {
                 m.push((k.into(), Value::str(v.as_str())));
             }

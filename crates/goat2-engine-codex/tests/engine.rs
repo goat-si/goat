@@ -3335,6 +3335,9 @@ fn image_attachment(id: &str) -> goat2_contracts::ChatAttachment {
         mime_type: "image/png".into(),
         size_bytes: 3,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     }
 }
 

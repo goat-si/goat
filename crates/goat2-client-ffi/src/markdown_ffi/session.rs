@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use goat2_client_markdown::{BlockPatch, MarkdownStream, PatchBatch};
 
-use super::convert::convert_block;
+use super::convert::{convert_block, convert_rich_document};
 use super::types::{
     FfiMarkdownBlock, FfiMarkdownBlockPatch, FfiMarkdownDeltaResult, FfiMarkdownError,
-    FfiMarkdownParseStats, FfiMarkdownSnapshot, MAX_MARKDOWN_DOCUMENT_BYTES,
+    FfiMarkdownParseStats, FfiMarkdownSnapshot, FfiRichMarkdownDocument, FfiRichMarkdownOptions,
+    MAX_MARKDOWN_DOCUMENT_BYTES,
 };
 
 struct SessionState {
@@ -388,4 +389,84 @@ impl StreamingMarkdownSession {
     pub fn stats(&self) -> Result<FfiMarkdownParseStats, FfiMarkdownError> {
         self.with_guard(|s| Ok(s.stream.stats().into()))
     }
+
+    /// Parses the session's current source text into the unified rich Markdown AST (frontmatter,
+    /// `<details>` folds, GitHub alerts, currency-safe display/inline math, task checkboxes with
+    /// source byte offsets, backtick-safe bounded GFM tables, CJK emphasis, Hangul-stopping URLs).
+    pub fn rich_snapshot(
+        &self,
+        options: FfiRichMarkdownOptions,
+    ) -> Result<FfiRichMarkdownDocument, FfiMarkdownError> {
+        self.with_guard(|s| {
+            let doc =
+                goat2_client_markdown::parse_rich_with_options(s.stream.source(), options.into());
+            Ok(convert_rich_document(&doc))
+        })
+    }
+}
+
+/// Default rich Markdown parser options (all parity features enabled).
+#[uniffi::export]
+pub fn default_rich_markdown_options() -> FfiRichMarkdownOptions {
+    FfiRichMarkdownOptions::default()
+}
+
+/// One-shot rich Markdown parse into the unified flat block/inline AST shared by Swift and Kotlin.
+///
+/// Includes CJK-flanking emphasis, Hangul-stopping bare URLs, backtick-safe bounded GFM tables
+/// (`32 cols / 200 rows / 2000 cells`), `<details><summary>` folds, currency-safe display & inline
+/// LaTeX math, GFM task checkboxes with exact source byte/UTF-16 offsets, GitHub Alerts, YAML
+/// frontmatter masking, and strict link/image scheme gating.
+#[uniffi::export]
+pub fn parse_rich_markdown(text: String) -> Result<FfiRichMarkdownDocument, FfiMarkdownError> {
+    parse_rich_markdown_with_options(text, FfiRichMarkdownOptions::default())
+}
+
+/// One-shot rich Markdown parse with explicit feature toggles.
+#[uniffi::export]
+pub fn parse_rich_markdown_with_options(
+    text: String,
+    options: FfiRichMarkdownOptions,
+) -> Result<FfiRichMarkdownDocument, FfiMarkdownError> {
+    match std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let len = text.len() as u64;
+        if len > MAX_MARKDOWN_DOCUMENT_BYTES {
+            return Err(FfiMarkdownError::InputTooLarge {
+                bytes: len,
+                max: MAX_MARKDOWN_DOCUMENT_BYTES,
+            });
+        }
+        let doc = goat2_client_markdown::parse_rich_with_options(&text, options.into());
+        Ok(convert_rich_document(&doc))
+    })) {
+        Ok(result) => result,
+        Err(_) => Err(FfiMarkdownError::Internal),
+    }
+}
+
+/// Masks a leading YAML frontmatter block (`--- ... ---` / `--- ... ...`) with spaces while
+/// preserving line breaks and exact UTF-8 byte offsets for task checkbox toggling.
+#[uniffi::export]
+pub fn mask_markdown_frontmatter(text: String) -> String {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        goat2_client_markdown::mask_frontmatter(&text)
+    }))
+    .unwrap_or(text)
+}
+
+/// Toggles a GFM task checkbox (`[ ]` / `[x]` / `[X]`) at `marker_byte_offset` in `text`.
+/// Returns `text` unchanged if the offset does not point to a valid 3-byte task marker.
+#[uniffi::export]
+pub fn toggle_markdown_task_checkbox(
+    text: String,
+    marker_byte_offset: u64,
+    checked: bool,
+) -> String {
+    std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let Ok(offset) = usize::try_from(marker_byte_offset) else {
+            return text.clone();
+        };
+        goat2_client_markdown::toggle_task_checkbox(&text, offset, checked)
+    }))
+    .unwrap_or(text)
 }

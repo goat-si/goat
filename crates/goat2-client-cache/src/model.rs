@@ -11,6 +11,124 @@ pub const MAX_KV_LIST_LIMIT: u32 = 1024;
 pub const MAX_SHELL_CARDS_PER_WRITE: usize = 512;
 pub const MAX_SHELL_CARDS_PAGE: u32 = 256;
 
+/// Ordinary (non-bot) thread baselines retained in `conversations.sqlite` (matches RN
+/// `MAX_PERSISTED_THREAD_BASELINES = 24` in `thread-baseline-retention.ts`).
+pub const MAX_THREAD_BASELINE_ORDINARY_SCOPES: usize = 24;
+/// Total stored payload bytes across all kept thread baselines (ordinary + bots combined),
+/// matching RN `MAX_PERSISTED_THREAD_BASELINE_TOTAL_BYTES = 3 MiB`.
+pub const MAX_THREAD_BASELINE_TOTAL_BYTES: usize = 3 * 1024 * 1024;
+
+const BOT_THREAD_PREFIXES: &[&str] = &["goat-bot-session:", "channel-bot:", "channel-member-bot:"];
+
+/// Returns `true` when `thread_id` identifies a GOAT Bot conversation thread.
+pub(crate) fn is_bot_thread_id(thread_id: &str) -> bool {
+    BOT_THREAD_PREFIXES
+        .iter()
+        .any(|prefix| thread_id.starts_with(prefix))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadScopeClass {
+    Ordinary,
+    Bot,
+}
+
+/// Classifies a `scopes.scope` key as a thread baseline (canonical `"{env}:{thread}"` or legacy RN
+/// `["env","thread"]`), returning `None` for non-thread scopes such as `["bot-roster", 1, ...]` or
+/// generic unit-test scope keys.
+pub(crate) fn classify_thread_baseline_scope(scope: &str) -> Option<ThreadScopeClass> {
+    if scope.starts_with('[') && scope.ends_with(']') {
+        let parsed: serde_json::Value = serde_json::from_str(scope).ok()?;
+        let arr = parsed.as_array()?;
+        if arr.len() != 2 {
+            return None;
+        }
+        let env = arr[0].as_str()?;
+        let thread = arr[1].as_str()?;
+        if env.is_empty() || thread.is_empty() {
+            return None;
+        }
+        return Some(if is_bot_thread_id(thread) {
+            ThreadScopeClass::Bot
+        } else {
+            ThreadScopeClass::Ordinary
+        });
+    }
+    let (env, thread) = scope.split_once(':')?;
+    if env.is_empty() || thread.is_empty() {
+        return None;
+    }
+    let is_bot = is_bot_thread_id(thread)
+        || BOT_THREAD_PREFIXES
+            .iter()
+            .any(|prefix| scope.contains(&format!(":{prefix}")));
+    Some(if is_bot {
+        ThreadScopeClass::Bot
+    } else {
+        ThreadScopeClass::Ordinary
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScopeRetentionEntry {
+    pub scope: String,
+    pub bytes: usize,
+    pub bot: bool,
+}
+
+/// Computes the scopes to evict (oldest first) to enforce `max_ordinary` and `max_total_bytes`,
+/// matching RN `touchThreadBaselineIndex` in `thread-baseline-retention.ts`:
+/// 1. Evict oldest ordinary threads while ordinary count exceeds `max_ordinary`.
+/// 2. Evict oldest ordinary threads while total bytes exceed `max_total_bytes`.
+/// 3. Evict oldest bot threads while total bytes still exceed `max_total_bytes`.
+///
+/// `protected_scope` is never evicted, even if it alone exceeds `max_total_bytes`.
+pub(crate) fn plan_thread_baseline_evictions(
+    entries_oldest_first: &[ScopeRetentionEntry],
+    protected_scope: &str,
+    max_ordinary: usize,
+    max_total_bytes: usize,
+) -> Vec<String> {
+    fn evict_while(
+        kept: &mut Vec<&ScopeRetentionEntry>,
+        evicted: &mut Vec<String>,
+        protected_scope: &str,
+        bot: bool,
+        mut should_continue: impl FnMut(&[&ScopeRetentionEntry]) -> bool,
+    ) {
+        let mut pos = 0;
+        while pos < kept.len() && should_continue(kept) {
+            let item = kept[pos];
+            if item.bot != bot || item.scope == protected_scope {
+                pos += 1;
+                continue;
+            }
+            kept.remove(pos);
+            evicted.push(item.scope.clone());
+        }
+    }
+
+    let mut kept: Vec<&ScopeRetentionEntry> = entries_oldest_first.iter().collect();
+    let mut evicted = Vec::new();
+    let total_bytes = |items: &[&ScopeRetentionEntry]| {
+        items
+            .iter()
+            .fold(0usize, |acc, e| acc.saturating_add(e.bytes))
+    };
+
+    evict_while(&mut kept, &mut evicted, protected_scope, false, |items| {
+        items.iter().filter(|e| !e.bot).count() > max_ordinary
+    });
+    evict_while(&mut kept, &mut evicted, protected_scope, false, |items| {
+        total_bytes(items) > max_total_bytes
+    });
+    evict_while(&mut kept, &mut evicted, protected_scope, true, |items| {
+        total_bytes(items) > max_total_bytes
+    });
+
+    evicted
+}
+
 /// Whether a write may still be admitted while the app resigns active (`Quiescing`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WriteClass {

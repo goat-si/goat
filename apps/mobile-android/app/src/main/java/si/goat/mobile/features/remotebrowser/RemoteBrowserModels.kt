@@ -434,6 +434,8 @@ interface RemoteBrowserClient {
 
     suspend fun openAddress(threadId: String, tabId: String?, url: String): RemoteBrowserOpenResult
 
+    suspend fun closeTab(threadId: String, tabId: String) = Unit
+
     suspend fun emergencyStop(threadId: String, surface: RemoteBrowserSurface, reason: String)
 }
 

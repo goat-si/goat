@@ -1,5 +1,13 @@
 import Foundation
 
+/// Wire scope values accepted by Rust `POST /api/connectors/approvals/approve`
+/// (`crates/goat2-contracts/src/connector.rs:735-747`).
+public enum SettingsConnectorApprovalDecisionScope: String, Equatable, Sendable {
+    case once = "once"
+    case alwaysForThisBotReadOnly = "always_for_this_bot_read_only"
+    case standingGrantExact = "standing_grant_exact"
+}
+
 /// Live `GoatCoreBotSettingsCalling` bindings for Settings > Connectors over Pen HTTP
 /// (`/api/connectors/*`) plus shared Noise-authenticated Pen HTTP helpers.
 extension LiveGoatCoreClient {
@@ -170,16 +178,7 @@ extension LiveGoatCoreClient {
             return nil
 
         case let .decideApproval(id, hash, approve):
-            _ = try await performPenHttpJSON(
-                environmentID: connectedEnv,
-                method: "POST",
-                path: "/api/connectors/approvals/approve",
-                body: [
-                    "approvalId": id,
-                    "approvalHash": hash,
-                    "approve": approve,
-                ]
-            )
+            try await decideBotSettingsConnectorApproval(id: id, hash: hash, approve: approve, scope: .once)
             return nil
 
         case let .revokeGrant(id):
@@ -243,6 +242,44 @@ extension LiveGoatCoreClient {
             )
             return nil
         }
+    }
+
+    public func decideBotSettingsConnectorApproval(
+        id: String,
+        hash: String,
+        approve: Bool,
+        scope: SettingsConnectorApprovalDecisionScope = .once
+    ) async throws {
+        guard let envID = resolveBotSettingsConnectorsEnvironmentID(preferLoaded: true) else {
+            throw GoatCoreError.rpcFailure(message: "No paired computer available.")
+        }
+        let connectedEnv = try requireConnectedBotSettingsEnvironment(envID)
+        // Rust `validate_decision_scope` rejects non-`once` scopes when `approve == false`.
+        let effectiveScope: SettingsConnectorApprovalDecisionScope = approve ? scope : .once
+        _ = try await performPenHttpJSON(
+            environmentID: connectedEnv,
+            method: "POST",
+            path: "/api/connectors/approvals/approve",
+            body: [
+                "approvalId": id,
+                "approvalHash": hash,
+                "approve": approve,
+                "scope": effectiveScope.rawValue,
+            ]
+        )
+    }
+
+    public static func parseConnectorApprovalAllowedScopes(
+        _ raw: [[String: Any]]
+    ) -> [String: [SettingsConnectorApprovalDecisionScope]] {
+        var result: [String: [SettingsConnectorApprovalDecisionScope]] = [:]
+        for obj in raw {
+            guard let id = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["approvalId"]) else { continue }
+            let scopes = LiveGoatCoreClientBotSettingsStore.stringArray(obj["allowedScopes"])
+                .compactMap(SettingsConnectorApprovalDecisionScope.init(rawValue:))
+            result[id] = scopes.isEmpty ? [.once] : scopes
+        }
+        return result
     }
 
     private static func parseConnectors(_ raw: [[String: Any]]) -> [SettingsBotConnector] {
@@ -361,6 +398,29 @@ extension LiveGoatCoreClient {
                     subject: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["subject"]) ?? "",
                     body: LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["bodyPreview"]) ?? "",
                     attachmentNames: LiveGoatCoreClientBotSettingsStore.stringArray(obj["attachmentNames"])
+                )
+            case "external_action":
+                let accountID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["accountId"])
+                let botID = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["botId"])
+                let recipientOrTarget = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["recipientOrTarget"])
+                let toolName = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["toolName"]) ?? "External action"
+                let actionClass = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["actionClass"])
+                let argumentsPreview = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["argumentsPreview"])
+                let reason = LiveGoatCoreClientBotSettingsStore.nonEmpty(obj["reason"])
+                let subject: String = {
+                    guard let actionClass else { return toolName }
+                    let label = actionClass.replacingOccurrences(of: "_", with: " ")
+                    return "\(toolName) (\(label))"
+                }()
+                let body = argumentsPreview ?? reason ?? ""
+                details = .draft(
+                    from: accountID ?? botID ?? connectorID,
+                    to: recipientOrTarget.map { [$0] } ?? [connectorID],
+                    cc: [],
+                    bcc: [],
+                    subject: subject,
+                    body: body,
+                    attachmentNames: []
                 )
             default:
                 return nil

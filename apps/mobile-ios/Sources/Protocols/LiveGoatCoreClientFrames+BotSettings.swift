@@ -819,7 +819,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
         case "bot_changed":
             guard let botObj = root["bot"] as? [String: Any],
-                  let botID = Self.nonEmpty(botObj["botId"]) else { return false }
+                  let botID = Self.nonEmpty(botObj["botId"]) ?? Self.nonEmpty(botObj["id"]) else { return false }
             let encoded = LiveGoatCoreClientProjections.encodeJSON(botObj)
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()

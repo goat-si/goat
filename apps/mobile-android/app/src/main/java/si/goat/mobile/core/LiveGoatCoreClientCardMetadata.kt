@@ -97,6 +97,18 @@ internal object LiveGoatCoreClientCardMetadata {
         val kindRaw = obj.optNonNullString("kind").lowercase()
         val isArchived = obj.optNonNullString("archivedAt").isNotBlank()
         val activeRunStartedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("activeRunStartedAt"))
+        val hasAuthoredPromptKey = obj.has("latestUserAuthoredMessageAt")
+        val promptedMs = LiveGoatCoreClientProjections.parseRfc3339Ms(
+            if (hasAuthoredPromptKey) obj.optNonNullString("latestUserAuthoredMessageAt")
+            else obj.optNonNullString("latestUserMessageAt"),
+        )
+        val createdAtMs = LiveGoatCoreClientProjections.parseRfc3339Ms(obj.optNonNullString("createdAt"))
+        val lastPromptEpochMs = when {
+            promptedMs != null && createdAtMs != null -> maxOf(promptedMs, createdAtMs)
+            promptedMs != null -> promptedMs
+            createdAtMs != null -> createdAtMs
+            else -> null
+        }
         val workingDurationLabel = if (hasActiveRun && activeRunStartedMs != null && activeRunStartedMs > 0L) {
             LiveGoatCoreClientFeedParser.formatDurationMs((nowMs - activeRunStartedMs).coerceAtLeast(0L)).ifBlank { null }
         } else {
@@ -154,6 +166,7 @@ internal object LiveGoatCoreClientCardMetadata {
             canFork = true,
             canForkIntoWorktree = hasWorkspace,
             pinOrderKey = obj.optNonNullString("pinOrderKey").ifBlank { null },
+            lastPromptEpochMs = lastPromptEpochMs,
         )
     }
 

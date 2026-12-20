@@ -229,7 +229,8 @@ struct GenUiBlockPlan: Equatable {
         case .bulletList(_, let items), .orderedList(_, _, let items): return items.joined(separator: "\n")
         case .nestedBulletList(_, let items): return items.map(\.text).joined(separator: "\n")
         case .nestedOrderedList(_, let items): return items.map(\.text).joined(separator: "\n")
-        case .table, .horizontalRule, .codeBlock: return ""
+        case .details(_, let summary, let body, _): return summary + "\n" + body
+        case .table, .mathBlock, .horizontalRule, .codeBlock: return ""
         }
     }
 }

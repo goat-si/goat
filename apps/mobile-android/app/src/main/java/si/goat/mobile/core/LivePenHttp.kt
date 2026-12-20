@@ -153,9 +153,14 @@ internal class LivePenHttp(
                 put("sinkPath", sinkFile.absolutePath)
                 put("maxBytes", maxBytes)
             }
-            val status = response.optInt("status")
+            val status = response.optInt("status", 0)
             val written = response.optLong("bytesWritten", -1L)
-            check(status == 200 && sinkFile.length() in 1L..maxBytes && (written < 0L || sinkFile.length() == written)) {
+            check(
+                (status == 200 || status == 206) &&
+                    sinkFile.exists() &&
+                    sinkFile.length() in 0L..maxBytes &&
+                    (written < 0L || sinkFile.length() == written),
+            ) {
                 "Could not download asset (status $status)."
             }
             val headers = response.optJSONObject("headers")
@@ -181,9 +186,14 @@ internal class LivePenHttp(
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
-            val status = response.optInt("status")
+            val status = response.optInt("status", 0)
             val written = response.optLong("bytesWritten", -1L)
-            check(status == 200 && file.length() in 1L..maxBytes && (written < 0L || file.length() == written)) {
+            check(
+                (status == 200 || status == 206) &&
+                    file.exists() &&
+                    file.length() in 0L..maxBytes &&
+                    (written < 0L || file.length() == written),
+            ) {
                 "Could not download asset (status $status)."
             }
             val headers = response.optJSONObject("headers")
@@ -207,12 +217,17 @@ internal class LivePenHttp(
                 val host = checkNotNull(hostFor(id))
                 check(id.isNotBlank() && host.environmentId == id)
                 val identity = identityFor(host)
+                val effectiveRelays = when {
+                    host.relays.isNotEmpty() -> host.relays
+                    host.direct.isNotEmpty() -> emptyList()
+                    else -> channel.compiledDefaultRelays()
+                }
                 val request = JSONObject().apply {
                     put("requestId", UUID.randomUUID().toString())
                     put("nodeId", host.nodeId)
                     put("noisePub", host.remoteNoisePubB64)
                     put("noiseKey", identity.noiseKeyB64)
-                    put("relays", JSONArray(host.relays.ifEmpty { channel.compiledDefaultRelays() }))
+                    put("relays", JSONArray(effectiveRelays))
                     put("direct", JSONArray(host.direct))
                     put("service", LiveGoatCoreClientPairing.PEN_SERVICE_NAME)
                     put("timeoutMs", 120_000)
@@ -236,15 +251,33 @@ internal class LivePenHttp(
     companion object {
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
-        const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
-        const val MAX_ASSET_BYTES: Long = 25L * 1024L * 1024L
+        const val MAX_VIDEO_BYTES = 100L * 1024L * 1024L
+        const val MAX_WORKSPACE_FILE_BYTES = 64L * 1024L * 1024L
+        const val MAX_ATTACHMENT_BYTES = 50L * 1024L * 1024L
+        const val MAX_MEDIA_BYTES = MAX_VIDEO_BYTES
+        const val MAX_ASSET_BYTES: Long = MAX_ATTACHMENT_BYTES
         private val MACHINE_NODE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
+
+        internal fun appendMachineQuery(path: String, machineNodeId: String?): String {
+            val trimmed = machineNodeId?.trim().orEmpty()
+            if (trimmed.isEmpty()) return path
+            require(MACHINE_NODE_ID_PATTERN.matches(trimmed)) { "Invalid machine node id." }
+            val query = path.substringAfter('?', missingDelimiterValue = "")
+            val hasMachine = query.split('&').any { it.startsWith("machine=") }
+            if (hasMachine) return path
+            val sep = if ('?' in path) '&' else '?'
+            return "$path${sep}machine=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        }
 
         internal fun isAllowedAssetPath(path: String): Boolean {
             if (path.isEmpty() || path.length > 4096) return false
             if (path.any { it.isWhitespace() || it.code < 0x20 }) return false
-            if (".." in path || "\\" in path) return false
-            return path.startsWith("/api/assets/") || avatarPath.matches(path)
+            if ('#' in path || ".." in path || "\\" in path) return false
+            val basePath = path.substringBefore('?')
+            if (basePath.split('/').any { it == ".." || it == "." }) return false
+            return basePath.startsWith("/api/assets/") ||
+                basePath.startsWith("/api/media-gen/") ||
+                avatarPath.matches(basePath)
         }
 
         internal fun isValidMediaPath(path: String): Boolean {

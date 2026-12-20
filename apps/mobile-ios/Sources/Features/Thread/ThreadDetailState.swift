@@ -247,6 +247,13 @@ public struct MarkdownOrderedListItem: Sendable, Equatable, Hashable {
     }
 }
 
+/// GFM table column alignment (`:---`, `:---:`, `---:`).
+public enum MarkdownTableAlignment: Sendable, Equatable, Hashable {
+    case leading
+    case center
+    case trailing
+}
+
 public enum MarkdownBlock: Identifiable, Sendable, Equatable {
     case heading(id: Int, level: Int, text: String)
     case paragraph(id: Int, text: String)
@@ -257,6 +264,8 @@ public enum MarkdownBlock: Identifiable, Sendable, Equatable {
     case nestedBulletList(id: Int, items: [MarkdownListItem])
     case nestedOrderedList(id: Int, items: [MarkdownOrderedListItem])
     case table(id: Int, headers: [String], rows: [[String]])
+    case details(id: Int, summary: String, body: String, initiallyOpen: Bool)
+    case mathBlock(id: Int, latex: String)
     case horizontalRule(id: Int)
 
     public var id: Int {
@@ -270,6 +279,8 @@ public enum MarkdownBlock: Identifiable, Sendable, Equatable {
              .nestedBulletList(let id, _),
              .nestedOrderedList(let id, _),
              .table(let id, _, _),
+             .details(let id, _, _, _),
+             .mathBlock(let id, _),
              .horizontalRule(let id):
             return id
         }
@@ -284,6 +295,7 @@ public enum MarkdownInlineSpan: Sendable, Equatable {
     case boldItalic(String)
     case strikethrough(String)
     case inlineCode(String)
+    case inlineMath(String)
     case link(label: String, urlString: String)
     case boldLink(label: String, urlString: String)
     case threadReference(label: String, urlString: String)
@@ -348,7 +360,7 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                         switch last {
                         case .link, .boldLink, .threadReference:
                             canExtend = false
-                        case .bold, .italic, .boldItalic, .strikethrough, .inlineCode:
+                        case .bold, .italic, .boldItalic, .strikethrough, .inlineCode, .inlineMath:
                             if let first = suffix.first, first.isLetter || first.isNumber {
                                 canExtend = false
                             }
@@ -496,6 +508,7 @@ public enum InlineMarkdownParser {
                  0x7E, // '~'
                  0x2A, // '*'
                  0x5F, // '_'
+                 0x24, // '$' (currency-safe inline math)
                  0x3A: // ':' (for http://, https://, goat-thread://)
                 return true
             default:
@@ -506,7 +519,7 @@ public enum InlineMarkdownParser {
     }
 
     /// Conservative check for incremental suffix extension: rejects any byte that could close a prior
-    /// link/bracket/paren or open a new inline span (`\`, `` ` ``, `[`, `]`, `(`, `)`, `~`, `*`, `_`, `:`).
+    /// link/bracket/paren or open a new inline span (`\`, `` ` ``, `[`, `]`, `(`, `)`, `~`, `*`, `_`, `$`, `:`).
     private static func containsSuffixBreakByte(_ suffix: Substring) -> Bool {
         for byte in suffix.utf8 {
             switch byte {
@@ -519,6 +532,7 @@ public enum InlineMarkdownParser {
                  0x7E, // '~'
                  0x2A, // '*'
                  0x5F, // '_'
+                 0x24, // '$'
                  0x3A: // ':'
                 return true
             default:
@@ -619,10 +633,29 @@ public enum InlineMarkdownParser {
             counter.steps += 1
             let ch = chars[index]
 
+            // 0. Inline LaTeX math \(...\) (checked before backslash-punctuation escape)
+            if ch == "\\", index + 1 < count, chars[index + 1] == "(" {
+                if let (latex, nextIdx) = parseParenInlineMath(in: chars, from: index) {
+                    appendSpan(.inlineMath(latex))
+                    index = nextIdx
+                    continue
+                }
+            }
+
             // 1. Backslash escape for markdown punctuation
             if ch == "\\", index + 1 < count, isEscapablePunctuation(chars[index + 1]) {
                 plainBuffer.append(chars[index + 1])
                 index += 2
+                continue
+            }
+
+            // 1b. Currency-safe inline LaTeX math $...$ (never hijacks $100-$200, $10/$20, $5 and $10)
+            if ch == "$",
+               (index == 0 || !isASCIIAlphanumeric(chars[index - 1])),
+               let (latex, nextIdx) = parseDollarInlineMath(in: chars, from: index)
+            {
+                appendSpan(.inlineMath(latex))
+                index = nextIdx
                 continue
             }
 
@@ -727,13 +760,13 @@ public enum InlineMarkdownParser {
                 }
             }
 
-            // 8. Underscore bold __...__ (not intraword so snake_case stays intact)
+            // 8. Underscore bold __...__ (ASCII-only intraword guard so snake_case stays intact while Korean __결론__은 works)
             if !style.contains(.bold), ch == "_", index + 1 < count, chars[index + 1] == "_",
-               (index == 0 || !isAlphanumeric(chars[index - 1]))
+               (index == 0 || !isASCIIAlphanumeric(chars[index - 1]))
             {
                 if let closeIdx = findClosingDelimiter(in: chars, from: index + 2, delimiter: ["_", "_"], linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 2,
-                   (closeIdx + 2 >= count || !isAlphanumeric(chars[closeIdx + 2]))
+                   (closeIdx + 2 >= count || !isASCIIAlphanumeric(chars[closeIdx + 2]))
                 {
                     let slice = chars[(index + 2)..<closeIdx]
                     if slice.first != " " && slice.last != " " {
@@ -758,14 +791,14 @@ public enum InlineMarkdownParser {
                 }
             }
 
-            // 10. Underscore italic _..._ (not intraword so foo_bar_baz stays intact)
+            // 10. Underscore italic _..._ (ASCII-only intraword guard so foo_bar_baz stays intact while Korean _강조_가 works)
             if !style.contains(.italic), ch == "_",
                (index + 1 >= count || chars[index + 1] != "_"),
-               (index == 0 || !isAlphanumeric(chars[index - 1]))
+               (index == 0 || !isASCIIAlphanumeric(chars[index - 1]))
             {
                 if let closeIdx = findSingleItalicClose(in: chars, from: index + 1, marker: "_", linkMatches: &linkMatches, counter: &counter),
                    closeIdx > index + 1,
-                   (closeIdx + 1 >= count || !isAlphanumeric(chars[closeIdx + 1]))
+                   (closeIdx + 1 >= count || !isASCIIAlphanumeric(chars[closeIdx + 1]))
                 {
                     let slice = chars[(index + 1)..<closeIdx]
                     if slice.first != " " && slice.last != " " && !slice.contains("\n") {
@@ -807,7 +840,7 @@ public enum InlineMarkdownParser {
 
     private static func isEscapablePunctuation(_ ch: Character) -> Bool {
         switch ch {
-        case "\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "~", "|":
+        case "\\", "`", "*", "_", "{", "}", "[", "]", "(", ")", "#", "+", "-", ".", "!", "~", "|", "$":
             return true
         default:
             return false
@@ -816,6 +849,99 @@ public enum InlineMarkdownParser {
 
     private static func isAlphanumeric(_ ch: Character) -> Bool {
         ch.isLetter || ch.isNumber
+    }
+
+    private static func isASCIIAlphanumeric(_ ch: Character) -> Bool {
+        ch.isASCII && (ch.isLetter || ch.isNumber)
+    }
+
+    private static func isASCIIDigit(_ ch: Character) -> Bool {
+        ch.isASCII && ch.isNumber
+    }
+
+    /// True for Hangul, CJK Ideographs, Hiragana/Katakana, and fullwidth forms (`P1-01`).
+    private static func isHangulOrCJK(_ ch: Character) -> Bool {
+        guard let scalar = ch.unicodeScalars.first else { return false }
+        let v = scalar.value
+        return (0x1100...0x11FF).contains(v)
+            || (0x3000...0x30FF).contains(v)
+            || (0x3130...0x318F).contains(v)
+            || (0x4E00...0x9FFF).contains(v)
+            || (0xAC00...0xD7AF).contains(v)
+            || (0xFF00...0xFFEF).contains(v)
+    }
+
+    /// Parses `\(...\)` inline LaTeX math when closed before any blank line.
+    private static func parseParenInlineMath(in chars: [Character], from start: Int) -> (latex: String, nextIndex: Int)? {
+        guard start + 2 < chars.count, chars[start] == "\\", chars[start + 1] == "(" else { return nil }
+        var i = start + 2
+        while i + 1 < chars.count {
+            if chars[i] == "\n", chars[i + 1] == "\n" { return nil }
+            if chars[i] == "\\", chars[i + 1] == ")" {
+                let content = String(chars[(start + 2)..<i]).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !content.isEmpty else { return nil }
+                return (content, i + 2)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    /// Currency-safe `$...$` inline LaTeX math (`P0-04`):
+    /// - Rejects `$100-$200`, `$10/$20`, `$5 and $10`, `$42.50`, and whitespace-padded `$ x $`.
+    /// - Allows Korean particles immediately after closing `$` (e.g. `$x^2 + y^2$은`).
+    private static func parseDollarInlineMath(in chars: [Character], from start: Int) -> (latex: String, nextIndex: Int)? {
+        guard start + 2 < chars.count, chars[start] == "$", chars[start + 1] != "$" else { return nil }
+        guard !chars[start + 1].isWhitespace else { return nil }
+        var i = start + 1
+        while i < chars.count {
+            let c = chars[i]
+            if c == "\\" {
+                i += 2
+                continue
+            }
+            if c == "\n" {
+                return nil
+            }
+            if c == "`" {
+                var tickCount = 0
+                while i + tickCount < chars.count, chars[i + tickCount] == "`" { tickCount += 1 }
+                if let closeCode = findMatchingBackticks(in: chars, from: i + tickCount, count: tickCount) {
+                    i = closeCode + tickCount
+                    continue
+                }
+                i += tickCount
+                continue
+            }
+            if c == "$" {
+                guard i > start + 1 else { return nil }
+                guard !chars[i - 1].isWhitespace else { return nil }
+                // Reject currency pairs like `$100-$200` or `$10/$20` where closing `$` is followed by a digit or `$`.
+                if i + 1 < chars.count, (isASCIIDigit(chars[i + 1]) || chars[i + 1] == "$") {
+                    return nil
+                }
+                let content = String(chars[(start + 1)..<i])
+                guard !isLikelyCurrencyFragment(content) else { return nil }
+                return (content, i + 1)
+            }
+            i += 1
+        }
+        return nil
+    }
+
+    private static func isLikelyCurrencyFragment(_ content: String) -> Bool {
+        let trimmed = content.trimmingCharacters(in: .whitespaces)
+        guard let first = trimmed.first else { return true }
+        if isASCIIDigit(first) {
+            let hasMathSignal = trimmed.contains { ch in
+                ch == "\\" || ch == "^" || ch == "_" || ch == "=" || ch == "<" || ch == ">"
+                    || ch == "{" || ch == "}" || ch == "+" || ch == "*"
+            }
+            if !hasMathSignal {
+                return true
+            }
+        }
+        return false
     }
 
     private static func findMatchingBackticks(in chars: [Character], from start: Int, count target: Int) -> Int? {
@@ -1063,6 +1189,7 @@ public enum InlineMarkdownParser {
         while end < chars.count {
             let c = chars[end]
             if c.isWhitespace || c == "<" || c == ">" || c == "\"" || c == "'" || c == "`"
+                || isHangulOrCJK(c)
                 || c == "）" || c == "】" || c == "」" || c == "』" || c == "。" || c == "，" || c == "、"
             {
                 break
@@ -1119,6 +1246,52 @@ public enum InlineMarkdownParser {
             }
         }
         return urlString.replacingOccurrences(of: "goat-thread://", with: "")
+    }
+}
+
+/// Bounded thread-safe LRU cache storing GFM column alignments keyed by `(headers, rows)`
+/// so `precomputedBlocks` surfaces (streaming replies, GOAT Bot, Files previews) preserve column alignment.
+private final class MarkdownTableAlignmentCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let headers: [String]
+        let rows: [[String]]
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var storage: [Key: (value: [MarkdownTableAlignment], stamp: UInt64)] = [:]
+    private var clock: UInt64 = 0
+
+    init(capacity: Int = 256) {
+        self.capacity = max(32, capacity)
+    }
+
+    func get(headers: [String], rows: [[String]]) -> [MarkdownTableAlignment]? {
+        let key = Key(headers: headers, rows: rows)
+        return lock.withLock {
+            guard let entry = storage[key] else { return nil }
+            clock &+= 1
+            storage[key] = (value: entry.value, stamp: clock)
+            return entry.value
+        }
+    }
+
+    func set(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment]) {
+        let key = Key(headers: headers, rows: rows)
+        lock.withLock {
+            clock &+= 1
+            storage[key] = (value: alignments, stamp: clock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            storage.removeAll()
+            clock = 0
+        }
     }
 }
 
@@ -1201,6 +1374,7 @@ public enum MarkdownBlockParser {
     public static let maxTableTotalCells: Int = 2_000
 
     private static let cache = MarkdownBlockLRUCache(capacity: 128)
+    private static let tableAlignmentCache = MarkdownTableAlignmentCache(capacity: 256)
 
     public static func parse(_ source: String) -> [MarkdownBlock] {
         parse(source, startingBlockID: 0)
@@ -1224,6 +1398,15 @@ public enum MarkdownBlockParser {
         return parsed
     }
 
+    /// Looks up GFM column alignments recorded when this table was parsed (works on both direct markdown
+    /// and `precomputedBlocks` surfaces such as streaming replies, GOAT Bot, and Files previews).
+    public static func cachedTableAlignments(
+        headers: [String],
+        rows: [[String]]
+    ) -> [MarkdownTableAlignment]? {
+        tableAlignmentCache.get(headers: headers, rows: rows)
+    }
+
     /// Primes the block cache (used when a streaming turn finalizes so the completed message transition is 0ms).
     public static func primeCache(source: String, blocks: [MarkdownBlock]) {
         guard !source.isEmpty else { return }
@@ -1236,20 +1419,24 @@ public enum MarkdownBlockParser {
 
     internal static func resetCacheForTesting() {
         cache.reset()
+        tableAlignmentCache.reset()
     }
 
     public static func trimMemory() {
         cache.trimMemory()
+        tableAlignmentCache.reset()
     }
 
     /// Splits a markdown buffer into a stable completed prefix (all blocks before the last blank-line
-    /// boundary outside open code fences) and the active trailing tail.
+    /// boundary outside open code fences, `<details>`, and display-math blocks) and the active trailing tail.
     public static func splitStablePrefixAndTail(_ source: String) -> (stablePrefix: String, tail: String) {
         guard !source.isEmpty else { return ("", "") }
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         var openFenceChar: Character?
         var openFenceLen: Int = 0
+        var openDetailsDepth: Int = 0
+        var openMathCloser: String?
         var lastSafeSplitLineIndex: Int?
 
         for (i, rawLine) in lines.enumerated() {
@@ -1261,9 +1448,39 @@ public enum MarkdownBlockParser {
                 }
                 continue
             }
+            if let mathCloser = openMathCloser {
+                if trimmed.hasSuffix(mathCloser) {
+                    openMathCloser = nil
+                }
+                continue
+            }
             if let fence = parseOpeningFence(rawLine) {
                 openFenceChar = fence.char
                 openFenceLen = fence.length
+                continue
+            }
+            let lower = trimmed.lowercased()
+            if openDetailsDepth > 0 || isDetailsOpenLine(trimmed) {
+                if lower.contains("<details>") || lower.contains("<details ") {
+                    openDetailsDepth += 1
+                }
+                if lower.contains("</details>") {
+                    openDetailsDepth = max(0, openDetailsDepth - 1)
+                }
+                continue
+            }
+            if trimmed.hasPrefix("$$") {
+                let after = trimmed.dropFirst(2)
+                if !after.contains("$$") {
+                    openMathCloser = "$$"
+                }
+                continue
+            }
+            if trimmed.hasPrefix("\\[") {
+                let after = trimmed.dropFirst(2)
+                if !after.contains("\\]") {
+                    openMathCloser = "\\]"
+                }
                 continue
             }
             if trimmed.isEmpty && i + 1 < lines.count {
@@ -1293,6 +1510,8 @@ public enum MarkdownBlockParser {
         guard let first = trimmed.first else { return false }
         // Reject already-valid block starters
         if parseOpeningFence(text) != nil
+            || isDetailsOpenLine(trimmed)
+            || isDisplayMathStartLine(trimmed)
             || parseATXHeading(trimmed) != nil
             || isHorizontalRule(trimmed)
             || trimmed.hasPrefix(">")
@@ -1303,6 +1522,8 @@ public enum MarkdownBlockParser {
         }
         // Reject partial block-starter prefixes that could still complete into a block on the same line
         switch first {
+        case "<", "$", "\\":
+            return false
         case "#":
             // Only ambiguous while the entire trimmed prefix is 1..6 hashes (e.g. "#", "##")
             return !(trimmed.count <= 6 && trimmed.allSatisfy { $0 == "#" })
@@ -1329,10 +1550,21 @@ public enum MarkdownBlockParser {
     }
 
     public static func parse(_ source: String, startingBlockID: Int, preserveSoftBreaks: Bool = true) -> [MarkdownBlock] {
-        guard !source.isEmpty else { return [] }
+        parseWithTableAlignments(source, startingBlockID: startingBlockID, preserveSoftBreaks: preserveSoftBreaks).blocks
+    }
+
+    /// Single-pass parser returning both `[MarkdownBlock]` and per-block GFM table alignments (keyed by block ID),
+    /// skipping `<details>` bodies, fenced code blocks, and budget-exceeded tables identically to `parse(...)`.
+    public static func parseWithTableAlignments(
+        _ source: String,
+        startingBlockID: Int = 0,
+        preserveSoftBreaks: Bool = true
+    ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
+        guard !source.isEmpty else { return ([], [:]) }
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
+        var alignmentsByBlockID: [Int: [MarkdownTableAlignment]] = [:]
         var nextID = startingBlockID
         var index = 0
 
@@ -1373,6 +1605,27 @@ public enum MarkdownBlockParser {
                 continue
             }
 
+            // 1b. Collapsible <details><summary>...</summary>...</details> block (`P0-04`)
+            if let details = parseDetailsBlock(lines: lines, startIndex: index) {
+                blocks.append(
+                    .details(
+                        id: makeID(),
+                        summary: details.summary,
+                        body: details.body,
+                        initiallyOpen: details.initiallyOpen
+                    )
+                )
+                index = details.nextIndex
+                continue
+            }
+
+            // 1c. Display LaTeX math block ($$...$$ or \[...\]) (`P0-04`)
+            if let math = parseDisplayMathBlock(lines: lines, startIndex: index) {
+                blocks.append(.mathBlock(id: makeID(), latex: math.latex))
+                index = math.nextIndex
+                continue
+            }
+
             // 2. ATX Heading (# .. ######)
             if let heading = parseATXHeading(trimmed) {
                 blocks.append(.heading(id: makeID(), level: heading.level, text: heading.text))
@@ -1389,8 +1642,9 @@ public enum MarkdownBlockParser {
 
             // 4. Bounded GFM Pipe Table (header row + delimiter row) with anti-amplification cap
             if index + 1 < lines.count,
-               let headers = parseTableHeader(headerLine: rawLine, delimiterLine: lines[index + 1])
+               let parsedHeader = parseTableHeaderWithAlignments(headerLine: rawLine, delimiterLine: lines[index + 1])
             {
+                let headers = parsedHeader.headers
                 let tableStartIndex = index
                 index += 2
                 var rawRows: [[String]] = []
@@ -1426,7 +1680,10 @@ public enum MarkdownBlockParser {
                     let rawText = lines[tableStartIndex..<index].joined(separator: "\n")
                     blocks.append(.paragraph(id: makeID(), text: rawText))
                 } else {
-                    blocks.append(.table(id: makeID(), headers: headers, rows: rawRows))
+                    let tableID = makeID()
+                    blocks.append(.table(id: tableID, headers: headers, rows: rawRows))
+                    alignmentsByBlockID[tableID] = parsedHeader.alignments
+                    tableAlignmentCache.set(headers: headers, rows: rawRows, alignments: parsedHeader.alignments)
                 }
                 continue
             }
@@ -1492,25 +1749,30 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 8. Paragraph (preserves single line breaks)
+            // 8. Paragraph (preserves single line breaks; always consumes at least one line so unclosed
+            // `<details>` / `$$` / `\[` during streaming or truncation can NEVER infinite-loop).
             var paragraphLines: [String] = []
             while index < lines.count {
                 let candidate = lines[index]
                 let t = candidate.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty
-                    || parseOpeningFence(candidate) != nil
-                    || parseATXHeading(t) != nil
-                    || isHorizontalRule(t)
-                    || t.hasPrefix(">")
-                    || parseBulletListItem(candidate) != nil
-                    || parseOrderedListItem(candidate) != nil
-                {
-                    break
-                }
-                if index + 1 < lines.count,
-                   parseTableHeader(headerLine: candidate, delimiterLine: lines[index + 1]) != nil
-                {
-                    break
+                if !paragraphLines.isEmpty {
+                    if t.isEmpty
+                        || parseOpeningFence(candidate) != nil
+                        || (isDetailsOpenLine(t) && parseDetailsBlock(lines: lines, startIndex: index) != nil)
+                        || (isDisplayMathStartLine(t) && parseDisplayMathBlock(lines: lines, startIndex: index) != nil)
+                        || parseATXHeading(t) != nil
+                        || isHorizontalRule(t)
+                        || t.hasPrefix(">")
+                        || parseBulletListItem(candidate) != nil
+                        || parseOrderedListItem(candidate) != nil
+                    {
+                        break
+                    }
+                    if index + 1 < lines.count,
+                       parseTableHeader(headerLine: candidate, delimiterLine: lines[index + 1]) != nil
+                    {
+                        break
+                    }
                 }
                 paragraphLines.append(candidate)
                 index += 1
@@ -1518,7 +1780,7 @@ public enum MarkdownBlockParser {
             blocks.append(.paragraph(id: makeID(), text: joinParagraph(paragraphLines, preserveSoftBreaks: preserveSoftBreaks)))
         }
 
-        return blocks
+        return (blocks, alignmentsByBlockID)
     }
 
     /// A paragraph's lines: kept apart, or joined with a space except after a hard break (two trailing spaces or a backslash).
@@ -1605,25 +1867,176 @@ public enum MarkdownBlockParser {
         return MarkdownOrderedListItem(indentLevel: leadingSpaces / 2, number: num, text: text)
     }
 
+    private static func isDetailsOpenLine(_ trimmed: String) -> Bool {
+        let lower = trimmed.lowercased()
+        return lower.hasPrefix("<details>") || lower.hasPrefix("<details ")
+    }
+
+    private static func isDisplayMathStartLine(_ trimmed: String) -> Bool {
+        trimmed.hasPrefix("$$") || trimmed.hasPrefix("\\[")
+    }
+
+    private static func parseDetailsBlock(
+        lines: [String],
+        startIndex: Int
+    ) -> (summary: String, body: String, initiallyOpen: Bool, nextIndex: Int)? {
+        let firstTrimmed = lines[startIndex].trimmingCharacters(in: .whitespaces)
+        guard isDetailsOpenLine(firstTrimmed) else { return nil }
+        guard let openTagEnd = firstTrimmed.firstIndex(of: ">") else { return nil }
+        let openTag = String(firstTrimmed[...openTagEnd]).lowercased()
+        let initiallyOpen = openTag.contains(" open")
+
+        var collected: [String] = []
+        let afterOpen = String(firstTrimmed[firstTrimmed.index(after: openTagEnd)...])
+        if !afterOpen.isEmpty {
+            collected.append(afterOpen)
+        }
+
+        var depth = 1
+        var cursor = startIndex + 1
+        // Handle single-line `<details><summary>...</summary>...</details>`
+        if afterOpen.lowercased().contains("</details>") {
+            depth = 0
+        }
+        while depth > 0, cursor < lines.count {
+            let line = lines[cursor]
+            let lower = line.lowercased()
+            if lower.contains("<details>") || lower.contains("<details ") {
+                depth += 1
+            }
+            if lower.contains("</details>") {
+                depth -= 1
+                if depth == 0 {
+                    if let closeRange = line.range(of: "</details>", options: .caseInsensitive) {
+                        let prefix = String(line[..<closeRange.lowerBound])
+                        if !prefix.trimmingCharacters(in: .whitespaces).isEmpty {
+                            collected.append(prefix)
+                        }
+                    }
+                    cursor += 1
+                    break
+                }
+            }
+            collected.append(line)
+            cursor += 1
+        }
+        guard depth == 0 else { return nil }
+
+        var rawInner = collected.joined(separator: "\n")
+        if let closeRange = rawInner.range(of: "</details>", options: .caseInsensitive) {
+            rawInner = String(rawInner[..<closeRange.lowerBound])
+        }
+
+        var summary = "Details"
+        if let sumOpen = rawInner.range(of: #"(?is)<summary\b[^>]*>"#, options: .regularExpression),
+           let sumClose = rawInner.range(of: #"(?is)</summary>"#, options: .regularExpression, range: sumOpen.upperBound..<rawInner.endIndex)
+        {
+            let extracted = String(rawInner[sumOpen.upperBound..<sumClose.lowerBound])
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !extracted.isEmpty {
+                summary = extracted
+            }
+            rawInner.removeSubrange(sumOpen.lowerBound..<sumClose.upperBound)
+        }
+        let body = rawInner.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (summary, body, initiallyOpen, cursor)
+    }
+
+    private static func parseDisplayMathBlock(
+        lines: [String],
+        startIndex: Int
+    ) -> (latex: String, nextIndex: Int)? {
+        let trimmed = lines[startIndex].trimmingCharacters(in: .whitespaces)
+        let (opener, closer): (String, String)
+        if trimmed.hasPrefix("$$") {
+            (opener, closer) = ("$$", "$$")
+        } else if trimmed.hasPrefix("\\[") {
+            (opener, closer) = ("\\[", "\\]")
+        } else {
+            return nil
+        }
+
+        let afterOpener = String(trimmed.dropFirst(opener.count))
+        if let closeRange = afterOpener.range(of: closer), closeRange.lowerBound > afterOpener.startIndex {
+            let latex = String(afterOpener[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !latex.isEmpty else { return nil }
+            return (latex, startIndex + 1)
+        }
+
+        var bodyLines: [String] = []
+        let firstRemainder = afterOpener.trimmingCharacters(in: .whitespaces)
+        if !firstRemainder.isEmpty {
+            bodyLines.append(firstRemainder)
+        }
+        var cursor = startIndex + 1
+        while cursor < lines.count {
+            let line = lines[cursor]
+            let lineTrimmed = line.trimmingCharacters(in: .whitespaces)
+            if lineTrimmed.hasSuffix(closer) {
+                let prefix = String(lineTrimmed.dropLast(closer.count)).trimmingCharacters(in: .whitespaces)
+                if !prefix.isEmpty {
+                    bodyLines.append(prefix)
+                }
+                let latex = bodyLines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !latex.isEmpty else { return nil }
+                return (latex, cursor + 1)
+            }
+            bodyLines.append(line)
+            cursor += 1
+        }
+        return nil
+    }
+
+    /// Extracts GFM column alignments (`:---`, `:---:`, `---:`) for every valid emitted `.table` block in `source`,
+    /// in document order, reusing `parseWithTableAlignments` so `<details>` bodies, fenced code blocks, and
+    /// budget-exceeded tables never cause off-by-one alignment shifts (`C-Gate P1`).
+    public static func parseTableAlignments(in source: String) -> [[MarkdownTableAlignment]] {
+        guard source.contains("|") else { return [] }
+        let parsed = parseWithTableAlignments(source)
+        return parsed.blocks.compactMap { block in
+            guard case .table(let id, _, _) = block else { return nil }
+            return parsed.alignmentsByBlockID[id]
+        }
+    }
+
     private static func parseTableHeader(headerLine: String, delimiterLine: String) -> [String]? {
+        parseTableHeaderWithAlignments(headerLine: headerLine, delimiterLine: delimiterLine)?.headers
+    }
+
+    private static func parseTableHeaderWithAlignments(
+        headerLine: String,
+        delimiterLine: String
+    ) -> (headers: [String], alignments: [MarkdownTableAlignment])? {
         let headerTrimmed = headerLine.trimmingCharacters(in: .whitespaces)
         let delimTrimmed = delimiterLine.trimmingCharacters(in: .whitespaces)
         guard headerTrimmed.contains("|"), delimTrimmed.contains("|") else { return nil }
         let headers = splitTableRow(headerTrimmed)
         let delims = splitTableRow(delimTrimmed)
         guard !headers.isEmpty, headers.count == delims.count else { return nil }
+        var alignments: [MarkdownTableAlignment] = []
+        alignments.reserveCapacity(delims.count)
         for cell in delims {
             var s = cell.trimmingCharacters(in: .whitespaces)
-            if s.hasPrefix(":") { s = String(s.dropFirst()) }
-            if s.hasSuffix(":") { s = String(s.dropLast()) }
+            let hasLeadingColon = s.hasPrefix(":")
+            let hasTrailingColon = s.hasSuffix(":")
+            if hasLeadingColon { s = String(s.dropFirst()) }
+            if hasTrailingColon { s = String(s.dropLast()) }
             guard s.count >= 1 && s.allSatisfy({ $0 == "-" }) else {
                 return nil
             }
+            if hasLeadingColon && hasTrailingColon {
+                alignments.append(.center)
+            } else if hasTrailingColon {
+                alignments.append(.trailing)
+            } else {
+                alignments.append(.leading)
+            }
         }
-        return headers
+        return (headers, alignments)
     }
 
-    /// Splits a GFM table row on unescaped `|` while preserving `\|` inside cells (C-Gate P2).
+    /// Splits a GFM table row on unescaped `|` while preserving `\|` AND ignoring `|` inside
+    /// inline backtick code spans such as `` `string | number` `` (`P0-05`).
     private static func splitTableRow(_ trimmedLine: String) -> [String] {
         var chars = Array(trimmedLine)
         if chars.first == "|" {
@@ -1644,11 +2057,24 @@ public enum MarkdownBlockParser {
         var cells: [String] = []
         var current = ""
         var i = 0
+        var openBacktickRun = 0
         while i < chars.count {
-            if chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
+            if chars[i] == "`" {
+                var run = 0
+                while i + run < chars.count, chars[i + run] == "`" {
+                    run += 1
+                }
+                if openBacktickRun == 0 {
+                    openBacktickRun = run
+                } else if run == openBacktickRun {
+                    openBacktickRun = 0
+                }
+                current.append(contentsOf: chars[i..<(i + run)])
+                i += run
+            } else if openBacktickRun == 0, chars[i] == "\\", i + 1 < chars.count, chars[i + 1] == "|" {
                 current.append("|")
                 i += 2
-            } else if chars[i] == "|" {
+            } else if openBacktickRun == 0, chars[i] == "|" {
                 cells.append(current.trimmingCharacters(in: .whitespaces))
                 current.removeAll(keepingCapacity: true)
                 i += 1

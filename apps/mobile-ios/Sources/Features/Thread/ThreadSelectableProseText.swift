@@ -97,10 +97,12 @@ extension ThreadInlineMarkdownRenderer {
         let body = UIFont.systemFont(ofSize: size, weight: spec.bold ? .bold : .regular)
         let bold = UIFont.systemFont(ofSize: size, weight: spec.bold ? .bold : .semibold)
         func italic(_ font: UIFont) -> UIFont {
-            font.fontDescriptor.withSymbolicTraits(.traitItalic).map { UIFont(descriptor: $0, size: size) } ?? font
+            let traits = font.fontDescriptor.symbolicTraits.union(.traitItalic)
+            return font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: size) } ?? font
         }
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = lineSpacing
+        paragraph.lineBreakStrategy.insert(.hangulWordPriority)
         let base = UIColor(baseColor)
         let result = NSMutableAttributedString()
         func append(_ string: String, _ attributes: [NSAttributedString.Key: Any]) {
@@ -118,6 +120,12 @@ extension ThreadInlineMarkdownRenderer {
                 append(value, [.font: body, .foregroundColor: UIColor(palette.foregroundMuted.color), .strikethroughStyle: NSUnderlineStyle.single.rawValue])
             case .inlineCode(let value):
                 append(value, [
+                    .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
+                    .foregroundColor: UIColor(palette.foreground.color),
+                    .backgroundColor: UIColor(inlineCodeBackground),
+                ])
+            case .inlineMath(let value):
+                append("\u{00A0}\(value)\u{00A0}", [
                     .font: UIFont.monospacedSystemFont(ofSize: 14.5, weight: .regular),
                     .foregroundColor: UIColor(palette.foreground.color),
                     .backgroundColor: UIColor(inlineCodeBackground),

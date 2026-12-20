@@ -462,21 +462,70 @@ extension LiveGoatCoreClient {
     }
 
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
-        for topic in ["subscribe_cards", "subscribe_projects", "subscribe_providers", "subscribe_inbox", "subscribe_fleet", "subscribe_fleet_summary", "subscribe_host_status", "subscribe_settings"] {
+        let topics = [
+            "subscribe_cards",
+            "subscribe_projects",
+            "subscribe_providers",
+            "subscribe_inbox",
+            "subscribe_fleet",
+            "subscribe_fleet_summary",
+            "subscribe_host_status",
+            "subscribe_settings",
+        ]
+        var failedTopics: [String] = []
+        for topic in topics {
             // RN `connection.ts:176`: `subscribe_cards` must include `includeRemote: true` so relayed
             // remote-machine cards stream live (older hosts ignore it and still serve local cards).
             let paramsJSON: String? = (topic == "subscribe_cards")
                 ? LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])
                 : nil
-            try? bridge.subscribeTopic(
-                socketID: socketID,
-                environmentID: environmentID,
-                topic: topic,
-                paramsJSON: paramsJSON,
-                cursor: nil
-            )
+            do {
+                try bridge.subscribeTopic(
+                    socketID: socketID,
+                    environmentID: environmentID,
+                    topic: topic,
+                    paramsJSON: paramsJSON,
+                    cursor: nil
+                )
+            } catch {
+                failedTopics.append(topic)
+            }
         }
         sendCurrentClientPresence(socketID: socketID)
+        if !failedTopics.isEmpty {
+            let delays = lock.withLock { subscriptionRetryDelaysNs }
+            Task.detached(priority: .utility) { [weak self] in
+                guard let self else { return }
+                var remaining = failedTopics
+                for delayNs in delays {
+                    guard !remaining.isEmpty, self.isCurrentSocket(environmentID: environmentID, socketID: socketID) else {
+                        return
+                    }
+                    if delayNs > 0 {
+                        try? await Task.sleep(nanoseconds: delayNs)
+                    }
+                    guard self.isCurrentSocket(environmentID: environmentID, socketID: socketID) else { return }
+                    var stillFailed: [String] = []
+                    for topic in remaining {
+                        let paramsJSON: String? = (topic == "subscribe_cards")
+                            ? LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])
+                            : nil
+                        do {
+                            try self.bridge.subscribeTopic(
+                                socketID: socketID,
+                                environmentID: environmentID,
+                                topic: topic,
+                                paramsJSON: paramsJSON,
+                                cursor: nil
+                            )
+                        } catch {
+                            stillFailed.append(topic)
+                        }
+                    }
+                    remaining = stillFailed
+                }
+            }
+        }
     }
 
     func notifyWorkspaceChanged() {
@@ -1181,15 +1230,27 @@ extension LiveGoatCoreClient {
                 bots.append(cached.toBotRosterItem())
             }
         }
+        let anyOnlineBotsPending: Bool = {
+            guard !connectedEnvs.isEmpty else { return false }
+            if lock.withLock({ remotePoolBotsRefreshInFlight }) { return true }
+            for envID in connectedEnvs {
+                let botSnap = frames.botSettings.snapshot(for: envID)
+                if !botSnap.botsSnapshotReady && rawBotsByEnv[envID] == nil {
+                    return true
+                }
+            }
+            return false
+        }()
         let snapshot = WorkspaceSnapshot(
             accountInitials: "G2", activeMachine: activeMachine, machines: machines, bots: bots,
             threads: threads, inboxItems: inbox,
-            librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count)
+            librarySections: LiveGoatCoreClientProjections.defaultLibrarySections(threadCount: threads.count, machineCount: machines.count),
+            isBotsSyncing: bots.isEmpty && anyOnlineBotsPending
         )
         // Persist compacted hot-shell snapshot (<=256 KiB / <=30 machines / <=50 cards + bots)
         // whenever live connected data is present (never overwrite good cache with empty cold-start data).
         if !connectedEnvs.isEmpty && (!liveThreads.isEmpty || !bots.isEmpty) {
-            scheduleHotShellPersist(from: snapshot)
+            scheduleHotShellPersist(from: snapshot, connectedEnvs: connectedEnvs, rawBotsByEnv: rawBotsByEnv)
         }
         return snapshot
     }
@@ -1229,10 +1290,49 @@ extension LiveGoatCoreClient {
         }
     }
 
-    private func scheduleHotShellPersist(from snapshot: WorkspaceSnapshot) {
-        let candidate = NativeHotShellSnapshot.build(from: snapshot)
-        let signature = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
+    private func scheduleHotShellPersist(
+        from snapshot: WorkspaceSnapshot,
+        connectedEnvs: Set<String> = [],
+        rawBotsByEnv: [String: String] = [:]
+    ) {
+        var candidate = NativeHotShellSnapshot.build(from: snapshot)
         let shouldWrite: Bool = lock.withLock {
+            // Preserve previously cached bots for connected hosts that are still streaming cards before
+            // `bot_changed` / `cards_caught_up` arrive (`cards_answer.rs:202`) so early `card_changed`
+            // bursts never wipe persisted hot-shell bots to `[]`.
+            if let existingBots = cachedHotShellSnapshot?.bots, !existingBots.isEmpty {
+                let presentMachines = Set(candidate.bots.map(\.environmentID))
+                var seenBotIDs = Set(candidate.bots.map(\.id))
+                let validMachines = Set(snapshot.machines.map(\.id))
+                var mergedBots = candidate.bots
+                for cached in existingBots {
+                    let envID = cached.environmentID
+                    guard validMachines.contains(envID),
+                          !presentMachines.contains(envID),
+                          seenBotIDs.insert(cached.id).inserted else {
+                        continue
+                    }
+                    if connectedEnvs.contains(envID) {
+                        let botSnap = frames.botSettings.snapshot(for: envID)
+                        if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil {
+                            continue
+                        }
+                    }
+                    mergedBots.append(cached)
+                }
+                if mergedBots.count != candidate.bots.count {
+                    candidate = NativeHotShellSnapshot(
+                        schemaVersion: candidate.schemaVersion,
+                        savedAtMs: candidate.savedAtMs,
+                        activeMachineID: candidate.activeMachineID,
+                        machines: candidate.machines,
+                        cards: candidate.cards,
+                        bots: mergedBots,
+                        inboxCounts: candidate.inboxCounts
+                    )
+                }
+            }
+            let signature = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
             cachedHotShellSnapshot = candidate
             guard signature != hotShellLastPersistKey else { return false }
             hotShellLastPersistKey = signature

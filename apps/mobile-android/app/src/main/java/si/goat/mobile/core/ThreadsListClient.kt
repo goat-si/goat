@@ -94,6 +94,7 @@ data class ThreadListItemMetadata(
     val forkDisabledReason: String? = null,
     val pinOrderKey: String? = null,
     val softDeleteReceipts: Boolean? = true,
+    val lastPromptEpochMs: Long? = null,
 )
 
 /**

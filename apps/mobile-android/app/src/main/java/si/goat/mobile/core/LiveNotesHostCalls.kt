@@ -2,25 +2,84 @@ package si.goat.mobile.core
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 
 /**
  * Live [NotesHostCalls] implementation over canonical GOAT 2 host RPCs (`workspace_list_entries`,
  * `workspace_read_file`, `workspace_write_file`, `workspace_asset_url`, `start_thread`,
- * `list_bot_notes`, `write_bot_notes`) with thread-safe local note outbox persistence.
+ * `list_bot_notes`, `write_bot_notes`) with thread-safe durable note outbox persistence.
  */
 internal class LiveNotesHostCalls(
     private val runtime: LiveGoatCoreClientRuntime,
+    private val outboxFile: File? = null,
 ) : NotesHostCalls {
 
     private val outboxLock = Any()
     private val outboxRows = LinkedHashMap<Pair<String, String>, NoteOutboxRow>()
+    private var outboxLoadedFromDisk = false
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    private fun isAbsolutePath(path: String?): Boolean {
+        val p = path?.trim().orEmpty()
+        if (p.isEmpty() || p == ".") return false
+        return p.startsWith("/") || (p.length >= 3 && p[0].isLetter() && p[1] == ':' && (p[2] == '\\' || p[2] == '/'))
+    }
+
+    private fun resolveWorkspaceRoot(environmentId: String): String? {
+        val projectRoot = runtime.frames.projectsForEnvironment(environmentId)
+            .firstOrNull { isAbsolutePath(it.workspaceRoot) }
+            ?.workspaceRoot
+            ?.trim()
+            ?.trimEnd('/', '\\')
+        if (projectRoot != null) return projectRoot
+        return runtime.workspaceFlow.value.threads
+            .firstOrNull { it.environmentId == environmentId && isAbsolutePath(it.workspaceRoot ?: it.threadCwd) }
+            ?.let { it.workspaceRoot ?: it.threadCwd }
+            ?.trim()
+            ?.trimEnd('/', '\\')
+    }
+
+    private fun noteRelativePath(notePath: String): String {
+        val clean = notePath.trim().trimStart('/')
+        return if (clean == NOTES_SUBDIR || clean.startsWith("$NOTES_SUBDIR/")) clean else "$NOTES_SUBDIR/$clean"
+    }
+
+    private fun stripNotesPrefix(rawPath: String): String {
+        val clean = rawPath.trim().trimStart('/')
+        return clean.removePrefix("$NOTES_SUBDIR/")
+    }
+
+    private fun resolveWriteThreadId(environmentId: String, workspaceRoot: String): String? {
+        val normalizedRoot = workspaceRoot.trim().trimEnd('/', '\\')
+        val matched = runtime.workspaceFlow.value.threads.firstOrNull { thread ->
+            if (thread.environmentId != environmentId) return@firstOrNull false
+            val threadRoot = (thread.workspaceRoot ?: thread.threadCwd)?.trim()?.trimEnd('/', '\\')
+            threadRoot == normalizedRoot
+        } ?: return null
+        return HostScopedThreadId.parse(matched.id, environmentId).threadId.takeIf { it.isNotBlank() }
+    }
+
+    private suspend fun performNotesRpc(
+        environmentId: String,
+        method: String,
+        params: JSONObject,
+        clientRequestId: String = freshCid(),
+    ): CoreValueResult<String> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val targetEnv = transportEnv ?: environmentId
+        if (machineRef != null && !params.has("machine")) {
+            params.put("machine", machineRef)
+        }
+        return runtime.performCanonicalRpc(targetEnv, method, params, clientRequestId)
+    }
 
     override suspend fun loadNotesEnvironmentAccess(environmentId: String): CoreValueResult<NotesEnvironmentAccess> {
         val known = runtime.workspaceFlow.value.hosts.any { it.id == environmentId } || runtime.isConnected(environmentId)
         val connected = runtime.isConnected(environmentId)
+        val workspaceRoot = resolveWorkspaceRoot(environmentId)
+        val hasThread = workspaceRoot != null && resolveWriteThreadId(environmentId, workspaceRoot) != null
         val models = runtime.frames.usageAndCatalog.availableModels(environmentId).map { opt ->
             NoteModelOption(
                 key = "${opt.providerInstanceId.orEmpty()}:${opt.id}",
@@ -32,7 +91,7 @@ internal class LiveNotesHostCalls(
         }
         return CoreValueResult.Success(
             NotesEnvironmentAccess(
-                canWrite = connected,
+                canWrite = connected && workspaceRoot != null && hasThread,
                 connected = connected,
                 knownEnvironment = known,
                 models = models,
@@ -41,22 +100,26 @@ internal class LiveNotesHostCalls(
     }
 
     override suspend fun loadNotesFeed(environmentId: String): CoreValueResult<NotesFeedSnapshot> {
+        val workspaceRoot = resolveWorkspaceRoot(environmentId)
+            ?: return CoreValueResult.Failure("Workspace notes root is unavailable for this host.", isUnavailable = false)
         val params = JSONObject().apply {
-            put("cwd", NOTES_ROOT)
-            put("directoryPath", ".")
+            put("cwd", workspaceRoot)
+            put("directoryPath", NOTES_SUBDIR)
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES, params, freshCid())) {
+        return when (val res = performNotesRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES, params)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(parseNotesFeed(res.value))
         }
     }
 
     override suspend fun readNote(environmentId: String, path: String): CoreValueResult<NoteDocumentItem> {
+        val workspaceRoot = resolveWorkspaceRoot(environmentId)
+            ?: return CoreValueResult.Failure("Workspace notes root is unavailable for this host.", isUnavailable = false)
         val params = JSONObject().apply {
-            put("cwd", NOTES_ROOT)
-            put("relativePath", path)
+            put("cwd", workspaceRoot)
+            put("relativePath", noteRelativePath(path))
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
+        return when (val res = performNotesRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(parseNoteDocument(path, res.value))
         }
@@ -66,14 +129,18 @@ internal class LiveNotesHostCalls(
         environmentId: String,
         input: NoteWriteRequest,
     ): CoreValueResult<NoteWriteOutcome> {
+        val workspaceRoot = resolveWorkspaceRoot(environmentId)
+            ?: return CoreValueResult.Failure("Workspace notes root is unavailable for this host.", isUnavailable = false)
+        val threadId = resolveWriteThreadId(environmentId, workspaceRoot)
+            ?: return CoreValueResult.Failure("Writing workspace notes requires an active thread in this workspace.", isUnavailable = false)
         val params = JSONObject().apply {
-            put("cwd", NOTES_ROOT)
-            put("threadId", "")
-            put("relativePath", input.path)
+            put("cwd", workspaceRoot)
+            put("threadId", threadId)
+            put("relativePath", noteRelativePath(input.path))
             put("contents", input.body)
-            input.baseRevision?.let { put("expectedVersion", it) }
+            input.baseRevision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("expectedVersion", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_WORKSPACE_WRITE_FILE, params, freshCid())) {
+        return when (val res = performNotesRpc(environmentId, METHOD_WORKSPACE_WRITE_FILE, params)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -116,7 +183,7 @@ internal class LiveNotesHostCalls(
         host: String,
     ): CoreValueResult<List<NoteRemoteProject>> {
         val params = JSONObject().put("machine", runtime.machineRefJson(host))
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params, freshCid())) {
+        return when (val res = performNotesRpc(environmentId, METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -157,7 +224,7 @@ internal class LiveNotesHostCalls(
                 )
             }
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClient.METHOD_START_THREAD, params, input.requestId)) {
+        return when (val res = performNotesRpc(environmentId, LiveGoatCoreClient.METHOD_START_THREAD, params, input.requestId)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -174,11 +241,13 @@ internal class LiveNotesHostCalls(
         path: String,
         disposition: String?,
     ): CoreValueResult<NoteFileMintResult> {
+        val workspaceRoot = resolveWorkspaceRoot(environmentId)
+            ?: return CoreValueResult.Failure("Workspace notes root is unavailable for this host.", isUnavailable = false)
         val params = JSONObject().apply {
-            put("cwd", NOTES_ROOT)
-            put("relativePath", path)
+            put("cwd", workspaceRoot)
+            put("relativePath", noteRelativePath(path))
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_WORKSPACE_ASSET_URL, params, freshCid())) {
+        return when (val res = performNotesRpc(environmentId, METHOD_WORKSPACE_ASSET_URL, params)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -201,17 +270,81 @@ internal class LiveNotesHostCalls(
     }
 
     override suspend fun loadNoteOutbox(): CoreValueResult<List<NoteOutboxRow>> = synchronized(outboxLock) {
+        ensureOutboxLoadedLocked()
         CoreValueResult.Success(outboxRows.values.toList())
     }
 
     override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(outboxLock) {
+        ensureOutboxLoadedLocked()
         outboxRows[row.environmentId to row.path] = row
+        persistOutboxLocked()
         CoreValueResult.Success(Unit)
     }
 
     override suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> = synchronized(outboxLock) {
+        ensureOutboxLoadedLocked()
         outboxRows.remove(environmentId to path)
+        persistOutboxLocked()
         CoreValueResult.Success(Unit)
+    }
+
+    private fun ensureOutboxLoadedLocked() {
+        if (outboxLoadedFromDisk) return
+        outboxLoadedFromDisk = true
+        val file = outboxFile ?: return
+        if (!file.exists()) return
+        runCatching {
+            val arr = JSONArray(file.readText(Charsets.UTF_8))
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val envId = obj.optString("environmentId")
+                val path = obj.optString("path")
+                if (envId.isBlank() || path.isBlank()) continue
+                val statusStr = obj.optString("status").lowercase()
+                val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr }
+                val stateStr = obj.optString("state").uppercase()
+                val state = NoteOutboxState.entries.firstOrNull { it.name == stateStr } ?: NoteOutboxState.PENDING
+                val row = NoteOutboxRow(
+                    environmentId = envId,
+                    path = path,
+                    body = obj.optString("body"),
+                    status = status,
+                    baseRevision = if (obj.isNull("baseRevision")) null else obj.optString("baseRevision").ifBlank { null },
+                    localUpdatedAt = obj.optLong("localUpdatedAt", 0L),
+                    state = state,
+                    current = null,
+                    inFlight = null,
+                )
+                outboxRows[envId to path] = row
+            }
+        }
+    }
+
+    private fun persistOutboxLocked() {
+        val file = outboxFile ?: return
+        runCatching {
+            file.parentFile?.mkdirs()
+            val arr = JSONArray()
+            for (row in outboxRows.values) {
+                arr.put(
+                    JSONObject().apply {
+                        put("environmentId", row.environmentId)
+                        put("path", row.path)
+                        put("body", row.body)
+                        row.status?.let { put("status", it.wireName) }
+                        row.baseRevision?.let { put("baseRevision", it) }
+                        put("localUpdatedAt", row.localUpdatedAt)
+                        put("state", row.state.name)
+                    },
+                )
+            }
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(arr.toString(), Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(arr.toString(), Charsets.UTF_8)
+                tmp.delete()
+            }
+        }
     }
 
     private fun parseNotesFeed(raw: String): NotesFeedSnapshot {
@@ -222,7 +355,8 @@ internal class LiveNotesHostCalls(
             for (i in 0 until entries.length()) {
                 val item = entries.optJSONObject(i) ?: continue
                 if (item.optString("kind").equals("directory", ignoreCase = true)) continue
-                val path = item.optString("path").ifBlank { item.optString("relativePath") }
+                val rawPath = item.optString("path").ifBlank { item.optString("relativePath") }
+                val path = stripNotesPrefix(rawPath)
                 if (path.isBlank()) continue
                 val folder = path.substringBefore("/", "").takeIf { path.contains("/") && it.isNotEmpty() }
                 val statusStr = item.optString("status", "idea").lowercase()
@@ -259,7 +393,9 @@ internal class LiveNotesHostCalls(
         val body = payload.optString("body").ifBlank { payload.optString("contents").ifBlank { fallbackBody } }
         val statusStr = payload.optString("status").lowercase()
         val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr } ?: fallbackStatus ?: NoteStatus.IDEA
-        val resolvedPath = payload.optString("relativePath").ifBlank { payload.optString("path").ifBlank { path } }
+        val resolvedPath = stripNotesPrefix(
+            payload.optString("relativePath").ifBlank { payload.optString("path").ifBlank { path } },
+        )
         val folder = resolvedPath.substringBefore("/", "").takeIf { resolvedPath.contains("/") && it.isNotEmpty() }
         val byteLen = if (payload.has("byteLength")) payload.optInt("byteLength") else payload.optInt("size", body.toByteArray(Charsets.UTF_8).size)
         return NoteDocumentItem(
@@ -277,7 +413,7 @@ internal class LiveNotesHostCalls(
     }
 
     companion object {
-        private const val NOTES_ROOT = ".goat/notes"
+        private const val NOTES_SUBDIR = ".goat/notes"
         const val METHOD_WORKSPACE_WRITE_FILE = "workspace_write_file"
         const val METHOD_WORKSPACE_ASSET_URL = "workspace_asset_url"
         const val METHOD_GET_MACHINE_NEW_THREAD_OPTIONS = "get_machine_new_thread_options"

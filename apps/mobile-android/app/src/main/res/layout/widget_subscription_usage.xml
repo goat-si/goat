@@ -22,5 +22,5 @@
         android:maxLines="1"
         android:text="Tap to connect in GOAT"
         android:textColor="@color/widget_ink_muted"
-        android:textSize="10sp" />
+        android:textSize="12sp" />
 </LinearLayout>

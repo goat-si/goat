@@ -80,6 +80,11 @@ pub(super) fn validate(
             )));
         }
     }
+    if let Some(raw_cwd) = input.cwd.as_deref()
+        && let Err(msg) = goat2_host_ports::mcp::pr_cwd::validate_pr_cwd_lexical(raw_cwd)
+    {
+        return Err(Box::new(invalid_params(msg)));
+    }
     let card = target(host, caller, &input)?;
     Ok((input, card))
 }
@@ -115,12 +120,17 @@ fn approval(input: &Input, card: &ThreadCard, pair: &PrTarget) -> ExtraWritePoli
         .as_deref()
         .map(|s| format!(" at {s}"))
         .unwrap_or_default();
+    let cwd_note = input
+        .cwd
+        .as_deref()
+        .map(|c| format!(" (cwd: {c})"))
+        .unwrap_or_default();
     ExtraWritePolicy {
         scope,
         allow_session: false,
         summary: format!("Open a {state} pull request in {}?", pair.base_repository),
         detail: format!(
-            "{}:{}{guard} → {}:{}. {link} thread {}.{fork} Title: {}",
+            "{}:{}{guard} → {}:{}. {link} thread {}.{cwd_note}{fork} Title: {}",
             pair.head_repository, pair.head, pair.base_repository, pair.base, card.id, input.title
         ),
         handoff_title:
@@ -316,13 +326,66 @@ pub(super) async fn handle(host: &Host, caller: &Caller, args: Value) -> Surface
     }
 }
 
+async fn resolve_pr_cwd(
+    host: &Host,
+    card: &ThreadCard,
+    requested: Option<&str>,
+) -> Result<PathBuf, SurfaceResult> {
+    let thread_cwd = crate::worktree::wiring::resolve_thread_cwd(card)
+        .await
+        .map_err(|_| local_error(TargetError::NotCheckout))?;
+    let Some(raw) = requested else {
+        return Ok(PathBuf::from(thread_cwd));
+    };
+    let data_dir = host.options().data_dir.clone();
+    let home = host
+        .options()
+        .skills_home_dir
+        .clone()
+        .or_else(goat2_engine_api::home::home_dir);
+    let scratch_dir = crate::core::actor::resolve_thread_scratch_dir(
+        card.workspace.as_ref(),
+        &thread_cwd,
+        home.as_deref(),
+        &data_dir,
+    );
+    let ws = PathBuf::from(thread_cwd);
+    let raw_owned = raw.to_owned();
+    let probed = goat2_host_worktree::fs_gate::probe("pull_request.create.cwd", move || {
+        goat2_host_ports::mcp::pr_cwd::resolve_bounded_pr_cwd(
+            &data_dir,
+            home.as_deref(),
+            &ws,
+            scratch_dir.as_deref(),
+            &raw_owned,
+        )
+    })
+    .await
+    .map_err(|_| {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "cwd_unavailable",
+            "Could not verify cwd within the thread workspace boundary.",
+            true,
+        )
+    })?;
+    probed.map_err(|err| match err {
+        goat2_host_ports::mcp::pr_cwd::PrCwdError::Invalid(msg) => invalid_params(msg),
+        goat2_host_ports::mcp::pr_cwd::PrCwdError::OutsideWorkspace => SurfaceResult::err(
+            ErrorCode::PermissionDenied,
+            "cwd_outside_workspace",
+            "cwd must stay inside the target thread's workspace or scratch directory.",
+            false,
+        ),
+        goat2_host_ports::mcp::pr_cwd::PrCwdError::NotDirectory => {
+            local_error(TargetError::NotCheckout)
+        }
+    })
+}
+
 async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, SurfaceResult> {
     let (input, card) = validate(host, caller, &args).map_err(|r| *r)?;
-    let cwd = PathBuf::from(
-        crate::worktree::wiring::resolve_thread_cwd(&card)
-            .await
-            .map_err(|_| local_error(TargetError::NotCheckout))?,
-    );
+    let cwd = resolve_pr_cwd(host, &card, input.cwd.as_deref()).await?;
     let forge = host.forge();
     let resolve =
         || forge.resolve_pr_create_target(&cwd, input.head.as_deref(), input.base.as_deref());
@@ -331,6 +394,17 @@ async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, Sur
     enforce_extra_write_policy(host, caller, PATH, policy.clone()).await?;
     let guard = forge.lock_pr_create(&pair).await;
     extra_write_check_preconditions(host, caller)?;
+    let locked_card = target(host, caller, &input).map_err(|e| *e)?;
+    if resolve_pr_cwd(host, &locked_card, input.cwd.as_deref())
+        .await
+        .ok()
+        .as_ref()
+        != Some(&cwd)
+    {
+        return Err(forge_error_to_surface(ForgeHostError::Precondition(
+            "The thread workspace changed.".into(),
+        )));
+    }
     let session = forge
         .pr_create_session(&pair.base_repository)
         .await
@@ -344,9 +418,8 @@ async fn create(host: &Host, caller: &Caller, args: Value) -> Result<Output, Sur
     }
     session.revalidate(&forge).await.map_err(read_error)?;
     let current = target(host, caller, &input).map_err(|e| *e)?;
-    if crate::worktree::wiring::resolve_thread_cwd(&current)
+    if resolve_pr_cwd(host, &current, input.cwd.as_deref())
         .await
-        .map(PathBuf::from)
         .ok()
         .as_ref()
         != Some(&cwd)

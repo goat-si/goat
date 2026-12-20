@@ -74,11 +74,17 @@ function toRoutineSchedule(schedule: ScheduledTaskSchedule): RoutineSchedule {
     return { type: "fixed_time", timeOfDay: schedule.timeOfDay, ...(weekdays ? { weekdays } : {}) };
   }
   if (schedule.type === "app_event") return schedule;
-  return {
-    type: "webhook",
-    ...(schedule.signature?.secretSet !== undefined ? { signatureSet: schedule.signature.secretSet } : {}),
-    ...(schedule.signature?.header !== undefined ? { signatureHeader: schedule.signature.header } : {}),
-  };
+  if (schedule.type === "webhook") {
+    return {
+      type: "webhook",
+      ...(schedule.signature?.secretSet !== undefined ? { signatureSet: schedule.signature.secretSet } : {}),
+      ...(schedule.signature?.header !== undefined ? { signatureHeader: schedule.signature.header } : {}),
+    };
+  }
+  // The host refuses mcp_event and thread_event in team routine files until the routine screens
+  // support those kinds.
+  const unsupported: "mcp_event" | "thread_event" = schedule.type;
+  throw new Error(`Unsupported team routine schedule: ${unsupported}`);
 }
 
 function failurePolicyLabel(policy: TeamRoutineStepFailurePolicy, t: ReturnType<typeof useWebT>): string {

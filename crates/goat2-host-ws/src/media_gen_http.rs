@@ -104,10 +104,12 @@ pub fn router(
     build_routes(state)
 }
 
-/// Paired-phone Pen 2 router (`/api/media-gen/*`): caller middleware enforces `require_paired_phone`
-/// and `orchestration:operate`; never uses `ui_token` and forces `is_phone_caller = true`.
-pub fn phone_router(host: Arc<dyn WsHost>, assets: Arc<AssetService>, data_dir: PathBuf) -> Router {
-    let state = MediaGenHttpState {
+fn phone_state(
+    host: Arc<dyn WsHost>,
+    assets: Arc<AssetService>,
+    data_dir: PathBuf,
+) -> MediaGenHttpState {
+    MediaGenHttpState {
         host,
         assets_override: Some(assets),
         data_dir,
@@ -115,8 +117,92 @@ pub fn phone_router(host: Arc<dyn WsHost>, assets: Arc<AssetService>, data_dir: 
         http_guard: None,
         is_phone_caller: true,
         allow_peer_proxy: true,
-    };
-    build_routes(state)
+    }
+}
+
+/// Paired-phone Pen 2 read-only router (`GET /api/media-gen/{capabilities,library,file/{token}}`).
+/// Mounted behind `require_paired_phone` + `orchestration:read`.
+pub fn phone_read_router(
+    host: Arc<dyn WsHost>,
+    assets: Arc<AssetService>,
+    data_dir: PathBuf,
+) -> Router {
+    Router::new()
+        .route(
+            "/api/media-gen/capabilities",
+            get(handle_capabilities).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/library",
+            get(library_http::list).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/file/{token}",
+            get(library_http::file).options(handle_preflight),
+        )
+        .with_state(phone_state(host, assets, data_dir))
+}
+
+/// Paired-phone Pen 2 mutating router (`/api/media-gen/*` POST/PUT/PATCH/DELETE).
+/// Mounted behind `require_paired_phone` + `orchestration:operate`; forces `is_phone_caller = true`.
+pub fn phone_write_router(
+    host: Arc<dyn WsHost>,
+    assets: Arc<AssetService>,
+    data_dir: PathBuf,
+) -> Router {
+    Router::new()
+        .route(
+            "/api/media-gen/providers/{provider}",
+            patch(handle_set_provider_pref).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/providers/{provider}/key",
+            put(handle_set_provider_key)
+                .delete(handle_delete_provider_key)
+                .options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/providers/{provider}/key/delete",
+            post(handle_delete_provider_key).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/generate-image",
+            post(handle_generate_image).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/edit-image",
+            post(handle_edit_image).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/generate-video",
+            post(handle_generate_video).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/save-output",
+            post(handle_save_output).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/library/{id}",
+            axum::routing::patch(library_http::patch)
+                .delete(library_http::delete)
+                .options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/library/{id}/delete",
+            post(library_http::delete).options(handle_preflight),
+        )
+        .route(
+            "/api/media-gen/inputs",
+            post(library_http::upload).options(handle_preflight),
+        )
+        .with_state(phone_state(host, assets, data_dir))
+}
+
+/// Paired-phone Pen 2 router (`/api/media-gen/*`): caller middleware enforces `require_paired_phone`
+/// and scope; never uses `ui_token` and forces `is_phone_caller = true`.
+pub fn phone_router(host: Arc<dyn WsHost>, assets: Arc<AssetService>, data_dir: PathBuf) -> Router {
+    phone_read_router(host.clone(), assets.clone(), data_dir.clone())
+        .merge(phone_write_router(host, assets, data_dir))
 }
 
 /// Peer router for remote bot avatar AI generation (`/api/media-gen/{capabilities,generate-image,library,file/{token}}`).

@@ -23,11 +23,28 @@ impl McpSurface {
     ) -> SurfaceResult {
         let staged_send = staged.is_some();
         debug_assert!(!staged_send || args.host.is_none());
+        let remote_host = if staged_send {
+            None
+        } else {
+            match crate::mcp::remote_dispatch::resolve_target_host_for_thread(
+                self,
+                caller,
+                &args.thread_id,
+                args.host.as_deref(),
+            ) {
+                Ok(h) => h,
+                Err(e) => return e,
+            }
+        };
         // waitForReply (lane goat2_mcp_reply_delivery S1): send without it, so the fence and any
         // child reservation end with the send, then wait for the reply to that input.
         if args.wait_for_reply == Some(true) {
             args.wait_for_reply = None;
-            let (host, timeout_ms) = (args.host.clone(), args.wait_timeout_ms.take());
+            let host = remote_host.or_else(|| args.host.clone());
+            if let Some(ref resolved) = host {
+                args.host = Some(resolved.clone());
+            }
+            let timeout_ms = args.wait_timeout_ms.take();
             let sent = Box::pin(self.thread_send(caller, args)).await;
             return self.attach_reply(caller, host, timeout_ms, sent).await;
         }
@@ -38,11 +55,6 @@ impl McpSurface {
                 "waitTimeoutMs needs waitForReply: true",
             );
         }
-        let remote_host =
-            match crate::mcp::remote_dispatch::resolve_target_host(self, args.host.as_deref()) {
-                Ok(h) => h,
-                Err(e) => return e,
-            };
         if let Some(peer_host) = remote_host {
             if outside_client_for_caller(caller).is_none() {
                 if self.is_thread_in_plan_mode(&caller.thread_id)

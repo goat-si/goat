@@ -13,6 +13,9 @@ mod push_budget {
 mod bot_no_reply {
     include!("bot_no_reply_tests.rs");
 }
+mod genui_validation {
+    include!("genui_validation_tests.rs");
+}
 use super::*;
 
 fn test_selection() -> goat2_contracts::ModelSelection {
