@@ -148,3 +148,26 @@ fn channel_listing_is_read_only_and_channel_inputs_are_closed() {
     frame["input"]["alias"] = json!("owner");
     assert!(serde_json::from_value::<BoardWsAction>(frame).is_err());
 }
+
+#[test]
+fn status_is_read_only_and_wake_is_mutation_with_closed_inputs() {
+    use goat2_contracts::BoardWsAction;
+    let status: BoardWsAction =
+        serde_json::from_value(json!({"action": "status", "boardId": "brd_a"})).unwrap();
+    assert_eq!(status.board_id(), Some(&BoardId::new("brd_a")));
+    assert!(!status.is_mutation());
+
+    let wake: BoardWsAction = serde_json::from_value(json!({
+        "action": "wake",
+        "input": { "boardId": "brd_a", "member": "@owner", "urgent": true }
+    }))
+    .unwrap();
+    assert_eq!(wake.board_id(), Some(&BoardId::new("brd_a")));
+    assert!(wake.is_mutation());
+
+    let bad = json!({
+        "action": "wake",
+        "input": { "boardId": "brd_a", "unknownField": true }
+    });
+    assert!(serde_json::from_value::<BoardWsAction>(bad).is_err());
+}

@@ -1,0 +1,11 @@
+{
+  "stalled": true,
+  "class": "unaddressed_result",
+  "targetMemberId": "bmb_owner",
+  "targetAlias": "owner",
+  "eventSeq": 82,
+  "eventId": "bev_82",
+  "reason": "unaddressed done result #82 posted after owner last_read_seq (80)",
+  "alertsSent": 1,
+  "dormant": false
+}
