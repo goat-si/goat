@@ -97,10 +97,10 @@ public struct GitConfirmSheetView: View {
 
     private var actionButtons: some View {
         VStack(spacing: 12) {
-            GoatSecondaryButton(
+            GitSheetActionButton(
                 viewModel.copy?.continueLabel ?? "Continue",
                 systemImage: "arrow.right.circle",
-                isFullWidth: true,
+                tone: .secondary,
                 isDisabled: !viewModel.canContinueOnDefaultBranch
             ) {
                 let model = viewModel
@@ -108,10 +108,10 @@ public struct GitConfirmSheetView: View {
                 Task { _ = await model.continueOnDefaultBranch() }
             }
 
-            GoatPrimaryButton(
+            GitSheetActionButton(
                 "Feature branch & continue",
                 systemImage: "arrow.branch",
-                isFullWidth: true,
+                tone: .primary,
                 isDisabled: !viewModel.canContinueOnFeatureBranch
             ) {
                 let model = viewModel
