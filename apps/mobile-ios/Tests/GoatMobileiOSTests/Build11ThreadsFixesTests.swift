@@ -759,7 +759,7 @@ final class Build11ThreadsFixesTests: XCTestCase {
             "JSON '\"stall\": null' decodes as NSNull and must not be treated as a stall notice"
         )
 
-        let activeStallJSON = #"{"seq":11,"type":"user.notified","kind":"result","text":"Run stalled","stall":{"reason":"timeout"}}"#
+        let activeStallJSON = #"{"seq":11,"type":"user.notified","kind":"result","text":"Run stalled","stall":{"threadId":"thr_w1","runId":"run_w1","lastActivityAt":"2026-12-20T10:00:00Z"}}"#
         let activeStall = try MobileWireFeedBridge.classifyLogLine(lineJSON: activeStallJSON)
         XCTAssertEqual(activeStall.role, "system", "Non-null stall object must classify as system notice")
     }
