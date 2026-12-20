@@ -6,6 +6,89 @@ use crate::rules::{
     is_authorization_header, split_auth_scheme, trim_ascii_spaces,
 };
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ScanStats {
+    pub(crate) slice_bytes: usize,
+    pub(crate) match_steps: usize,
+    pub(crate) merge_steps: usize,
+    pub(crate) boundary_steps: usize,
+    pub(crate) render_rounds: usize,
+}
+
+#[cfg(test)]
+impl ScanStats {
+    pub(crate) fn total_work(self) -> usize {
+        self.slice_bytes + self.match_steps + self.merge_steps + self.boundary_steps
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCAN_STATS: std::cell::Cell<ScanStats> = const { std::cell::Cell::new(ScanStats {
+        slice_bytes: 0,
+        match_steps: 0,
+        merge_steps: 0,
+        boundary_steps: 0,
+        render_rounds: 0,
+    }) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_scan_stats() {
+    SCAN_STATS.with(|cell| cell.set(ScanStats::default()));
+}
+
+#[cfg(test)]
+pub(crate) fn scan_stats() -> ScanStats {
+    SCAN_STATS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn record_render_round() {
+    SCAN_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.render_rounds += 1;
+        cell.set(s);
+    });
+}
+
+#[cfg(test)]
+fn record_slice_bytes(bytes: usize) {
+    SCAN_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.slice_bytes += bytes;
+        cell.set(s);
+    });
+}
+
+#[cfg(test)]
+fn record_match_step() {
+    SCAN_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.match_steps += 1;
+        cell.set(s);
+    });
+}
+
+#[cfg(test)]
+fn record_merge_step() {
+    SCAN_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.merge_steps += 1;
+        cell.set(s);
+    });
+}
+
+#[cfg(test)]
+fn record_boundary_steps(steps: usize) {
+    SCAN_STATS.with(|cell| {
+        let mut s = cell.get();
+        s.boundary_steps += steps;
+        cell.set(s);
+    });
+}
+
 /// One candidate replacement: 24 bytes, no heap (its decoration lives in [MarkerFormats]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RedactSpan {
@@ -27,7 +110,11 @@ pub(crate) fn pem_block_containing(pem_blocks: &[ByteRange], start: usize, end: 
     if pem_blocks.is_empty() {
         return false;
     }
-    let idx = pem_blocks.partition_point(|block| block.end <= start);
+    let idx = pem_blocks.partition_point(|block| {
+        #[cfg(test)]
+        record_match_step();
+        block.end <= start
+    });
     pem_blocks
         .get(idx)
         .is_some_and(|block| block.start <= start && end <= block.end)
@@ -74,6 +161,8 @@ pub(crate) fn merge_spans(mut spans: Vec<RedactSpan>) -> Vec<RedactSpan> {
         return spans;
     }
     spans.sort_unstable_by(|a, b| {
+        #[cfg(test)]
+        record_merge_step();
         a.start
             .cmp(&b.start)
             .then_with(|| a.priority.cmp(&b.priority))
@@ -81,6 +170,8 @@ pub(crate) fn merge_spans(mut spans: Vec<RedactSpan>) -> Vec<RedactSpan> {
     });
     // `dedup_by` hands each span with the last kept one; returning true folds it into that one.
     spans.dedup_by(|span, last| {
+        #[cfg(test)]
+        record_merge_step();
         if last.start < last.end && span.start < last.end {
             if span.end > last.end {
                 last.end = span.end;
@@ -239,6 +330,8 @@ fn collect_credential_spans_in_slice(
     pem_blocks: &[ByteRange],
     out: &mut Vec<RedactSpan>,
 ) {
+    #[cfg(test)]
+    record_slice_bytes(slice.len());
     let has_redact_group = matches!(
         compiled.rule,
         TextRule::Regex {
@@ -248,6 +341,8 @@ fn collect_credential_spans_in_slice(
     );
     if !has_redact_group {
         for caps in compiled.regex.captures_iter(slice) {
+            #[cfg(test)]
+            record_match_step();
             if let Some(span) =
                 build_credential_span(slice, base_offset, compiled, &caps, priority, opts)
             {
@@ -262,6 +357,8 @@ fn collect_credential_spans_in_slice(
     }
     let mut search = 0;
     while search < slice.len() {
+        #[cfg(test)]
+        record_match_step();
         let Some(caps) = compiled.regex.captures_at(slice, search) else {
             break;
         };
@@ -297,6 +394,10 @@ pub(crate) fn collect_boundary_start_span(
     let Some(anchored) = compiled.anchored_regex.as_ref() else {
         return;
     };
+    // Record the slice handed to the boundary probe unconditionally (including on non-matches)
+    // so an unbounded tail regression (`&snapshot[seg.start..]`) immediately shows O(N^2) growth.
+    #[cfg(test)]
+    record_boundary_steps(tail.len().max(1));
     let Some(caps) = anchored.captures(tail) else {
         return;
     };

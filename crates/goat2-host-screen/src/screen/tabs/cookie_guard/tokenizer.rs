@@ -225,6 +225,67 @@ enum RegexScan {
     Exhausted,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct GuardWork {
+    pub(super) tokenize_chars: usize,
+    pub(super) regex_scan_steps: usize,
+    pub(super) classify_calls: usize,
+}
+
+#[cfg(test)]
+impl GuardWork {
+    pub(super) fn total(self) -> usize {
+        self.tokenize_chars + self.regex_scan_steps + self.classify_calls
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static GUARD_WORK: std::cell::Cell<GuardWork> = const { std::cell::Cell::new(GuardWork {
+        tokenize_chars: 0,
+        regex_scan_steps: 0,
+        classify_calls: 0,
+    }) };
+}
+
+#[cfg(test)]
+pub(super) fn reset_guard_work() {
+    GUARD_WORK.with(|cell| cell.set(GuardWork::default()));
+}
+
+#[cfg(test)]
+pub(super) fn guard_work() -> GuardWork {
+    GUARD_WORK.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn record_classify_call() {
+    GUARD_WORK.with(|cell| {
+        let mut w = cell.get();
+        w.classify_calls += 1;
+        cell.set(w);
+    });
+}
+
+#[cfg(test)]
+fn record_tokenize_chars(n: usize) {
+    GUARD_WORK.with(|cell| {
+        let mut w = cell.get();
+        w.tokenize_chars += n;
+        cell.set(w);
+    });
+}
+
+#[cfg(test)]
+fn record_regex_scan_step() {
+    GUARD_WORK.with(|cell| {
+        let mut w = cell.get();
+        w.regex_scan_steps += 1;
+        cell.set(w);
+    });
+}
+
 /// Reads a regular expression literal whose `/` is at `start`, spending `budget` per character so
 /// the scans of one expression stay linear.
 fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
@@ -235,6 +296,8 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
             return RegexScan::Exhausted;
         }
         *budget -= 1;
+        #[cfg(test)]
+        record_regex_scan_step();
         let c = chars[j];
         if is_line_terminator(c) {
             return RegexScan::NotRegex;
@@ -272,6 +335,8 @@ fn scan_regex(chars: &[char], start: usize, budget: &mut usize) -> RegexScan {
 pub(super) fn tokenize_js_for_cookie_guard(expression: &str) -> Tokenized {
     let chars: Vec<char> = expression.chars().collect();
     let len = chars.len();
+    #[cfg(test)]
+    record_tokenize_chars(len);
     let mut raw_tokens: Vec<EvalTok> = Vec::new();
     let mut template_brace_stack: Vec<usize> = Vec::new();
     let mut brace_depth: usize = 0;

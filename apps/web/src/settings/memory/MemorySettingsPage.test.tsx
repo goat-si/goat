@@ -1,175 +1,48 @@
 // @vitest-environment jsdom
-import { act, type ReactElement } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostClient } from "../../host/client.ts";
-import { DEMO_NOW, demoWorld } from "../../host/demoWorld.ts";
-import { FakeHost } from "../../host/fakeHost.ts";
-import { FakeMemory, type MemoryCommandFrame, type MemorySceneKind, type MemoryV2CommandFrame } from "../../host/fakeMemory.ts";
-import { HostProvider } from "../../host/HostProvider.tsx";
 import { MEMORY_SHRINK_GATE_MIN_BYTES } from "../../host/memory.ts";
-import { memoryStorage } from "../../host/outbox.ts";
-import type { ClientFrame, CommandBody, CommandResult, HostFrame } from "../../host/wire.ts";
 import { setWebLocaleForTest } from "../../i18n/index.ts";
 import { SETTINGS_MEMORY_PATH, SETTINGS_MEMORY_STORAGE_PATH } from "../SettingsMode.tsx";
 import { SETTINGS_GROUPS, settingsSection } from "../SettingsNav.tsx";
-import { MemorySettingsMain, type MemorySettingsTab } from "../MemorySettingsPage.tsx";
-import { markdownToEditorHtml, tiptapDocToMarkdown } from "./memoryMarkdownCodec.ts";
 import { containsForbiddenJargon } from "./memoryViewModel.ts";
-import { cleanups, openProjects, renderV2ConnectedMemoryPage } from "./memoryPageTestHarness.tsx";
+import {
+  cleanups,
+  findButton,
+  findButtonContaining,
+  getEditorMarkdown,
+  openEditor,
+  openProjects,
+  renderMemoryPage,
+  renderV2ConnectedMemoryPage,
+  setEditorMarkdown,
+  setNativeInputValue,
+  switchTab,
+  waitForCondition,
+} from "./memoryPageTestHarness.tsx";
+// MemoryOverviewTab lazy-loads MemoryEditor (TipTap + ProseMirror); preloading keeps cold import latency out of individual test budgets (#6777).
+import "./MemoryEditor.tsx";
 
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
+vi.setConfig({ testTimeout: 30_000 });
 
 afterEach(() => {
-  for (const cleanup of cleanups.splice(0)) cleanup();
-  localStorage.removeItem("goat2.memory.folders.v1.local");
-  setWebLocaleForTest(null);
-  delete (window as { goat2Desktop?: unknown }).goat2Desktop;
-  document.body.innerHTML = "";
-  vi.restoreAllMocks();
+  try {
+    for (const cleanup of cleanups.splice(0)) {
+      try {
+        cleanup();
+      } catch {
+        // Isolate cleanup errors so one timed-out or failed test never poisons subsequent tests (#6777).
+      }
+    }
+  } finally {
+    localStorage.removeItem("goat2.memory.folders.v1.local");
+    setWebLocaleForTest(null);
+    delete (window as { goat2Desktop?: unknown }).goat2Desktop;
+    document.body.innerHTML = "";
+    vi.restoreAllMocks();
+  }
 });
-
-async function flush(ms = 35): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
-  });
-}
-
-function makeFakeHost(
-  scene?: MemorySceneKind,
-  now: () => string = () => DEMO_NOW.toISOString(),
-): {
-  readonly fake: FakeHost;
-  readonly client: HostClient;
-  readonly memory: ReturnType<FakeHost["enableMemoryScene"]> | null;
-} {
-  const world = demoWorld();
-  const fake = new FakeHost(world, {
-    runStepMs: 60_000,
-    now,
-  });
-  const memory = scene ? fake.enableMemoryScene(scene) : null;
-  const client = new HostClient(fake, {
-    outbox: memoryStorage(),
-    cache: null,
-    demo: scene ?? "demo",
-  });
-  cleanups.push(() => client.close());
-  return { fake, client, memory };
-}
-
-async function renderMemoryPage(
-  scene?: MemorySceneKind,
-  props: {
-    readonly onOpenThread?: (threadId: string) => void;
-    readonly initialTab?: MemorySettingsTab;
-    readonly now?: () => string;
-  } = {},
-): Promise<{
-  readonly container: HTMLDivElement;
-  readonly root: Root;
-  readonly fake: FakeHost;
-  readonly client: HostClient;
-  readonly memory: ReturnType<FakeHost["enableMemoryScene"]> | null;
-}> {
-  let fake!: FakeHost;
-  let client!: HostClient;
-  let memory: ReturnType<FakeHost["enableMemoryScene"]> | null = null;
-  const container = document.createElement("div");
-  document.body.appendChild(container);
-  const root = createRoot(container);
-  await act(async () => {
-    const made = props.now ? makeFakeHost(scene, props.now) : makeFakeHost(scene);
-    fake = made.fake;
-    client = made.client;
-    memory = made.memory;
-    const element: ReactElement = (
-      <HostProvider
-        value={{
-          client,
-          rawTransport: fake,
-          now: () => DEMO_NOW,
-          desktop: false,
-          build: null,
-        }}
-      >
-        <MemorySettingsMain
-          {...(props.onOpenThread ? { onOpenThread: props.onOpenThread } : {})}
-          {...(props.initialTab ? { initialTab: props.initialTab } : {})}
-        />
-      </HostProvider>
-    );
-    root.render(element);
-    await new Promise((resolve) => setTimeout(resolve, 45));
-  });
-  cleanups.push(() => {
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
-  return { container, root, fake, client, memory };
-}
-
-
-function findButton(container: ParentNode, label: string): HTMLButtonElement | null {
-  const buttons = Array.from(container.querySelectorAll("button"));
-  return (
-    buttons.find((btn) => btn.textContent?.trim() === label) ??
-    buttons.find((btn) => btn.getAttribute("aria-label") === label) ??
-    null
-  );
-}
-
-function findButtonContaining(container: ParentNode, fragment: string): HTMLButtonElement | null {
-  const buttons = Array.from(container.querySelectorAll("button"));
-  return buttons.find((btn) => btn.textContent?.includes(fragment)) ?? null;
-}
-
-function setNativeInputValue(
-  element: HTMLInputElement | HTMLTextAreaElement,
-  value: string,
-): void {
-  const proto =
-    element instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : HTMLInputElement.prototype;
-  const descriptor = Object.getOwnPropertyDescriptor(proto, "value");
-  descriptor?.set?.call(element, value);
-  element.dispatchEvent(new Event("input", { bubbles: true }));
-}
-
-async function switchTab(container: ParentNode, tab: MemorySettingsTab): Promise<void> {
-  const btn = container.querySelector<HTMLButtonElement>(`[data-memory-tab="${tab}"]`);
-  expect(btn).not.toBeNull();
-  await act(async () => {
-    btn?.click();
-    await new Promise((resolve) => setTimeout(resolve, 35));
-  });
-}
-
-type TipTapCanvasEl = HTMLElement & {
-  editor?: {
-    getJSON: () => Record<string, unknown>;
-    commands: { setContent: (html: string, opts?: { emitUpdate?: boolean }) => void };
-  };
-};
-
-function requireEditorCanvas(container: HTMLElement): TipTapCanvasEl {
-  const canvas = container.querySelector<TipTapCanvasEl>("[data-memory-editor-canvas]");
-  if (!canvas?.editor) throw new Error("TipTap Live WYSIWYG canvas missing");
-  return canvas;
-}
-
-function getEditorMarkdown(container: HTMLElement): string {
-  const canvas = requireEditorCanvas(container);
-  return tiptapDocToMarkdown(canvas.editor!.getJSON());
-}
-
-function setEditorMarkdown(container: HTMLElement, markdown: string): void {
-  const canvas = requireEditorCanvas(container);
-  canvas.editor!.commands.setContent(markdownToEditorHtml(markdown), { emitUpdate: true });
-}
 
 describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () => {
   it("registers Memory & Storage as a live section under Workspace in SettingsNav", () => {
@@ -211,12 +84,15 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
         content: "# External Added\n\nCreated outside the open settings page.\n",
       });
     });
-    await flush(45);
+    await waitForCondition(() => {
+      expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    });
 
-    expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
     expect(container.textContent).not.toContain("External Added");
     openProjects(container);
-    expect(container.textContent).toContain("External Added");
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("External Added");
+    });
   });
 
   it("reloads the selected file when a refreshed memory status arrives", async () => {
@@ -236,30 +112,33 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
         content: "# User Preferences\n\nExternal update visible probe.\n",
       });
     });
-    await flush(45);
-
-    expect(fake.received.filter((frame) => frame.type === "memory_read_file").length).toBeGreaterThan(readCallsBefore);
-    expect(container.textContent).toContain("External update visible probe");
+    await waitForCondition(() => {
+      expect(fake.received.filter((frame) => frame.type === "memory_read_file").length).toBeGreaterThan(readCallsBefore);
+      expect(container.textContent).toContain("External update visible probe");
+    });
   });
 
   it("keeps a search-opened file outside the browse filter across host refreshes", async () => {
     let now = "2026-12-12T20:20:00Z";
-    const { container, memory } = await renderMemoryPage("memory", { now: () => now });
+    const { container, fake, memory } = await renderMemoryPage("memory", { now: () => now });
     const scopeTrigger = container.querySelector<HTMLElement>('[aria-label="Files to browse"]');
     expect(scopeTrigger).not.toBeNull();
     await act(async () => {
       scopeTrigger?.click();
     });
-    await flush();
-    const sharedOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (option) => option.textContent?.trim() === "Shared",
-    );
-    expect(sharedOption).not.toBeNull();
+    let sharedOption: HTMLElement | undefined;
+    await waitForCondition(() => {
+      sharedOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (option) => option.textContent?.trim() === "Shared",
+      );
+      expect(sharedOption).toBeDefined();
+    });
     await act(async () => {
       sharedOption?.click();
     });
-    await flush(45);
-    expect(container.querySelector('[data-memory-file-item="bots/main/MEMORY.md"]')).toBeNull();
+    await waitForCondition(() => {
+      expect(container.querySelector('[data-memory-file-item="bots/main/MEMORY.md"]')).toBeNull();
+    });
 
     const searchInput = container.querySelector<HTMLInputElement>('input[aria-label="Search memory"]');
     expect(searchInput).not.toBeNull();
@@ -269,15 +148,19 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       findButton(container, "Search")?.click();
     });
-    await flush(45);
-    const hit = container.querySelector<HTMLElement>('[data-memory-search-hit="bots/main/MEMORY.md"]');
-    expect(hit).not.toBeNull();
+    let hit: HTMLElement | null = null;
+    await waitForCondition(() => {
+      hit = container.querySelector<HTMLElement>('[data-memory-search-hit="bots/main/MEMORY.md"]');
+      expect(hit).not.toBeNull();
+    });
     await act(async () => {
       hit?.click();
     });
-    await flush(45);
-    expect(container.textContent).toContain("Main Bot Memory");
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("Main Bot Memory");
+    });
 
+    const listCallsBefore = fake.received.filter((frame) => frame.type === "memory_list_files").length;
     now = "2026-12-12T20:20:01Z";
     await act(async () => {
       memory?.handleCommand({
@@ -288,7 +171,9 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
         content: "# Refresh Trigger\n\nExternal refresh trigger.\n",
       });
     });
-    await flush(45);
+    await waitForCondition(() => {
+      expect(fake.received.filter((frame) => frame.type === "memory_list_files").length).toBeGreaterThan(listCallsBefore);
+    });
 
     expect(container.textContent).toContain("bots/main/MEMORY.md");
     expect(container.textContent).toContain("Main Bot Memory");
@@ -301,18 +186,21 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     await act(async () => {
       scopeTrigger?.click();
     });
-    await flush();
-    const botOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
-      (option) => option.textContent?.trim() === "Bot: GOAT",
-    );
-    expect(botOption).not.toBeNull();
+    let botOption: HTMLElement | undefined;
+    await waitForCondition(() => {
+      botOption = Array.from(document.body.querySelectorAll<HTMLElement>('[role="option"]')).find(
+        (option) => option.textContent?.trim() === "Bot: GOAT",
+      );
+      expect(botOption).toBeDefined();
+    });
     await act(async () => {
       botOption?.click();
     });
-    await flush(45);
-    expect(container.querySelector('[data-memory-file-item="USER.md"]')).toBeNull();
-    expect(container.textContent).toContain("bots/main/MEMORY.md");
-    expect(container.textContent).toContain("Main Bot Memory");
+    await waitForCondition(() => {
+      expect(container.querySelector('[data-memory-file-item="USER.md"]')).toBeNull();
+      expect(container.textContent).toContain("bots/main/MEMORY.md");
+      expect(container.textContent).toContain("Main Bot Memory");
+    });
   });
 
   it("renders 3-tab IA on scene 'memory' end-to-end: Open Folder, tabs, Overview tree/editor/search/prompt drawer, History fallback, Configure storage/sync", async () => {
@@ -335,9 +223,10 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(openFolderBtn).not.toBeNull();
     await act(async () => {
       openFolderBtn?.click();
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(revealInFinder).toHaveBeenCalledWith("/Users/demo/.goat/memory");
+    await waitForCondition(() => {
+      expect(revealInFinder).toHaveBeenCalledWith("/Users/demo/.goat/memory");
+    });
 
     // Neutral segmented tabs + keyboard arrow navigation
     const overviewTab = container.querySelector<HTMLButtonElement>('[data-memory-tab="overview"]');
@@ -349,15 +238,14 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     await act(async () => {
       overviewTab?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(
-      container.querySelector('[data-memory-tab="history"]')?.getAttribute("aria-selected"),
-    ).toBe("true");
-    // FakeHost routes the generated memory_list_history_runs frame -> the run timeline renders
-    // (the unavailable fallback for older hosts is covered in MemoryHistoryTab.test.tsx).
-    expect(container.textContent).toContain("Recent changes");
-    expect(container.querySelector('[data-memory-run-revert]')).not.toBeNull();
+    await waitForCondition(() => {
+      expect(
+        container.querySelector('[data-memory-tab="history"]')?.getAttribute("aria-selected"),
+      ).toBe("true");
+      expect(container.textContent).toContain("Recent changes");
+      expect(container.querySelector('[data-memory-run-revert]')).not.toBeNull();
+    });
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
 
     await switchTab(container, "overview");
@@ -369,17 +257,19 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
       enableSwitch?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
-    expect(
-      fake.received.some((f) => f.type === "update_settings" && f.memoryEnabled === false),
-    ).toBe(true);
+    await waitForCondition(() => {
+      expect(enableSwitch?.getAttribute("aria-checked")).toBe("false");
+      expect(
+        fake.received.some((f) => f.type === "update_settings" && f.memoryEnabled === false),
+      ).toBe(true);
+    });
     await act(async () => {
       enableSwitch?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
+    await waitForCondition(() => {
+      expect(enableSwitch?.getAttribute("aria-checked")).toBe("true");
+    });
 
     // Overview tree: L1 files (with TAXONOMY filing badge), Work & Projects, Machines, People & Orgs
     // (Memory v3 files legacy companies/ and people/ there), Bots, Recent notes
@@ -398,18 +288,20 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(promptBtn).not.toBeNull();
     await act(async () => {
       promptBtn?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    const drawer = container.querySelector("[data-memory-prompt-drawer]");
-    expect(drawer).not.toBeNull();
-    expect(drawer?.textContent).toContain("Effective Prompt Preview");
-    expect(drawer?.textContent).toContain("Taxonomy");
-    expect(drawer?.textContent).toContain("Excluded");
-    expect(drawer?.textContent).not.toContain("TAXONOMY.md");
-    const metaToggle = drawer?.querySelector<HTMLButtonElement>("[data-memory-prompt-meta-toggle]");
+    let drawer: Element | null = null;
+    await waitForCondition(() => {
+      drawer = container.querySelector("[data-memory-prompt-drawer]");
+      expect(drawer).not.toBeNull();
+      expect(drawer?.textContent).toContain("Effective Prompt Preview");
+    });
+    expect(drawer!.textContent).toContain("Taxonomy");
+    expect(drawer!.textContent).toContain("Excluded");
+    expect(drawer!.textContent).not.toContain("TAXONOMY.md");
+    const metaToggle = drawer!.querySelector<HTMLButtonElement>("[data-memory-prompt-meta-toggle]");
     expect(metaToggle).not.toBeNull();
     await act(async () => { metaToggle?.click(); });
-    expect(drawer?.textContent).toContain("TAXONOMY.md");
+    expect(drawer!.textContent).toContain("TAXONOMY.md");
     await act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     expect(container.querySelector("[data-memory-prompt-drawer]")).toBeNull();
 
@@ -418,16 +310,17 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(revisionsBtn).not.toBeNull();
     await act(async () => {
       revisionsBtn?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(
-      fake.received.some(
-        (f) => f.type === "memory_read_file" && f.path === "USER.md" && f.includeHistory === true,
-      ),
-    ).toBe(true);
-    const historyPanel = container.querySelector("[data-memory-history-panel]");
-    expect(historyPanel).not.toBeNull();
-    expect(historyPanel?.querySelectorAll("[data-memory-history-entry]").length).toBeGreaterThan(0);
+    await waitForCondition(() => {
+      expect(
+        fake.received.some(
+          (f) => f.type === "memory_read_file" && f.path === "USER.md" && f.includeHistory === true,
+        ),
+      ).toBe(true);
+      const historyPanel = container.querySelector("[data-memory-history-panel]");
+      expect(historyPanel).not.toBeNull();
+      expect(historyPanel?.querySelectorAll("[data-memory-history-entry]").length).toBeGreaterThan(0);
+    });
 
     // Markdown ## History line Forget sends ONLY { path, sentence } with NO sourceId
     const forgetHistoryBtn = container.querySelector<HTMLButtonElement>(
@@ -444,9 +337,10 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(confirmForget).not.toBeNull();
     await act(async () => {
       confirmForget?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    await waitForCondition(() => {
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+    });
     const forgetFrame = fake.received.find(
       (f): f is Extract<typeof f, { type: "memory_forget" }> =>
         f.type === "memory_forget" && f.path === "USER.md",
@@ -462,18 +356,19 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     );
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("Core Memory");
     });
     await act(async () => {
       findButtonContaining(container, "USER.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("Notes line for shrink gate.");
     });
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
+    await openEditor(container);
     expect(container.querySelector("textarea")).toBeNull();
-    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
 
     await act(async () => {
       setEditorMarkdown(container, "a".repeat(9000));
@@ -491,10 +386,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.textContent).toContain("This removes most of the page. Save anyway?");
     await act(async () => {
       findButton(container, "Save anyway")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector("[data-memory-editor]")).toBeNull();
-    expect(container.textContent).toContain("Short");
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-editor]")).toBeNull();
+      expect(container.textContent).toContain("Short");
+    });
     expect(
       fake.received.some(
         (f) => f.type === "memory_write_file" && f.path === "USER.md" && f.allowShrink === true,
@@ -504,11 +400,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     // Cmd+S save shortcut on MEMORY.md
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    await act(async () => {
-      findButton(container, "Edit")?.click();
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("Core Memory");
     });
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Saved via keyboard shortcut.\n`);
     });
@@ -516,10 +412,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "s", metaKey: true, bubbles: true, cancelable: true }),
       );
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector("[data-memory-editor]")).toBeNull();
-    expect(container.textContent).toContain("Saved via keyboard shortcut.");
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-editor]")).toBeNull();
+      expect(container.textContent).toContain("Saved via keyboard shortcut.");
+    });
 
     // Search panel: hit + empty state + scannedFiles count
     const searchInput = container.querySelector<HTMLInputElement>(
@@ -531,21 +428,23 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
     await act(async () => {
       findButton(container, "Search")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.textContent).toContain("people/alex.md");
-    expect(container.querySelector("[data-memory-search-meta]")?.textContent).toContain("Searched");
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("people/alex.md");
+      expect(container.querySelector("[data-memory-search-meta]")?.textContent).toContain("Searched");
+    });
 
     await act(async () => {
       if (searchInput) setNativeInputValue(searchInput, "zzznomatch999");
     });
     await act(async () => {
       findButton(container, "Search")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.textContent).toContain(
-      "No matches found. That does not prove it was never saved.",
-    );
+    await waitForCondition(() => {
+      expect(container.textContent).toContain(
+        "No matches found. That does not prove it was never saved.",
+      );
+    });
 
     // Switch to Configure tab: verify all 6 sections, storage bars, sync toggle, compact, rebuild
     await switchTab(container, "configure");
@@ -562,17 +461,19 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(syncSwitch?.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
       syncSwitch?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(syncSwitch?.getAttribute("aria-checked")).toBe("false");
-    expect(
-      fake.received.some((f) => f.type === "update_settings" && f.memorySyncEnabled === false),
-    ).toBe(true);
+    await waitForCondition(() => {
+      expect(syncSwitch?.getAttribute("aria-checked")).toBe("false");
+      expect(
+        fake.received.some((f) => f.type === "update_settings" && f.memorySyncEnabled === false),
+      ).toBe(true);
+    });
     await act(async () => {
       syncSwitch?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(syncSwitch?.getAttribute("aria-checked")).toBe("true");
+    await waitForCondition(() => {
+      expect(syncSwitch?.getAttribute("aria-checked")).toBe("true");
+    });
 
     const bars = Array.from(container.querySelectorAll("[data-memory-storage-bar]")).map((el) =>
       el.getAttribute("data-memory-storage-bar"),
@@ -585,27 +486,30 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     await act(async () => {
       findButton(container, "Sync now")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.querySelector("[data-memory-sync-notice]")?.textContent).toContain(
-      "Sync started.",
-    );
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-sync-notice]")?.textContent).toContain(
+        "Sync started.",
+      );
+    });
 
     await act(async () => {
       findButton(container, "Compact")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.querySelector("[data-memory-compact-notice]")?.textContent).toContain(
-      "Compacted memory, freed",
-    );
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-compact-notice]")?.textContent).toContain(
+        "Compacted memory, freed",
+      );
+    });
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-rebuild-index]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(container.querySelector("[data-memory-sync-notice]")?.textContent).toContain(
-      "Rebuilt search index",
-    );
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-sync-notice]")?.textContent).toContain(
+        "Rebuilt search index",
+      );
+    });
 
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
     expect(container.textContent ?? "").not.toContain("—");
@@ -626,9 +530,10 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     // Web copy-path fallback when window.goat2Desktop is absent
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-open-folder]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(writeText).toHaveBeenCalledWith("/Users/demo/.goat/memory");
+    await waitForCondition(() => {
+      expect(writeText).toHaveBeenCalledWith("/Users/demo/.goat/memory");
+    });
 
     // Dreaming in progress banner visible on Overview
     expect(container.querySelector("[data-memory-dream-banner]")?.textContent).toContain(
@@ -648,23 +553,30 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     // Revertible Remove sends memory_remove_file (distinct from Permanent Forget)
     await act(async () => {
       findButtonContaining(container, "goat2.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(
+        sentCommands.some((c) => c.type === "memory_read_file" && c.path === "projects/goat2.md"),
+      ).toBe(true);
+      expect(container.querySelector("[data-memory-remove-file]")).not.toBeNull();
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-remove-file]")?.click();
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-confirm-remove]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(
-      sentCommands.some((c) => c.type === "memory_remove_file" && c.path === "projects/goat2.md"),
-    ).toBe(true);
+    await waitForCondition(() => {
+      expect(
+        sentCommands.some((c) => c.type === "memory_remove_file" && c.path === "projects/goat2.md"),
+      ).toBe(true);
+    });
 
     // History tab: loads day-grouped runs, hides updated: metadata, expands diff, and 1-click reverts
     await switchTab(container, "history");
-    const runs = container.querySelectorAll("[data-memory-history-run]");
-    expect(runs.length).toBeGreaterThan(0);
+    await waitForCondition(() => {
+      expect(container.querySelectorAll("[data-memory-history-run]").length).toBeGreaterThan(0);
+    });
 
     const firstDiffToggle = container.querySelector<HTMLButtonElement>("[data-memory-run-diff-toggle]");
     expect(firstDiffToggle).not.toBeNull();
@@ -684,42 +596,47 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(confirmRevertBtn).not.toBeNull();
     await act(async () => {
       confirmRevertBtn?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(sentCommands.some((c) => c.type === "memory_revert_run")).toBe(true);
-    expect(container.querySelector("[data-memory-revert-notice]")).not.toBeNull();
+    await waitForCondition(() => {
+      expect(sentCommands.some((c) => c.type === "memory_revert_run")).toBe(true);
+      expect(container.querySelector("[data-memory-revert-notice]")).not.toBeNull();
+    });
 
     // Configure tab: retention, Dream now/Cancel, Semantic action, and Per-bot isolation
     await switchTab(container, "configure");
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-memory-retention-option="30d"]')?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(
-      sentCommands.some((c) => c.type === "update_settings" && c.memoryEpisodicRetention === "30d"),
-    ).toBe(true);
+    await waitForCondition(() => {
+      expect(
+        sentCommands.some((c) => c.type === "update_settings" && c.memoryEpisodicRetention === "30d"),
+      ).toBe(true);
+    });
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-dream-cancel]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(sentCommands.some((c) => c.type === "memory_cancel_dream")).toBe(true);
+    await waitForCondition(() => {
+      expect(sentCommands.some((c) => c.type === "memory_cancel_dream")).toBe(true);
+    });
 
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-dream-now]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
     });
-    expect(sentCommands.some((c) => c.type === "memory_dream_now")).toBe(true);
+    await waitForCondition(() => {
+      expect(sentCommands.some((c) => c.type === "memory_dream_now")).toBe(true);
+    });
 
     // Per-bot Effective Prompt preview calls memory_effective_prompt
     const previewBotBtn = container.querySelector<HTMLButtonElement>("[data-memory-bot-preview]");
     if (previewBotBtn) {
       await act(async () => {
         previewBotBtn.click();
-        await new Promise((resolve) => setTimeout(resolve, 35));
       });
-      expect(sentCommands.some((c) => c.type === "memory_effective_prompt")).toBe(true);
-      expect(container.querySelector("[data-memory-prompt-drawer]")).not.toBeNull();
+      await waitForCondition(() => {
+        expect(sentCommands.some((c) => c.type === "memory_effective_prompt")).toBe(true);
+        expect(container.querySelector("[data-memory-prompt-drawer]")).not.toBeNull();
+      });
     }
 
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
@@ -733,31 +650,32 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(reviewConflictsBtn).not.toBeNull();
     await act(async () => {
       reviewConflictsBtn?.click();
-      await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    expect(container.textContent).toContain("conflicts/");
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("conflicts/");
+    });
 
     await act(async () => {
       findButtonContaining(container, "USER.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    expect(container.querySelector("[data-memory-file-conflicts]")).not.toBeNull();
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-file-conflicts]")).not.toBeNull();
+    });
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
-    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Local edit on MacBook.\n`);
     });
     await act(async () => {
       findButton(container, "Done")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
 
-    const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
-    expect(conflictBanner).not.toBeNull();
-    expect(conflictBanner?.textContent).toContain(
+    let conflictBanner: Element | null = null;
+    await waitForCondition(() => {
+      conflictBanner = container.querySelector("[data-memory-conflict-banner]");
+      expect(conflictBanner).not.toBeNull();
+    });
+    expect(conflictBanner!.textContent).toContain(
       "Changed on another device while you were editing",
     );
 
@@ -769,28 +687,28 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     await act(async () => {
       findButton(container, "Keep mine")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
-    expect(container.querySelector("[data-memory-editor]")).toBeNull();
-    expect(container.textContent).toContain("Local edit on MacBook.");
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-conflict-banner]")).toBeNull();
+      expect(container.querySelector("[data-memory-editor]")).toBeNull();
+      expect(container.textContent).toContain("Local edit on MacBook.");
+    });
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
   it("supports Load theirs in scene 'memory-conflict'", async () => {
     const { container } = await renderMemoryPage("memory-conflict");
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Discarded local line.\n`);
     });
     await act(async () => {
       findButton(container, "Done")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull();
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-conflict-banner]")).not.toBeNull();
+    });
 
     await act(async () => {
       findButton(container, "Load theirs")?.click();
@@ -809,9 +727,7 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       "Memory is full. Forget items or shorten pages to save more. Forgetting always works.",
     );
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(
         container,
@@ -820,17 +736,20 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
     await act(async () => {
       findButton(container, "Done")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
-    expect(container.textContent).toContain("Memory is full");
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-editor]")).not.toBeNull();
+      expect(container.textContent).toContain("Memory is full");
+    });
 
     await act(async () => {
       findButton(container, "Cancel")?.click();
     });
     await act(async () => {
       findButtonContaining(container, "goat2.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-forget-file]")).not.toBeNull();
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>("[data-memory-forget-file]")?.click();
@@ -839,10 +758,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(dialog).not.toBeNull();
     await act(async () => {
       dialog?.querySelector<HTMLButtonElement>("[data-memory-forget-confirm]")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
-    expect(container.textContent).not.toContain("projects/goat2.md");
+    await waitForCondition(() => {
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(container.textContent).not.toContain("projects/goat2.md");
+    });
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
@@ -857,11 +777,12 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     });
     await act(async () => {
       findButton(container, "Search")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    expect(container.querySelector("[data-memory-search-incomplete]")?.textContent).toContain(
-      "Search may be incomplete (index still building)",
-    );
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-search-incomplete]")?.textContent).toContain(
+        "Search may be incomplete (index still building)",
+      );
+    });
 
     await switchTab(container, "configure");
 
@@ -896,7 +817,6 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
       "Disabled",
     ]);
 
-    await flush(10);
     expect(containsForbiddenJargon(container.textContent ?? "")).toBe(false);
   });
 
@@ -904,19 +824,17 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     const { container, fake, memory } = await renderMemoryPage("memory");
     expect(memory).not.toBeNull();
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
-    expect(container.querySelector("[data-memory-editor-canvas]")).not.toBeNull();
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Local offline edit.\n`);
     });
 
     await act(async () => {
       fake.drop();
-      await new Promise((resolve) => setTimeout(resolve, 20));
     });
-    expect(container.querySelector("[data-memory-disconnected]")).not.toBeNull();
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-disconnected]")).not.toBeNull();
+    });
 
     memory?.simulateRemoteEdit(
       "USER.md",
@@ -926,16 +844,19 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     await act(async () => {
       fake.reconnect();
-      await new Promise((resolve) => setTimeout(resolve, 45));
+    });
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-disconnected]")).toBeNull();
     });
 
     await act(async () => {
       findButton(container, "Done")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 45));
     });
-    const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
-    expect(conflictBanner).not.toBeNull();
-    expect(conflictBanner?.textContent).toContain("Changed on another device while you were editing");
+    await waitForCondition(() => {
+      const conflictBanner = container.querySelector("[data-memory-conflict-banner]");
+      expect(conflictBanner).not.toBeNull();
+      expect(conflictBanner?.textContent).toContain("Changed on another device while you were editing");
+    });
   });
 
   it("guards unsaved drafts when switching files and blocks auto-loading remote markdown images", async () => {
@@ -947,21 +868,22 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     );
     await act(async () => {
       findButtonContaining(container, "MEMORY.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(container.textContent).toContain("Core Memory");
     });
     await act(async () => {
       findButtonContaining(container, "USER.md")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 35));
+    });
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-blocked-image]")?.textContent).toContain(
+        "Image: tracking pixel",
+      );
     });
 
     expect(container.querySelector("[data-memory-markdown-body] img")).toBeNull();
-    expect(container.querySelector("[data-memory-blocked-image]")?.textContent).toContain(
-      "Image: tracking pixel",
-    );
 
-    await act(async () => {
-      findButton(container, "Edit")?.click();
-    });
+    await openEditor(container);
     await act(async () => {
       setEditorMarkdown(container, `${getEditorMarkdown(container)}\n- Unsaved draft line.\n`);
     });
@@ -973,10 +895,11 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
 
     await act(async () => {
       findButton(container, "Discard changes")?.click();
-      await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    expect(container.querySelector("[data-memory-editor]")).toBeNull();
-    expect(container.textContent).toContain("Core Memory");
+    await waitForCondition(() => {
+      expect(container.querySelector("[data-memory-editor]")).toBeNull();
+      expect(container.textContent).toContain("Core Memory");
+    });
   });
 
   it("renders Korean locale cleanly across all 3 tabs with zero forbidden jargon or em-dashes", async () => {

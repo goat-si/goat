@@ -64,7 +64,7 @@ pub(super) fn name_of(v: Option<&Pv>) -> Option<&str> {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct Budget {
     pub(super) decoded: usize,
     pub(super) cmap_entries: usize,

@@ -140,6 +140,13 @@ PR_TEST_PATH_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("crates/goat2-pen-proto/src/pen/", ("goat2-mobile-transport", "goat2-client-ffi")),
 )
 
+# Host integration test binaries pinned to specific contract/dispatch source files so PR shards run
+# the matching goat2-host integration test whenever its contract source changes (#6675).
+PR_TEST_HOST_IT_PATH_COMPANIONS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("crates/goat2-host-ports/src/mcp/control_extended.rs", ("mcp_control_extended",)),
+    ("crates/goat2-host-mcp-dispatch/src/mcp/control_extended.rs", ("mcp_control_extended",)),
+)
+
 # Implicit cross-crate edges not declared in Cargo.toml (verified `include_str!`
 # fixture embeds and wire-level parity runner).
 IMPLICIT_REVERSE_DEPS: tuple[tuple[str, str], ...] = (
@@ -470,6 +477,7 @@ def plan_pr_rust_tests(
     rdeps: dict[str, set[str]],
     repo_root: pathlib.Path,
     host_it_n: int,
+    include_host_it: bool = False,
 ) -> dict[str, list[str]]:
     """Cargo commands per PR test shard, for the touched crates only (no reverse dependencies)."""
     touched = select_from_changed_paths(paths, crate_dirs, rdeps, force_workspace=False, include_rdeps=False)["touched"]
@@ -487,6 +495,11 @@ def plan_pr_rust_tests(
     host_dir = crate_dirs.get(HOST_CRATE)
     tests_dir = repo_root / host_dir / "tests" if host_dir else repo_root / "missing"
     targets = host_test_targets(tests_dir)
+    if include_host_it:
+        host_tests.update(targets)
+    for prefix, it_targets in PR_TEST_HOST_IT_PATH_COMPANIONS:
+        if any(path == prefix or path.startswith(prefix) for path in changed):
+            host_tests.update(t for t in it_targets if t in targets)
     for name in touched:
         bucket = crate_bucket(name)
         if name in HOST_BIN_CRATES:
@@ -567,6 +580,11 @@ def main(argv: list[str]) -> int:
         "--pr-shard",
         default=None,
         help="Print the cargo commands of one PR opt-in Rust test shard, one per line; reads Cargo.toml, no cargo",
+    )
+    parser.add_argument(
+        "--include-host-it",
+        action="store_true",
+        help="Include all goat2-host integration test shards (host-it-1..n) in the PR test plan (ci:rust-full)",
     )
     parser.add_argument("--workflow", default=".github/workflows/ci.yml", help="ci.yml whose rust-tests matrix sets n")
     args = parser.parse_args(argv)
@@ -655,7 +673,14 @@ def pr_main(args: argparse.Namespace, repo_root: pathlib.Path) -> int:
             print(f"ci-select-rust-crates: PR shard plan: {diff_err or 'diff-error'}", file=sys.stderr)
             return 2
         changed.extend(diff_paths)
-    plan = plan_pr_rust_tests(changed, crate_dirs, rdeps, repo_root, host_it_n)
+    plan = plan_pr_rust_tests(
+        changed,
+        crate_dirs,
+        rdeps,
+        repo_root,
+        host_it_n,
+        include_host_it=args.include_host_it,
+    )
     if args.pr_shard is None:
         print(json.dumps(list(plan), separators=(",", ":")))
         return 0

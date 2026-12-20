@@ -1,9 +1,8 @@
 //! Wave 19: container flow through array methods and iteration, and linear-time analysis of deeply
 //! nested delimiters. Every case here is mirrored in packages/secret-redaction/test/evaluateGuard.test.ts.
 
-use std::time::{Duration, Instant};
-
 use super::is_blocked_cookie_evaluate_expression as blocked;
+use super::tokenizer::{guard_work, reset_guard_work};
 
 const CONTAINER_FLOW_BLOCKED: &[&str] = &[
     "[document].at(0).cookie",
@@ -158,13 +157,13 @@ fn deeply_nested_delimiters_are_analyzed_without_quadratic_rescans() {
         ),
     ];
     for (name, expr, expect_blocked) in shapes {
-        let started = Instant::now();
+        reset_guard_work();
         let verdict = blocked(&expr);
-        let took = started.elapsed();
+        let work = guard_work();
         assert_eq!(verdict, expect_blocked, "{name}");
         assert!(
-            took < Duration::from_secs(3),
-            "{name}: {} chars took {took:?}",
+            work.total() <= expr.len().saturating_mul(20).saturating_add(8192),
+            "{name}: {} chars spent super-linear work {work:?}",
             expr.len()
         );
     }
@@ -453,23 +452,36 @@ fn regex_bodies_are_checked_as_code_and_only_control_heads_are_ambiguous() {
     );
 }
 
-/// An unterminated regular expression scan is bounded: a long line of `/[` is answered fast; so
-/// are regular expressions inside character classes and strings, whose bodies are read again.
+/// An unterminated regular expression scan is bounded: a long line of `/[` does linear work; so
+/// do regular expressions inside character classes and strings, whose bodies are read again.
 #[test]
 fn repeated_unterminated_regex_scans_stay_linear() {
-    for expr in [
-        "/[".repeat(32_768),
-        ")/[".repeat(21_845),
-        "/a[/]b[/]c/;".repeat(5_461),
-        "'/[\"/[/]/\"]/'+".repeat(4_681),
+    for (unit, small_n, full_n) in [
+        ("/[", 2_048usize, 32_768usize),
+        (")/[", 1_365, 21_845),
+        ("/a[/]b[/]c/;", 341, 5_461),
+        ("'/[\"/[/]/\"]/'+", 292, 4_681),
     ] {
-        let started = Instant::now();
-        let _ = blocked(&expr);
-        let took = started.elapsed();
+        let measure = |n: usize| {
+            let expr = unit.repeat(n);
+            reset_guard_work();
+            let _ = blocked(&expr);
+            (expr.len(), guard_work())
+        };
+        let (len_n, work_n) = measure(small_n);
+        let (len_4n, work_4n) = measure(small_n * 4);
         assert!(
-            took < Duration::from_millis(500),
-            "{} chars took {took:?}",
-            expr.len()
+            work_4n.total() <= work_n.total() * 5 + 16_384,
+            "unit {unit:?} grew super-linearly: 1x({len_n})={work_n:?}, 4x({len_4n})={work_4n:?}"
+        );
+        let (len_full, work_full) = measure(full_n);
+        assert!(
+            work_full.regex_scan_steps <= len_full.saturating_mul(24).saturating_add(16_384),
+            "unit {unit:?} ({len_full} chars) exceeded linear regex scan budget: {work_full:?}"
+        );
+        assert!(
+            work_full.tokenize_chars <= len_full.saturating_mul(6).saturating_add(1024),
+            "unit {unit:?} ({len_full} chars) re-tokenized super-linearly: {work_full:?}"
         );
     }
 }

@@ -1,8 +1,10 @@
 //! pdf_text on the fixtures shared with apps/desktop (PdfText.ts reads the same files and answers the same text),
 //! plus hostile and cut input.
 
-use super::{PdfStatus, extract};
-use std::time::{Duration, Instant};
+use super::parse::{
+    MAX_CMAP_ENTRIES, MAX_DECODED_BYTES, MAX_PARSED_BYTES, MAX_PARSED_NODES, MAX_STREAM_BYTES,
+};
+use super::{MAX_OPERATORS, PdfStatus, extract, extract_inner};
 
 const CHROME_REPORT_TEXT: &str = "Quarterly Report\nRevenue grew 12% to $4.2 million in the third quarter.\n분기 매출이 증가했습니다.\nPage one ends here.\n\nSecond Page\nOperating costs fell by 3%.";
 const STRUCTURED_TEXT: &str = "Invoice #2041\nAmount due: 1,250.00 EUR\nfinal notice \u{2192} paid\nSigned by the treasurer\nThe end";
@@ -85,12 +87,18 @@ fn hostile_input_stays_linear() {
         ),
     ];
     for case in cases {
-        let started = Instant::now();
-        let out = extract(case.as_bytes(), false);
+        let (out, budget, _) = extract_inner(case.as_bytes(), false);
         assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{:?}",
-            started.elapsed()
+            budget.parsed <= case.len() * 4 + 1024 && budget.parsed <= MAX_PARSED_BYTES,
+            "hostile input parsed bytes grew super-linearly: {budget:?}"
+        );
+        assert!(
+            budget.nodes <= MAX_PARSED_NODES + 64,
+            "hostile input node count exceeded cap: {budget:?}"
+        );
+        assert!(
+            budget.operators <= case.len() * 2 + 1024 && budget.operators <= MAX_OPERATORS + 1,
+            "hostile input operator count grew super-linearly: {budget:?}"
         );
         assert_ne!(out.status, PdfStatus::Text);
     }
@@ -150,14 +158,17 @@ fn a_content_array_that_repeats_one_large_stream_stops_at_the_decoded_bytes_budg
         ),
         (5, stream(&big)),
     ]);
-    let started = Instant::now();
-    let out = extract(&pdf, false);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, budget, _) = extract_inner(&pdf, false);
     assert!(out.truncated);
+    assert!(
+        budget.decoded <= MAX_DECODED_BYTES + MAX_STREAM_BYTES,
+        "decoded bytes exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.work <= 64,
+        "stopped reading repeated 1 MB stream once decoded cap hit, spent work={}",
+        budget.work
+    );
 }
 
 #[test]
@@ -174,14 +185,13 @@ fn to_unicode_ranges_that_overwrite_the_same_codes_stop_at_the_mapping_budget() 
         (5, stream(cmap.as_bytes())),
         (6, stream(b"BT /F1 12 Tf <0001> Tj ET")),
     ]);
-    let started = Instant::now();
-    let out = extract(&pdf, false);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, budget, _) = extract_inner(&pdf, false);
     assert!(out.truncated);
+    assert_eq!(
+        budget.cmap_entries,
+        MAX_CMAP_ENTRIES + 1,
+        "overwriting bfrange entries must stop immediately at MAX_CMAP_ENTRIES: {budget:?}"
+    );
 }
 
 #[test]
@@ -205,12 +215,14 @@ fn many_codespace_ranges_and_a_long_shown_string_stay_within_bounded_work() {
         (5, stream(cmap.as_bytes())),
         (6, stream(content.as_bytes())),
     ]);
-    let started = Instant::now();
-    let _ = extract(&pdf, false);
+    let (_, budget, _) = extract_inner(&pdf, false);
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
+        budget.cmap_entries <= 50_002,
+        "50k codespace ranges + 1 bfchar must stay bounded: {budget:?}"
+    );
+    assert!(
+        budget.operators <= 400_064 && budget.operators <= MAX_OPERATORS + 1,
+        "long shown string decoding must stay linear in bytes: {budget:?}"
     );
 }
 
@@ -228,14 +240,16 @@ fn a_large_raw_stream_referenced_many_times_stops_at_the_budget_without_re_readi
         ),
         (5, stream(&raw)),
     ]);
-    let started = Instant::now();
-    let out = extract(&pdf, false);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, budget, _) = extract_inner(&pdf, false);
     assert!(out.truncated);
+    assert!(
+        budget.decoded <= MAX_DECODED_BYTES + MAX_STREAM_BYTES,
+        "decoded bytes exceeded cap: {budget:?}"
+    );
+    assert!(
+        budget.work <= 64,
+        "must stop after hitting decoded-bytes cap rather than walking 300k refs: {budget:?}"
+    );
 }
 
 fn mapped_pdf(cmap: &str, content: &[u8]) -> Vec<u8> {
@@ -255,14 +269,12 @@ fn a_cmap_range_whose_destination_is_very_long_is_not_expanded_into_every_code()
     let cmap = format!(
         "begincmap\n1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfrange\n<0000> <FFFF> <{dst}>\nendbfrange\nendcmap"
     );
-    let started = Instant::now();
-    let out = extract(&mapped_pdf(&cmap, b"BT /F1 12 Tf <0001> Tj ET"), false);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, budget, _) = extract_inner(&mapped_pdf(&cmap, b"BT /F1 12 Tf <0001> Tj ET"), false);
     assert!(out.truncated);
+    assert!(
+        budget.cmap_entries <= 10,
+        "overlong bfrange destination must not expand 65k entries: {budget:?}"
+    );
 }
 
 #[test]
@@ -276,15 +288,13 @@ fn a_mapped_string_shown_many_times_stops_at_the_output_cap_while_it_is_decoded(
         content.extend_from_slice(&[0, 1]);
     }
     content.extend_from_slice(b") Tj ET");
-    let started = Instant::now();
-    let out = extract(&mapped_pdf(&cmap, &content), false);
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
+    let (out, budget, _) = extract_inner(&mapped_pdf(&cmap, &content), false);
     assert!(out.truncated);
     assert!(out.text.encode_utf16().count() <= super::MAX_TEXT_CHARS);
+    assert!(
+        budget.operators <= super::MAX_TEXT_CHARS / 200 + 64,
+        "must stop decoding once output cap is reached: {budget:?}"
+    );
 }
 
 #[test]
@@ -297,12 +307,10 @@ fn a_cid_width_range_with_an_absurd_cid_finishes() {
         (5, b"<< /Type /Font /Subtype /CIDFontType2 /W [100000000000000000000 100000000000000000000 500] >>".to_vec()),
         (6, stream(b"BT /F1 12 Tf <0001> Tj ET")),
     ]);
-    let started = Instant::now();
-    let _ = extract(&pdf, false);
+    let (_, budget, _) = extract_inner(&pdf, false);
     assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
+        budget.cmap_entries <= 16,
+        "absurd CID width range must exit without spinning: {budget:?}"
     );
 }
 
