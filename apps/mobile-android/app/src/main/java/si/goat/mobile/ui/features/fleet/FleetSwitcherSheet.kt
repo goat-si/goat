@@ -178,17 +178,16 @@ fun FleetSwitcherSheetContent(
     var promoteDialogPair by remember { mutableStateOf<Pair<FleetMachineSummary, FleetMachineSummary>?>(null) }
 
     val counts = remember(machines) { FleetSwitcherModel.computeCounts(machines) }
-    val listItems = remember(machines, query, filter, pinnedIds, recentIds, allowAllOption, preserveOrder) {
-        FleetSwitcherModel.buildListItems(
-            machines = machines,
-            query = query,
-            filter = filter,
-            pinnedIds = pinnedIds,
-            recentIds = recentIds,
-            includeAllOption = allowAllOption,
-            preserveOrder = preserveOrder,
-        )
-    }
+    // Recompute directly from the current filter so a chip tap immediately changes the visible rows.
+    val listItems = FleetSwitcherModel.buildListItems(
+        machines = machines,
+        query = query,
+        filter = filter,
+        pinnedIds = pinnedIds,
+        recentIds = recentIds,
+        includeAllOption = allowAllOption,
+        preserveOrder = preserveOrder,
+    )
     val standbyPair = remember(machines, hubEnvironmentId, onSetHub) {
         if (onSetHub != null) FleetSwitcherModel.resolveOfflineHubStandby(machines, hubEnvironmentId) else null
     }
