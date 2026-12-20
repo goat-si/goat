@@ -49,6 +49,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var outboxScopeByEntryID: [String: (environmentID: String, threadID: String, clientRequestID: String, payloadJSON: String)] = [:]
     var newThreadEnqueuedByMessageID: [String: GoatThreadRef] = [:]
     var uploadedAttachmentsByKey: [String: UploadedAttachmentWireMetadata] = [:]
+    var uploadedAttachmentPreviewsByKey: [String: Data] = [:]
+    var uploadedAttachmentPreviewOrder: [String] = []
+    var uploadedAttachmentPreviewTotalBytes: Int = 0
     var pendingSocketIDByEnv: [String: String] = [:]
     var reconnectAttemptByEnv: [String: Int] = [:]
     var reconnectWorkItemByEnv: [String: DispatchWorkItem] = [:]

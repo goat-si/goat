@@ -56,7 +56,6 @@ public struct GoatAppRootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var workspaceViewModel: WorkspaceViewModel
     @State private var workspaceRefreshCoalescer = LiveRefreshCoalescer()
-    @State private var threadRefreshCoalescer = LiveRefreshCoalescer()
     @State private var draftLifecycleObserver: ComposerDraftLifecycleObserver
     private let draftStore: ComposerDraftStore
 
@@ -116,31 +115,63 @@ public struct GoatAppRootView: View {
                       let scopedID = info["threadId"] as? String else { return }
                 let rawID = (info["rawThreadId"] as? String) ?? HostScopedThreadID.rawThreadID(from: scopedID)
                 let envID = info["environmentId"] as? String
-                let activeOpenThreadID = Self.activeOpenThreadID(
+                let activeOpen = Self.activeOpenThreadTarget(
                     in: workspaceViewModel,
                     scopedID: scopedID,
-                    rawID: rawID
+                    rawID: rawID,
+                    envID: envID
                 )
-                guard let activeOpenThreadID else { return }
-                let detailVM = workspaceViewModel.detailViewModel(for: activeOpenThreadID, machineID: envID)
-                threadRefreshCoalescer.schedule(debounceMs: 100) {
-                    await detailVM.refreshSilently(afterSave: false)
-                }
+                guard let activeOpen,
+                      let detailVM = workspaceViewModel.existingDetailViewModel(
+                          for: activeOpen.threadID,
+                          machineID: activeOpen.machineID
+                      ) else { return }
+                detailVM.handleLiveThreadNotification(info)
             }
     }
 
-    private static func activeOpenThreadID(
+    private static func activeOpenThreadTarget(
         in workspace: WorkspaceViewModel,
         scopedID: String,
-        rawID: String
-    ) -> String? {
-        if let selected = workspace.selectedThreadID,
-           selected == scopedID || selected == rawID || HostScopedThreadID.rawThreadID(from: selected) == rawID {
-            return selected
+        rawID: String,
+        envID: String?
+    ) -> (threadID: String, machineID: String?)? {
+        func matches(_ candidateThreadID: String, candidateEnv: String?) -> Bool {
+            let idMatches = candidateThreadID == scopedID
+                || candidateThreadID == rawID
+                || HostScopedThreadID.rawThreadID(from: candidateThreadID) == rawID
+            guard idMatches else { return false }
+            if let envID, !envID.isEmpty,
+               let candidateEnv, !candidateEnv.isEmpty,
+               candidateEnv != envID
+            {
+                return false
+            }
+            return true
         }
-        if case .thread(.existing(let ref)) = workspace.navigator.path.last,
-           ref.threadId == scopedID || ref.threadId == rawID || HostScopedThreadID.rawThreadID(from: ref.threadId) == rawID {
-            return ref.threadId
+        if let selected = workspace.selectedThreadID {
+            let selectedEnv = workspace.selectedThreadMachineID ?? HostScopedThreadID.environmentID(from: selected)
+            if matches(selected, candidateEnv: selectedEnv) {
+                return (selected, selectedEnv ?? envID)
+            }
+        }
+        for layer in workspace.navigator.presentations.reversed() {
+            for route in (layer.path + [layer.root]).reversed() {
+                if case .thread(.existing(let ref)) = route {
+                    let refEnv = ref.environmentId.isEmpty ? nil : ref.environmentId
+                    if matches(ref.threadId, candidateEnv: refEnv) {
+                        return (ref.threadId, refEnv ?? envID)
+                    }
+                }
+            }
+        }
+        for route in workspace.navigator.path.reversed() {
+            if case .thread(.existing(let ref)) = route {
+                let refEnv = ref.environmentId.isEmpty ? nil : ref.environmentId
+                if matches(ref.threadId, candidateEnv: refEnv) {
+                    return (ref.threadId, refEnv ?? envID)
+                }
+            }
         }
         return nil
     }

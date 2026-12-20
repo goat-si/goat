@@ -28,6 +28,73 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return max(socketEpoch, envEpoch, 1)
     }
 
+    /// Scope-tracking helper for `activeMarkdownSnapshot(environmentID:threadID:)` so streaming
+    /// markdown never bleeds across threads and clears immediately on `run.finished` / `item.completed`.
+    struct ActiveMarkdownScope: Equatable, Sendable {
+        let environmentID: String
+        let threadID: String
+    }
+
+    static func resolveActiveMarkdownScopeTransition(
+        current: ActiveMarkdownScope?,
+        environmentID: String,
+        rawJSON: String
+    ) -> ActiveMarkdownScope? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
+              let frameType = (root["type"] as? String)?.lowercased() else {
+            return current
+        }
+        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
+        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        switch frameType {
+        case "text_append":
+            guard !rawThreadID.isEmpty else { return current }
+            let isFinal = (root["isFinal"] as? Bool) ?? false
+            if isFinal {
+                if current?.environmentID == targetEnv && current?.threadID == rawThreadID {
+                    return nil
+                }
+                return current
+            }
+            return ActiveMarkdownScope(environmentID: targetEnv, threadID: rawThreadID)
+        case "thread_event":
+            guard let current, current.environmentID == targetEnv, current.threadID == rawThreadID,
+                  let line = root["line"] as? [String: Any],
+                  Self.lineTerminatesActiveMarkdown(line) else {
+                return current
+            }
+            return nil
+        case "thread_event_batch":
+            guard let current, current.environmentID == targetEnv, current.threadID == rawThreadID,
+                  let lines = root["lines"] as? [[String: Any]],
+                  lines.contains(where: Self.lineTerminatesActiveMarkdown) else {
+                return current
+            }
+            return nil
+        case "thread_reset":
+            guard let current, current.environmentID == targetEnv, current.threadID == rawThreadID else {
+                return current
+            }
+            return nil
+        default:
+            return current
+        }
+    }
+
+    private static func lineTerminatesActiveMarkdown(_ line: [String: Any]) -> Bool {
+        let lineType = ((line["type"] as? String) ?? "").lowercased()
+        if lineType == "run.finished" { return true }
+        if lineType == "item.completed",
+           let item = line["item"] as? [String: Any],
+           ((item["type"] as? String) ?? "").lowercased() == "assistant_message"
+        {
+            return true
+        }
+        return false
+    }
+
     #if canImport(GoatClientCore)
     private final class WakeListenerAdapter: NativeClientWakeListener, @unchecked Sendable {
         private let onWake: @Sendable () -> Void
@@ -105,6 +172,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             }
             let epoch = lock.withLock { attachmentEpoch }
             bridge.recordInboundRpcErrorIfPresent(text)
+            bridge.updateActiveMarkdownScope(environmentID: environmentID, rawJSON: text)
             _ = try? bridge.handle.ingestRawFrame(
                 environmentId: environmentID,
                 socketId: socketId,
@@ -132,6 +200,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
+    private var activeMarkdownScope: ActiveMarkdownScope?
     private var rpcRequestsSent: UInt64 = 0
     private var rpcResponsesReceived: UInt64 = 0
     private var quiesceCountTotal: UInt64 = 0
@@ -292,6 +361,16 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         lock.withLock {
             guard let active = activeSocketByEnv[environmentID] else { return false }
             return active != socketID
+        }
+    }
+
+    private func updateActiveMarkdownScope(environmentID: String, rawJSON: String) {
+        lock.withLock {
+            activeMarkdownScope = Self.resolveActiveMarkdownScopeTransition(
+                current: activeMarkdownScope,
+                environmentID: environmentID,
+                rawJSON: rawJSON
+            )
         }
     }
 
@@ -484,6 +563,11 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
+        let matchesScope = lock.withLock {
+            guard let scope = activeMarkdownScope else { return false }
+            return scope.environmentID == environmentID && scope.threadID == threadID
+        }
+        guard matchesScope else { return nil }
         guard let snap = try? handle.activeMarkdownSnapshot(), !snap.finished else { return nil }
         return Self.extractMarkdownText(from: snap)
     }

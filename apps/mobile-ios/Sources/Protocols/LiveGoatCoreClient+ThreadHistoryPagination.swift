@@ -64,7 +64,7 @@ public enum ThreadHistoryPaginationClientResolver {
 /// pagination and live silent refreshes without losing previously loaded older turns.
 public enum ThreadHistoryPageMerger {
     public static let defaultPageLimit: Int = 100
-    public static let maxCachedLinesPerThread: Int = 2_000
+    public static let maxCachedLinesPerThread: Int = 800
 
     public struct PageMeta {
         public let lines: [[String: Any]]
@@ -112,19 +112,35 @@ public enum ThreadHistoryPageMerger {
     ) -> [[String: Any]] {
         var bySeq: [UInt64: [String: Any]] = [:]
         var unsequenced: [[String: Any]] = []
+        var unsequencedIndexByID: [String: Int] = [:]
         bySeq.reserveCapacity(older.count + newer.count)
+        func appendUnsequenced(_ line: [String: Any]) {
+            if let id = ((line["id"] as? String) ?? (line["inputId"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines),
+               !id.isEmpty
+            {
+                if let existingIdx = unsequencedIndexByID[id] {
+                    unsequenced[existingIdx] = line
+                } else {
+                    unsequencedIndexByID[id] = unsequenced.count
+                    unsequenced.append(line)
+                }
+            } else {
+                unsequenced.append(line)
+            }
+        }
         for line in older {
             if let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) {
                 bySeq[seq] = line
             } else {
-                unsequenced.append(line)
+                appendUnsequenced(line)
             }
         }
         for line in newer {
             if let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) {
                 bySeq[seq] = line
             } else {
-                unsequenced.append(line)
+                appendUnsequenced(line)
             }
         }
         let sortedSeqs = bySeq.keys.sorted()
@@ -584,7 +600,11 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
             json: mergedPageJSON,
             activeMarkdownOverride: activeMarkdown
         )
-        for message in projected.messages {
+        let hydratedMessages = hydrateCachedAttachmentPreviews(
+            environmentID: envID,
+            messages: projected.messages
+        )
+        for message in hydratedMessages {
             if let apprID = message.inlineApproval?.decisionID {
                 frames.recordThreadRequestTarget(requestID: apprID, environmentID: envID, threadID: rawThreadID)
             }
@@ -625,17 +645,19 @@ extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
         if projected.sawRunLifecycle && !projected.hasOpenRun {
             isStreaming = false
         } else {
-            isStreaming = projected.hasOpenRun || summary.runState == .running || activeMarkdown != nil
+            let hasLiveStreamingMessage = hydratedMessages.contains(where: \.isStreaming)
+            isStreaming = projected.hasOpenRun || summary.runState == .running || hasLiveStreamingMessage
         }
         let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
-        let feedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
+        let rawFeedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
             json: mergedPageJSON,
-            messages: projected.messages,
+            messages: hydratedMessages,
             isStreamingActive: isStreaming
         )
+        let feedSource = hydrateCachedAttachmentPreviews(environmentID: envID, feed: rawFeedSource)
         return ThreadDetailSnapshot(
             summary: summary,
-            messages: projected.messages,
+            messages: hydratedMessages,
             activeModelLabel: config.modelLabel,
             composerConfig: config,
             availableModels: availableModels,

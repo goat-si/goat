@@ -13,7 +13,7 @@ enum SentAttachmentAccess {
         }
         if let deferred = client as? DeferredLiveGoatCoreClient {
             guard let ready = deferred.resolvedClientIfReady() else { return nil }
-            return loader(ready, for: thread)
+            return loader(ready, for: thread) == nil ? nil : deferred
         }
         if let live = client as? LiveGoatCoreClient, !live.canReadSentAttachments(thread) { return nil }
         return client as? any SentAttachmentLoading

@@ -205,6 +205,33 @@ public final class WorkspaceViewModel {
         return created
     }
 
+    /// Looks up an already-mounted `ThreadDetailViewModel` without ever minting an orphan cache entry
+    /// on background live-thread notifications.
+    public func existingDetailViewModel(
+        for threadID: String,
+        machineID explicitMachineID: String? = nil
+    ) -> ThreadDetailViewModel? {
+        let resolvedMachineID = explicitMachineID
+            ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
+            ?? snapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? snapshot?.activeMachine?.id
+        let exactKey = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
+        if let exact = detailViewModels[exactKey] {
+            return exact
+        }
+        let targetRaw = HostScopedThreadID.rawThreadID(from: threadID)
+        return detailViewModels.values.first { vm in
+            let vmRaw = HostScopedThreadID.rawThreadID(from: vm.threadID)
+            guard vm.threadID == threadID || vmRaw == targetRaw else { return false }
+            if let explicitMachineID, !explicitMachineID.isEmpty,
+               let vmMachine = vm.machineID, !vmMachine.isEmpty
+            {
+                return vmMachine == explicitMachineID
+            }
+            return true
+        }
+    }
+
     public func refresh() async {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration

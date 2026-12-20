@@ -164,7 +164,24 @@ extension ThreadDetailViewModel {
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
         feedUpdateGeneration &+= 1
-        var merged = Self.deduplicatedMessages(detail.messages)
+        // Preserve already-loaded local preview image bytes across server refreshes so newly sent photos
+        // never flicker to a spinner or "Image unavailable" when the server echo omits inline bytes.
+        var existingPreviewsByAttachmentID: [String: Data] = [:]
+        if case .loaded(let current) = loadState {
+            for msg in current.messages {
+                for att in msg.attachments where att.localPreviewData != nil {
+                    existingPreviewsByAttachmentID[att.id] = att.localPreviewData
+                }
+            }
+        }
+        for confirmed in recentlyConfirmedMessages {
+            for att in confirmed.attachments where att.localPreviewData != nil {
+                existingPreviewsByAttachmentID[att.id] = att.localPreviewData
+            }
+        }
+        var merged = Self.deduplicatedMessages(detail.messages).map { message in
+            Self.preservingLocalPreviews(in: message, previewsByAttachmentID: existingPreviewsByAttachmentID)
+        }
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))
         recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) }
@@ -280,6 +297,48 @@ extension ThreadDetailViewModel {
                 isStreamingActive: existing.isStreamingActive,
                 runState: existing.runState
             )
+        )
+    }
+
+    static func preservingLocalPreviews(
+        in message: ThreadMessageItem,
+        previewsByAttachmentID: [String: Data]
+    ) -> ThreadMessageItem {
+        guard !previewsByAttachmentID.isEmpty, !message.attachments.isEmpty else { return message }
+        var changed = false
+        let nextAttachments = message.attachments.map { att -> ThreadMessageAttachment in
+            guard att.kind == .image, att.localPreviewData == nil,
+                  let preview = previewsByAttachmentID[att.id] else {
+                return att
+            }
+            changed = true
+            return ThreadMessageAttachment(
+                id: att.id,
+                kind: att.kind,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                source: att.source,
+                localPreviewData: preview
+            )
+        }
+        guard changed else { return message }
+        return ThreadMessageItem(
+            id: message.id,
+            role: message.role,
+            authorLabel: message.authorLabel,
+            body: message.body,
+            timestampLabel: message.timestampLabel,
+            isStreaming: message.isStreaming,
+            createdAt: message.createdAt,
+            updatedAt: message.updatedAt,
+            localTime: message.localTime,
+            toolCalls: message.toolCalls,
+            diffPreview: message.diffPreview,
+            inlineApproval: message.inlineApproval,
+            askRequest: message.askRequest,
+            attachments: nextAttachments,
+            inlineAttachmentIDs: message.inlineAttachmentIDs
         )
     }
 

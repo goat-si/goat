@@ -128,7 +128,12 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             assetParams["machine"] = remoteMachine
         }
         let params = LiveGoatCoreClientProjections.encodeJSON(assetParams)
-        let raw = try await performCanonicalRPC(environmentID: env, method: GoatMcpAppWire.assetURLMethod, paramsJSON: params)
+        let raw = try await performCanonicalRPC(
+            environmentID: env,
+            method: GoatMcpAppWire.assetURLMethod,
+            paramsJSON: params,
+            clientRequestID: UUID().uuidString
+        )
         try Task.checkCancellation()
         guard let raw, let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
               let asset = root["assetUrl"] as? [String: Any], let path = asset["relativeUrl"] as? String,
@@ -166,6 +171,126 @@ extension LiveGoatCoreClient: SentAttachmentLoading {
             throw GoatCoreError.rpcFailure(message: "Could not load attachment (HTTP \(response.status)).")
         }
         return response.data
+    }
+
+    static let maxCachedAttachmentPreviewEntries = 16
+    static let maxCachedAttachmentPreviewTotalBytes = 24 * 1024 * 1024
+
+    func cacheUploadedAttachmentPreview(environmentID: String, attachmentID: String, data: Data) {
+        guard !environmentID.isEmpty, !attachmentID.isEmpty, !data.isEmpty,
+              data.count <= Self.maxCachedAttachmentPreviewTotalBytes else { return }
+        let key = Self.uploadedAttachmentKey(environmentID: environmentID, attachmentID: attachmentID)
+        lock.withLock {
+            if let existing = uploadedAttachmentPreviewsByKey.removeValue(forKey: key) {
+                uploadedAttachmentPreviewTotalBytes = max(0, uploadedAttachmentPreviewTotalBytes - existing.count)
+                uploadedAttachmentPreviewOrder.removeAll { $0 == key }
+            }
+            uploadedAttachmentPreviewsByKey[key] = data
+            uploadedAttachmentPreviewOrder.append(key)
+            uploadedAttachmentPreviewTotalBytes += data.count
+            while uploadedAttachmentPreviewOrder.count > Self.maxCachedAttachmentPreviewEntries
+                || uploadedAttachmentPreviewTotalBytes > Self.maxCachedAttachmentPreviewTotalBytes
+            {
+                guard let evictedKey = uploadedAttachmentPreviewOrder.first else { break }
+                uploadedAttachmentPreviewOrder.removeFirst()
+                if let removed = uploadedAttachmentPreviewsByKey.removeValue(forKey: evictedKey) {
+                    uploadedAttachmentPreviewTotalBytes = max(0, uploadedAttachmentPreviewTotalBytes - removed.count)
+                }
+            }
+        }
+    }
+
+    func cachedUploadedAttachmentPreview(environmentID: String, attachmentID: String) -> Data? {
+        guard !environmentID.isEmpty, !attachmentID.isEmpty else { return nil }
+        let key = Self.uploadedAttachmentKey(environmentID: environmentID, attachmentID: attachmentID)
+        return lock.withLock { uploadedAttachmentPreviewsByKey[key] }
+    }
+
+    func hydrateCachedAttachmentPreviews(
+        environmentID: String,
+        messages: [ThreadMessageItem]
+    ) -> [ThreadMessageItem] {
+        let hasCache = lock.withLock { !uploadedAttachmentPreviewsByKey.isEmpty }
+        guard hasCache else { return messages }
+        return messages.map { message in
+            hydrateCachedAttachmentPreviews(environmentID: environmentID, message: message)
+        }
+    }
+
+    func hydrateCachedAttachmentPreviews(
+        environmentID: String,
+        feed: ThreadFeedSource?
+    ) -> ThreadFeedSource? {
+        guard let feed else { return nil }
+        let hasCache = lock.withLock { !uploadedAttachmentPreviewsByKey.isEmpty }
+        guard hasCache else { return feed }
+        var changed = false
+        let updatedEntries: [ThreadFeedSourceEntry] = feed.entries.map { entry in
+            guard case .message(let msg) = entry else { return entry }
+            let hydrated = hydrateCachedAttachmentPreviews(environmentID: environmentID, message: msg.item)
+            guard hydrated != msg.item else { return entry }
+            changed = true
+            return .message(ThreadFeedMessage(
+                item: hydrated,
+                runID: msg.runID,
+                intent: msg.intent,
+                phase: msg.phase,
+                createdAt: msg.createdAt,
+                updatedAt: msg.updatedAt,
+                checkpoint: msg.checkpoint,
+                artifacts: msg.artifacts,
+                attachmentCount: msg.attachmentCount
+            ))
+        }
+        guard changed else { return feed }
+        return ThreadFeedSource(
+            entries: updatedEntries,
+            latestRun: feed.latestRun,
+            activeWorkStartedAt: feed.activeWorkStartedAt,
+            runlessWorkActive: feed.runlessWorkActive
+        )
+    }
+
+    private func hydrateCachedAttachmentPreviews(
+        environmentID: String,
+        message: ThreadMessageItem
+    ) -> ThreadMessageItem {
+        guard !message.attachments.isEmpty else { return message }
+        var changed = false
+        let updatedAttachments: [ThreadMessageAttachment] = message.attachments.map { att in
+            guard att.kind == .image, att.localPreviewData == nil,
+                  let cached = cachedUploadedAttachmentPreview(environmentID: environmentID, attachmentID: att.id) else {
+                return att
+            }
+            changed = true
+            return ThreadMessageAttachment(
+                id: att.id,
+                kind: att.kind,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                source: att.source,
+                localPreviewData: cached
+            )
+        }
+        guard changed else { return message }
+        return ThreadMessageItem(
+            id: message.id,
+            role: message.role,
+            authorLabel: message.authorLabel,
+            body: message.body,
+            timestampLabel: message.timestampLabel,
+            isStreaming: message.isStreaming,
+            createdAt: message.createdAt,
+            updatedAt: message.updatedAt,
+            localTime: message.localTime,
+            toolCalls: message.toolCalls,
+            diffPreview: message.diffPreview,
+            inlineApproval: message.inlineApproval,
+            askRequest: message.askRequest,
+            attachments: updatedAttachments,
+            inlineAttachmentIDs: message.inlineAttachmentIDs
+        )
     }
 
     static func isSentAttachmentAssetPath(_ path: String) -> Bool {

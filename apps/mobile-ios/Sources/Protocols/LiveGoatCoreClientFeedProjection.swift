@@ -13,14 +13,17 @@ enum LiveGoatCoreClientFeedProjection {
     ) -> ThreadFeedSource? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(json) else { return nil }
         let pageObj = (root["page"] as? [String: Any]) ?? root
-        guard let rawEntries = (pageObj["lines"] as? [[String: Any]])
+        guard let unsortedEntries = (pageObj["lines"] as? [[String: Any]])
             ?? (pageObj["items"] as? [[String: Any]]),
-              !rawEntries.isEmpty else {
+              !unsortedEntries.isEmpty else {
             return nil
         }
+        let rawEntries = LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
 
-        let messagesByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let messagesByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
+        let inputAttributionByID = LiveGoatCoreClientProjections.collectInputAttributions(from: rawEntries)
+        let completedAssistantTextsByRun = LiveGoatCoreClientProjections.collectCompletedAssistantTextsByRun(from: rawEntries)
         let requestLookup = buildRequestLookup(from: rawEntries)
         let finishedRunIDs = collectFinishedRunIDs(from: rawEntries)
         let checkpointsByRunID = collectCheckpointsByRunID(from: rawEntries)
@@ -53,7 +56,8 @@ enum LiveGoatCoreClientFeedProjection {
                 }
 
             case "run.finished":
-                if let rid = (entry["runId"] as? String)?.feedTrimmedNonEmpty {
+                let finishedID = (entry["runId"] as? String)?.feedTrimmedNonEmpty
+                if let rid = finishedID {
                     latestRunID = rid
                 }
                 latestRunEnd = entryCreatedAt
@@ -63,7 +67,7 @@ enum LiveGoatCoreClientFeedProjection {
                 case "interrupted", "cancelled": latestRunStatus = .interrupted
                 default: latestRunStatus = .completed
                 }
-                if activeRunID == (entry["runId"] as? String) {
+                if finishedID == nil || activeRunID == nil || activeRunID == finishedID {
                     activeRunID = nil
                 }
 
@@ -81,8 +85,9 @@ enum LiveGoatCoreClientFeedProjection {
                 let text = (entry["text"] as? String) ?? ""
                 let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 guard !text.isEmpty || !attachments.isEmpty else { continue }
+                let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: entry, inherited: nil)
                 let item = messagesByID[id] ?? ThreadMessageItem(
-                    id: id, role: .user, authorLabel: "You",
+                    id: id, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                     body: text, timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
                     attachments: attachments, inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: text, context: entry["context"])
@@ -95,8 +100,11 @@ enum LiveGoatCoreClientFeedProjection {
             case "user_message":
                 let id = (entry["id"] as? String) ?? "msg-\(index)"
                 guard seenEntryIDs.insert(id).inserted else { continue }
+                let userMsgID = (entry["messageId"] as? String)?.feedTrimmedNonEmpty ?? id
+                let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
+                let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: entry, inherited: inherited)
                 let item = messagesByID[id] ?? ThreadMessageItem(
-                    id: id, role: .user, authorLabel: "You",
+                    id: id, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
                     attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"]),
@@ -107,6 +115,25 @@ enum LiveGoatCoreClientFeedProjection {
                 entries.append(.message(ThreadFeedMessage(
                     item: item, runID: runID, intent: intent, createdAt: activityDate, updatedAt: entryUpdatedAt ?? activityDate
                 )))
+
+            case "user.notified":
+                let notifyRunID = (entry["runId"] as? String)?.feedTrimmedNonEmpty
+                if let projected = LiveGoatCoreClientProjections.projectUserNotifiedEntry(
+                    entry,
+                    index: index,
+                    runID: notifyRunID,
+                    createdAt: entryCreatedAt,
+                    updatedAt: entryUpdatedAt,
+                    completedAssistantTextsByRun: completedAssistantTextsByRun
+                ), seenEntryIDs.insert(projected.id).inserted {
+                    let item = messagesByID[projected.id] ?? projected
+                    entries.append(.message(ThreadFeedMessage(
+                        item: item,
+                        runID: notifyRunID,
+                        createdAt: activityDate,
+                        updatedAt: entryUpdatedAt ?? activityDate
+                    )))
+                }
 
             case "item.completed":
                 guard let nested = entry["item"] as? [String: Any] else { continue }
@@ -126,6 +153,7 @@ enum LiveGoatCoreClientFeedProjection {
                     fallbackDate: resolvedCreated ?? lastKnownDate ?? Date(timeIntervalSince1970: 0),
                     runID: itemRunID,
                     finishedRunIDs: finishedRunIDs,
+                    inputAttributionByID: inputAttributionByID,
                     messagesByID: messagesByID,
                     requestLookup: requestLookup,
                     seenEntryIDs: &seenEntryIDs,
@@ -197,6 +225,7 @@ enum LiveGoatCoreClientFeedProjection {
         fallbackDate: Date,
         runID: String?,
         finishedRunIDs: Set<String>,
+        inputAttributionByID: [String: LiveGoatCoreClientProjections.InputAttribution],
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
         seenEntryIDs: inout Set<String>,
@@ -210,8 +239,10 @@ enum LiveGoatCoreClientFeedProjection {
         case "user_message":
             let userMsgID = (item["messageId"] as? String)?.feedTrimmedNonEmpty ?? id
             guard seenEntryIDs.insert(userMsgID).inserted else { return }
+            let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
+            let resolvedRole = LiveGoatCoreClientProjections.resolveInputRole(entry: item, inherited: inherited)
             let itemMsg = messagesByID[userMsgID] ?? ThreadMessageItem(
-                id: userMsgID, role: .user, authorLabel: "You",
+                id: userMsgID, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                 createdAt: createdAt, updatedAt: updatedAt,
                 attachments: LiveGoatCoreClientProjections.decodeMessageAttachments(item["attachments"]),

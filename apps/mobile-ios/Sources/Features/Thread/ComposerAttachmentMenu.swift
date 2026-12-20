@@ -64,34 +64,8 @@ struct ComposerAttachmentPickers: ViewModifier {
         }
     }
 
-    private var effectivePhotoPickerPresented: Binding<Bool> {
-        Binding(
-            get: {
-                guard isPhotoPickerPresented else { return false }
-                if case .present = ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
-                    return true
-                }
-                return false
-            },
-            set: { isPhotoPickerPresented = $0 }
-        )
-    }
-
     func body(content: Content) -> some View {
-        content
-            .photosPicker(
-                isPresented: effectivePhotoPickerPresented,
-                selection: $photoSelection,
-                maxSelectionCount: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
-                matching: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
-                    ? .any(of: [.images, .videos])
-                    : .images
-            )
-            .onChange(of: photoSelection) { _, picked in
-                guard !picked.isEmpty else { return }
-                photoSelection = []
-                Task { await stagePhotos(picked) }
-            }
+        let base = content
             .fileImporter(
                 isPresented: $isFileImporterPresented,
                 allowedContentTypes: [.item],
@@ -127,7 +101,22 @@ struct ComposerAttachmentPickers: ViewModifier {
             } message: { alert in
                 Text(alert.message)
             }
-            #if os(iOS)
+
+        #if os(iOS)
+        // Present a fresh PHPickerViewController on every open so changing remaining selectionLimit
+        // (100 -> 99 -> ...) after attaching 1+ photos never stalls SwiftUI's .photosPicker modifier.
+        base
+            .sheet(isPresented: $isPhotoPickerPresented) {
+                ComposerPhotoLibraryPicker(
+                    selectionLimit: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
+                    includesVideos: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
+                ) { results in
+                    isPhotoPickerPresented = false
+                    guard !results.isEmpty else { return }
+                    Task { await stagePickerResults(results) }
+                }
+                .ignoresSafeArea()
+            }
             .fullScreenCover(isPresented: $isCameraPresented) {
                 ComposerCameraPicker { data in
                     isCameraPresented = false
@@ -136,8 +125,90 @@ struct ComposerAttachmentPickers: ViewModifier {
                 }
                 .ignoresSafeArea()
             }
-            #endif
+        #else
+        base
+            .photosPicker(
+                isPresented: $isPhotoPickerPresented,
+                selection: $photoSelection,
+                maxSelectionCount: Self.photosPickerSelectionLimit(staged: viewModel.stagedAttachments.count),
+                matching: ComposerAttachmentMenuModel.includesVideos(viewModel.attachmentCapabilities)
+                    ? .any(of: [.images, .videos])
+                    : .images
+            )
+            .onChange(of: photoSelection) { _, picked in
+                guard !picked.isEmpty else { return }
+                photoSelection = []
+                Task { await stagePhotos(picked) }
+            }
+        #endif
     }
+
+    #if os(iOS)
+    private func stagePickerResults(_ results: [PHPickerResult]) async {
+        let allowed = ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.stagedAttachments.count)
+        guard allowed > 0 else {
+            attachmentLimitAlert = ComposerAlert(
+                title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
+                message: ComposerAttachmentMenuModel.attachmentLimitMessage()
+            )
+            return
+        }
+        let capped = Array(results.prefix(allowed))
+        if results.count > allowed {
+            attachmentLimitAlert = ComposerAlert(
+                title: ComposerAttachmentMenuModel.photoLibraryLimitAlertTitle,
+                message: ComposerAttachmentMenuModel.attachmentLimitMessage()
+            )
+        }
+        var pickedURLs: [URL] = []
+        for result in capped {
+            do {
+                if let url = try await Self.copyPickerItemToTemp(result.itemProvider) {
+                    pickedURLs.append(url)
+                }
+            } catch {
+                viewModel.sendErrorMessage = error.localizedDescription
+            }
+        }
+        if !pickedURLs.isEmpty {
+            viewModel.stageImportedFileURLs(pickedURLs)
+        }
+    }
+
+    private static func copyPickerItemToTemp(_ provider: NSItemProvider) async throws -> URL? {
+        let preferredType: UTType = {
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                return .image
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+                return .movie
+            }
+            return .item
+        }()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("goat-composer-picks", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return try await withCheckedThrowingContinuation { continuation in
+            provider.loadFileRepresentation(forTypeIdentifier: preferredType.identifier) { url, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                guard let url else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let ext = url.pathExtension.isEmpty ? (preferredType.preferredFilenameExtension ?? "jpg") : url.pathExtension
+                let dest = dir.appendingPathComponent("\(UUID().uuidString).\(ext)")
+                do {
+                    try FileManager.default.copyItem(at: url, to: dest)
+                    continuation.resume(returning: dest)
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+    #endif
 
     private func stagePhotos(_ items: [PhotosPickerItem]) async {
         let allowed = ComposerAttachmentMenuModel.remainingSlots(staged: viewModel.stagedAttachments.count)
@@ -206,6 +277,39 @@ struct ComposerAttachmentPickers: ViewModifier {
 }
 
 #if os(iOS)
+/// Fresh `PHPickerViewController` wrapper presented via `.sheet` so repeated multi-photo picks
+/// (0 -> 1 -> 2 -> ... staged attachments) always construct a clean picker configuration with
+/// the latest remaining `selectionLimit` and never jam SwiftUI's `.photosPicker` modifier.
+struct ComposerPhotoLibraryPicker: UIViewControllerRepresentable {
+    let selectionLimit: Int
+    let includesVideos: Bool
+    let onFinish: ([PHPickerResult]) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onFinish: onFinish) }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration(photoLibrary: .shared())
+        config.selectionLimit = max(1, selectionLimit)
+        config.filter = includesVideos ? .any(of: [.images, .videos]) : .images
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: PHPickerViewController, context: Context) {
+        context.coordinator.onFinish = onFinish
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        var onFinish: ([PHPickerResult]) -> Void
+        init(onFinish: @escaping ([PHPickerResult]) -> Void) { self.onFinish = onFinish }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            onFinish(results)
+        }
+    }
+}
+
 /// One-shot still camera (`launchCameraAsync` images only, no editing).
 struct ComposerCameraPicker: UIViewControllerRepresentable {
     let onFinish: (Data?) -> Void

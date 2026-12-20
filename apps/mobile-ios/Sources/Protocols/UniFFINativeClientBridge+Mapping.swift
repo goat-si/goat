@@ -70,8 +70,15 @@ extension UniFFINativeClientBridge {
             switch item {
             case .workspaceInvalidated(_, let revision):
                 mapped.append(.workspaceSnapshotChanged(revision: revision))
-            case .visibleThreadDelta(let envID, let threadID, _, _, _, _, let revision):
-                mapped.append(.threadDeltaAvailable(environmentID: envID, threadID: threadID, revision: revision))
+            case .visibleThreadDelta(let envID, let threadID, let itemID, _, let text, let isFinal, let revision):
+                mapped.append(.threadDeltaAvailable(
+                    environmentID: envID,
+                    threadID: threadID,
+                    revision: revision,
+                    itemID: itemID,
+                    text: text,
+                    isFinal: isFinal
+                ))
             case .inboxSummaryUpdated(let needsYou, _, _, _, _):
                 mapped.append(.inboxSummaryUpdated(needsYouCount: needsYou))
             case .outboxDelivered(let clientRequestID, _):

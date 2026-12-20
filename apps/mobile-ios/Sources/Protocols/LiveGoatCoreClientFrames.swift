@@ -49,7 +49,23 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     struct CardEntry {
         let summary: ThreadSummary
         let updatedMs: Int64
+        let appliedSeq: UInt64
+        let activeRunID: String?
         let metadata: LiveThreadCardMetadata
+
+        init(
+            summary: ThreadSummary,
+            updatedMs: Int64,
+            appliedSeq: UInt64 = 0,
+            activeRunID: String? = nil,
+            metadata: LiveThreadCardMetadata
+        ) {
+            self.summary = summary
+            self.updatedMs = updatedMs
+            self.appliedSeq = appliedSeq
+            self.activeRunID = activeRunID
+            self.metadata = metadata
+        }
     }
 
     let lock = NSLock()
@@ -253,14 +269,20 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "card_changed":
             if let card = root["card"] as? [String: Any] {
-                upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let changedThreads = upsertCards([card], environmentID: environmentID, machineNameLookup: machineNameLookup)
                 onWorkspaceChanged?()
+                for changed in changedThreads {
+                    onThreadChanged?(changed.environmentID, changed.rawThreadID)
+                }
             }
 
         case "cards_changed":
             if let cards = root["cards"] as? [[String: Any]], !cards.isEmpty {
-                upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
+                let changedThreads = upsertCards(cards, environmentID: environmentID, machineNameLookup: machineNameLookup)
                 onWorkspaceChanged?()
+                for changed in changedThreads {
+                    onThreadChanged?(changed.environmentID, changed.rawThreadID)
+                }
             }
 
         case "card_removed":
@@ -287,25 +309,31 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         case "thread_event":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 if let line = root["line"] as? [String: Any] {
-                    registerInlineRequestTargets(in: [line], environmentID: environmentID, rawThreadID: rawThreadID)
+                    registerInlineRequestTargets(in: [line], environmentID: targetEnv, rawThreadID: rawThreadID)
                 }
-                onThreadChanged?(environmentID, rawThreadID)
+                onThreadChanged?(targetEnv, rawThreadID)
             }
 
         case "thread_event_batch":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 if let lines = root["lines"] as? [[String: Any]] {
-                    registerInlineRequestTargets(in: lines, environmentID: environmentID, rawThreadID: rawThreadID)
+                    registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
                 }
-                onThreadChanged?(environmentID, rawThreadID)
+                onThreadChanged?(targetEnv, rawThreadID)
             }
 
-        case "thread_reset":
+        case "thread_reset", "thread_caught_up", "item_started", "text_append":
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
-                onThreadChanged?(environmentID, rawThreadID)
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
+                onThreadChanged?(targetEnv, rawThreadID)
             }
 
         case "error":
@@ -372,17 +400,24 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     activeRunStartedAt: entry.metadata.activeRunStartedAt,
                     engine: entry.metadata.engine
                 )
-                envCards[key] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: nextMeta)
+                envCards[key] = CardEntry(
+                    summary: updated,
+                    updatedMs: entry.updatedMs,
+                    appliedSeq: entry.appliedSeq,
+                    activeRunID: entry.activeRunID,
+                    metadata: nextMeta
+                )
             }
             cardsByEnv[environmentID] = envCards
         }
     }
 
+    @discardableResult
     private func upsertCards(
         _ cards: [[String: Any]],
         environmentID: String,
         machineNameLookup: (String) -> String
-    ) {
+    ) -> [(environmentID: String, rawThreadID: String)] {
         let (cachedLabel, projects) = lock.withLock {
             (hostLabelsByEnv[environmentID], projectsByEnv[environmentID] ?? [:])
         }
@@ -396,13 +431,27 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 parsed.append(item)
             }
         }
-        guard !parsed.isEmpty else { return }
-        lock.withLock {
+        guard !parsed.isEmpty else { return [] }
+        return lock.withLock {
             var envCards = cardsByEnv[environmentID] ?? [:]
+            var changedThreads: [(environmentID: String, rawThreadID: String)] = []
             for item in parsed {
+                let previous = envCards[item.key]
                 envCards[item.key] = item.entry
+                let progressed = previous == nil
+                    || item.entry.appliedSeq != previous?.appliedSeq
+                    || item.entry.summary.runState != previous?.summary.runState
+                    || item.entry.summary.status != previous?.summary.status
+                    || item.entry.activeRunID != previous?.activeRunID
+                    || item.entry.updatedMs > (previous?.updatedMs ?? 0)
+                if progressed {
+                    let rawID = HostScopedThreadID.rawThreadID(from: item.key)
+                    let targetEnv = item.entry.summary.machineID.isEmpty ? environmentID : item.entry.summary.machineID
+                    changedThreads.append((environmentID: targetEnv, rawThreadID: rawID))
+                }
             }
             cardsByEnv[environmentID] = envCards
+            return changedThreads
         }
     }
 
@@ -589,7 +638,18 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             activeRunStartedAt: activeRunStartedAt,
             engine: LiveThreadEngineConfig.parse(from: obj)
         )
-        return (scopedID, CardEntry(summary: summary, updatedMs: parsedUpdatedMs ?? 0, metadata: meta))
+        let appliedSeq = LiveGoatCoreClientProjections.uint64Value(obj["appliedSeq"]) ?? 0
+        let activeRunID = (obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        return (
+            scopedID,
+            CardEntry(
+                summary: summary,
+                updatedMs: parsedUpdatedMs ?? 0,
+                appliedSeq: appliedSeq,
+                activeRunID: activeRunID,
+                metadata: meta
+            )
+        )
     }
 
     /// Rejects raw UUID project IDs (RN `projectFolderLabel` in `contracts-rs/src/folderPlacement.ts:55-77`).

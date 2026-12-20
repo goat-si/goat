@@ -145,16 +145,28 @@ extension LiveGoatCoreClient {
         NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
     }
 
-    func notifyThreadChanged(environmentID: String, rawThreadID: String) {
+    func notifyThreadChanged(
+        environmentID: String,
+        rawThreadID: String,
+        deltaItemID: String? = nil,
+        deltaText: String? = nil,
+        deltaIsFinal: Bool? = nil,
+        deltaRevision: UInt64? = nil
+    ) {
         let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: rawThreadID)
+        var userInfo: [AnyHashable: Any] = [
+            "threadId": scoped,
+            "rawThreadId": rawThreadID,
+            "environmentId": environmentID,
+        ]
+        if let deltaItemID { userInfo["deltaItemId"] = deltaItemID }
+        if let deltaText { userInfo["deltaText"] = deltaText }
+        if let deltaIsFinal { userInfo["deltaIsFinal"] = deltaIsFinal }
+        if let deltaRevision { userInfo["deltaRevision"] = deltaRevision }
         NotificationCenter.default.post(
             name: .goatLiveThreadDidChange,
             object: nil,
-            userInfo: [
-                "threadId": scoped,
-                "rawThreadId": rawThreadID,
-                "environmentId": environmentID,
-            ]
+            userInfo: userInfo
         )
     }
 
@@ -183,6 +195,7 @@ extension LiveGoatCoreClient {
         }
         if let sock = becameConnected {
             emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
+            resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
             refreshBotsAsync(environmentID: environmentID)
         }
     }
@@ -213,16 +226,55 @@ extension LiveGoatCoreClient {
         }
     }
 
-    func ensureThreadSubscribed(environmentID: String, rawThreadID: String) {
+    func resubscribeFocusedThreadIfNeeded(environmentID: String) {
+        let focused: (envID: String, rawThreadID: String)? = surfaceLock.withLock {
+            guard case .thread(let envID, let rawThreadID) = focusedThreadSurface,
+                  envID == environmentID,
+                  !rawThreadID.isEmpty else {
+                return nil
+            }
+            return (envID, rawThreadID)
+        }
+        guard let focused else { return }
+        if let target = try? resolveReadPageTarget(
+            threadID: HostScopedThreadID.format(environmentID: focused.envID, threadID: focused.rawThreadID),
+            machineID: focused.envID
+        ) {
+            ensureThreadSubscribed(
+                environmentID: target.transportEnvironmentID,
+                rawThreadID: target.wireThreadID,
+                remoteMachineWire: target.remoteMachineWire
+            )
+        } else {
+            ensureThreadSubscribed(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
+        }
+        notifyThreadChanged(environmentID: focused.envID, rawThreadID: focused.rawThreadID)
+    }
+
+    func ensureThreadSubscribed(
+        environmentID: String,
+        rawThreadID: String,
+        remoteMachineWire: [String: Any]? = nil
+    ) {
+        let subscriptionKey: String = {
+            if let nodeID = remoteMachineWire?["nodeId"] as? String, !nodeID.isEmpty {
+                return "\(nodeID)::\(rawThreadID)"
+            }
+            return rawThreadID
+        }()
         let socketID: String? = lock.withLock {
             guard let sock = socketIDByEnv[environmentID] else { return nil }
             var set = subscribedThreadsByEnv[environmentID] ?? []
-            guard set.insert(rawThreadID).inserted else { return nil }
+            guard set.insert(subscriptionKey).inserted else { return nil }
             subscribedThreadsByEnv[environmentID] = set
             return sock
         }
         if let socketID {
-            let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
+            var payload: [String: Any] = ["threadId": rawThreadID]
+            if let remoteMachineWire {
+                payload["machine"] = remoteMachineWire
+            }
+            let params = LiveGoatCoreClientProjections.encodeJSON(payload)
             try? bridge.subscribeTopic(
                 socketID: socketID,
                 environmentID: environmentID,
@@ -312,6 +364,7 @@ extension LiveGoatCoreClient {
                 }
                 if becameConnected {
                     emitInitialHostSubscriptions(environmentID: envID, socketID: socketID)
+                    resubscribeFocusedThreadIfNeeded(environmentID: envID)
                     refreshBotsAsync(environmentID: envID)
                 }
                 notifyWorkspaceChanged()
@@ -354,8 +407,15 @@ extension LiveGoatCoreClient {
                     }
                 }
             }
-        case .threadDeltaAvailable(let envID, let threadID, _):
-            notifyThreadChanged(environmentID: envID, rawThreadID: threadID)
+        case .threadDeltaAvailable(let envID, let threadID, let revision, let itemID, let text, let isFinal):
+            notifyThreadChanged(
+                environmentID: envID,
+                rawThreadID: threadID,
+                deltaItemID: itemID,
+                deltaText: text,
+                deltaIsFinal: isFinal,
+                deltaRevision: revision
+            )
         case .outboxChanged(_, let clientRequestID):
             if !clientRequestID.isEmpty {
                 try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)

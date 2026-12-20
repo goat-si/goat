@@ -185,7 +185,12 @@ public struct ThreadComposerBarView: View {
         case .photoLibrary:
             switch ComposerAttachmentMenuModel.photoLibraryPresentation(staged: viewModel.stagedAttachments.count) {
             case .present:
-                isPhotoPickerPresented = true
+                // Defer presentation by one turn so SwiftUI's Menu UIContextMenuInteraction finishes
+                // dismissing before presenting PHPickerViewController (prevents dropped re-opens on iOS).
+                Task { @MainActor in
+                    await Task.yield()
+                    isPhotoPickerPresented = true
+                }
             case .atLimit(let alert):
                 attachmentLimitAlert = alert
             }
