@@ -469,7 +469,8 @@
     "outputSchema": {
       "type": "object",
       "properties": { "deleted": { "type": "boolean" }, "threadId": { "type": "string" } },
-      "required": ["deleted", "threadId"]
+      "required": ["deleted", "threadId"],
+      "additionalProperties": false
     },
     "examples": [{ "title": "Delete an owned thread", "args": { "threadId": "thr-1", "confirm": true, "clientRequestId": "delete-thread-1" } }]
   },
