@@ -121,7 +121,9 @@ public struct ComposerModelPickerSheet: View {
         }
         let hidden = Set(storedHidden.split(separator: "\n").map(String.init))
         for id in hidden where !state.extras.hiddenModelIDs.contains(id) {
-            state.toggleHidden(modelID: id)
+            if let model = state.models.first(where: { $0.id == id }), !state.isHidden(model) {
+                state.toggleHidden(modelID: id)
+            }
         }
         let unhidden = Set(storedUnhidden.split(separator: "\n").map(String.init))
         for id in unhidden where !state.extras.unhiddenModelIDs.contains(id) {

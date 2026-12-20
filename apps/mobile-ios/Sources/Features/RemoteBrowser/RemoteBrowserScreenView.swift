@@ -163,7 +163,7 @@ public struct RemoteBrowserScreenView: View {
         return VStack(spacing: 10) {
             Image(systemName: symbol)
                 .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(isGlobe ? palette.accent.color : palette.iconMuted.color)
+                .foregroundStyle(isGlobe ? palette.focus.color : palette.iconMuted.color)
                 .accessibilityHidden(true)
             Text(message)
                 .font(.system(size: 15))

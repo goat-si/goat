@@ -69,6 +69,18 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
         state.toggleHidden(modelID: "gpt-hidden")
         XCTAssertFalse(state.isHidden(models[2]))
         XCTAssertFalse(state.isInert(models[2]))
+        XCTAssertTrue(state.extras.unhiddenModelIDs.contains("gpt-hidden"))
+        XCTAssertFalse(state.extras.hiddenModelIDs.contains("gpt-hidden"))
+
+        // Re-hiding a catalog-hidden model clears unhiddenModelIDs without inserting into hiddenModelIDs (no flip on restore).
+        state.toggleHidden(modelID: "gpt-hidden")
+        XCTAssertTrue(state.isHidden(models[2]))
+        XCTAssertFalse(state.extras.unhiddenModelIDs.contains("gpt-hidden"))
+        XCTAssertFalse(state.extras.hiddenModelIDs.contains("gpt-hidden"))
+
+        // Unhide again for visibility & selection check below.
+        state.toggleHidden(modelID: "gpt-hidden")
+        XCTAssertFalse(state.isHidden(models[2]))
 
         // Toggling hidden on a visible model hides it once Manage hidden models turns off.
         state.toggleHidden(modelID: "gpt-route")

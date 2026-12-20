@@ -273,7 +273,9 @@ public struct ComposerPickerState: Sendable, Equatable {
             }
         } else {
             extras.unhiddenModelIDs.remove(modelID)
-            extras.hiddenModelIDs.insert(modelID)
+            if !catalogHidden {
+                extras.hiddenModelIDs.insert(modelID)
+            }
         }
     }
 
