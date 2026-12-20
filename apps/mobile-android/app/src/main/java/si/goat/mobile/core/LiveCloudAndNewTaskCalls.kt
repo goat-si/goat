@@ -49,8 +49,10 @@ internal class LiveCloudAndNewTaskCalls(
     val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
         runtime.workspaceFlow,
         runtime.frames.projectsVersion,
+        runtime.newTaskCatalogFlow,
         lastProjectFlow,
-    ) { workspace, _, lastProject ->
+    ) { workspace, _, runtimeCatalog, lastProject ->
+        val fleetByEnvId = runtimeCatalog.environments.associateBy { it.environmentId }
         val envs = workspace.hosts.map { host ->
             val phase = when {
                 host.isOnline || runtime.isConnected(host.id) -> NewTaskConnectionPhase.CONNECTED
@@ -61,7 +63,8 @@ internal class LiveCloudAndNewTaskCalls(
                 environmentId = host.id,
                 label = host.name,
                 phase = phase,
-                statusText = host.routeKind.label,
+                statusText = fleetByEnvId[host.id]?.statusText ?: host.routeKind.label,
+                fleet = fleetByEnvId[host.id]?.fleet,
                 canOperate = phase == NewTaskConnectionPhase.CONNECTED,
                 canWriteSourceControl = phase == NewTaskConnectionPhase.CONNECTED,
             )

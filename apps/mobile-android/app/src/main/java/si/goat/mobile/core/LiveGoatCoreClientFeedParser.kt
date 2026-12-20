@@ -17,12 +17,18 @@ internal object LiveGoatCoreClientFeedParser {
     fun parseThreadPage(rawJson: String): ParsedThreadPage {
         val root = runCatching { JSONObject(rawJson) }.getOrNull()
             ?: return ParsedThreadPage(emptyList(), 0L)
+        val pageObj = root.optJSONObject("page")
+        val hasMore = when {
+            root.has("hasMore") -> root.optBoolean("hasMore", false)
+            pageObj != null && pageObj.has("hasMore") -> pageObj.optBoolean("hasMore", false)
+            else -> false
+        }
         val array = root.optJSONArray("lines")
             ?: root.optJSONArray("items")
-            ?: root.optJSONObject("page")?.optJSONArray("lines")
-            ?: root.optJSONObject("page")?.optJSONArray("items")
+            ?: pageObj?.optJSONArray("lines")
+            ?: pageObj?.optJSONArray("items")
             ?: root.optJSONArray("messages")
-            ?: return ParsedThreadPage(emptyList(), 0L)
+            ?: return ParsedThreadPage(emptyList(), 0L, hasMore = false, oldestSeq = null)
 
         val hostRequestIdByItemId = LinkedHashMap<String, String>()
         val coveredInputIds = HashSet<String>()
@@ -83,10 +89,12 @@ internal object LiveGoatCoreClientFeedParser {
 
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
+        var minSeq: Long? = null
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val seq = obj.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
+            if (seq > 0L && (minSeq == null || seq < minSeq)) minSeq = seq
             val tag = obj.optNonNullString("type").lowercase()
             if (tag == "input.accepted") {
                 val inputId = obj.optNonNullString("inputId").trim()
@@ -119,6 +127,8 @@ internal object LiveGoatCoreClientFeedParser {
             runBoundaries = boundaries,
             sawRunLifecycle = sawRunLifecycle,
             hasOpenRun = openRunIds.isNotEmpty(),
+            hasMore = hasMore,
+            oldestSeq = minSeq,
         )
     }
 

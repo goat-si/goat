@@ -5,7 +5,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.UUID
 
 internal class LiveBotRoster(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -27,8 +29,9 @@ internal class LiveBotRoster(
         val base = BotRosterSnapshot(environmentId = host.id, computerLabel = host.name, canRetry = paired(host.id))
         if (host.authExpired) return base.copy(phase = BotRosterPhase.REFUSED, refusedBy = host.name, canRetry = false)
         if (!host.isOnline || state == null) {
-            val connecting = ws.connectionState is CoreConnectionState.Connecting && host.isActive
-            return if (connecting) base.copy(connecting = true)
+            val connecting = (ws.connectionState is CoreConnectionState.Connecting && host.isActive) ||
+                (host.isOnline && state == null && runtime.resolveRouteTarget(host.id)?.remoteMachine != null)
+            return if (connecting) base.copy(connecting = true, reading = host.isOnline && state == null)
             else base.copy(phase = BotRosterPhase.FAILED, error = "Unavailable while ${host.name} is offline")
         }
         if (state.error != null) return base.copy(phase = BotRosterPhase.FAILED, connected = true, error = state.error)
@@ -64,17 +67,68 @@ internal class LiveBotRoster(
     }
 
     override fun selectBotRosterMachine(id: String?): CoreActionResult {
-        if (id != null && (!paired(id) || workspace.value.hosts.none { it.id == id })) {
-            return CoreActionResult.Unavailable("Pair this computer to view its bots.")
+        if (id != null) {
+            val host = workspace.value.hosts.find { it.id == id }
+            val route = runtime.resolveRouteTarget(id)
+            if (host == null || (!paired(id) && route?.remoteMachine == null)) {
+                return CoreActionResult.Unavailable("Pair this computer to view its bots.")
+            }
+            selected.value = id
+            if (!paired(id) && route?.remoteMachine != null) {
+                fetchRemoteFleetBots(id, host.name, route)
+            }
+            return CoreActionResult.Accepted
         }
-        selected.value = id
+        selected.value = null
         return CoreActionResult.Accepted
+    }
+
+    private fun fetchRemoteFleetBots(
+        machineId: String,
+        machineLabel: String,
+        route: LiveGoatCoreClientRuntime.ResolvedRouteTarget,
+    ) {
+        val remote = route.remoteMachine ?: return
+        val hubSocket = runtime.resolveAttachedSocket(route.transportEnvironmentId)?.socketId ?: return
+        runtime.scope.launch {
+            val params = JSONObject().put(
+                "machine",
+                JSONObject().put("nodeId", remote.first).put("name", remote.second),
+            )
+            when (val res = runtime.performCanonicalRpc(route.transportEnvironmentId, "list_bots", params, UUID.randomUUID().toString())) {
+                is CoreValueResult.Failure -> {
+                    runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, res.message)
+                }
+                is CoreValueResult.Success -> {
+                    val root = runCatching { JSONObject(res.value) }.getOrNull()
+                    val arr = root?.optJSONArray("bots") ?: root?.optJSONObject("value")?.optJSONArray("bots")
+                    if (arr == null) {
+                        runtime.frames.botRoster.failRemoteBots(machineId, hubSocket, machineLabel, "Could not read bots from $machineLabel.")
+                        return@launch
+                    }
+                    val parsed = buildList(arr.length()) {
+                        for (i in 0 until arr.length()) {
+                            val row = arr.optJSONObject(i) ?: continue
+                            if (row.string("archivedAt") != null) continue
+                            val botId = row.string("botId") ?: continue
+                            runtime.frames.botRoster.parseProfile(row, botId)?.let(::add)
+                        }
+                    }
+                    runtime.frames.botRoster.publishRemoteBots(machineId, hubSocket, machineLabel, parsed)
+                }
+            }
+        }
     }
 
     override suspend fun retryBotRoster(): CoreActionResult {
         val id = selected.value ?: botRoster.value.environmentId ?: return CoreActionResult.Unavailable("No computer selected.")
-        if (!paired(id) || workspace.value.hosts.none { it.id == id && !it.authExpired }) {
-            return CoreActionResult.Unavailable("Pair this computer to view its bots.")
+        val host = workspace.value.hosts.find { it.id == id && !it.authExpired }
+            ?: return CoreActionResult.Unavailable("Pair this computer to view its bots.")
+        if (!paired(id)) {
+            val route = runtime.resolveRouteTarget(id)
+                ?: return CoreActionResult.Unavailable("Pair this computer to view its bots.")
+            fetchRemoteFleetBots(id, host.name, route)
+            return CoreActionResult.Accepted
         }
         return reconnect(id)
     }

@@ -6,7 +6,7 @@ import si.goat.mobile.core.*
 object ThreadFeedPresenter {
     fun rows(source: ThreadFeedSource, disclosure: ThreadFeedDisclosure): List<ThreadFeedRow> {
         val grouped = groupAdjacentActivities(source.entries)
-        val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown)
+        val folds = deriveRunFolds(grouped, source.latestRun, source.runlessWorkActive, source.timingKnown, source.runBoundaries)
         val hidden = folds.values.filter { it.runId !in disclosure.folds }.flatMap { it.hiddenEntryIds }.toSet()
         val lastReplies = mutableMapOf<String, String>()
         var runless: String? = null
@@ -158,7 +158,14 @@ object ThreadFeedPresenter {
         working: Boolean,
     ) {
         if (group.activities.firstOrNull()?.kind == ThreadFeedItemKind.SUBAGENT) {
-            result.add(ThreadFeedRow.Subagents("subagents:${group.id}", group.activities.mapNotNull { it.subagent }))
+            val subagentKey = "subagents:${group.id}"
+            result.add(
+                ThreadFeedRow.Subagents(
+                    key = subagentKey,
+                    subagents = group.activities.mapNotNull { it.subagent },
+                    expanded = subagentKey in disclosure.groups,
+                ),
+            )
             return
         }
         val visible = group.activities.filter { item ->

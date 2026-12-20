@@ -27,20 +27,41 @@ import si.goat.mobile.ui.adaptive.resolveThreadCopyTarget
 import si.goat.mobile.ui.adaptive.writeThreadCopyTarget
 import si.goat.mobile.ui.components.LocalGoatHaptics
 
-/** Capture the selected machine once. Do not pick the first identically named thread on another host. */
+/** Capture the selected machine once, searching all paired and fleet threads by raw id before falling back. */
 internal fun resolveThreadRef(id: String, routeEnvironment: String?, workspace: WorkspaceSnapshot): GoatThreadRef {
     val scoped = HostScopedThreadId.parse(id)
-    val env = routeEnvironment?.takeIf(String::isNotBlank) ?: scoped.environmentId.takeIf(String::isNotBlank)
-        ?: workspace.threads.singleOrNull { it.id == id }?.environmentId?.takeIf(String::isNotBlank)
+    val rawId = scoped.threadId
+    val matchingSummaryEnv = workspace.threads
+        .filter { HostScopedThreadId.parse(it.id, it.environmentId).threadId == rawId }
+        .singleOrNull()
+        ?.environmentId
+        ?.takeIf(String::isNotBlank)
+    val env = routeEnvironment?.takeIf(String::isNotBlank)
+        ?: scoped.environmentId.takeIf(String::isNotBlank)
+        ?: matchingSummaryEnv
         ?: (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId.orEmpty()
-    return GoatThreadRef(env, scoped.threadId)
+    return GoatThreadRef(env, rawId)
 }
 
-internal fun threadLinkOpener(navigator: GoatNavigator, environment: String): ((String) -> Unit)? {
+internal fun threadLinkOpener(
+    navigator: GoatNavigator,
+    environment: String,
+    workspaceProvider: () -> WorkspaceSnapshot? = { null },
+): ((String) -> Unit)? {
     if (environment.isBlank() || !navigator.canOpen(GoatRouteName.Thread)) return null
     return { id ->
-        val target = HostScopedThreadId.parse(id, environment)
-        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(target.environmentId, target.threadId)))
+        val parsed = HostScopedThreadId.parse(id)
+        val resolvedEnv = parsed.environmentId.ifBlank {
+            val raw = parsed.threadId
+            val matches = workspaceProvider()?.threads.orEmpty().filter { summary ->
+                HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == raw
+            }
+            matches.singleOrNull()?.environmentId?.takeIf(String::isNotBlank)
+                ?: matches.firstOrNull { it.environmentId == environment }?.environmentId
+                ?: matches.firstOrNull { it.environmentId.isNotBlank() }?.environmentId
+                ?: environment
+        }
+        val route = GoatRoute.Thread(GoatThreadTarget.Existing(GoatThreadRef(resolvedEnv, parsed.threadId)))
         if (navigator.canDraw(route)) navigator.push(route)
     }
 }

@@ -36,6 +36,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.core.ThreadPersistenceState
 import si.goat.mobile.features.composerattach.ComposerAttachmentMenuButton
+import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.ui.adaptive.adaptiveComposerInput
 import si.goat.mobile.ui.components.GoatComposerCapsule
 import si.goat.mobile.ui.components.GoatComposerFieldText
@@ -99,11 +100,12 @@ internal fun NewTaskDraftComposerBar(
                 null
             } else {
                 {
-                    DraftAttachmentChipRow(
-                        attachments = attachments,
-                        enabled = !submitting,
-                        onRemove = onRemoveAttachment,
-                    )
+                    Box(modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)) {
+                        ComposerAttachmentStrip(
+                            attachments = attachments,
+                            onRemove = { id -> if (!submitting) onRemoveAttachment(id) },
+                        )
+                    }
                 }
             },
             field = {
@@ -137,56 +139,6 @@ internal fun NewTaskDraftComposerBar(
                 )
             },
         )
-    }
-}
-
-@Composable
-private fun DraftAttachmentChipRow(
-    attachments: List<ComposerAttachment>,
-    enabled: Boolean,
-    onRemove: (String) -> Unit,
-) {
-    val colors = GoatTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        attachments.forEach { attachment ->
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = colors.groupedCard,
-                border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 10.dp, end = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(
-                        text = "${attachment.name} (${attachment.sizeLabel})",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    IconButton(
-                        onClick = { onRemove(attachment.id) },
-                        enabled = enabled,
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Close,
-                            contentDescription = "Remove attachment",
-                            tint = if (enabled) colors.foregroundMuted else colors.foregroundTertiary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-        }
     }
 }
 

@@ -52,6 +52,7 @@ internal class LiveGoatCoreClientFrames(
     private val projectNamesByEnv = LinkedHashMap<String, Map<String, String>>()
     private val projectsByEnv = LinkedHashMap<String, List<LiveProjectRecord>>()
     private val cardProjectIdByScopedId = LinkedHashMap<String, String>()
+    private val remoteCardHubByNodeId = ConcurrentHashMap<String, Pair<String, String>>()
     private val _projectsVersion = MutableStateFlow(0L)
     val projectsVersion: kotlinx.coroutines.flow.StateFlow<Long> = _projectsVersion
 
@@ -101,6 +102,22 @@ internal class LiveGoatCoreClientFrames(
 
     fun askQuestionId(askId: String): String? = askQuestionIds[askId]
 
+    fun remoteCardHub(nodeId: String): Pair<String, String>? = remoteCardHubByNodeId[nodeId]
+
+    fun allNewTaskProjects(): List<NewTaskProject> = synchronized(cardsLock) {
+        projectsByEnv.flatMap { (envId, list) ->
+            list.map { proj ->
+                NewTaskProject(
+                    id = proj.id,
+                    environmentId = envId,
+                    title = proj.title,
+                    workspaceRoot = proj.workspaceRoot,
+                    isArchived = proj.archived,
+                )
+            }
+        }
+    }
+
     fun clearEnvironment(environmentId: String) {
         synchronized(cardsLock) {
             cardsByEnv.remove(environmentId)?.keys?.forEach(cardProjectIdByScopedId::remove)
@@ -108,6 +125,7 @@ internal class LiveGoatCoreClientFrames(
             projectsByEnv.remove(environmentId)
         }
         _projectsVersion.value += 1L
+        remoteCardHubByNodeId.entries.removeAll { it.value.first == environmentId }
         synchronized(inboxLock) {
             inboxByEnv.remove(environmentId)
             pendingInboxParts.remove(environmentId)
@@ -160,19 +178,24 @@ internal class LiveGoatCoreClientFrames(
                 publishCards()
             }
             "inbox" -> handleInboxFrame(environmentId, root)
-            "thread_reset" -> handleThreadReset(environmentId, root)
+            "thread_reset" -> handleThreadReset(
+                root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId },
+                root,
+            )
             "thread_event" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val line = root.optJSONObject("line") ?: return
-                if (rawThreadId.isNotEmpty()) applyThreadLines(environmentId, rawThreadId, listOf(line), replace = false)
+                val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
+                if (rawThreadId.isNotEmpty()) applyThreadLines(targetEnv, rawThreadId, listOf(line), replace = false)
             }
             "thread_event_batch" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val arr = root.optJSONArray("lines") ?: return
                 if (rawThreadId.isEmpty()) return
+                val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
                 val lines = ArrayList<JSONObject>(arr.length())
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(lines::add)
-                applyThreadLines(environmentId, rawThreadId, lines, replace = false)
+                applyThreadLines(targetEnv, rawThreadId, lines, replace = false)
             }
             "error" -> {
                 val code = root.optString("code", "unknown")
@@ -250,6 +273,7 @@ internal class LiveGoatCoreClientFrames(
             threadFlows[scopedId]?.update { current -> current?.copy(projectName = resolvedTitle) }
         }
         publishCards()
+        onFleetUpdated()
     }
 
     private fun handleCardsReset(environmentId: String, root: JSONObject) {
@@ -521,8 +545,12 @@ internal class LiveGoatCoreClientFrames(
         val rawId = obj.optNonNullString("id").trim()
         if (rawId.isEmpty()) return null
         val remoteMachine = obj.optJSONObject("machine")
-        val envId = remoteMachine?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { environmentId }
+        val remoteNodeId = remoteMachine?.optNonNullString("nodeId").orEmpty().trim()
+        val envId = remoteNodeId.ifEmpty { environmentId }
         val envName = remoteMachine?.optNonNullString("name").orEmpty().trim().ifEmpty { defaultEnvName }
+        if (remoteNodeId.isNotEmpty() && remoteNodeId != environmentId) {
+            remoteCardHubByNodeId[remoteNodeId] = environmentId to envName
+        }
         val title = obj.optNonNullString("title").trim().ifEmpty { "Untitled thread" }
         val rawProjectId = obj.optNonNullString("projectId").trim().takeIf { it.isNotEmpty() }
         val resolvedProject = rawProjectId?.let { projectNames[it] }

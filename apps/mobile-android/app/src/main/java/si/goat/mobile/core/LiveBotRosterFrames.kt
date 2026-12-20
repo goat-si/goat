@@ -4,10 +4,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
+internal data class LiveBotChatTabRecord(
+    val tabId: String,
+    val title: String,
+    val threadId: String,
+    val closedAt: String? = null,
+)
+
 internal data class LiveBotProfile(
     val entry: BotRosterEntry,
     val session: String,
     val modelJson: String?,
+    val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
 )
 
 internal data class BotMachine(
@@ -29,13 +37,62 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     @Synchronized
     fun connect(id: String, socket: String, label: String) {
         val old = machines.value[id]?.takeIf { it.socket == socket }
-        publish(id, BotMachine(socket, label, operate = old?.operate == true, models = old?.models.orEmpty()))
+        if (old != null) {
+            publish(id, old.copy(label = label, error = null))
+        } else {
+            publish(id, BotMachine(socket, label))
+        }
+    }
+
+    @Synchronized
+    fun publishRemoteBots(machineId: String, hubSocket: String, label: String, bots: List<LiveBotProfile>) {
+        val profiles = LinkedHashMap<String, LiveBotProfile>(bots.size)
+        for (bot in bots) profiles[bot.entry.id] = bot
+        publish(
+            machineId,
+            BotMachine(
+                socket = hubSocket,
+                label = label,
+                profiles = profiles,
+                operate = false,
+                ready = true,
+                error = null,
+            ),
+        )
+    }
+
+    @Synchronized
+    fun failRemoteBots(machineId: String, hubSocket: String, label: String, message: String) {
+        publish(
+            machineId,
+            BotMachine(
+                socket = hubSocket,
+                label = label,
+                profiles = emptyMap(),
+                operate = false,
+                ready = false,
+                error = message,
+            ),
+        )
     }
 
     @Synchronized
     fun disconnect(id: String, socket: String? = null) {
-        val previous = machines.value[id] ?: return
-        if (socket == null || socket == previous.socket) publish(id, null)
+        val current = machines.value
+        val previous = current[id]
+        val closedSocket = socket ?: previous?.socket
+        val toRemove = buildSet {
+            if (previous != null && (socket == null || socket == previous.socket)) add(id)
+            if (closedSocket != null) {
+                for ((envId, machine) in current) {
+                    if (machine.socket == closedSocket) add(envId)
+                }
+            }
+        }
+        if (toRemove.isEmpty()) return
+        val remaining = current - toRemove
+        machines.value = remaining
+        publishWorkspaceBots(remaining)
     }
 
     @Synchronized
@@ -71,8 +128,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                 val row = frame.optJSONObject("bot")
                 val key = row?.string("botId")
                 if (key == null) state.failed()
-                else if (!row.isNull("archivedAt")) state.copy(profiles = state.profiles - key)
-                else profile(row, key)?.let { state.copy(profiles = state.profiles + (key to it)) } ?: state.failed()
+                else if (row.string("archivedAt") != null) state.copy(profiles = state.profiles - key)
+                else parseProfile(row, key)?.let { state.copy(profiles = state.profiles + (key to it)) } ?: state.failed()
             }
             "bot_removed" -> frame.string("botId")?.let { state.copy(profiles = state.profiles - it) } ?: state.failed()
             "cards_caught_up" -> state.copy(ready = state.error == null)
@@ -85,22 +142,46 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     private fun publish(id: String, next: BotMachine?) {
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
-        val summaries = all.values.filter { it.ready }.flatMap { machine ->
+        publishWorkspaceBots(all)
+    }
+
+    private fun publishWorkspaceBots(all: Map<String, BotMachine>) {
+        val summaries = all.entries.filter { it.value.ready }.flatMap { (envId, machine) ->
             machine.profiles.values.map { profile ->
                 val bot = profile.entry
-                BotSummary(bot.id, bot.name, machine.label, BotRunStatus.ONLINE, bot.purpose.orEmpty(), 0,
-                    defaultModelLabel = profile.modelJson?.let { JSONObject(it).optString("model") }.orEmpty())
+                BotSummary(
+                    id = bot.id,
+                    name = bot.name,
+                    environmentName = machine.label,
+                    status = BotRunStatus.ONLINE,
+                    statusDetail = bot.purpose.orEmpty(),
+                    activeThreadCount = 0,
+                    roleSummary = bot.purpose.orEmpty(),
+                    defaultModelLabel = profile.modelJson?.let { JSONObject(it).optString("model") }.orEmpty(),
+                    rosterEnvironmentId = envId,
+                    sessionThreadId = profile.session,
+                )
             }
         }
         workspace.update { it.copy(bots = summaries) }
     }
 
-    private fun profile(row: JSONObject, id: String): LiveBotProfile? {
-        val role = row.string("role") ?: return null
+    internal fun parseProfile(row: JSONObject, id: String): LiveBotProfile? {
+        val role = row.string("role")?.lowercase() ?: return null
         if (role != "main" && role != "member") return null
         val face = row.optJSONObject("face")
         val model = row.optJSONObject("defaultModelSelection")?.takeIf {
             it.string("instanceId") != null && it.string("model") != null
+        }
+        val tabsArr = row.optJSONArray("chatTabs")
+        val tabs = if (tabsArr == null) emptyList() else buildList(tabsArr.length()) {
+            for (i in 0 until tabsArr.length()) {
+                val t = tabsArr.optJSONObject(i) ?: continue
+                val threadId = t.string("threadId") ?: continue
+                val tabId = t.string("tabId") ?: t.string("id") ?: threadId
+                val title = t.string("title") ?: "Chat ${i + 2}"
+                add(LiveBotChatTabRecord(tabId = tabId, title = title, threadId = threadId, closedAt = t.string("closedAt")))
+            }
         }
         return LiveBotProfile(
             BotRosterEntry(
@@ -110,6 +191,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             ),
             row.string("sessionThreadId") ?: return null,
             model?.toString(),
+            chatTabs = tabs,
         )
     }
 

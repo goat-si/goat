@@ -17,13 +17,38 @@ internal class LiveGoatCoreClientOutboxSync(
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
+    private val resolveRouteTarget: (String?) -> LiveGoatCoreClientRuntime.ResolvedRouteTarget?,
     private val activeEnvironmentIdProvider: () -> String?,
     private val monotonicOutboxGeneration: (String, Long) -> Long,
     private val performCanonicalRpc: suspend (String?, String, JSONObject, String?) -> CoreValueResult<String>,
     private val clockMs: () -> Long,
 ) {
-    fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId =
-        HostScopedThreadId.parse(rawThreadId, activeEnvironmentIdProvider().orEmpty())
+    private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
+    private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
+    private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
+
+    fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
+        val parsed = HostScopedThreadId.parse(rawThreadId)
+        if (parsed.environmentId.isNotEmpty()) return parsed
+        val raw = parsed.threadId
+        if (raw.isNotEmpty()) {
+            val matches = workspaceFlow.value.threads.filter { summary ->
+                HostScopedThreadId.parse(summary.id, summary.environmentId).threadId == raw
+            }
+            val unique = matches.singleOrNull()
+            if (unique != null && unique.environmentId.isNotBlank()) {
+                return HostScopedThreadId(unique.environmentId, raw)
+            }
+            val activeEnv = activeEnvironmentIdProvider().orEmpty()
+            matches.firstOrNull { it.environmentId == activeEnv }?.let {
+                return HostScopedThreadId(it.environmentId, raw)
+            }
+            matches.firstOrNull { it.environmentId.isNotBlank() }?.let {
+                return HostScopedThreadId(it.environmentId, raw)
+            }
+        }
+        return HostScopedThreadId.parse(rawThreadId, activeEnvironmentIdProvider().orEmpty())
+    }
 
     fun defaultThreadSnapshot(scopedThreadId: String): ThreadDetailSnapshot {
         val summary = workspaceFlow.value.threads.firstOrNull { it.id == scopedThreadId }
@@ -77,12 +102,17 @@ internal class LiveGoatCoreClientOutboxSync(
 
     suspend fun loadThreadPage(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
+        val route = resolveRouteTarget(scoped.environmentId.ifBlank { null })
+        val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("before", MAX_SAFE_WIRE_INTEGER)
-            put("limit", 50)
+            put("limit", DEFAULT_PAGE_LIMIT)
+            route?.remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
         }
-        val res = performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
+        val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
             if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
@@ -100,8 +130,16 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             }
             if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
+            val oldest = page.oldestSeq
+            if (oldest != null && oldest > 0L) {
+                oldestSeqByThread[scoped.compositeId] = oldest
+            } else {
+                oldestSeqByThread.remove(scoped.compositeId)
+            }
+            val hasMore = page.hasMore && oldest != null && oldest > 1L
+            hasMoreHistoryByThread[scoped.compositeId] = hasMore
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
-                bridge.listOutboxEntries(scoped.environmentId.ifBlank { null }),
+                bridge.listOutboxEntries(transportEnv),
                 scoped.environmentId,
                 scoped.threadId,
             )
@@ -115,7 +153,7 @@ internal class LiveGoatCoreClientOutboxSync(
             if (!nextIsStreaming) {
                 streamingDeltaFlows[scoped.compositeId]?.value = ""
             }
-            val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
+            val models = frames.usageAndCatalog.availableModels(transportEnv.orEmpty())
             threadFlows.getOrPut(scoped.compositeId) {
                 MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
             }.update { current ->
@@ -127,8 +165,87 @@ internal class LiveGoatCoreClientOutboxSync(
                     isStreaming = nextIsStreaming,
                     availableModels = models.ifEmpty { base.availableModels },
                     isOffline = !isConnected(scoped.environmentId),
+                    hasMoreHistory = hasMore,
                 )
             }
+        }
+    }
+
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
+        val scoped = resolveScopedThreadId(threadId)
+        val key = scoped.compositeId
+        val hasMore = hasMoreHistoryByThread[key] ?: (threadFlows[key]?.value?.hasMoreHistory == true)
+        val requestedBefore = oldestSeqByThread[key]
+        if (!hasMore || requestedBefore == null || requestedBefore <= 1L) {
+            hasMoreHistoryByThread[key] = false
+            threadFlows[key]?.update { it?.copy(hasMoreHistory = false) }
+            return CoreActionResult.Accepted
+        }
+        if (!loadingOlderThreads.add(key)) return CoreActionResult.Accepted
+        return try {
+            val route = resolveRouteTarget(scoped.environmentId.ifBlank { null })
+            val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+            val params = JSONObject().apply {
+                put("threadId", scoped.threadId)
+                put("before", requestedBefore)
+                put("limit", DEFAULT_PAGE_LIMIT)
+                route?.remoteMachine?.let { (nodeId, name) ->
+                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                }
+            }
+            when (val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+                is CoreValueResult.Failure -> {
+                    if (res.isUnavailable) CoreActionResult.Unavailable(res.message) else CoreActionResult.Rejected(res.message)
+                }
+                is CoreValueResult.Success -> {
+                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    for (item in page.items) {
+                        item.approval?.approvalId?.let { frames.recordThreadRequestTarget(it, scoped.environmentId, scoped.threadId) }
+                        item.ask?.let { ask ->
+                            frames.recordThreadRequestTarget(ask.askId, scoped.environmentId, scoped.threadId)
+                            frames.recordAskQuestionId(ask.askId, ask.questionId)
+                        }
+                    }
+                    val nextOldest = page.oldestSeq
+                    val advanced = nextOldest != null && nextOldest < requestedBefore
+                    if (advanced) {
+                        oldestSeqByThread[key] = nextOldest
+                    }
+                    val nextHasMore = page.hasMore && advanced && (nextOldest ?: 0L) > 1L
+                    hasMoreHistoryByThread[key] = nextHasMore
+                    threadFlows.getOrPut(key) {
+                        MutableStateFlow(defaultThreadSnapshot(key))
+                    }.update { current ->
+                        val base = current ?: defaultThreadSnapshot(key)
+                        // Base items are newest-first; append older page items to the tail so reverseLayout preserves scroll anchor.
+                        val merged = base.items.toMutableList()
+                        val existingIds = merged.mapTo(HashSet()) { it.id }
+                        for (older in page.items) {
+                            if (existingIds.add(older.id)) {
+                                merged.add(older)
+                            }
+                        }
+                        val mergedBoundaries = LinkedHashMap<String, ThreadRunBoundary>()
+                        for (b in page.runBoundaries) mergedBoundaries[b.runId] = b
+                        for (b in base.runBoundaries) {
+                            val prev = mergedBoundaries[b.runId]
+                            mergedBoundaries[b.runId] = ThreadRunBoundary(
+                                runId = b.runId,
+                                startedAtEpochMs = prev?.startedAtEpochMs ?: b.startedAtEpochMs,
+                                finishedAtEpochMs = b.finishedAtEpochMs ?: prev?.finishedAtEpochMs,
+                            )
+                        }
+                        base.copy(
+                            items = merged,
+                            runBoundaries = mergedBoundaries.values.toList(),
+                            hasMoreHistory = nextHasMore,
+                        )
+                    }
+                    CoreActionResult.Accepted
+                }
+            }
+        } finally {
+            loadingOlderThreads.remove(key)
         }
     }
 
@@ -159,7 +276,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             } else null
             if (sync is CoreValueResult.Success && config != null) {
-                frames.threadModels.apply(HostScopedThreadId.format(entry.environmentId, entry.threadId), config)
+                val logicalEnv = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                    ?: entry.environmentId
+                frames.threadModels.apply(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
             }
             val result = if (sync is CoreValueResult.Failure) sync
                 else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)
@@ -199,5 +318,6 @@ internal class LiveGoatCoreClientOutboxSync(
 
     companion object {
         private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
+        private const val DEFAULT_PAGE_LIMIT: Int = 100
     }
 }

@@ -80,9 +80,13 @@ fun ThreadBoardSheet(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val dismissScope = rememberCoroutineScope()
+    var dismissed by remember { mutableStateOf(false) }
     val dismissSheet: () -> Unit = {
-        viewModel.clearEventJump()
-        onDismiss()
+        if (!dismissed) {
+            dismissed = true
+            viewModel.clearEventJump()
+            onDismiss()
+        }
     }
     ModalBottomSheet(
         onDismissRequest = dismissSheet,
@@ -95,8 +99,12 @@ fun ThreadBoardSheet(
     ) {
         BackHandler(enabled = true) {
             if (!viewModel.handleBack()) {
-                dismissScope.launch { sheetState.hide() }.invokeOnCompletion {
-                    if (!sheetState.isVisible) dismissSheet()
+                dismissScope.launch {
+                    try {
+                        sheetState.hide()
+                    } finally {
+                        dismissSheet()
+                    }
                 }
             }
         }

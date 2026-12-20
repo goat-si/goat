@@ -185,9 +185,10 @@ internal class LivePairingHost(
         val envs = snapshot.hosts.map { host ->
             val persisted = persistedByEnv[host.id]
             val phase = when {
+                host.authExpired -> ConnectionPhase.ERROR
                 host.isOnline -> ConnectionPhase.CONNECTED
-                snapshot.connectionState is CoreConnectionState.Connecting -> ConnectionPhase.CONNECTING
-                snapshot.connectionState is CoreConnectionState.AuthExpired -> ConnectionPhase.ERROR
+                host.isActive && snapshot.connectionState is CoreConnectionState.Connecting -> ConnectionPhase.CONNECTING
+                host.isActive && snapshot.connectionState is CoreConnectionState.AuthExpired -> ConnectionPhase.ERROR
                 else -> ConnectionPhase.OFFLINE
             }
             val statusText = when (phase) {
@@ -198,17 +199,18 @@ internal class LivePairingHost(
             }
             val displayUrl = persisted?.direct?.firstOrNull()?.takeIf { it.isNotBlank() }
                 ?: persisted?.relays?.firstOrNull()?.takeIf { it.isNotBlank() }
+                ?: host.endpointSummary.takeIf { it.isNotBlank() }
                 ?: host.routeKind.label
             SavedEnvironment(
                 environmentId = host.id,
                 label = host.name,
                 displayUrl = displayUrl,
                 isEnabled = true,
-                isRelayManaged = false,
+                isRelayManaged = persisted == null,
                 statusText = statusText,
                 phase = phase,
                 connectionFailed = phase == ConnectionPhase.ERROR,
-                canRetry = true,
+                canRetry = persisted != null,
             )
         }
         return PairingConnectionsSnapshot(

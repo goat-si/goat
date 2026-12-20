@@ -85,16 +85,34 @@ internal class LivePenHttp(
 
     suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
         require(avatarPath.matches(path)) { "Invalid bot avatar." }
+        fetchAsset(id, path, MAX_AVATAR_BYTES.toLong()).first
+    }
+
+    /** Downloads a host-minted asset (`/api/assets/...` or `/api/bots/avatars/...`) over Pen HTTP. */
+    suspend fun fetchAsset(
+        id: String,
+        path: String,
+        maxBytes: Long = MAX_ASSET_BYTES,
+    ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
+        val cleanPath = path.trim()
+        require(isAllowedAssetPath(cleanPath)) { "Invalid asset path." }
         // Android's java.io.tmpdir is the private application cache.
-        val file = File.createTempFile("bot-avatar-", ".image")
+        val file = File.createTempFile("goat-asset-", ".bin")
         try {
-            val response = request(id, path, null) {
+            val response = request(id, cleanPath, null) {
                 put("sinkPath", file.absolutePath)
-                put("maxBytes", MAX_AVATAR_BYTES)
+                put("maxBytes", maxBytes)
             }
-            check(response.optInt("status") == 200 && file.length() in 1L..MAX_AVATAR_BYTES &&
-                file.length() == response.optLong("bytesWritten", -1)) { "Could not read bot avatar." }
-            file.readBytes()
+            val status = response.optInt("status")
+            val written = response.optLong("bytesWritten", -1L)
+            check(status == 200 && file.length() in 1L..maxBytes && (written < 0L || file.length() == written)) {
+                "Could not download asset (status $status)."
+            }
+            val headers = response.optJSONObject("headers")
+            val contentType = headers?.string("content-type")
+                ?: headers?.string("Content-Type")
+                ?: response.string("contentType")
+            file.readBytes() to contentType
         } finally {
             file.delete()
         }
@@ -141,6 +159,14 @@ internal class LivePenHttp(
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
+        const val MAX_ASSET_BYTES: Long = 25L * 1024L * 1024L
+
+        internal fun isAllowedAssetPath(path: String): Boolean {
+            if (path.isEmpty() || path.length > 4096) return false
+            if (path.any { it.isWhitespace() || it.code < 0x20 }) return false
+            if (".." in path || "\\" in path) return false
+            return path.startsWith("/api/assets/") || avatarPath.matches(path)
+        }
     }
 }
 

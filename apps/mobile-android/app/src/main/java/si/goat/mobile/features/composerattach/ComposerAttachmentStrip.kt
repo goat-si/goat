@@ -60,6 +60,10 @@ import si.goat.mobile.ui.features.thread.ImageScalingHelper
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
+/** True when a composer attachment should display as a visual image thumbnail tile (PNG/JPEG/HEIC/WebP/GIF). */
+internal fun isComposerImageAttachment(attachment: ComposerAttachment): Boolean =
+    attachment.kind == AttachmentKind.IMAGE || isImageMimeOrExtension(attachment.name, attachment.mimeType)
+
 /**
  * Horizontal attachment strip shown above the composer text input once photos or files are picked,
  * mirroring RN `apps/mobile/src/components/ComposerAttachmentStrip.tsx`.
@@ -82,7 +86,7 @@ fun ComposerAttachmentStrip(
             items = attachments,
             key = { it.id },
         ) { attachment ->
-            if (attachment.kind == AttachmentKind.IMAGE) {
+            if (isComposerImageAttachment(attachment)) {
                 ComposerPhotoAttachmentTile(
                     attachment = attachment,
                     onRemove = { onRemove(attachment.id) },

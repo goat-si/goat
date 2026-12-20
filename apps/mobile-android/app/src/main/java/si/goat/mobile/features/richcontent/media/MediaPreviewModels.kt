@@ -82,6 +82,10 @@ private val COLLAGE_IMAGE_EXTENSIONS: Set<String> = setOf(
     "jpeg",
     "gif",
     "webp",
+    "heic",
+    "heif",
+    "bmp",
+    "avif",
 )
 
 private val WORKSPACE_IMAGE_EXTENSIONS: Set<String> = setOf(

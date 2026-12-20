@@ -264,7 +264,7 @@ private fun WorkspaceContent(
                         inboxBadgeCount = snapshot.needsYouCount,
                         onStartNewTask = hooks.startNewTask,
                         sidebar = withHeader,
-                        homeContent = { tab -> if (tab != WorkspaceTab.THREADS) withHeader(tab) },
+                        homeContent = { tab -> if (tab != WorkspaceTab.THREADS && tab != WorkspaceTab.BOTS) withHeader(tab) },
                         compactContent = {
                             GoatNavigationHost(navigator = navigator) {
                                 WorkspacePhoneHome(navigator, snapshot, hooks, header, tabBody) { dockCovers = it }

@@ -17,6 +17,7 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
 import si.goat.mobile.lifecycle.GoatLifecycleParticipant
 import si.goat.mobile.lifecycle.GoatMemoryTrimParticipant
 import si.goat.mobile.lifecycle.MemoryPressureLevel
+import java.io.InputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
@@ -33,13 +34,15 @@ import java.util.concurrent.ConcurrentHashMap
 class LiveGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val bridge: NativeClientBridge,
-    secretStore: SecureSecretStore?,
+    private val secretStore: SecureSecretStore?,
     ioDispatcher: CoroutineDispatcher,
     private val preferencesStore: AppPreferencesStore?,
     private val missingKeyText: (String) -> String,
     private val clockMs: () -> Long,
     applicationContext: android.content.Context?,
     private val alertContext: android.content.Context?,
+    penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
+    openAttachmentStream: ((android.net.Uri) -> InputStream?)?,
     private val surfaces: LiveGoatCoreClientSurfaces,
 ) : GoatCoreClient,
     GoatLifecycleParticipant,
@@ -66,6 +69,8 @@ class LiveGoatCoreClient private constructor(
         clockMs: () -> Long = { System.currentTimeMillis() },
         applicationContext: android.content.Context? = null,
         alertContext: android.content.Context? = null,
+        penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+        openAttachmentStream: ((android.net.Uri) -> InputStream?)? = null,
     ) : this(
         penChannel = penChannel,
         bridge = bridge,
@@ -76,6 +81,8 @@ class LiveGoatCoreClient private constructor(
         clockMs = clockMs,
         applicationContext = applicationContext,
         alertContext = alertContext,
+        penHttpExecute = penHttpExecute,
+        openAttachmentStream = openAttachmentStream,
         surfaces = LiveGoatCoreClientSurfaces(),
     )
 
@@ -139,10 +146,32 @@ class LiveGoatCoreClient private constructor(
         clockMs = clockMs,
     )
 
-    private val penHttp = LivePenHttp(penChannel, { pairingController.getHost(it) },
-        { pairingController.phoneIdentityFor(it) }, { runtime.resolveAttachedSocket(it)?.socketId })
+    private val penHttp = if (penHttpExecute != null) {
+        LivePenHttp(
+            penChannel,
+            { pairingController.getHost(it) },
+            { pairingController.phoneIdentityFor(it) },
+            { runtime.resolveAttachedSocket(it)?.socketId },
+            execute = penHttpExecute,
+        )
+    } else {
+        LivePenHttp(
+            penChannel,
+            { pairingController.getHost(it) },
+            { pairingController.phoneIdentityFor(it) },
+            { runtime.resolveAttachedSocket(it)?.socketId },
+        )
+    }
     private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
         ::reconnectHostById, penHttp)
+
+    private val richContent = LiveGoatRichContentHost(
+        runtime = runtime,
+        workspaceFlow = workspace,
+        threadFlows = threadFlows,
+        penHttp = penHttp,
+        secretStore = secretStore,
+    )
 
     override val botRoster get() = roster.botRoster
     override fun selectBotRosterMachine(id: String?) = roster.selectBotRosterMachine(id)
@@ -166,7 +195,8 @@ class LiveGoatCoreClient private constructor(
         threadFlows = threadFlows,
         allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
-        uploader = applicationContext?.let { runtime.attachmentUploader(it.contentResolver::openInputStream, penHttp) },
+        uploader = (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
+            ?.let { streamOpener -> runtime.attachmentUploader(streamOpener, penHttp) },
         answerAttachmentError = {
             applicationContext?.getString(si.goat.mobile.R.string.a8_composer_answer_files_unsupported)
                 ?: "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread."
@@ -191,7 +221,7 @@ class LiveGoatCoreClient private constructor(
 
     override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
         botServices.computeIfAbsent(botId to rosterEnvironmentId) { (bId, envId) ->
-            LiveGoatBotFullService(bId, envId, runtime, liveSettingsSuite)
+            LiveGoatBotFullService(bId, envId, runtime, actions, workspace, liveSettingsSuite)
         }
 
     init {
@@ -538,11 +568,61 @@ class LiveGoatCoreClient private constructor(
         return CoreActionResult.Accepted
     }
 
+    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        runtime.loadOlderThreadHistory(threadId)
+
     override suspend fun clearThreadUnreadBelow(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
         threadFlows[scoped.compositeId]?.update { it?.copy(unreadBelowCount = 0) }
         return CoreActionResult.Accepted
     }
+
+    // ---- Live GoatRichContentHost (Artifacts, Sent PNGs, Inline Markdown Media, Cross-Machine Refs) ----
+
+    override fun observeEnvironmentLink(environmentId: String): StateFlow<EnvironmentLinkPhase> =
+        richContent.observeEnvironmentLink(environmentId)
+
+    override suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> =
+        richContent.openArtifactCache(environmentId)
+
+    override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
+        richContent.listArtifacts(environmentId)
+
+    override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
+        richContent.getArtifact(environmentId, artifactId)
+
+    override suspend fun readArtifactText(environmentId: String, artifactId: String, version: Int): HostCallResult<ArtifactText> =
+        richContent.readArtifactText(environmentId, artifactId, version)
+
+    override suspend fun setArtifactPinned(environmentId: String, artifactId: String, version: Int, pinned: Boolean): HostCallResult<ArtifactDetail> =
+        richContent.setArtifactPinned(environmentId, artifactId, version, pinned)
+
+    override suspend fun renameArtifact(environmentId: String, artifactId: String, title: String): HostCallResult<ArtifactDetail> =
+        richContent.renameArtifact(environmentId, artifactId, title)
+
+    override suspend fun setArtifactStarred(environmentId: String, artifactId: String, starred: Boolean): HostCallResult<ArtifactDetail> =
+        richContent.setArtifactStarred(environmentId, artifactId, starred)
+
+    override suspend fun deleteArtifact(environmentId: String, artifactId: String, expectedVersion: Int): HostCallResult<ArtifactDeleted> =
+        richContent.deleteArtifact(environmentId, artifactId, expectedVersion)
+
+    override suspend fun restoreArtifactVersion(environmentId: String, artifactId: String, version: Int, expectedVersion: Int): HostCallResult<ArtifactWrite> =
+        richContent.restoreArtifactVersion(environmentId, artifactId, version, expectedVersion)
+
+    override suspend fun loadTurnArtifacts(environmentId: String, threadId: String): HostCallResult<Map<String, List<TurnArtifactTarget>>> =
+        richContent.loadTurnArtifacts(environmentId, threadId)
+
+    override suspend fun loadThreadImage(environmentId: String, threadId: String?, source: String): HostCallResult<HostMediaPayload> =
+        richContent.loadThreadImage(environmentId, threadId, source)
+
+    override suspend fun loadThreadAttachment(environmentId: String, threadId: String?, attachmentId: String): HostCallResult<HostMediaPayload> =
+        richContent.loadThreadAttachment(environmentId, threadId, attachmentId)
+
+    override fun heldThreadRefs(): List<HeldThreadRef> =
+        richContent.heldThreadRefs()
+
+    override fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> =
+        richContent.observeAwaitingUser(environmentId, threadId)
 
     // ---- Preferences & Cache ----
 
@@ -636,7 +716,6 @@ class LiveGoatCoreClient private constructor(
     override suspend fun loadFleetUsageSnapshot() = surfaces.cloudAndNewTask.loadFleetUsageSnapshot()
 
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = surfaces.cloudAndNewTask.forkThreadFromMessage(threadId, messageId)
-    override suspend fun loadOlderThreadHistory(threadId: String) = surfaces.cloudAndNewTask.loadOlderThreadHistory(threadId)
 
     override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
         runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)

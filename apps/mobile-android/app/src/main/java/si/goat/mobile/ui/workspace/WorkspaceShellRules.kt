@@ -69,7 +69,7 @@ fun workspaceNavigableLibrarySections(canOpen: (GoatRouteName) -> Boolean): Set<
  */
 fun botCardAction(navigator: GoatNavigator): ((BotSummary) -> Unit)? =
     if (navigator.canOpen(GoatRouteName.GoatBot)) {
-        { bot -> navigator.selectDetail(GoatRoute.GoatBot(botId = bot.id)) }
+        { bot -> navigator.selectDetail(GoatRoute.GoatBot(botId = bot.id, rosterEnvironmentId = bot.rosterEnvironmentId)) }
     } else {
         null
     }

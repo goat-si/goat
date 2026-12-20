@@ -18,10 +18,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,16 +36,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.size
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -270,7 +281,53 @@ internal fun MarkdownText(text: String, style: TextStyle, modifier: Modifier = M
         annotated.getStringAnnotations(INLINE_MATH_TAG, 0, annotated.length).map { it.item }
     }
     val inlineMath = rememberInlineMathContent(formulas, style.fontSize, colors.foreground)
-    SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineMath) }
+    val threadChipLabels = remember(annotated) {
+        annotated.getStringAnnotations(THREAD_CHIP_TAG, 0, annotated.length).map { it.item }.distinct()
+    }
+    val inlineContent = remember(inlineMath, threadChipLabels, colors) {
+        if (threadChipLabels.isEmpty()) {
+            inlineMath
+        } else {
+            inlineMath + threadChipLabels.associate { label ->
+                val clipped = if (label.length > 28) label.take(27) + "…" else label
+                val widthEm = (clipped.length * 0.62f + 2.4f).coerceIn(4.2f, 19.5f).em
+                (THREAD_CHIP_ID_PREFIX + label) to InlineTextContent(
+                    placeholder = Placeholder(
+                        width = widthEm,
+                        height = 1.45.em,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter,
+                    ),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.groupedCard,
+                        border = androidx.compose.foundation.BorderStroke(GoatTokens.BorderWidth, colors.border),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Forum,
+                                contentDescription = null,
+                                tint = colors.foregroundMuted,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Text(
+                                text = clipped,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.foreground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+    SelectionContainer(modifier) { Text(annotated, style = style, inlineContent = inlineContent) }
     unavailableThread?.let { target ->
         // RN onMarkdownLinkPress (useThreadFeedMarkdown.tsx:183-189): a link that resolves to no single thread opens nothing.
         AlertDialog(

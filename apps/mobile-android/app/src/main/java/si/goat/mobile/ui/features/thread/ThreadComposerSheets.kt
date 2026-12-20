@@ -84,9 +84,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -110,6 +114,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -632,8 +637,12 @@ internal fun ComposerModelPickerSheet(
     }
 
     fun closeAnimated() {
-        scope.launch { sheetState.hide() }.invokeOnCompletion {
-            if (!sheetState.isVisible) finish()
+        scope.launch {
+            try {
+                sheetState.hide()
+            } finally {
+                finish()
+            }
         }
     }
 
@@ -651,9 +660,7 @@ internal fun ComposerModelPickerSheet(
             if (folded != null) {
                 picker = folded
             } else {
-                scope.launch { sheetState.hide() }.invokeOnCompletion {
-                    if (!sheetState.isVisible) finish()
-                }
+                closeAnimated()
             }
         }
 
@@ -1648,11 +1655,15 @@ internal fun PickerModelStage(
                 )
                 HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                 // Fixed list height so switching tabs or filtering never resizes the sheet (PHIL-04).
+                // Absorb unused vertical nested scroll/fling so scrolling UP or DOWN inside the model
+                // list is never swallowed by ModalBottomSheet drag-to-dismiss.
+                val listScrollShield = remember { pickerModelListNestedScroll() }
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(listModifier)
+                        .nestedScroll(listScrollShield)
                         .padding(6.dp)
                         .selectableGroup(),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -2195,4 +2206,17 @@ internal fun PickerModelStage(
         modifier = modifier,
         listModifier = listModifier,
     )
+}
+
+/**
+ * Prevents vertical nested scroll/fling residuals from the model list from bubbling up to a parent
+ * ModalBottomSheet or detent sheet drag-to-dismiss, so scrolling UP and DOWN inside the model
+ * picker always stays smooth while dragging the sheet handle/header still dismisses it.
+ */
+internal fun pickerModelListNestedScroll(): NestedScrollConnection = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        if (source == NestedScrollSource.UserInput && available.y != 0f) Offset(0f, available.y) else Offset.Zero
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(0f, available.y)
 }

@@ -363,6 +363,8 @@
     <string name="adaptive_connect_hub_title">Подключите свой хаб</string>
     <string name="adaptive_connect_hub_detail">Отсканируйте QR-код на хабе, чтобы увидеть его сессии здесь.</string>
     <string name="adaptive_scan_qr_code">Сканировать QR-код</string>
+    <string name="adaptive_empty_bot_title">Выберите бота</string>
+    <string name="adaptive_empty_bot_detail">Выберите бота на боковой панели, чтобы начать чат.</string>
     <string name="adaptive_empty_thread_title">Выберите тред</string>
     <string name="adaptive_empty_thread_detail">Выберите тред на боковой панели или начните новый тред.</string>
     <string name="adaptive_empty_setting_title">Выберите настройку</string>

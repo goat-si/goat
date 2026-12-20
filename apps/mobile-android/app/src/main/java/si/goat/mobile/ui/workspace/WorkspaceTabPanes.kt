@@ -150,7 +150,8 @@ class WorkspaceHomeBackRouter : OnBackPressedCallback(false) {
     }
 
     override fun handleOnBackProgressed(backEvent: BackEventCompat) {
-        forwarding?.dispatchOnBackProgressed(backEvent)
+        val pane = forwarding?.takeIf { it.hasEnabledCallbacks() }
+        if (pane != null) pane.dispatchOnBackProgressed(backEvent) else forwarding = null
     }
 
     override fun handleOnBackCancelled() {
@@ -159,12 +160,12 @@ class WorkspaceHomeBackRouter : OnBackPressedCallback(false) {
     }
 
     override fun handleOnBackPressed() {
-        val pane = forwarding
+        val pane = forwarding?.takeIf { it.hasEnabledCallbacks() } ?: selectedPane()
         forwarding = null
         when {
             pane != null -> pane.onBackPressed()
-            selectedPane() != null -> selectedPane()?.onBackPressed()
             else -> androidFallbackBackTab(selectedTab)?.let(onFallback)
         }
+        refresh()
     }
 }

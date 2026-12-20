@@ -389,6 +389,42 @@ class GoatBotFullViewModel(
         )
     }
 
+    fun selectChatTab(tabId: String, threadId: String) {
+        val state = _uiState.value
+        if (state.isSwitchingChat || state.snapshot?.activeChatTabId == tabId) return
+        runMutating(
+            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
+            clearBusy = { it.copy(isSwitchingChat = false) },
+            call = { service.selectChatTab(tabId, threadId) },
+        )
+    }
+
+    fun loadOlderHistory() {
+        val state = _uiState.value
+        val snap = state.snapshot ?: return
+        if (state.isLoadingOlderHistory || !snap.hasMoreHistory) return
+        edit { it.copy(isLoadingOlderHistory = true) }
+        val generation = loadGeneration.get()
+        viewModelScope.launch {
+            try {
+                when (val result = service.loadOlderHistory()) {
+                    is M4CResult.Failure -> {
+                        if (generation == loadGeneration.get()) {
+                            edit { it.copy(actionErrorMessage = result.error.message) }
+                        }
+                    }
+                    is M4CResult.Success -> {
+                        if (generation == loadGeneration.get()) {
+                            edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
+                        }
+                    }
+                }
+            } finally {
+                edit { it.copy(isLoadingOlderHistory = false) }
+            }
+        }
+    }
+
     fun openFind() {
         if (_uiState.value.snapshot?.canFindInChat == true) edit { it.copy(findOpen = true) }
     }

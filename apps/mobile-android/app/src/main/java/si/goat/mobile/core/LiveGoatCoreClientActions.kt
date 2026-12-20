@@ -170,24 +170,35 @@ internal class LiveGoatCoreClientActions(
         if (envId.isEmpty()) {
             return CoreActionResult.Unavailable("Pair a MacBook Pro host before sending messages.")
         }
+        val route = runtime.resolveRouteTarget(envId)
+        val transportEnvId = route?.transportEnvironmentId ?: envId
+        val remoteMachine = route?.remoteMachine
         val current = runtime.frames.threadModels.current(scoped.compositeId)
         // An ordinary send leaves the host's model and options alone. An explicit change
         // travels with its message so a disconnect cannot turn it into an unconfigured send.
         val change = if (selection == ComposerSelection() || (selection == current && runtime.isConnected(envId))) {
             null
         } else {
-            runtime.frames.usageAndCatalog.buildChangeThreadParams(envId, scoped.threadId, selection, current)
-                ?: return CoreActionResult.Rejected("Choose an available model on this computer.")
+            runtime.frames.usageAndCatalog.buildChangeThreadParams(transportEnvId, scoped.threadId, selection, current)?.apply {
+                remoteMachine?.let { (nodeId, name) ->
+                    put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+                }
+            } ?: return CoreActionResult.Rejected("Choose an available model on this computer.")
         }
         val encodedAttachments = if (attachments.isNotEmpty()) {
-            val socket = runtime.resolveAttachedSocket(envId)
+            val socket = runtime.resolveAttachedSocket(transportEnvId)
                 ?: return CoreActionResult.Unavailable("Connect this computer before sending attachments.")
             val arr = JSONArray()
             for (attachment in attachments) {
                 // A picker ID is local, even when the picker supplied every metadata field.
                 val wire = if (attachment.uriString != null) {
                     try {
-                        checkNotNull(uploader)(socket.socketId).upload(envId, scoped.threadId, attachment)
+                        checkNotNull(uploader)(socket.socketId).upload(
+                            environmentId = transportEnvId,
+                            threadId = scoped.threadId,
+                            attachment = attachment,
+                            remoteMachine = remoteMachine,
+                        )
                     } catch (cancelled: kotlinx.coroutines.CancellationException) {
                         throw cancelled
                     } catch (_: Exception) {
@@ -197,7 +208,7 @@ internal class LiveGoatCoreClientActions(
                     LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(attachment)
                         ?: return CoreActionResult.Rejected("Attachment is missing uploaded metadata.")
                 }
-                if (runtime.resolveAttachedSocket(envId) != socket) {
+                if (runtime.resolveAttachedSocket(transportEnvId) != socket) {
                     return CoreActionResult.Unavailable("Computer changed during upload. Try again.")
                 }
                 arr.put(wire)
@@ -213,12 +224,15 @@ internal class LiveGoatCoreClientActions(
             put("text", text.trim())
             put("mode", LiveGoatCoreClientProjections.mapComposerModeToInputMode(selection.mode))
             if (encodedAttachments != null) put("attachments", encodedAttachments)
+            remoteMachine?.let { (nodeId, name) ->
+                put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+            }
         }
         val queued = if (change == null) payload else JSONObject().put("params", payload).put("changeThread", change)
         val saved = bridge.enqueueOutboxMessage(
             entryId = entryId,
             clientRequestId = clientRequestId,
-            environmentId = envId,
+            environmentId = transportEnvId,
             threadId = scoped.threadId,
             payloadJson = queued.toString(),
             nowMs = clockMs(),
@@ -226,7 +240,7 @@ internal class LiveGoatCoreClientActions(
         )
         if (!saved) return CoreActionResult.Rejected("Could not save the message.")
         runtime.refreshOutboxSnapshots()
-        val attached = runtime.resolveAttachedSocket(envId)
+        val attached = runtime.resolveAttachedSocket(transportEnvId)
             ?: return CoreActionResult.QueuedOffline(entryId, "Queued in offline outbox; will send when host reconnects.")
         return runtime.dispatchReadyOutbox(attached, targetClientRequestId = clientRequestId, targetEntryId = entryId)
     }

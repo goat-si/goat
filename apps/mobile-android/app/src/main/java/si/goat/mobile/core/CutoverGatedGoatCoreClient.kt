@@ -452,6 +452,8 @@ class CutoverGatedGoatCoreClient private constructor(
     ) = gatedAction { it.answerInlineAsk(threadId, askId, answer, attachments) }
     override suspend fun dismissInlineAsk(threadId: String, askId: String) =
         gatedAction { it.dismissInlineAsk(threadId, askId) }
+    override suspend fun loadOlderThreadHistory(threadId: String) =
+        gatedAction { it.loadOlderThreadHistory(threadId) }
     override suspend fun retryOutboxItem(threadId: String, outboxId: String) =
         gatedAction { it.retryOutboxItem(threadId, outboxId) }
     override suspend fun cancelOutboxItem(threadId: String, outboxId: String) =
@@ -580,5 +582,4 @@ class CutoverGatedGoatCoreClient private constructor(
     override suspend fun hostMemoryAvailable(environmentId: String) = gatedValue { it.hostMemoryAvailable(environmentId) }
 
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = gatedPair { it.forkThreadFromMessage(threadId, messageId) }
-    override suspend fun loadOlderThreadHistory(threadId: String) = gatedAction { it.loadOlderThreadHistory(threadId) }
 }

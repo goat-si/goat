@@ -791,7 +791,10 @@ class LiveTF2AndroidUnwiredSweepTest {
                                     .put("text", "Older reply"),
                             )
                     }
-                    true to JSONObject().put("lines", JSONArray().put(line)).toString()
+                    true to JSONObject()
+                        .put("lines", JSONArray().put(line))
+                        .put("hasMore", pageCall == 1)
+                        .toString()
                 }
                 "change_thread" -> false to JSONObject().put("message", "Denied").toString()
                 else -> true to JSONObject().put("ok", true).toString()
@@ -827,7 +830,7 @@ class LiveTF2AndroidUnwiredSweepTest {
 
         val bot = live.goatBotFull("bot-1", "env-hub-1")
         val botAtt = GoatBotDraftAttachment("b1", "a.png", "image/png", 128L)
-        assertTrue(bot.uploadAttachments(listOf(botAtt)) is M4CResult.Failure)
+        assertTrue(bot.uploadAttachments(listOf(botAtt)) is M4CResult.Success)
         assertTrue(bot.sendMessageWithAttachments("hello", listOf(botAtt)) is M4CResult.Failure)
 
         // P1-2c: setThreadPersistenceEnabled propagates change_thread failure without mutating state

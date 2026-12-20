@@ -254,14 +254,13 @@ private fun ThreadFeedRowView(
             onLongPress = { onCopy(row.key, row.message) },
         )
         is ThreadFeedRow.Subagents -> {
-            var expanded by remember(row.key) { mutableStateOf(false) }
             ThreadSubagentGroup(
                 subagents = row.subagents,
                 statusSummary = subagentStatusSummary(row.statusCounts),
-                expanded = expanded,
+                expanded = row.expanded,
                 onToggle = {
                     onToggle()
-                    expanded = !expanded
+                    actions.onToggleWorkGroup(row.key)
                 },
                 onOpenChild = actions.onOpenThread,
             )

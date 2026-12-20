@@ -70,7 +70,11 @@ internal fun GoatDestinationRegistry.registerWorkspaceDestinations(
             threadRef = ref,
             coreClient = coreClient,
             onNavigateBack = { navigator.goBack() },
-            onOpenThread = threadLinkOpener(navigator, ref.environmentId),
+            onOpenThread = threadLinkOpener(
+                navigator = navigator,
+                environment = ref.environmentId,
+                workspaceProvider = { coreClient.workspace.value },
+            ),
             draftStore = draftStore,
             isPreviewDemoActive = isPreviewDemoActive,
         )

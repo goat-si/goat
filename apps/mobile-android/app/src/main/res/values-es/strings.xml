@@ -363,6 +363,8 @@
     <string name="adaptive_connect_hub_title">Conecta tu hub</string>
     <string name="adaptive_connect_hub_detail">Escanea el código QR que muestra tu hub para ver sus sesiones aquí.</string>
     <string name="adaptive_scan_qr_code">Escanear código QR</string>
+    <string name="adaptive_empty_bot_title">Selecciona un bot</string>
+    <string name="adaptive_empty_bot_detail">Elige un bot en la barra lateral para empezar a chatear.</string>
     <string name="adaptive_empty_thread_title">Selecciona un hilo</string>
     <string name="adaptive_empty_thread_detail">Elige un hilo de la barra lateral o inicia uno nuevo.</string>
     <string name="adaptive_empty_setting_title">Selecciona un ajuste</string>
