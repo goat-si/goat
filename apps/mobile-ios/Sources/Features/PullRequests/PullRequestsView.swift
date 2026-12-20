@@ -211,6 +211,7 @@ public struct PullRequestsView: View {
             if viewModel.loadState == .idle {
                 await viewModel.load()
             }
+            await viewModel.observeLiveRefreshes()
         }
         .task(id: viewModel.searchQuery) {
             let query = viewModel.searchQuery

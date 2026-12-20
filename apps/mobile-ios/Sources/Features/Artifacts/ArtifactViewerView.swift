@@ -52,6 +52,9 @@ public struct ArtifactViewerView: View {
         .task(id: ConnectionKey(connected: connected, connecting: connecting)) {
             await model.start(connected: connected, connecting: connecting)
         }
+        .task(id: connected) {
+            await model.observeLiveChanges(connected: connected)
+        }
     }
 
     private func gateScroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {

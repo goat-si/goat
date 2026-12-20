@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 // Durable artifacts on a paired machine, shaped like RN `features/artifacts/artifactsModel.ts`.
 // Kinds stay strings: the host may send a kind this app does not know (RN `ArtifactKind` is open).
@@ -275,7 +276,7 @@ public enum ArtifactsModel {
 
     /// Save-file name: unsafe characters become `_`, at most 100 characters (`ArtifactsBrowser.tsx:113-114`).
     public static func exportFileName(title: String, kind: String) -> String {
-        let ext = ["html": "html", "markdown": "md", "svg": "svg", "mermaid": "mmd", "chart_json": "json", "code": "txt"][kind] ?? "txt"
+        let ext = exportFormat(for: kind).fileExtension
         var name = ""
         var lastWasReplacement = false
         for character in title {
@@ -290,5 +291,147 @@ public enum ArtifactsModel {
         }
         name = String(name.prefix(100))
         return (name.isEmpty ? "artifact" : name) + "." + ext
+    }
+
+    /// Resolves the canonical export format for an artifact kind (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
+    public static func exportFormat(for kind: String) -> ArtifactExportFormat {
+        switch kind.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "html": return .html
+        case "markdown": return .markdown
+        case "svg": return .svg
+        case "mermaid": return .mermaid
+        case "chart_json": return .chartJSON
+        default: return .code
+        }
+    }
+
+    /// Builds a complete multi-format export descriptor (`fileName`, `mimeType`, `utType`, UTF-8 `data`)
+    /// for all 6 canonical artifact formats (`html`, `markdown`, `svg`, `mermaid`, `chart_json`, `code`).
+    public static func exportDescriptor(title: String, kind: String, text: String) -> ArtifactExportDescriptor {
+        let format = exportFormat(for: kind)
+        let normalizedName: String
+        if format == .code, let ext = explicitCodeExtension(from: title) {
+            let base = exportFileName(title: title, kind: kind)
+            if base.hasSuffix(".\(format.fileExtension)") {
+                let stem = String(base.dropLast(format.fileExtension.count + 1))
+                normalizedName = stem.hasSuffix(".\(ext)") ? stem : "\(stem).\(ext)"
+            } else {
+                normalizedName = base
+            }
+        } else {
+            normalizedName = exportFileName(title: title, kind: kind)
+        }
+        return ArtifactExportDescriptor(
+            format: format,
+            fileName: normalizedName,
+            fileExtension: format.fileExtension,
+            mimeType: format.mimeType,
+            utType: format.utType,
+            text: text,
+            data: Data(text.utf8)
+        )
+    }
+
+    private static func explicitCodeExtension(from title: String) -> String? {
+        guard let dot = title.lastIndex(of: "."), title.index(after: dot) < title.endIndex else {
+            return nil
+        }
+        let ext = title[title.index(after: dot)...].lowercased()
+        guard !ext.contains("/"), !ext.contains("\\"), sourceExtensions.contains(ext) else {
+            return nil
+        }
+        return ext
+    }
+}
+
+/// Live artifact change notification emitted from `subscribe_artifacts` (`HostFrame::ArtifactUpdated` / `artifact_changed`).
+public struct ArtifactChangeEvent: Sendable, Equatable {
+    public let machineID: String
+    public let artifact: ArtifactRecord
+    public let deleted: Bool
+    public let cacheEpoch: UInt64
+
+    public init(
+        machineID: String,
+        artifact: ArtifactRecord,
+        deleted: Bool,
+        cacheEpoch: UInt64
+    ) {
+        self.machineID = machineID
+        self.artifact = artifact
+        self.deleted = deleted
+        self.cacheEpoch = cacheEpoch
+    }
+}
+
+/// Canonical multi-format artifact export kinds (`crates/goat2-contracts/src/artifact.rs` `ArtifactKind`).
+public enum ArtifactExportFormat: String, Sendable, Equatable, Hashable, CaseIterable {
+    case html = "html"
+    case markdown = "markdown"
+    case svg = "svg"
+    case mermaid = "mermaid"
+    case chartJSON = "chart_json"
+    case code = "code"
+
+    public var fileExtension: String {
+        switch self {
+        case .html: return "html"
+        case .markdown: return "md"
+        case .svg: return "svg"
+        case .mermaid: return "mmd"
+        case .chartJSON: return "json"
+        case .code: return "txt"
+        }
+    }
+
+    public var mimeType: String {
+        switch self {
+        case .html: return "text/html; charset=utf-8"
+        case .markdown: return "text/markdown; charset=utf-8"
+        case .svg: return "image/svg+xml"
+        case .mermaid: return "text/plain; charset=utf-8"
+        case .chartJSON: return "application/json; charset=utf-8"
+        case .code: return "text/plain; charset=utf-8"
+        }
+    }
+
+    public var utType: UTType {
+        switch self {
+        case .html: return .html
+        case .markdown: return UTType(filenameExtension: "md") ?? .plainText
+        case .svg: return .svg
+        case .mermaid: return .plainText
+        case .chartJSON: return .json
+        case .code: return .plainText
+        }
+    }
+}
+
+/// Complete export artifact payload ready for ShareLink / Files export.
+public struct ArtifactExportDescriptor: Sendable, Equatable {
+    public let format: ArtifactExportFormat
+    public let fileName: String
+    public let fileExtension: String
+    public let mimeType: String
+    public let utType: UTType
+    public let text: String
+    public let data: Data
+
+    public init(
+        format: ArtifactExportFormat,
+        fileName: String,
+        fileExtension: String,
+        mimeType: String,
+        utType: UTType,
+        text: String,
+        data: Data
+    ) {
+        self.format = format
+        self.fileName = fileName
+        self.fileExtension = fileExtension
+        self.mimeType = mimeType
+        self.utType = utType
+        self.text = text
+        self.data = data
     }
 }

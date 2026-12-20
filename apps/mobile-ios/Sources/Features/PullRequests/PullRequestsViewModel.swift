@@ -448,4 +448,23 @@ public final class PullRequestsViewModel {
             rawEntries[idx] = updated
         }
     }
+
+    // MARK: - PAR-11 Live PR Refresh Subscription
+
+    public private(set) var lastRefreshEpoch: UInt64 = 0
+
+    /// Subscribes to `subscribe_pull_request_refreshes` while `PullRequestsView` is visible;
+    /// cancels cleanly and emits `unsubscribe` when the view disappears.
+    public func observeLiveRefreshes() async {
+        guard let liveSubs = coordinator.underlyingClient as? any GoatLiveSubscriptionsClientProtocol else {
+            return
+        }
+        let targetEnv = preferences.filtersDocument.environmentId
+        for await event in liveSubs.subscribePullRequestRefreshes(environmentID: targetEnv) {
+            if Task.isCancelled { break }
+            guard event.epoch != lastRefreshEpoch else { continue }
+            lastRefreshEpoch = event.epoch
+            await load(refresh: false)
+        }
+    }
 }

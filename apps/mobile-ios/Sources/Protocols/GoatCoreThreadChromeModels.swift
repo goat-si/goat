@@ -167,7 +167,10 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
     public var canOperateTerminal: Bool
     public var projectScripts: [ThreadProjectScript]
     public var terminalSessions: [ThreadTerminalSessionSummary]
+    /// Whether this forked worktree thread can merge back into its origin thread (`ClientFrame::MergeBack`).
     public var mergeBackAvailable: Bool
+    /// Explicit merge-back target metadata (`targetThreadId` + optional `runId`) when known from the host.
+    public var mergeBackTarget: ThreadMergeBackTarget?
     /// Another machine's thread (RN `decodeRemoteMachineThreadId`); it has no Search history (`ConversationFind.tsx:63-64`).
     public var isRemoteMachineThread: Bool
     /// Remote-machine notice (RN `ThreadRouteScreen.tsx:445-453`); also hides history and follow.
@@ -199,6 +202,7 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         projectScripts: [ThreadProjectScript] = [],
         terminalSessions: [ThreadTerminalSessionSummary] = [],
         mergeBackAvailable: Bool = false,
+        mergeBackTarget: ThreadMergeBackTarget? = nil,
         isRemoteMachineThread: Bool = false,
         remoteManagementReason: String? = nil,
         syncLabel: String? = nil,
@@ -223,7 +227,8 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
         self.canOperateTerminal = canOperateTerminal
         self.projectScripts = projectScripts
         self.terminalSessions = terminalSessions
-        self.mergeBackAvailable = mergeBackAvailable
+        self.mergeBackAvailable = mergeBackAvailable || mergeBackTarget != nil
+        self.mergeBackTarget = mergeBackTarget
         self.isRemoteMachineThread = isRemoteMachineThread
         self.remoteManagementReason = remoteManagementReason
         self.syncLabel = syncLabel
@@ -243,4 +248,393 @@ public struct ThreadChromeSnapshot: Sendable, Equatable {
     public var terminalLiveCount: Int {
         terminalSessions.filter(\.isLive).count
     }
+}
+
+// MARK: - PAR-07 Thread Worktree, Goal & Queue Control Models
+
+/// Origin thread target for a live `merge_back` RPC (`crates/goat2-contracts` `ClientFrame::MergeBack`).
+public struct ThreadMergeBackTarget: Sendable, Equatable, Hashable {
+    public let targetThreadID: String
+    public let runID: String?
+
+    public init(targetThreadID: String, runID: String? = nil) {
+        self.targetThreadID = targetThreadID
+        self.runID = runID
+    }
+}
+
+/// Closed-schema action for `ClientFrame::GoalControl` (`crates/goat2-contracts/src/goal.rs`).
+public enum ThreadGoalControlAction: String, Sendable, Equatable, Hashable, CaseIterable {
+    case resume
+    case pause
+    case clear
+}
+
+/// Decoded `ProviderGoal` returned inside `CommandValue.goalControl`.
+public struct ThreadProviderGoalSnapshot: Sendable, Equatable, Hashable {
+    public let objective: String
+    public let status: String
+    public let tokensUsed: UInt64?
+    public let tokenBudget: UInt64?
+    public let timeUsedSeconds: UInt64?
+    public let checks: UInt64?
+    public let lastCheck: String?
+
+    public init(
+        objective: String,
+        status: String,
+        tokensUsed: UInt64? = nil,
+        tokenBudget: UInt64? = nil,
+        timeUsedSeconds: UInt64? = nil,
+        checks: UInt64? = nil,
+        lastCheck: String? = nil
+    ) {
+        self.objective = objective
+        self.status = status
+        self.tokensUsed = tokensUsed
+        self.tokenBudget = tokenBudget
+        self.timeUsedSeconds = timeUsedSeconds
+        self.checks = checks
+        self.lastCheck = lastCheck
+    }
+}
+
+/// Decoded `CommandValue.goalControl` (`GoalControlResult`).
+public struct ThreadGoalControlResult: Sendable, Equatable, Hashable {
+    public let goal: ThreadProviderGoalSnapshot?
+    public let cleared: Bool
+
+    public init(goal: ThreadProviderGoalSnapshot?, cleared: Bool) {
+        self.goal = goal
+        self.cleared = cleared
+    }
+}
+
+/// Closed-schema action for `ClientFrame::PersistenceControl` (`crates/goat2-contracts/src/model.rs`).
+public enum ThreadPersistenceControlAction: String, Sendable, Equatable, Hashable, CaseIterable {
+    case pause
+    case resume
+}
+
+/// Decoded acknowledgement for `ClientFrame::PersistenceControl`.
+public struct ThreadPersistenceControlResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let runID: String?
+    public let accepted: Bool
+    public let deduped: Bool
+
+    public init(threadID: String, runID: String? = nil, accepted: Bool = true, deduped: Bool = false) {
+        self.threadID = threadID
+        self.runID = runID
+        self.accepted = accepted
+        self.deduped = deduped
+    }
+}
+
+/// Decoded acknowledgement for `ClientFrame::MergeBack`.
+public struct ThreadMergeBackResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let targetThreadID: String
+    public let runID: String?
+    public let accepted: Bool
+    public let deduped: Bool
+
+    public init(
+        threadID: String,
+        targetThreadID: String,
+        runID: String? = nil,
+        accepted: Bool = true,
+        deduped: Bool = false
+    ) {
+        self.threadID = threadID
+        self.targetThreadID = targetThreadID
+        self.runID = runID
+        self.accepted = accepted
+        self.deduped = deduped
+    }
+}
+
+/// Closed-schema restore mode for `ClientFrame::RestoreThreadWorkspace` (`WorkspaceRestoreMode`).
+public enum ThreadWorkspaceRestoreMode: String, Sendable, Equatable, Hashable, CaseIterable {
+    case restore
+    case fresh
+}
+
+/// Decoded `CommandValue.threadWorkspaceRestore` (`ThreadWorkspaceRestoreResult`).
+public struct ThreadWorkspaceRestoreResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let worktreePath: String
+    public let branch: String
+    public let headSHA: String
+    public let restoredFrom: String
+    public let setupScript: String
+    public let startedFrom: String?
+
+    public init(
+        threadID: String,
+        worktreePath: String,
+        branch: String,
+        headSHA: String,
+        restoredFrom: String,
+        setupScript: String,
+        startedFrom: String? = nil
+    ) {
+        self.threadID = threadID
+        self.worktreePath = worktreePath
+        self.branch = branch
+        self.headSHA = headSHA
+        self.restoredFrom = restoredFrom
+        self.setupScript = setupScript
+        self.startedFrom = startedFrom
+    }
+}
+
+/// Closed-schema `WorkspaceStrategy` for `ClientFrame::ChangeThreadWorkspace` (`crates/goat2-contracts/src/workspace.rs`).
+public enum ThreadWorkspaceStrategy: Sendable, Equatable, Hashable {
+    case root(branch: String? = nil)
+    case worktree(
+        baseRef: String? = nil,
+        branch: String? = nil,
+        startFromOrigin: Bool? = nil,
+        submodules: String? = nil,
+        repoURL: String? = nil,
+        githubRepo: String? = nil
+    )
+    case existingWorktree(worktreePath: String, branch: String? = nil)
+
+    public func wireObject() throws -> [String: Any] {
+        switch self {
+        case .root(let branch):
+            var dict: [String: Any] = ["type": "root"]
+            if let branch = Self.trimmedNonEmpty(branch) {
+                dict["branch"] = branch
+            }
+            return dict
+        case .worktree(let baseRef, let branch, let startFromOrigin, let submodules, let repoURL, let githubRepo):
+            let cleanRepoURL = Self.trimmedNonEmpty(repoURL)
+            let cleanGithubRepo = Self.trimmedNonEmpty(githubRepo)
+            if cleanRepoURL != nil && cleanGithubRepo != nil {
+                throw GoatCoreError.rpcFailure(message: "WorkspaceStrategy.worktree cannot set both repoUrl and githubRepo.")
+            }
+            var dict: [String: Any] = ["type": "worktree"]
+            if let baseRef = Self.trimmedNonEmpty(baseRef) { dict["baseRef"] = baseRef }
+            if let branch = Self.trimmedNonEmpty(branch) { dict["branch"] = branch }
+            if let startFromOrigin { dict["startFromOrigin"] = startFromOrigin }
+            if let submodules = Self.trimmedNonEmpty(submodules) { dict["submodules"] = submodules }
+            if let cleanRepoURL { dict["repoUrl"] = cleanRepoURL }
+            if let cleanGithubRepo { dict["githubRepo"] = cleanGithubRepo }
+            return dict
+        case .existingWorktree(let worktreePath, let branch):
+            let cleanPath = worktreePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleanPath.isEmpty else {
+                throw GoatCoreError.rpcFailure(message: "Existing worktree path cannot be empty.")
+            }
+            var dict: [String: Any] = [
+                "type": "existing_worktree",
+                "worktreePath": cleanPath,
+            ]
+            if let branch = Self.trimmedNonEmpty(branch) { dict["branch"] = branch }
+            return dict
+        }
+    }
+
+    private static func trimmedNonEmpty(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
+}
+
+/// Tri-state wire expectation matching Rust `Option<Option<T>>` (`omit`, `expectNull`, `expectValue`).
+public enum ThreadWorkspaceExpectation: Sendable, Equatable, Hashable {
+    case omit
+    case expectNull
+    case expectValue(String)
+}
+
+/// Decoded acknowledgement for `ClientFrame::ChangeThreadWorkspace`.
+public struct ThreadWorkspaceChangeResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let accepted: Bool
+    public let deduped: Bool
+
+    public init(threadID: String, accepted: Bool = true, deduped: Bool = false) {
+        self.threadID = threadID
+        self.accepted = accepted
+        self.deduped = deduped
+    }
+}
+
+/// Summary of one queued input returned inside `CommandValue.queueState` (`ThreadQueueSnapshot`).
+public struct ThreadQueuedInputSummary: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { inputID }
+    public let inputID: String
+    public let text: String
+    public let mode: String
+
+    public init(inputID: String, text: String, mode: String = "followup") {
+        self.inputID = inputID
+        self.text = text
+        self.mode = mode
+    }
+}
+
+/// Decoded `CommandValue.queueState` (`ThreadQueueSnapshot`).
+public struct ThreadQueueStateSnapshot: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let queueRevision: UInt64
+    public let held: Bool
+    public let queuedInputs: [ThreadQueuedInputSummary]
+
+    public init(
+        threadID: String,
+        queueRevision: UInt64,
+        held: Bool,
+        queuedInputs: [ThreadQueuedInputSummary]
+    ) {
+        self.threadID = threadID
+        self.queueRevision = queueRevision
+        self.held = held
+        self.queuedInputs = queuedInputs
+    }
+}
+
+/// Decoded acknowledgement for `ClientFrame::PromoteToSteer`.
+public struct ThreadPromoteToSteerResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let inputID: String
+    public let accepted: Bool
+    public let queueState: ThreadQueueStateSnapshot?
+
+    public init(
+        threadID: String,
+        inputID: String,
+        accepted: Bool = true,
+        queueState: ThreadQueueStateSnapshot? = nil
+    ) {
+        self.threadID = threadID
+        self.inputID = inputID
+        self.accepted = accepted
+        self.queueState = queueState
+    }
+}
+
+/// Closed-schema `StopHeldTurnOutcome` (`crates/goat2-contracts/src/subscribe/command_types.rs`).
+public enum ThreadStopHeldTurnOutcome: String, Sendable, Equatable, Hashable {
+    case stopped
+    case stopping
+    case none
+}
+
+/// Decoded `CommandValue.checkpointRevert` (`CheckpointRevertResult`).
+public struct ThreadCheckpointRevertResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let revertedToTurn: Int?
+    public let restoredFiles: Bool
+    public let restoredCommit: String?
+    public let undoAvailable: Bool
+
+    public init(
+        threadID: String,
+        revertedToTurn: Int?,
+        restoredFiles: Bool,
+        restoredCommit: String?,
+        undoAvailable: Bool
+    ) {
+        self.threadID = threadID
+        self.revertedToTurn = revertedToTurn
+        self.restoredFiles = restoredFiles
+        self.restoredCommit = restoredCommit
+        self.undoAvailable = undoAvailable
+    }
+}
+
+/// Decoded acknowledgement for `ClientFrame::ApproveWorktreeScript`.
+public struct ThreadApproveWorktreeScriptResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let runID: String?
+    public let accepted: Bool
+    public let deduped: Bool
+
+    public init(threadID: String, runID: String? = nil, accepted: Bool = true, deduped: Bool = false) {
+        self.threadID = threadID
+        self.runID = runID
+        self.accepted = accepted
+        self.deduped = deduped
+    }
+}
+
+/// Decoded acknowledgement for `ClientFrame::RetryThread`.
+public struct ThreadRetryResult: Sendable, Equatable, Hashable {
+    public let threadID: String
+    public let runID: String?
+    public let accepted: Bool
+    public let deduped: Bool
+
+    public init(threadID: String, runID: String? = nil, accepted: Bool = true, deduped: Bool = false) {
+        self.threadID = threadID
+        self.runID = runID
+        self.accepted = accepted
+        self.deduped = deduped
+    }
+}
+
+/// Closed-schema PAR-07 Thread Worktree, Goal & Queue Control RPC protocol.
+public protocol GoatThreadOpsControlClientProtocol: Sendable {
+    func controlThreadGoal(threadID: String, action: ThreadGoalControlAction) async throws -> ThreadGoalControlResult
+    func controlThreadPersistence(
+        threadID: String,
+        action: ThreadPersistenceControlAction,
+        expectedRunID: String
+    ) async throws -> ThreadPersistenceControlResult
+    func mergeBackThread(
+        threadID: String,
+        targetThreadID: String,
+        runID: String?
+    ) async throws -> ThreadMergeBackResult
+    func restoreThreadWorkspace(
+        threadID: String,
+        mode: ThreadWorkspaceRestoreMode
+    ) async throws -> ThreadWorkspaceRestoreResult
+    func changeThreadWorkspace(
+        threadID: String,
+        strategy: ThreadWorkspaceStrategy,
+        expectedWorktreePath: ThreadWorkspaceExpectation,
+        expectedBranch: ThreadWorkspaceExpectation
+    ) async throws -> ThreadWorkspaceChangeResult
+    func reorderQueuedMessages(
+        threadID: String,
+        inputIDs: [String],
+        expectedQueueRevision: UInt64?
+    ) async throws -> ThreadQueueStateSnapshot
+    func promoteQueuedToSteer(
+        threadID: String,
+        inputID: String
+    ) async throws -> ThreadPromoteToSteerResult
+    func stopHeldTurn(
+        threadID: String,
+        nativeTurnID: String
+    ) async throws -> ThreadStopHeldTurnOutcome
+    func revertThreadCheckpoint(
+        threadID: String,
+        turn: Int?,
+        restoreFiles: Bool,
+        undo: Bool?
+    ) async throws -> ThreadCheckpointRevertResult
+    func approveWorktreeScript(
+        threadID: String,
+        expectedRunID: String,
+        expectedDigest: String
+    ) async throws -> ThreadApproveWorktreeScriptResult
+    func resyncThreadItem(
+        environmentID: String?,
+        subID: String,
+        itemID: String
+    ) async throws
+    func retryThread(
+        threadID: String,
+        skipSetup: Bool?,
+        expectedRunID: String?
+    ) async throws -> ThreadRetryResult
 }

@@ -42,6 +42,9 @@ public struct ArtifactsBrowserView: View {
             .task(id: LoadKey(connected: connected, refreshKey: refreshKey)) {
                 await model.loadList(connected: connected)
             }
+            .task(id: connected) {
+                await model.observeLiveChanges(connected: connected)
+            }
     }
 
     @ViewBuilder

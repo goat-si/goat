@@ -542,4 +542,40 @@ public final class PullRequestDetailViewModel {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? fallback : raw
     }
+
+    // MARK: - PAR-11 Live PR Subscription & PAR-13 Diff File Contents
+
+    public private(set) var liveUpdateCount: Int = 0
+
+    /// Subscribes to `subscribe_pull_request` for this PR while the detail screen is mounted;
+    /// cancels cleanly and emits `unsubscribe` on view disappear.
+    public func observeLivePullRequest() async {
+        guard let liveSubs = coordinator.underlyingClient as? any GoatLiveSubscriptionsClientProtocol else {
+            return
+        }
+        for await _ in liveSubs.subscribePullRequest(target: target) {
+            if Task.isCancelled { break }
+            liveUpdateCount &+= 1
+            await loadAll()
+        }
+    }
+
+    /// Loads full old/new diff file contents via `pull_request_diff_file_contents` (`PAR-13`).
+    public func loadDiffFileContents(
+        commit: String? = nil,
+        changeType: PullRequestDiffChangeType,
+        oldPath: String,
+        newPath: String
+    ) async throws -> PullRequestDiffFileContentsSnapshot {
+        guard let ops = coordinator.underlyingClient as? any GoatGitAndWorkspaceOpsClientProtocol else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadPullRequestDiffFileContents")
+        }
+        return try await ops.loadPullRequestDiffFileContents(
+            target: target,
+            commit: commit,
+            changeType: changeType,
+            oldPath: oldPath,
+            newPath: newPath
+        )
+    }
 }
