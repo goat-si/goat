@@ -1,9 +1,112 @@
 import type { BrowserWindow } from "electron";
-import {
-  createMainWindowNavigationGuard,
-  createSubframeNavigationGuard,
-  isTrustedMainFrameWindowOpen,
-} from "./rendererNavigation.ts";
+
+/**
+ * The main window's will-navigate / will-redirect / window.open guards and trusted main-frame identity check:
+ * only the app's own pages may load there, because the preload hands them the host token (v1 DesktopWindow
+ * will-navigate guard; will-redirect added in GOAT 2, review r1-4). Kept out of the boot chunk via
+ * mainSubsystems.ts because no BrowserWindow exists before installSubsystems() runs.
+ */
+export interface WindowOpenFrameLike {
+  readonly url: string;
+  readonly parent?: unknown;
+  readonly frameTreeNodeId?: number;
+  readonly processId?: number;
+  readonly routingId?: number;
+  readonly detached?: boolean;
+  readonly isDestroyed?: () => boolean;
+}
+
+function isLiveFrame(frame: WindowOpenFrameLike | null | undefined): frame is WindowOpenFrameLike {
+  if (!frame || frame.detached === true) return false;
+  try {
+    if (typeof frame.isDestroyed === "function" && frame.isDestroyed()) return false;
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+/**
+ * True when `frame` is the live top-level main frame of `contents` and currently loaded at an app URL.
+ * Accepts either the exact same WebFrameMain object or a distinct wrapper with matching top-level frame identity.
+ */
+export function isTrustedMainFrame(
+  contents: { readonly mainFrame?: WindowOpenFrameLike | null; getURL?: () => string },
+  frame: WindowOpenFrameLike | null | undefined,
+  isAppUrl: (url: string | undefined) => boolean,
+): boolean {
+  try {
+    const top = contents.getURL?.();
+    if (!top || !isAppUrl(top)) return false;
+    const mainFrame = contents.mainFrame;
+    if (!isLiveFrame(frame) || !isLiveFrame(mainFrame)) return false;
+    if (!isAppUrl(frame.url)) return false;
+    if (frame === mainFrame) return true;
+    if (frame.parent !== null) return false;
+    if (isFiniteNumber(frame.frameTreeNodeId) && isFiniteNumber(mainFrame.frameTreeNodeId)) {
+      return frame.frameTreeNodeId === mainFrame.frameTreeNodeId;
+    }
+    if (
+      isFiniteNumber(frame.processId) &&
+      isFiniteNumber(frame.routingId) &&
+      isFiniteNumber(mainFrame.processId) &&
+      isFiniteNumber(mainFrame.routingId)
+    ) {
+      return frame.processId === mainFrame.processId && frame.routingId === mainFrame.routingId;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function isTrustedMainFrameWindowOpen(
+  c: { readonly mainFrame?: WindowOpenFrameLike | null; getURL?: () => string },
+  d: { readonly disposition?: string; readonly frame?: WindowOpenFrameLike | null; readonly userGesture?: boolean },
+  isAppUrl: (url: string | undefined) => boolean,
+): boolean {
+  const top = c.getURL?.();
+  if (!top || !isAppUrl(top)) return false;
+  if (d.frame !== undefined && !isTrustedMainFrame(c, d.frame, isAppUrl)) return false;
+  return (
+    d.userGesture !== false &&
+    (d.disposition === "foreground-tab" ||
+      d.disposition === "background-tab" ||
+      d.disposition === "new-window" ||
+      d.disposition === "default")
+  );
+}
+
+export function createMainWindowNavigationGuard(deps: {
+  readonly isAppUrl: (url: string) => boolean;
+  readonly openExternal: (url: string) => unknown;
+  readonly log: (message: string) => void;
+}): (kind: "navigate" | "redirect") => (event: { preventDefault(): void; readonly isMainFrame?: boolean; readonly url?: string }, url?: string) => void {
+  return (kind) => (ev, url) => {
+    const u = typeof url === "string" ? url : (ev.url ?? "");
+    if (deps.isAppUrl(u)) return;
+    ev.preventDefault();
+    if (ev.isMainFrame === false) deps.log("stopped subframe navigation");
+    else if (kind === "navigate") void deps.openExternal(u);
+    else deps.log("stopped a redirect away from the app; nothing was opened");
+  };
+}
+
+export const createSubframeNavigationGuard =
+  (deps: {
+    readonly isAppUrl: (url: string) => boolean;
+    readonly isAllowedSubframeUrl?: ((url: string) => boolean) | undefined;
+    readonly log: (message: string) => void;
+  }) =>
+  (d: { preventDefault(): void; readonly isMainFrame: boolean; readonly url: string }): void => {
+    if (d.isMainFrame !== false || deps.isAppUrl(d.url) || deps.isAllowedSubframeUrl?.(d.url) === true) return;
+    d.preventDefault();
+    deps.log("stopped subframe navigation");
+  };
 
 // Subframe-only navigation allowlist for desktop BrowserWindows (main + thread popout), kept out of the boot chunk
 // via mainSubsystems.ts because no window exists before installSubsystems() runs.

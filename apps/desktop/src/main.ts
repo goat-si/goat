@@ -666,6 +666,7 @@ function createWindow(): BrowserWindow {
   });
 
   lazy.attachMainWindowNavigation(win, { isAppUrl, isAllowedSubframeUrl, openExternalIfSafe, log });
+  lazy.installAppWindowContextMenu(win, log, { openExternal: openExternalIfSafe, isAppUrl });
   // #5630: scroll end, the update quit past beforeunload and wheel zoom, shared with thread popouts.
   attachAppWindowLifecycle(win, {
     platform: process.platform,
