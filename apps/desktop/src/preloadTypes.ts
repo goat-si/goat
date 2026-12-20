@@ -51,3 +51,9 @@ export type {
   StealthClipboardWriteRequest,
   StealthClipboardWriteResult,
 } from "./voice/stealthPasteboard.ts";
+export type {
+  DesktopLoginItemErrorCode,
+  DesktopLoginItemState,
+  DesktopLoginItemSystemState,
+  DesktopLoginItemUnsupportedReason,
+} from "./settings/loginItemSettings.ts";

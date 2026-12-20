@@ -574,12 +574,11 @@ function run(
         }
         case "DeleteRegKey": {
           const subkey = args[1] as string;
-          for (const key of [...disk.registryKeys.keys()]) {
-            if (key === subkey || key.startsWith(subkey + "\\")) disk.registryKeys.delete(key);
-          }
+          for (const key of [...disk.registryKeys.keys()]) { if (key === subkey || key.startsWith(subkey + "\\")) disk.registryKeys.delete(key); }
           if (disk.registryKeys.size === 0) disk.registry.clear();
           break;
         }
+        case "DeleteRegValue": disk.registryKeys.get(args[1] as string)?.delete(args[2] as string); break;
         default:
           assert.fail("unmodelled NSIS line: " + line);
       }

@@ -59,6 +59,7 @@ export interface SettingsSearchEntry {
   readonly scope: SettingsSearchScope;
   readonly keywords: ReadonlyArray<string>;
   readonly macOnly?: boolean;
+  readonly openAtLoginOnly?: boolean;
 }
 
 export interface GeneralSectionAnchor {
@@ -78,6 +79,7 @@ export interface SettingsSearchEntrySpec {
   readonly scope: SettingsSearchScope;
   readonly keywords: ReadonlyArray<string>;
   readonly macOnly?: boolean;
+  readonly openAtLoginOnly?: boolean;
 }
 
 const ENTRY_SPECS = new WeakMap<SettingsSearchEntry, SettingsSearchEntrySpec>();
@@ -94,6 +96,7 @@ export function defineSettingsSearchEntry(spec: SettingsSearchEntrySpec): Settin
     scope: spec.scope,
     keywords: spec.keywords,
     ...(spec.macOnly ? { macOnly: true } : {}),
+    ...(spec.openAtLoginOnly ? { openAtLoginOnly: true } : {}),
   };
   ENTRY_SPECS.set(entry, spec);
   return entry;
@@ -163,6 +166,18 @@ export const GENERAL_SETTINGS_SEARCH_ENTRIES: ReadonlyArray<SettingsSearchEntry>
     targetId: "language",
     scope: "device",
     keywords: ["locale", "i18n", "translation", "korean", "english", "japanese", "chinese", "system default"],
+  }),
+  defineSettingsSearchEntry({
+    id: "general-open-at-login",
+    titleKey: "settings.general.openAtLogin.title",
+    descriptionKey: "settings.general.openAtLogin.description",
+    sectionKey: "settings.group.general",
+    path: "/settings/general",
+    pageLabelKey: "settings.section.general",
+    targetId: "open-at-login",
+    scope: "device",
+    openAtLoginOnly: true,
+    keywords: ["startup", "autostart", "boot", "login", "login items", "launch", "windows", "macos", "mac", "시작", "로그인"],
   }),
   defineSettingsSearchEntry({
     id: "general-keep-awake",
@@ -845,12 +860,22 @@ function defaultIsMac(): boolean {
   return typeof window !== "undefined" && window.goat2Desktop?.platform === "darwin";
 }
 
+function defaultOpenAtLoginVisible(): boolean {
+  const bridge = typeof window === "undefined" ? undefined : window.goat2Desktop;
+  return Boolean(
+    bridge?.getLoginItemState &&
+    bridge.setLoginItemEnabled &&
+    (bridge.platform === "win32" || bridge.platform === "darwin"),
+  );
+}
+
 export function isSettingsSearchEntryVisible(
   entry: SettingsSearchEntry,
-  options?: { readonly isMac?: boolean },
+  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
 ): boolean {
-  if (!entry.macOnly) return true;
-  return options?.isMac ?? defaultIsMac();
+  if (entry.macOnly && !(options?.isMac ?? defaultIsMac())) return false;
+  if (entry.openAtLoginOnly && !(options?.openAtLogin ?? defaultOpenAtLoginVisible())) return false;
+  return true;
 }
 
 /** English title, section, page and description of a catalog entry, so English queries keep matching in every language. */
@@ -907,6 +932,7 @@ export function searchSettingsEntries(
   options?: {
     readonly path?: SettingsPagePath;
     readonly isMac?: boolean;
+    readonly openAtLogin?: boolean;
     readonly entries?: ReadonlyArray<SettingsSearchEntry>;
   },
 ): ReadonlyArray<SettingsSearchEntry> {
@@ -933,7 +959,7 @@ export function searchSettingsEntries(
 
 export function searchGeneralPageAndOtherSettings(
   query: string,
-  options?: { readonly isMac?: boolean },
+  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
 ): {
   readonly onThisPage: ReadonlyArray<SettingsSearchEntry>;
   readonly otherPages: ReadonlyArray<SettingsSearchEntry>;
@@ -951,7 +977,7 @@ export function searchGeneralPageAndOtherSettings(
 /** Returns every Settings page path that has at least one matching keyword entry (reusable by SettingsNav). */
 export function matchSettingsSectionPaths(
   query: string,
-  options?: { readonly isMac?: boolean },
+  options?: { readonly isMac?: boolean; readonly openAtLogin?: boolean },
 ): ReadonlySet<SettingsPagePath> {
   const matches = searchSettingsEntries(query, options);
   return new Set(matches.map((entry) => entry.path));

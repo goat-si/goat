@@ -41,6 +41,7 @@ import { useHostGeneralSettings, type HostGeneralSettingsState } from "./general
 import { FallbackToastProviders } from "./V1AppRootOverlay";
 import { ComposerSettingsSection, LanguageRow } from "./GeneralSettingsComposer";
 import { LocalOnlyNotice, SnoozeSettingsSections } from "./GeneralSettingsSnooze";
+import { OpenAtLoginRow } from "./OpenAtLoginRow.tsx";
 import {
   TextGenerationSection,
   type GeneralSettingsModelPickerSlotProps,
@@ -108,6 +109,7 @@ function GeneralDisplaySection({ host }: { readonly host: HostGeneralSettingsSta
     <SettingsSection id="general" title={webT("settings.section.general")}>
       <ToolCallVisibilityRow />
       <LanguageRow />
+      <OpenAtLoginRow />
       {/* v1 KeepAwakeSetting.tsx:9-38 @ 916b5ccc1b2 */}
       <SettingsRow
         id="keep-awake-while-agents-work"
