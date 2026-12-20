@@ -921,18 +921,18 @@ SPEECH_ENGINE_DEPLOY="$REPO/build/speech-engine-deploy"
 # Lane P3-T terminal: herdr-core `hc`, run by goat2-host (terminal::paths looks beside goat2-host,
 # so Contents/Resources/bin/hc). The release tarball is fetched over HTTPS only and must match the
 # SHA-256 pinned below for this machine's target, copied from
-# https://releases.herdr.dev/core/0.1.22/manifest.json; a target without a pinned SHA-256 refuses
+# https://releases.herdr.dev/core/0.1.23/manifest.json; a target without a pinned SHA-256 refuses
 # to build (fail-closed). A version bump updates HC_VERSION and every SHA-256 row from that version's
 # manifest.json. The version must equal goat2-host terminal::HC_PINNED_VERSION. Apache-2.0: LICENSE
 # and THIRD-PARTY-NOTICES ship beside it. Cached outside the build worktree (which is cleaned each build).
-HC_VERSION="0.1.22"
+HC_VERSION="0.1.23"
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) HC_TARGET="macos-aarch64" ;;
   *) HC_TARGET="" ;;
 esac
 # The Dev app bundles darwin arm64 binaries only (goat2-pen above), so only macos-aarch64 is pinned.
 case "$HC_TARGET" in
-  macos-aarch64) HC_SHA256="90798daadefa8d126b90ef0bcdbe9c7dda9c6cfbf011a247065ab5da348f350e" ;;
+  macos-aarch64) HC_SHA256="42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09" ;;
   *) echo "herdr-core $HC_VERSION has no pinned SHA-256 for $(uname -s) $(uname -m): not building" >&2; exit 1 ;;
 esac
 HC_URL="https://releases.herdr.dev/core/$HC_VERSION/herdr-core-$HC_TARGET.tar.gz"

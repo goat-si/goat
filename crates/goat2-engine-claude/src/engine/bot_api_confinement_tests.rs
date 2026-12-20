@@ -5,7 +5,7 @@ use super::tool_redaction_tests::{drain_events, test_inner_with_events};
 use super::*;
 
 fn confined_session() -> (
-    Inner,
+    Arc<Inner>,
     mpsc::UnboundedReceiver<EngineEvent>,
     mpsc::UnboundedReceiver<Outgoing>,
 ) {
@@ -18,7 +18,7 @@ fn confined_session() -> (
         state.turn = Some(Turn::new("turn-1".into(), None, None, None));
         state.permission_mode = PermissionMode::Default;
     }
-    (inner, events_rx, writer_rx)
+    (Arc::new(inner), events_rx, writer_rx)
 }
 
 fn written(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Value> {
@@ -91,6 +91,15 @@ fn confined_session_declines_command_file_permission_user_input_and_elicitation(
                 "requested_schema": {"type": "object"}
             }),
         ),
+        (
+            "ui_request",
+            json!({
+                "subtype": "ui_request",
+                "kind": "confirm",
+                "title": "Confirm deploy",
+                "message": "Proceed with deployment?"
+            }),
+        ),
     ];
     for (name, request) in cases {
         let (inner, mut events_rx, mut writer_rx) = confined_session();
@@ -100,6 +109,9 @@ fn confined_session_declines_command_file_permission_user_input_and_elicitation(
         let body = response_body(&frames[0]);
         if name == "elicitation" {
             assert_eq!(body["action"], "decline", "{name}");
+        } else if name == "ui_request" {
+            assert_eq!(body["action"], "decline", "{name}");
+            assert_eq!(body["error"], "ui_request_confined", "{name}");
         } else {
             assert_eq!(body["behavior"], "deny", "{name}");
             assert_eq!(body["toolUseID"], request["tool_use_id"], "{name}");

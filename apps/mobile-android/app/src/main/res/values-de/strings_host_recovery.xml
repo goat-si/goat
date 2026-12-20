@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="host_pair_again">%1$s erneut koppeln, um die Verbindung wiederherzustellen.</string>
+</resources>

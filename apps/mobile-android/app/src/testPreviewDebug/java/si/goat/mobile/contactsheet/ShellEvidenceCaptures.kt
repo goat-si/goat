@@ -16,13 +16,13 @@ import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertTrue
 import org.robolectric.android.controller.ActivityController
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.workspace.DockComposer
-import si.goat.mobile.ui.workspace.WorkspaceMuseDock
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.DockComposer
+import si.goat.mobile.navigation.WorkspaceMuseDock
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * Headless captures for the shell pull request that the contact sheet cannot take from the app: the dock's

@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::super::client::HcError;
+use super::super::conpty_dec9001::{
+    Dec9001InputSegment, Dec9001Snapshot, partition_dec9001_input_segments,
+    split_input_preserving_sequences,
+};
 use super::super::frame::FrameWriteFate;
 use super::super::lease::{
     AcquireTypingLease, LeaseAcquireResult, LeaseReleaseResult, LeaseTakeoverAudit,
@@ -95,6 +99,17 @@ impl AttachHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .effective_status()
+    }
+
+    /// Current tracked Windows ConPTY DEC `9001` (`win32-input-mode`) state for this attach.
+    pub fn dec9001_state(&self) -> Dec9001Snapshot {
+        self.0
+            .0
+            .control
+            .dec9001
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot()
     }
 }
 
@@ -396,7 +411,7 @@ impl TerminalService {
         let _gate = attached.control.input_order.lock().await;
         self.ensure_no_active_lease(address, attached)?;
         let guard = self.no_active_lease_guard(attached, extra);
-        for chunk in bytes.chunks(MAX_LEASED_INPUT_BYTES) {
+        for chunk in split_input_preserving_sequences(bytes, MAX_LEASED_INPUT_BYTES) {
             let deadline = goat2_engine_api::brain_deadline::call_brain_deadline();
             let (sent_tx, sent_rx) = oneshot::channel::<bool>();
             let commit: super::super::client::FrameCommit = Box::new(move || {
@@ -436,6 +451,95 @@ impl TerminalService {
     pub async fn write(&self, address: &str, bytes: &[u8]) -> Result<(), TerminalError> {
         let attached = self.live(address)?;
         self.write_unleased(address, &attached, bytes, None).await
+    }
+
+    /// Terminal-generated automatic protocol responses (such as Windows ConPTY DEC `9001` DECRPM
+    /// replies `CSI ? 9001 ; Ps $ y`). Serialized on the same per-pane `input_order` lock as user
+    /// input so responses never reorder or interleave mid-sequence, uses `frame::AUTOMATIC_INPUT`
+    /// when negotiated (falling back to `frame::DATA` on older cores), bypasses only an active
+    /// typing lease, and enforces revocation/ownership on every frame.
+    pub async fn write_automatic_input(
+        &self,
+        address: &str,
+        bytes: &[u8],
+    ) -> Result<(), TerminalError> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        let attached = self.live(address)?;
+        let _gate = attached.control.input_order.lock().await;
+        if attached.revoked.load(Ordering::Acquire) {
+            return Err(TerminalError::NotOwned(address.to_string()));
+        }
+        let attached_for_guard = attached.clone();
+        let guard: super::super::client::FrameGuard =
+            Arc::new(move || !attached_for_guard.revoked.load(Ordering::Acquire));
+        let kind = if attached.client.features().automatic_input {
+            super::super::frame::AUTOMATIC_INPUT
+        } else {
+            super::super::frame::DATA
+        };
+        for chunk in split_input_preserving_sequences(bytes, MAX_LEASED_INPUT_BYTES) {
+            let deadline = goat2_engine_api::brain_deadline::call_brain_deadline();
+            let (sent_tx, sent_rx) = oneshot::channel::<bool>();
+            let commit: super::super::client::FrameCommit = Box::new(move || {
+                let _ = sent_tx.send(deadline.is_some_and(|d| d.passed()));
+            });
+            attached
+                .client
+                .send_frame_guarded_with_commit(
+                    attached.channel,
+                    kind,
+                    chunk,
+                    Some(guard.clone()),
+                    Some(commit),
+                )
+                .await?;
+            match sent_rx.await {
+                Ok(false) => {}
+                Ok(true) => return Err(HcError::LateWrite.into()),
+                Err(_) if deadline.is_some_and(|d| d.passed()) => {
+                    return Err(HcError::BrainDeadline.into());
+                }
+                Err(_) => {
+                    if attached.revoked.load(Ordering::Acquire) {
+                        return Err(TerminalError::NotOwned(address.to_string()));
+                    }
+                    if deadline.is_some() || attached.client.is_closed() {
+                        return Err(HcError::Closed.into());
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        let dec9001_responses = partition_dec9001_input_segments(bytes)
+            .into_iter()
+            .filter(|seg| matches!(seg, Dec9001InputSegment::AutomaticDec9001Response(_)))
+            .count();
+        if dec9001_responses > 0 {
+            let mut tracker = attached
+                .control
+                .dec9001
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for _ in 0..dec9001_responses {
+                tracker.record_response_sent();
+            }
+        }
+        Ok(())
+    }
+
+    /// Current tracked Windows ConPTY DEC `9001` (`win32-input-mode`) state for an attached pane.
+    pub fn dec9001_state(&self, address: &str) -> Result<Dec9001Snapshot, TerminalError> {
+        let attached = self
+            .registered(address)
+            .ok_or_else(|| TerminalError::NotAttached(address.to_string()))?;
+        Ok(attached
+            .control
+            .dec9001
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .snapshot())
     }
 
     pub async fn write_guarded(

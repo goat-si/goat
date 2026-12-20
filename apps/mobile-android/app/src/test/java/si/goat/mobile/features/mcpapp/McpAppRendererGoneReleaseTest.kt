@@ -9,6 +9,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import si.goat.mobile.features.devtools.mcpapp.McpAppWebViewController
 
 /** A WebView whose renderer died is destroyed once on release, without loading anything first (review round 5). */
 @RunWith(RobolectricTestRunner::class)

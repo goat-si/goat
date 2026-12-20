@@ -16,8 +16,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.robolectric.android.controller.ActivityController
-import si.goat.mobile.MainActivity
-import si.goat.mobile.ui.workspace.WorkspaceTabViewModelsHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 
 /**
  * The phone shell in the running app (debug demo launch), per RN Android: launch tab, Back, the account menu,

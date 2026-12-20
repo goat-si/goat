@@ -657,7 +657,11 @@ fn ui_push_and_ui_request_control_subtypes_succeed_without_protocol_error() {
     assert_eq!(req_frame["type"], "control_response");
     assert_eq!(req_frame["response"]["subtype"], "success");
     assert_eq!(req_frame["response"]["request_id"], "req-ui-2");
-    assert_eq!(req_frame["response"]["response"]["action"], "cancel");
+    assert_eq!(req_frame["response"]["response"]["action"], "decline");
+    assert_eq!(
+        req_frame["response"]["response"]["error"],
+        "ui_request_ineligible"
+    );
 }
 
 #[test]

@@ -15,19 +15,22 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommand
-import si.goat.mobile.ui.adaptive.keyboard.HardwareKeyboardCommandRegistry
-import si.goat.mobile.ui.adaptive.keyboard.LocalHardwareKeyboardCommands
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommandRegistry
+import si.goat.mobile.features.adaptive.keyboard.LocalHardwareKeyboardCommands
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.features.threads.list.ThreadsScreen
+import si.goat.mobile.features.threads.list.ThreadsViewModel
+import si.goat.mobile.features.threads.list.rememberThreadsViewModel
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

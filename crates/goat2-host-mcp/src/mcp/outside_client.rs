@@ -13,14 +13,19 @@ const REPLY_WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(60);
 /// wait promises `still_running` with its cursor at its timeout, so its guard leaves room past
 /// the wait: the caller's run slot resume (local), or the Pen handshake (up to 30 s) and GOAT 1's
 /// 60 s answer margin (remote, HostThreadsMcpService.ts:760 @916b5ccc1b2). Only plain local waits keep 60 s.
+#[cfg(test)]
 pub(super) fn thread_wait_guard(a: &api::ThreadWaitArgs) -> std::time::Duration {
-    if a.host.is_none() && !a.reply_mode() {
+    thread_wait_guard_for(a, a.host.is_some())
+}
+
+pub(super) fn thread_wait_guard_for(a: &api::ThreadWaitArgs, remote: bool) -> std::time::Duration {
+    if !remote && !a.reply_mode() {
         return std::time::Duration::from_secs(60);
     }
     let wait = a.timeout_ms.map_or(REPLY_WAIT_MAX, |ms| {
         std::time::Duration::from_millis(ms).min(REPLY_WAIT_MAX)
     });
-    let margin = if a.host.is_some() { 95 } else { 15 };
+    let margin = if remote { 95 } else { 15 };
     wait + std::time::Duration::from_secs(margin)
 }
 

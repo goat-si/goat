@@ -8,7 +8,10 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.devtools.files.FilePreviewLoadState
+import si.goat.mobile.features.devtools.files.FilesBrowserViewModel
+import si.goat.mobile.features.devtools.files.WorkspacePathValidator
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesBrowserViewModelTest {

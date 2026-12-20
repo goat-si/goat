@@ -17,8 +17,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.GoatNativeApplication
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.app.GoatNativeApplication
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.PrivateKey
@@ -28,6 +28,11 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import si.goat.mobile.core.storage.KeyStoreLookup
+import si.goat.mobile.core.storage.LegacyExpoSecureStoreMigrator
+import si.goat.mobile.core.storage.MigrationFailureReason
+import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
+import si.goat.mobile.core.storage.SecureSecretStore
 
 /**
  * Fixture-DB cutover tests for R7-05 (`#6443` OPT-20-B moved RN's `goat.catalog.metadata.v2`

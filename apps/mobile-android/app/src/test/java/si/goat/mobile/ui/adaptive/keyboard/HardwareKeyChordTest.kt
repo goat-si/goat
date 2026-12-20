@@ -6,6 +6,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyChord
+import si.goat.mobile.features.adaptive.keyboard.HardwareKeyboardCommand
+import si.goat.mobile.features.adaptive.keyboard.THREAD_JUMP_COMMANDS
+import si.goat.mobile.features.adaptive.keyboard.commandFor
+import si.goat.mobile.features.adaptive.keyboard.threadJumpIndex
 
 /**
  * Pure JVM tests for [HardwareKeyboardCommand] wire encoding and [commandFor] chord mapping.

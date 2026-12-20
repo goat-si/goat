@@ -2,9 +2,9 @@ package si.goat.mobile.ui
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.ui.features.library.BotLibraryFilter
-import si.goat.mobile.ui.features.library.filterBotLibraryFiles
-import si.goat.mobile.core.BotLibraryFile
+import si.goat.mobile.features.library.memory.BotLibraryFilter
+import si.goat.mobile.features.library.memory.filterBotLibraryFiles
+import si.goat.mobile.features.bots.BotLibraryFile
 
 class LibraryBotFilesTest {
     @Test fun searchAndKindMatchPathsCaseInsensitively() {

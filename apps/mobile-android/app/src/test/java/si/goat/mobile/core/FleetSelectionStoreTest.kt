@@ -5,6 +5,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.transport.FleetKeyValueStore
+import si.goat.mobile.core.transport.FleetPreferences
+import si.goat.mobile.core.transport.FleetSelectionState
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

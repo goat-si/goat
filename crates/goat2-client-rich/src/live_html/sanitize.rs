@@ -1,0 +1,609 @@
+//! Strictly linear-time (`O(n)`) HTML5/SVG fragment sanitizer.
+//!
+//! Uses a quote-aware HTML5 tag & attribute tokenizer with fail-closed unclosed-element stripping,
+//! HTML character-reference decoding for SVG link schemes, and bounded fixed-point convergence
+//! to defeat nested tag/attribute splice payloads.
+
+use super::{LiveHtmlRenderMode, MAX_FRAGMENT_BYTES};
+
+const MAX_SANITIZE_PASSES: usize = 4;
+
+/// Strips dangerous tags, scripts (when static/streaming), inline event handler attributes,
+/// and dangerous SVG links from untrusted HTML/SVG fragments in strict linear time.
+pub fn sanitize_fragment(
+    raw_fragment: &str,
+    mode: LiveHtmlRenderMode,
+    strip_scripts: bool,
+) -> String {
+    let mut current = truncate_utf8_budget(raw_fragment, MAX_FRAGMENT_BYTES).to_owned();
+    let strip_script_surface = mode == LiveHtmlRenderMode::Svg || strip_scripts;
+    let is_svg = mode == LiveHtmlRenderMode::Svg;
+
+    for _ in 0..MAX_SANITIZE_PASSES {
+        let next = sanitize_once(&current, strip_script_surface, is_svg);
+        if next == current {
+            return next;
+        }
+        current = next;
+    }
+    current
+}
+
+fn truncate_utf8_budget(raw: &str, max_bytes: usize) -> &str {
+    if raw.len() <= max_bytes {
+        return raw;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    &raw[..end]
+}
+
+fn fold_char(ch: char) -> char {
+    match ch {
+        '\u{017F}' => 's',
+        '\u{212A}' => 'k',
+        c if c.is_ascii_uppercase() => c.to_ascii_lowercase(),
+        c => c,
+    }
+}
+
+fn fold_string(chars: &[char]) -> String {
+    chars.iter().copied().map(fold_char).collect()
+}
+
+fn is_tag_name_start(ch: char) -> bool {
+    ch.is_ascii_alphabetic() || matches!(ch, '\u{017F}' | '\u{212A}')
+}
+
+fn is_tag_name_char(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || matches!(ch, '-' | ':' | '_' | '\u{017F}' | '\u{212A}')
+}
+
+fn is_attr_name_char(ch: char) -> bool {
+    !ch.is_whitespace() && !matches!(ch, '/' | '>' | '=' | '"' | '\'' | '<')
+}
+
+fn is_forbidden_element(name: &str, strip_script_surface: bool, is_svg: bool) -> bool {
+    matches!(name, "iframe" | "object")
+        || (strip_script_surface && name == "script")
+        || (is_svg && name == "foreignobject")
+}
+
+fn is_forbidden_void_tag(name: &str) -> bool {
+    matches!(name, "base" | "embed" | "link")
+}
+
+#[derive(Debug)]
+struct ParsedAttr {
+    raw_name: String,
+    folded_name: String,
+    raw_value: Option<String>,
+    quote: Option<char>,
+}
+
+fn sanitize_once(input: &str, strip_script_surface: bool, is_svg: bool) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut skip_until: Option<String> = None;
+    let mut raw_text_until: Option<&'static str> = None;
+    let mut foreign_depth: usize = 0;
+
+    while i < len {
+        if let Some(target) = raw_text_until {
+            // Inside an allowed raw-text element (`<style>`, or `<script>` when scripts are allowed):
+            // preserve JS/CSS operators like `<` and `<<` verbatim until matching `</target ...>`.
+            if chars[i] == '<' && i + 1 < len && chars[i + 1] == '/' {
+                let name_start = i + 2;
+                let mut name_end = name_start;
+                while name_end < len && is_tag_name_char(chars[name_end]) {
+                    name_end += 1;
+                }
+                let end_name = fold_string(&chars[name_start..name_end]);
+                if end_name == target
+                    && (name_end == len
+                        || chars[name_end].is_whitespace()
+                        || matches!(chars[name_end], '>' | '/'))
+                {
+                    let close_pos = scan_to_tag_end(&chars, name_end);
+                    for &c in &chars[i..close_pos] {
+                        out.push(c);
+                    }
+                    raw_text_until = None;
+                    i = close_pos;
+                    continue;
+                }
+            }
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+
+        if let Some(ref target) = skip_until {
+            // Inside a forbidden element: discard everything until matching `</target ...>` or EOF.
+            if chars[i] == '<' && i + 1 < len && chars[i + 1] == '/' {
+                let name_start = i + 2;
+                let mut name_end = name_start;
+                while name_end < len && is_tag_name_char(chars[name_end]) {
+                    name_end += 1;
+                }
+                let end_name = fold_string(&chars[name_start..name_end]);
+                if end_name == *target
+                    && (name_end == len
+                        || chars[name_end].is_whitespace()
+                        || matches!(chars[name_end], '>' | '/'))
+                {
+                    let close_pos = scan_to_tag_end(&chars, name_end);
+                    skip_until = None;
+                    i = close_pos;
+                    continue;
+                }
+            }
+            i += 1;
+            continue;
+        }
+
+        if chars[i] != '<' {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+
+        // Strip HTML comments entirely (closing on abrupt `<!-->` / `<!--->` as well as `-->` / `--!>`),
+        // failing closed to EOF when unclosed so comment parser differentials cannot smuggle tags.
+        if i + 3 < len && chars[i + 1] == '!' && chars[i + 2] == '-' && chars[i + 3] == '-' {
+            if let Some(end_idx) = find_comment_end(&chars, i + 4) {
+                i = end_idx;
+            } else {
+                break;
+            }
+            continue;
+        }
+
+        // Closing tag `</name ...>`
+        if i + 1 < len && chars[i + 1] == '/' {
+            let name_start = i + 2;
+            if name_start < len && is_tag_name_start(chars[name_start]) {
+                let mut name_end = name_start;
+                while name_end < len && is_tag_name_char(chars[name_end]) {
+                    name_end += 1;
+                }
+                let folded = fold_string(&chars[name_start..name_end]);
+                if matches!(folded.as_str(), "svg" | "math") {
+                    foreign_depth = foreign_depth.saturating_sub(1);
+                }
+                let after_close = scan_to_tag_end(&chars, name_end);
+                if is_forbidden_element(&folded, strip_script_surface, is_svg)
+                    || is_forbidden_void_tag(&folded)
+                {
+                    i = after_close;
+                    continue;
+                }
+                for &c in &chars[i..after_close] {
+                    out.push(c);
+                }
+                i = after_close;
+                continue;
+            }
+            out.push('<');
+            i += 1;
+            continue;
+        }
+
+        // Start tag `<name ...>`
+        if i + 1 < len && is_tag_name_start(chars[i + 1]) {
+            let name_start = i + 1;
+            let mut name_end = name_start;
+            while name_end < len && is_tag_name_char(chars[name_end]) {
+                name_end += 1;
+            }
+
+            // Defeat splice attacks like `<scr<script></script>ipt>`: if `<` immediately follows
+            // a partial tag name without closing, escape the outer `<` and re-parse from inner `<`.
+            if name_end < len && chars[name_end] == '<' {
+                out.push_str("&lt;");
+                for &c in &chars[name_start..name_end] {
+                    out.push(c);
+                }
+                i = name_end;
+                continue;
+            }
+
+            let raw_name: String = chars[name_start..name_end].iter().collect();
+            let folded_name = fold_string(&chars[name_start..name_end]);
+
+            let (attrs, self_closing, closed, next_idx, hit_nested_lt) =
+                parse_tag_attributes(&chars, name_end);
+
+            if hit_nested_lt {
+                // Re-parse from the nested `<` after neutralizing the outer unclosed `<`.
+                out.push_str("&lt;");
+                i += 1;
+                continue;
+            }
+
+            let is_meta_http_equiv =
+                folded_name == "meta" && attrs.iter().any(|a| a.folded_name == "http-equiv");
+
+            if !closed {
+                // Unclosed tag at EOF: drop forbidden tags (including unclosed `<meta ...`) fail-closed.
+                if is_forbidden_element(&folded_name, strip_script_surface, is_svg)
+                    || is_forbidden_void_tag(&folded_name)
+                    || folded_name == "meta"
+                {
+                    break;
+                }
+                // For unclosed benign tags at EOF, also strip any dangerous attributes.
+                write_reconstructed_tag(
+                    &mut out,
+                    &raw_name,
+                    &attrs,
+                    self_closing,
+                    false,
+                    strip_script_surface,
+                    is_svg,
+                );
+                break;
+            }
+
+            if is_forbidden_element(&folded_name, strip_script_surface, is_svg) {
+                if !self_closing {
+                    skip_until = Some(folded_name);
+                }
+                i = next_idx;
+                continue;
+            }
+
+            if is_forbidden_void_tag(&folded_name) || is_meta_http_equiv {
+                i = next_idx;
+                continue;
+            }
+
+            write_reconstructed_tag(
+                &mut out,
+                &raw_name,
+                &attrs,
+                self_closing,
+                true,
+                strip_script_surface,
+                is_svg,
+            );
+            if !self_closing {
+                if matches!(folded_name.as_str(), "svg" | "math") {
+                    foreign_depth = foreign_depth.saturating_add(1);
+                }
+                if folded_name == "script" && !strip_script_surface {
+                    raw_text_until = Some("script");
+                } else if folded_name == "style" && !is_svg && foreign_depth == 0 {
+                    // Only treat HTML `<style>` as raw text; inside `<svg>`/`<math>` foreign content,
+                    // browsers parse `<style>` in Data state so child tags must be tokenized and stripped.
+                    raw_text_until = Some("style");
+                }
+            }
+            i = next_idx;
+            continue;
+        }
+
+        // Defeat deep `<<<<<script></script>script>` splice chains: a bare `<` immediately
+        // before another `<` outside raw-text elements is neutralized to `&lt;`.
+        if i + 1 < len && chars[i + 1] == '<' {
+            out.push_str("&lt;");
+        } else {
+            out.push(chars[i]);
+        }
+        i += 1;
+    }
+
+    out
+}
+
+/// Finds the end of an HTML5 comment starting immediately after `<!--`, handling abrupt
+/// closures (`<!-->`, `<!--->`) as well as standard `-->` and `--!>` (WHATWG 13.2.5.45-51).
+fn find_comment_end(chars: &[char], from: usize) -> Option<usize> {
+    if chars.get(from) == Some(&'>') {
+        return Some(from + 1);
+    }
+    if chars.get(from) == Some(&'-') && chars.get(from + 1) == Some(&'>') {
+        return Some(from + 2);
+    }
+    let mut pos = from;
+    while pos + 2 < chars.len() {
+        if chars[pos] == '-' && chars[pos + 1] == '-' {
+            if chars[pos + 2] == '>' {
+                return Some(pos + 3);
+            }
+            if chars[pos + 2] == '!' && chars.get(pos + 3) == Some(&'>') {
+                return Some(pos + 4);
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// Scans forward to the first unquoted `>` (returning the index after `>`, or `chars.len()` at EOF).
+fn scan_to_tag_end(chars: &[char], from: usize) -> usize {
+    let mut pos = from;
+    let mut quote: Option<char> = None;
+    while pos < chars.len() {
+        let ch = chars[pos];
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            }
+        } else if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch == '>' {
+            return pos + 1;
+        }
+        pos += 1;
+    }
+    chars.len()
+}
+
+/// Quote-aware HTML5 attribute parser handling whitespace, `/` separators, and adjacent quoted attrs.
+/// Returns `(attrs, self_closing, closed, next_index, hit_nested_lt)`.
+fn parse_tag_attributes(chars: &[char], from: usize) -> (Vec<ParsedAttr>, bool, bool, usize, bool) {
+    let len = chars.len();
+    let mut pos = from;
+    let mut attrs = Vec::new();
+    let mut self_closing = false;
+
+    while pos < len {
+        // Skip whitespace and standalone `/` attribute separators (`<img/onerror=1>`).
+        while pos < len && (chars[pos].is_whitespace() || chars[pos] == '/') {
+            if chars[pos] == '/' && pos + 1 < len && chars[pos + 1] == '>' {
+                self_closing = true;
+                return (attrs, self_closing, true, pos + 2, false);
+            }
+            pos += 1;
+        }
+        if pos >= len {
+            return (attrs, self_closing, false, len, false);
+        }
+        if chars[pos] == '>' {
+            return (attrs, self_closing, true, pos + 1, false);
+        }
+        if chars[pos] == '<' {
+            return (attrs, self_closing, false, pos, true);
+        }
+
+        // Read attribute name.
+        let attr_start = pos;
+        while pos < len && is_attr_name_char(chars[pos]) {
+            pos += 1;
+        }
+        if pos == attr_start {
+            // Unexpected delimiter like stray quote or `=`; skip 1 char to guarantee progress.
+            pos += 1;
+            continue;
+        }
+        let raw_name: String = chars[attr_start..pos].iter().collect();
+        let folded_name = fold_string(&chars[attr_start..pos]);
+
+        // Optional whitespace before `=`.
+        let mut look = pos;
+        while look < len && chars[look].is_whitespace() {
+            look += 1;
+        }
+
+        let (raw_value, quote) = if look < len && chars[look] == '=' {
+            pos = look + 1;
+            while pos < len && chars[pos].is_whitespace() {
+                pos += 1;
+            }
+            if pos >= len {
+                (Some(String::new()), None)
+            } else if chars[pos] == '"' || chars[pos] == '\'' {
+                let q = chars[pos];
+                pos += 1;
+                let val_start = pos;
+                while pos < len && chars[pos] != q {
+                    pos += 1;
+                }
+                let val: String = chars[val_start..pos].iter().collect();
+                if pos < len {
+                    pos += 1; // consume closing quote
+                }
+                (Some(val), Some(q))
+            } else {
+                let val_start = pos;
+                while pos < len && !chars[pos].is_whitespace() && chars[pos] != '>' {
+                    if chars[pos] == '/' && pos + 1 < len && chars[pos + 1] == '>' {
+                        break;
+                    }
+                    pos += 1;
+                }
+                let val: String = chars[val_start..pos].iter().collect();
+                (Some(val), None)
+            }
+        } else {
+            (None, None)
+        };
+
+        attrs.push(ParsedAttr {
+            raw_name,
+            folded_name,
+            raw_value,
+            quote,
+        });
+    }
+
+    (attrs, self_closing, false, len, false)
+}
+
+fn write_reconstructed_tag(
+    out: &mut String,
+    raw_name: &str,
+    attrs: &[ParsedAttr],
+    self_closing: bool,
+    closed: bool,
+    strip_script_surface: bool,
+    is_svg: bool,
+) {
+    out.push('<');
+    out.push_str(raw_name);
+    for attr in attrs {
+        if strip_script_surface && attr.folded_name.len() >= 3 && attr.folded_name.starts_with("on")
+        {
+            continue;
+        }
+        if is_svg
+            && matches!(attr.folded_name.as_str(), "href" | "xlink:href" | "src")
+            && attr
+                .raw_value
+                .as_deref()
+                .is_some_and(is_dangerous_svg_link_value)
+        {
+            continue;
+        }
+        out.push(' ');
+        out.push_str(&attr.raw_name);
+        if let Some(val) = &attr.raw_value {
+            out.push('=');
+            match attr.quote {
+                Some(q) => {
+                    out.push(q);
+                    out.push_str(val);
+                    out.push(q);
+                }
+                None => out.push_str(val),
+            }
+        }
+    }
+    if self_closing {
+        out.push_str("/>");
+    } else if closed {
+        out.push('>');
+    }
+}
+
+fn is_dangerous_svg_link_value(raw_value: &str) -> bool {
+    let decoded = decode_html_entities(raw_value);
+    let normalized: String = decoded
+        .chars()
+        .filter(|&c| (c as u32) > 0x20 && !c.is_whitespace())
+        .map(fold_char)
+        .collect();
+
+    if normalized.is_empty() || normalized.starts_with('#') {
+        return false;
+    }
+    if normalized.starts_with("//")
+        || normalized.starts_with("javascript:")
+        || normalized.starts_with("vbscript:")
+        || normalized.starts_with("data:text/html")
+        || normalized.starts_with("data:image/svg")
+        || normalized.starts_with("http:")
+        || normalized.starts_with("https:")
+        || normalized.starts_with("file:")
+        || normalized.starts_with("blob:")
+    {
+        return true;
+    }
+    // Fail closed on any other URI scheme except safe raster `data:image/*`.
+    if let Some(colon_idx) = normalized.find(':') {
+        let before = &normalized[..colon_idx];
+        if !before.contains('/') && !before.contains('?') && !before.contains('#') {
+            return !(normalized.starts_with("data:image/png;")
+                || normalized.starts_with("data:image/jpeg;")
+                || normalized.starts_with("data:image/jpg;")
+                || normalized.starts_with("data:image/gif;")
+                || normalized.starts_with("data:image/webp;"));
+        }
+    }
+    false
+}
+
+/// Decodes numeric (`&#106;`, `&#x6a;`) and common named HTML character references
+/// (including optional semicolon for legacy HTML5 compatibility) in linear time.
+fn decode_html_entities(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'&'
+            && let Some((decoded, consumed)) = decode_entity_at(&input[i..])
+        {
+            out.push(decoded);
+            i += consumed;
+            continue;
+        }
+        let ch = input[i..].chars().next().unwrap_or(' ');
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn decode_entity_at(slice: &str) -> Option<(char, usize)> {
+    let rest = slice.strip_prefix('&')?;
+    if let Some(num_rest) = rest.strip_prefix('#') {
+        let (is_hex, digits_start) = if let Some(h) = num_rest
+            .strip_prefix('x')
+            .or_else(|| num_rest.strip_prefix('X'))
+        {
+            (true, h)
+        } else {
+            (false, num_rest)
+        };
+        let digit_len = digits_start
+            .bytes()
+            .take_while(|b| {
+                if is_hex {
+                    b.is_ascii_hexdigit()
+                } else {
+                    b.is_ascii_digit()
+                }
+            })
+            .count();
+        if digit_len == 0 {
+            return None;
+        }
+        let radix: u32 = if is_hex { 16 } else { 10 };
+        let mut val: u32 = 0;
+        for &b in &digits_start.as_bytes()[..digit_len] {
+            let d = match b {
+                b'0'..=b'9' => u32::from(b - b'0'),
+                b'a'..=b'f' => u32::from(b - b'a' + 10),
+                b'A'..=b'F' => u32::from(b - b'A' + 10),
+                _ => 0,
+            };
+            val = val.saturating_mul(radix).saturating_add(d).min(0x11_0000);
+        }
+        let ch = if val == 0 {
+            '\u{FFFD}'
+        } else {
+            char::from_u32(val).unwrap_or('\u{FFFD}')
+        };
+        let prefix_len = 2 + usize::from(is_hex);
+        let semi = usize::from(digits_start.as_bytes().get(digit_len) == Some(&b';'));
+        return Some((ch, prefix_len + digit_len + semi));
+    }
+
+    let name_len = rest
+        .bytes()
+        .take(16)
+        .take_while(u8::is_ascii_alphanumeric)
+        .count();
+    if name_len == 0 {
+        return None;
+    }
+    let name = &rest[..name_len];
+    let has_semi = rest.as_bytes().get(name_len) == Some(&b';');
+    let ch = match name.to_ascii_lowercase().as_str() {
+        "colon" => ':',
+        "tab" => '\t',
+        "newline" => '\n',
+        "amp" => '&',
+        "lt" => '<',
+        "gt" => '>',
+        "quot" => '"',
+        "apos" => '\'',
+        _ => return None,
+    };
+    Some((ch, 1 + name_len + usize::from(has_semi)))
+}

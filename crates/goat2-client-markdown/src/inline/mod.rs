@@ -1,7 +1,7 @@
 //! Inline parsing: the commonmark.js delimiter algorithm, emitted as flat styled runs.
 //!
 //! Linear time on any input:
-//! - emphasis uses `openers_bottom` per (character, can open, run length % 3);
+//! - emphasis uses `openers_bottom` per (character, can open, run length % 6);
 //! - code spans find closers in a per-length index of backtick runs whose cursors only move forward;
 //! - only the nearest bracket is tried at `]`, and "links cannot contain links" is a watermark on the
 //!   bracket stack (images do not move it);
@@ -13,7 +13,6 @@
 //! web's pipeline): `**한글(강조)**입니다` is strong. Raw HTML stays text; reference links are not
 //! resolved (a later definition would rewrite a settled block).
 
-use crate::entities::lookup_entity;
 use crate::model::{
     LinkKind, RichText, RunKind, STYLE_EMPHASIS, STYLE_STRIKETHROUGH, STYLE_STRONG,
 };
@@ -21,7 +20,11 @@ use crate::span::Utf16Index;
 use std::collections::HashMap;
 
 mod autolink;
+mod classify;
 mod emit;
+
+pub(crate) use classify::{decode_text, is_cjk, is_currency_safe_inline_dollar, is_unicode_punct};
+use classify::{flanking, is_autolink_letter, is_special, parse_entity};
 
 const BACKTICK: u8 = b'\x60';
 const MAX_DESTINATION_PARENS: usize = 32;
@@ -203,121 +206,6 @@ impl RunsByLength {
         }
         runs.get(*cursor).copied()
     }
-}
-
-pub(crate) fn is_unicode_punct(c: char) -> bool {
-    if c.is_ascii() {
-        return c.is_ascii_punctuation();
-    }
-    matches!(c as u32,
-        0x00A1..=0x00A9 | 0x00AB..=0x00AC | 0x00AE..=0x00B1 | 0x00B4 | 0x00B6..=0x00B8 | 0x00BB | 0x00BF
-        | 0x00D7 | 0x00F7 | 0x2010..=0x2027 | 0x2030..=0x205E | 0x20A0..=0x20C0 | 0x2100..=0x214F
-        | 0x2190..=0x23FF | 0x2500..=0x27BF | 0x2900..=0x2BFF | 0x2E00..=0x2E7F | 0x3001..=0x3003
-        | 0x3008..=0x3020 | 0x3030 | 0x303D | 0x30FB | 0xFE10..=0xFE19 | 0xFE30..=0xFE6F | 0xFF01..=0xFF0F
-        | 0xFF1A..=0xFF20 | 0xFF3B..=0xFF40 | 0xFF5B..=0xFF65 | 0xFFE0..=0xFFEE | 0x1F000..=0x1FAFF)
-}
-
-/// Hangul, kana, CJK ideographs and CJK punctuation / full-width forms.
-pub(crate) fn is_cjk(c: char) -> bool {
-    matches!(c as u32,
-        0x1100..=0x11FF | 0x2E80..=0x2FDF | 0x3000..=0x303F | 0x3040..=0x30FF | 0x3100..=0x318F
-        | 0x31A0..=0x31FF | 0x3200..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF
-        | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
-}
-
-/// (left-flanking, right-flanking) for a delimiter run between `before` and `after` (`\n` at the
-/// edges). A CJK character on the far side counts like whitespace next to punctuation.
-fn flanking(before: char, after: char) -> (bool, bool) {
-    let (bw, aw) = (before.is_whitespace(), after.is_whitespace());
-    let (bp, ap) = (is_unicode_punct(before), is_unicode_punct(after));
-    let left = !aw && (!ap || bw || bp || is_cjk(before));
-    let right = !bw && (!bp || aw || ap || is_cjk(after));
-    (left, right)
-}
-
-fn is_special(b: u8) -> bool {
-    matches!(
-        b,
-        b'\n' | b'\\' | BACKTICK | b'$' | b'*' | b'_' | b'~' | b'[' | b'!' | b']' | b'<' | b'&'
-    )
-}
-
-fn is_autolink_letter(b: u8) -> bool {
-    matches!(b, b'h' | b'H' | b'w' | b'W' | b'g' | b'G')
-}
-
-/// Decodes backslash escapes and entities (link destinations and titles, code info strings).
-pub(crate) fn decode_text(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = String::with_capacity(s.len());
-    let mut i = 0;
-    let mut copied = 0;
-    while i < b.len() {
-        match b[i] {
-            b'\\' if b.get(i + 1).is_some_and(|c| c.is_ascii_punctuation()) => {
-                out.push_str(&s[copied..i]);
-                out.push(b[i + 1] as char);
-                i += 2;
-                copied = i;
-            }
-            b'&' => match parse_entity(b, i) {
-                Some((decoded, end)) => {
-                    out.push_str(&s[copied..i]);
-                    out.push_str(&decoded);
-                    i = end;
-                    copied = i;
-                }
-                None => i += 1,
-            },
-            _ => i += 1,
-        }
-    }
-    out.push_str(&s[copied..]);
-    out
-}
-
-/// `&name;`, `&#123;` or `&#x1F600;` at `p`: the decoded text and the end. Scans at most 33 bytes.
-fn parse_entity(b: &[u8], p: usize) -> Option<(String, usize)> {
-    let mut i = p + 1;
-    if b.get(i) == Some(&b'#') {
-        i += 1;
-        let hex = matches!(b.get(i), Some(b'x' | b'X'));
-        if hex {
-            i += 1;
-        }
-        let start = i;
-        let max = if hex { 6 } else { 7 };
-        while i < b.len()
-            && i - start < max
-            && (if hex {
-                b[i].is_ascii_hexdigit()
-            } else {
-                b[i].is_ascii_digit()
-            })
-        {
-            i += 1;
-        }
-        if i == start || b.get(i) != Some(&b';') {
-            return None;
-        }
-        let digits = std::str::from_utf8(&b[start..i]).ok()?;
-        let code = u32::from_str_radix(digits, if hex { 16 } else { 10 }).ok()?;
-        let c = if code == 0 {
-            '\u{FFFD}'
-        } else {
-            char::from_u32(code).unwrap_or('\u{FFFD}')
-        };
-        return Some((c.to_string(), i + 1));
-    }
-    let start = i;
-    while i < b.len() && i - start < 32 && b[i].is_ascii_alphanumeric() {
-        i += 1;
-    }
-    if i == start || b.get(i) != Some(&b';') || !b[start].is_ascii_alphabetic() {
-        return None;
-    }
-    let name = std::str::from_utf8(&b[start..i]).ok()?;
-    lookup_entity(name).map(|v| (v.to_string(), i + 1))
 }
 
 /// Destination range, optional title range and end of an inline link's `(...)` tail.
@@ -560,7 +448,9 @@ impl Parser<'_> {
     }
 
     // This renderer displays formulas as source. Keep the markers and their contents
-    // together so emphasis cannot consume a subscript or cross a formula boundary.
+    // together so emphasis cannot consume a subscript or cross a formula boundary, while
+    // never mistaking currency ranges (`$100-$200`, `$10/$20`, `$100 and **$200**-$300`)
+    // for inline math.
     fn literal_math(&mut self) {
         let at = self.pos;
         let b = self.b;
@@ -574,7 +464,7 @@ impl Parser<'_> {
                 .dollars
                 .get_or_insert_with(|| RunsByLength::build(b, b'$'));
             if let Some(close) = dollars.closer(width, end)
-                && (width == 2 || !b[close - 1].is_ascii_whitespace())
+                && (width == 2 || is_currency_safe_inline_dollar(self.t, end, close))
             {
                 end = close + width;
             }
@@ -678,14 +568,13 @@ impl Parser<'_> {
         let (left, right) = flanking(before, after);
         let (can_open, can_close) = if ch == b'_' {
             (
-                // Only relax intraword underscores against punctuation on the inside.
+                // Relax intraword underscores for CJK+punctuation boundaries, and for double+
+                // CJK-flanked `__` bold runs while keeping single intraword `_` (e.g.
+                // `snake_case_name`, `한국어_일반_단어`) literal.
                 left && (!right
                     || is_unicode_punct(before)
-                    || (is_cjk(before) && is_unicode_punct(after))),
-                right
-                    && (!left
-                        || is_unicode_punct(after)
-                        || (is_cjk(after) && is_unicode_punct(before))),
+                    || (is_cjk(before) && (is_unicode_punct(after) || (n >= 2 && is_cjk(after))))),
+                right && (!left || is_unicode_punct(after) || is_cjk(after)),
             )
         } else {
             (left, right)
@@ -725,8 +614,8 @@ impl Parser<'_> {
     }
 
     fn process_emphasis(&mut self, bottom: Option<usize>) {
-        // openers_bottom[char][can_open][orig % 3]
-        let mut openers_bottom = [[[bottom; 3]; 2]; 3];
+        // openers_bottom[char][can_open][orig % 6] (tracks both mod-3 and parity for even-pair runs)
+        let mut openers_bottom = [[[bottom; 6]; 2]; 3];
         let mut closer = match bottom {
             Some(b) => self.delims[b].next,
             None => self.head,
@@ -742,7 +631,7 @@ impl Parser<'_> {
                 b'_' => 1,
                 _ => 2,
             };
-            let slot = (kind, usize::from(cd.can_open), cd.orig % 3);
+            let slot = (kind, usize::from(cd.can_open), cd.orig % 6);
             let floor = openers_bottom[slot.0][slot.1][slot.2];
             let mut opener = cd.prev;
             let mut found = None;
@@ -752,9 +641,11 @@ impl Parser<'_> {
                 }
                 let od = &self.delims[o];
                 let cd = &self.delims[c];
+                let both_even = od.orig.is_multiple_of(2) && cd.orig.is_multiple_of(2);
                 let odd = kind != 2
                     && (cd.can_open || od.can_close)
                     && !cd.orig.is_multiple_of(3)
+                    && !both_even
                     && (od.orig + cd.orig).is_multiple_of(3);
                 if od.ch == cd.ch && od.can_open && !odd {
                     found = Some(o);

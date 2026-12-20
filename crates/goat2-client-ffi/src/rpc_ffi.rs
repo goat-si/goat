@@ -158,6 +158,21 @@ impl HostRpcClientHandle {
         })
     }
 
+    /// Replay retained desired stream subscriptions for `environment_id` onto the active
+    /// `(socket_id, attachment_epoch)` attachment using each subscription's latest cursor.
+    pub fn replay_subscriptions_for_environment(
+        &self,
+        environment_id: String,
+        socket_id: String,
+        attachment_epoch: u64,
+    ) -> Result<Vec<FfiRpcOutboundFrame>, FfiRpcError> {
+        self.with_mux(|mux| {
+            mux.replay_subscriptions_for_environment(&environment_id, &socket_id, attachment_epoch)
+                .map(|list| list.into_iter().map(Into::into).collect())
+                .map_err(Into::into)
+        })
+    }
+
     /// Unsubscribe one stream subscription by ID.
     pub fn unsubscribe(
         &self,

@@ -7,17 +7,27 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.ComposerModelOption
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskModelCatalog
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskWorkspaceMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.threads.newtask.LinkedModelResolution
+import si.goat.mobile.features.threads.newtask.NewTaskDraftController
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.PendingPromptNotice
+import si.goat.mobile.features.threads.newtask.defaultSelection
+import si.goat.mobile.features.threads.newtask.noProjectStartLocation
+import si.goat.mobile.features.threads.newtask.resolveEffectiveSelection
+import si.goat.mobile.features.threads.newtask.resolveLinkedModel
 
 /** The draft's host work against the preview and the unattached clients. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -75,7 +85,7 @@ class NewTaskDraftControllerTest {
         val project = noProjectStartLocation("env-1")
         controller.ensureLoaded("r1", project)
         assertTrue(store.get("r1").models is NewTaskLoad.Failed)
-        val staleSelection = si.goat.mobile.core.ComposerSelection()
+        val staleSelection = si.goat.mobile.features.threads.ComposerSelection()
         store.update("r1") { it.copy(selection = staleSelection, text = "hello") }
         assertEquals(NewTaskStartOutcome.Ignored, controller.start("r1", project))
         val loadedModel = ComposerModelOption(staleSelection.modelId, "Model", "Acme", emptyList(), emptyList())

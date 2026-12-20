@@ -120,16 +120,24 @@ impl Store {
             )
         } else if reindex {
             let path = root.join(INDEX_FILE);
-            let (mut index, rebuilt) = Index::open(&path, opts.fsync)?;
+            let (mut index, rebuilt) = Index::open_with_preflight_limit(
+                &path,
+                opts.fsync,
+                opts.migration_preflight_max_bytes,
+            )?;
             // Only recreate when `Index::open` loaded an existing index; if `Index::open` already
             // backed up and recreated a corrupt/mismatched DB, calling `recreate` again would
             // overwrite `cards.sqlite.pre-rebuild.bak` with the newly created empty database.
             if rebuilt.is_none() {
-                index.recreate(&path)?;
+                index.recreate_with_preflight_limit(&path, opts.migration_preflight_max_bytes)?;
             }
             (index, Some(RebuildReason::Requested))
         } else {
-            Index::open(&root.join(INDEX_FILE), opts.fsync)?
+            Index::open_with_preflight_limit(
+                &root.join(INDEX_FILE),
+                opts.fsync,
+                opts.migration_preflight_max_bytes,
+            )?
         };
         timings.index_open_ms = ms(t);
 
@@ -223,7 +231,10 @@ impl Store {
                                 shared.index = Index::in_memory()?;
                             } else {
                                 let path = store.root.join(INDEX_FILE);
-                                shared.index.recreate(&path)?;
+                                shared.index.recreate_with_preflight_limit(
+                                    &path,
+                                    store.opts.migration_preflight_max_bytes,
+                                )?;
                                 let epoch = shared.epoch.clone();
                                 shared.index.set_meta("epoch", epoch.as_str())?;
                             }

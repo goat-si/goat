@@ -3,6 +3,7 @@ package si.goat.mobile.features.pullrequests.list
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.prs.list.PullRequestListPaging
 
 class PullRequestListPagingTest {
     @Test

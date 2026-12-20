@@ -373,66 +373,62 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         let access = await deviceClient.liveAccess()
         XCTAssertEqual(access, .supported(.view))
 
-        // Pen HTTP 404 triggers canonical `device_settings` fallback.
+        // Pen HTTP 404 must fail closed honestly and NEVER fall back to `LocalUiOnly` `device_settings` (BS3 P0-18).
+        stack.bridge.penHttpRequestHandler = { _ in
+            PenHttpUploadResponse(status: 404, body: "{}")
+        }
+        let scopedThread = HostScopedThreadID.format(environmentID: envID, threadID: threadID)
+        do {
+            _ = try await deviceClient.loadSnapshot(threadId: scopedThread)
+            XCTFail("Expected 404 /api/device/state to fail closed without falling back to LocalUiOnly device_settings")
+        } catch let err as DevicePreviewError {
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("not available"))
+        }
+        XCTAssertTrue(
+            stack.bridge.recordedRPCs.filter { $0.method == "device_settings" }.isEmpty,
+            "Must never invoke LocalUiOnly device_settings fallback on paired phone"
+        )
+
+        // When Pen HTTP device proxy endpoints are mounted, snapshot, streaming, list, and shutdown work via Pen HTTP.
+        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x01, 0x86, 0, 0, 0x03, 0x4C])
+        let tid = threadID
+        let stateJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "hosts": [["id": "local", "label": "Mac Studio"]],
+            "hostStatuses": ["local": ["status": "ready"]],
+            "devices": [[
+                "hostId": "local",
+                "id": "SIM-1",
+                "platform": "ios",
+                "name": "iPhone 17 Pro",
+                "version": "26.1",
+                "booted": true,
+                "physical": false,
+            ]],
+            "sessions": [[
+                "threadId": tid,
+                "hostId": "local",
+                "deviceId": "SIM-1",
+                "platform": "ios",
+                "openedAt": "2026-12-20T09:00:00Z",
+            ]],
+        ])
+        stack.bridge.penHttpRequestHandler = { req in
+            switch req.path {
+            case "/api/device/state":
+                return PenHttpUploadResponse(status: 200, body: stateJSON)
+            case "/api/device/list", "/api/device/shutdown":
+                return PenHttpUploadResponse(status: 200, body: "{}")
+            default:
+                return PenHttpUploadResponse(status: 404, body: "{}")
+            }
+        }
         stack.bridge.penHttpFetchHandler = { req, _ in
-            if req.path == "/api/device/shutdown" {
-                return PenHttpBinaryResponse(status: 200, contentType: "application/json", data: Data("{}".utf8))
+            if req.path.hasPrefix("/api/device-hub/vendor/serve-sim/api/screenshot") {
+                return PenHttpBinaryResponse(status: 200, contentType: "image/png", data: pngHeader)
             }
             return PenHttpBinaryResponse(status: 404, contentType: "application/json", data: Data("{}".utf8))
         }
-        let pngHeader = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0x01, 0x86, 0, 0, 0x03, 0x4C])
-        let tid = threadID
-        stack.bridge.rpcResponder = { method, paramsJSON in
-            guard method == "device_settings",
-                  let obj = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON),
-                  let inner = obj["request"] as? [String: Any],
-                  let kind = inner["kind"] as? String else {
-                return (true, "{}", nil)
-            }
-            switch kind {
-            case "state":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "deviceSettings": [
-                        "hosts": [["id": "local", "label": "Mac Studio"]],
-                        "hostStatuses": ["local": ["status": "ready"]],
-                        "devices": [[
-                            "hostId": "local",
-                            "id": "SIM-1",
-                            "platform": "ios",
-                            "name": "iPhone 17 Pro",
-                            "version": "26.1",
-                            "booted": true,
-                            "physical": false,
-                        ]],
-                        "sessions": [[
-                            "threadId": tid,
-                            "hostId": "local",
-                            "deviceId": "SIM-1",
-                            "platform": "ios",
-                            "openedAt": "2026-12-20T09:00:00Z",
-                        ]],
-                    ],
-                ]), nil)
-            case "phoneFrame":
-                return (true, LiveGoatCoreClientProjections.encodeJSON([
-                    "deviceSettings": [
-                        "secureScreen": false,
-                        "frame": [
-                            "mimeType": "image/png",
-                            "width": 390,
-                            "height": 844,
-                            "dataBase64": pngHeader.base64EncodedString(),
-                        ],
-                    ],
-                ]), nil)
-            case "phoneInput", "list":
-                return (true, "{}", nil)
-            default:
-                return (false, nil, "Unsupported device_settings kind")
-            }
-        }
 
-        let scopedThread = HostScopedThreadID.format(environmentID: envID, threadID: threadID)
         let snapshot = try await deviceClient.loadSnapshot(threadId: scopedThread)
         XCTAssertEqual(snapshot.devices.count, 1)
         XCTAssertEqual(ThreadDevicePreviews.previews(snapshot: snapshot, threadId: scopedThread).count, 1)
@@ -450,10 +446,13 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         }
         XCTAssertTrue(gotFrame)
 
-        // Verify PhoneRelayInput uses exact schema values (`appSwitcher`, 0..10000 coords)
-        // and unsupported rotate fails closed honestly.
-        try await deviceClient.send(.tap(DeviceNormalizedPoint(x: 0.5, y: 0.25)), deviceKey: deviceKey)
-        try await deviceClient.send(.button(.appSwitcher), deviceKey: deviceKey)
+        // Unsupported rotate and non-physical remote inputs fail closed honestly without touching `device_settings`.
+        do {
+            try await deviceClient.send(.tap(DeviceNormalizedPoint(x: 0.5, y: 0.25)), deviceKey: deviceKey)
+            XCTFail("Expected honest refusal for non-physical paired phone tap")
+        } catch let err as DevicePreviewError {
+            XCTAssertTrue(err.localizedDescription.lowercased().contains("not available"))
+        }
         do {
             try await deviceClient.send(.button(.rotate), deviceKey: deviceKey)
             XCTFail("Expected honest refusal for unsupported remote phone relay rotation")
@@ -463,31 +462,24 @@ final class LiveTF3APreviewNotesOverviewTests: XCTestCase {
         try await deviceClient.retryHost(hostId: "local")
         try await deviceClient.inspectTools()
         try await deviceClient.shutdown(deviceKey: deviceKey)
+        XCTAssertTrue(
+            stack.bridge.recordedRPCs.filter { $0.method == "device_settings" }.isEmpty,
+            "All device preview operations on paired phone must avoid LocalUiOnly device_settings"
+        )
 
-        let inputRPCs = stack.bridge.recordedRPCs.filter { $0.method == "device_settings" && $0.paramsJSON.contains("phoneInput") }
-        XCTAssertEqual(inputRPCs.count, 2)
-        XCTAssertTrue(inputRPCs[0].paramsJSON.contains("5000"))
-        XCTAssertTrue(inputRPCs[1].paramsJSON.contains("appSwitcher"))
-
-        // Verify PhoneRelayFrame `reason` (e.g. device_locked) surfaces honestly when `frame` is omitted.
-        stack.bridge.rpcResponder = { method, _ in
-            guard method == "device_settings" else { return (true, "{}", nil) }
-            return (true, LiveGoatCoreClientProjections.encodeJSON([
-                "deviceSettings": [
-                    "secureScreen": true,
-                    "reason": "device_locked",
-                ],
-            ]), nil)
+        // When screenshot HTTP proxy returns 404, openStream surfaces an honest transport error without falling back.
+        stack.bridge.penHttpFetchHandler = { _, _ in
+            PenHttpBinaryResponse(status: 404, contentType: "application/json", data: Data("{}".utf8))
         }
-        let lockedStream = try await deviceClient.openStream(deviceKey: deviceKey)
-        var sawLockedReason = false
-        for await event in lockedStream {
+        let unavailableStream = try await deviceClient.openStream(deviceKey: deviceKey)
+        var sawUnavailableError = false
+        for await event in unavailableStream {
             if case .status(.error(let message)) = event {
-                sawLockedReason = message.contains("device_locked")
+                sawUnavailableError = message.lowercased().contains("not available")
                 break
             }
         }
-        XCTAssertTrue(sawLockedReason, "Expected device_locked reason to surface on stream error")
+        XCTAssertTrue(sawUnavailableError, "Expected honest streaming unavailable error when device HTTP proxy is 404")
     }
 
     func testLivePreviewSubscribingBeforePhoneHelloAttachesOnInitialConnectAndPreservesReason() async throws {

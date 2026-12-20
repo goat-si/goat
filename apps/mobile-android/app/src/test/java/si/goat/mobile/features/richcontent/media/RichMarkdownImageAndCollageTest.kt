@@ -41,14 +41,14 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallError
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.HostMediaPayload
-import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallError
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.core.media.MessageAttachmentRef
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CopyOnWriteArrayList
 

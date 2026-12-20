@@ -11,13 +11,20 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.*
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.features.bots.GoatBotLibraryClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.library.GoatLibraryClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.features.library.LibraryPhoneCapabilities
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.navigation.*
-import si.goat.mobile.ui.features.library.LibraryDestination
-import si.goat.mobile.ui.features.library.LibrarySearchState
-import si.goat.mobile.ui.features.library.LibrarySegment
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.components.fleet.LocalFleetSelectionStore
+import si.goat.mobile.features.library.memory.LibraryDestination
+import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.library.memory.LibrarySegment
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.components.fleet.LocalFleetSelectionStore
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xhdpi")

@@ -104,12 +104,12 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
         XCTAssertEqual(WorkspaceTab.threads.museComposerPlaceholder, "New thread")
     }
 
-    func testProjectYmlBundlesLocalizableCatalogAndPreservesCurrentProjectVersion6() throws {
+    func testProjectYmlBundlesLocalizableCatalogAndPreservesCurrentProjectVersion7() throws {
         let projectYmlURL = Self.mobileIOSRoot().appendingPathComponent("project.yml")
         let content = try String(contentsOf: projectYmlURL, encoding: .utf8)
         XCTAssertTrue(
-            content.contains("CURRENT_PROJECT_VERSION: \"6\""),
-            "project.yml must keep CURRENT_PROJECT_VERSION at 6 for TestFlight build 6"
+            content.contains("CURRENT_PROJECT_VERSION: \"7\""),
+            "project.yml must keep CURRENT_PROJECT_VERSION at 7 for TestFlight build 7"
         )
         let occurrences = content.components(separatedBy: "Resources/Localizable.xcstrings").count - 1
         XCTAssertEqual(
@@ -203,12 +203,12 @@ final class LiveTF5Hi18nImageCacheTests: XCTestCase {
     func testSixMigratedViewsEliminateSyncBodyImageDecodingAndRootViewWiresLocaleAndTrimMemory() throws {
         let root = Self.mobileIOSRoot()
         let migratedRelativePaths = [
-            "Sources/Features/MediaStudio/MediaStudioTileViews.swift",
-            "Sources/Features/Thread/ThreadMessageAttachmentsView.swift",
-            "Sources/Features/Thread/ThreadMarkdownImageView.swift",
-            "Sources/Features/Bots/BotFaceAvatarView.swift",
-            "Sources/Features/MediaViewer/ImageLightboxView.swift",
-            "Sources/Features/PullRequests/PullRequestsSharedComponents.swift",
+            "Sources/Features/Media/Studio/MediaStudioTileViews.swift",
+            "Sources/Features/Threads/Detail/ThreadMessageAttachmentsView.swift",
+            "Sources/Features/Threads/Detail/ThreadMarkdownImageView.swift",
+            "Sources/Features/Bots/Tab/BotFaceAvatarView.swift",
+            "Sources/Features/Media/Viewer/ImageLightboxView.swift",
+            "Sources/Features/PRs/PullRequestsSharedComponents.swift",
         ]
         for relativePath in migratedRelativePaths {
             let source = try String(contentsOf: root.appendingPathComponent(relativePath), encoding: .utf8)

@@ -18,6 +18,7 @@ use super::gostr::trim_space;
 use super::gotime::GoTime;
 use super::jwt::first_non_empty;
 use super::revocation::{CODE_OWNER_CONFLICT, CODE_REVOKED};
+use super::route_auth::{decode_route_token_hash, equal_route_token_digest};
 use super::sockets::SocketKicks;
 
 /// The refusal of a token-less socket under `require_entitlement`; the observe counters count by it.
@@ -355,6 +356,19 @@ impl Policy {
         origin: &str,
         text: &str,
     ) -> Renewal {
+        self.renew_uplink_auth_with_route_token(state, node_id, current, origin, text, None)
+    }
+
+    /// `renewUplinkAuth` with Stage 3 route-token-hash binding enforcement.
+    pub fn renew_uplink_auth_with_route_token(
+        &self,
+        state: &mut RenewalState,
+        node_id: &str,
+        current: &Entitlement,
+        origin: &str,
+        text: &str,
+        uplink_route_token_hash: Option<[u8; 32]>,
+    ) -> Renewal {
         let body = text.strip_prefix(renewal::PREFIX).unwrap_or(text);
         let Some((seq, tok)) = body.split_once(':') else {
             return Renewal::Fail;
@@ -390,6 +404,18 @@ impl Policy {
         }
         if ent.expires_at <= current.expires_at {
             return no("entitlement not later");
+        }
+        if !ent.route_token_hash.is_empty() {
+            let want = decode_route_token_hash(&ent.route_token_hash);
+            let ok = match (uplink_route_token_hash, want) {
+                (Some(got), Some(w)) => equal_route_token_digest(&got, &w),
+                _ => false,
+            };
+            if !ok {
+                return no("entitlement route token mismatch");
+            }
+        } else if !current.route_token_hash.is_empty() {
+            return no("entitlement route token mismatch");
         }
         let ok = format!("{}{seq}:{}", renewal::OK_PREFIX, ent.expires_at);
         let Renewal::No(revoked) = no("relay entitlement revoked") else {

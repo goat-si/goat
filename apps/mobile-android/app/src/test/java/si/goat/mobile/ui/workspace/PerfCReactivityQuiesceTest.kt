@@ -63,22 +63,22 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InMemoryFleetKeyValueStore
-import si.goat.mobile.core.McpAppDocument
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.WorkspaceSnapshot
-import si.goat.mobile.features.mcpapp.McpAppWebViewController
-import si.goat.mobile.features.mcpapp.McpAppWebViewHost
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
+import si.goat.mobile.core.media.McpAppDocument
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.devtools.mcpapp.McpAppWebViewController
+import si.goat.mobile.features.devtools.mcpapp.McpAppWebViewHost
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualSafeAreaInsets
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualWebViewSurface
 import si.goat.mobile.features.richcontent.livehtml.MobileHtmlRenderTheme
 import si.goat.mobile.features.richcontent.media.LockedDownSvgView
-import si.goat.mobile.features.settingssuite.SettingsActions
-import si.goat.mobile.features.settingssuite.SettingsLegalScreen
-import si.goat.mobile.features.settingssuite.SettingsTarget
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.about.SettingsLegalScreen
+import si.goat.mobile.features.settings.SettingsTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -87,15 +87,18 @@ import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceLayout
-import si.goat.mobile.ui.adaptive.rememberAdaptiveWorkspaceController
-import si.goat.mobile.ui.components.goatDropShadow
-import si.goat.mobile.ui.components.goatGlassHighlight
-import si.goat.mobile.ui.features.inbox.InboxViewMode
-import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.library.LibraryViewModel
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceLayout
+import si.goat.mobile.features.adaptive.rememberAdaptiveWorkspaceController
+import si.goat.mobile.designsystem.components.goatDropShadow
+import si.goat.mobile.designsystem.components.goatGlassHighlight
+import si.goat.mobile.features.inbox.InboxViewMode
+import si.goat.mobile.features.inbox.InboxViewModel
+import si.goat.mobile.features.library.memory.LibraryViewModel
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
+import si.goat.mobile.navigation.GoatWorkspaceApp
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTabViewModelsHolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -243,7 +246,7 @@ class PerfCReactivityQuiesceTest {
             assertTrue("ThreadDetail must mount at least once", baselineDetailRecompositions >= 1)
 
             // Root WorkspaceContent must not collect workspace, threadsState, or inboxQueue.
-            val shellSrc = readMobileSource("ui/workspace/WorkspaceShell.kt")
+            val shellSrc = readMobileSource("navigation/WorkspaceShell.kt")
             val contentFn = shellSrc.substringAfter("private fun WorkspaceContent(").substringBefore("\n@Composable")
             assertFalse(
                 "WorkspaceContent root must not collect coreClient.workspace",
@@ -723,7 +726,7 @@ class PerfCReactivityQuiesceTest {
 
     @Test
     fun goatFloatingSurfaceCachesOutlineAndPaintAcrossRedrawsWithDrawWithCache() {
-        val floatingSrc = readMobileSource("ui/components/GoatFloatingSurface.kt")
+        val floatingSrc = readMobileSource("designsystem/components/GoatFloatingSurface.kt")
         assertTrue(
             "goatDropShadow and goatGlassHighlight must use drawWithCache",
             floatingSrc.contains("drawWithCache"),

@@ -20,18 +20,25 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestCheck
-import si.goat.mobile.features.pullrequests.data.PullRequestCheckStatus
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestCheck
+import si.goat.mobile.features.prs.data.PullRequestCheckStatus
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestUpdateInput
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.prs.detail.PullRequestAgentTask
+import si.goat.mobile.features.prs.detail.PullRequestChecksLogic
+import si.goat.mobile.features.prs.detail.PullRequestDetailTab
+import si.goat.mobile.features.prs.detail.PullRequestDetailViewModel
+import si.goat.mobile.features.prs.detail.PullRequestHeaderActionId
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownBlock
+import si.goat.mobile.features.prs.detail.PullRequestMarkdownLogic
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestDetailViewModelTest {
@@ -313,7 +320,7 @@ class PullRequestDetailViewModelTest {
 
     @Test
     fun detailSliceFilesRespectLineLimitAndTypographyFloor() {
-        val dir = File("src/main/java/si/goat/mobile/features/pullrequests/detail")
+        val dir = File("src/main/java/si/goat/mobile/features/prs/detail")
         val files = dir.listFiles { f -> f.extension == "kt" }.orEmpty()
         assertTrue("Expected detail slice Kotlin files", files.isNotEmpty())
         val subFloor = Regex("""\blabelSmall\b|\b(11|10|9|8)\.sp\b""")

@@ -1064,14 +1064,14 @@ final class Wave11CVoiceFindBoardTests: XCTestCase {
     func testWave11CSourcesPassNativeDesignGateWithZeroViolations() throws {
         let root = NativeDesignGateTests.sourcesDirectory
         let wave11CFiles = [
-            "Features/VoiceInput/VoiceInputModels.swift",
-            "Features/VoiceInput/VoiceInputViewModel.swift",
-            "Features/VoiceInput/VoiceInputBarView.swift",
-            "Features/ConversationFind/ConversationFindModels.swift",
-            "Features/ConversationFind/ConversationFindBarView.swift",
-            "Features/ThreadBoard/ThreadBoardModels.swift",
-            "Features/ThreadBoard/ThreadBoardViewModel.swift",
-            "Features/ThreadBoard/ThreadBoardScreenView.swift",
+            "Features/Voice/VoiceInputModels.swift",
+            "Features/Voice/VoiceInputViewModel.swift",
+            "Features/Voice/VoiceInputBarView.swift",
+            "Features/Threads/Find/ConversationFindModels.swift",
+            "Features/Threads/Find/ConversationFindBarView.swift",
+            "Features/Threads/Board/ThreadBoardModels.swift",
+            "Features/Threads/Board/ThreadBoardViewModel.swift",
+            "Features/Threads/Board/ThreadBoardScreenView.swift",
         ]
         var allViolations: [String] = []
         for relative in wave11CFiles {

@@ -11,7 +11,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-use rusqlite::Connection;
+use std::time::Duration;
+
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 
@@ -20,13 +22,11 @@ use crate::kv::external::{ExternalOpGuard, TrackedExternalConn};
 use crate::kv::{KvDurability, KvWrite, MAX_KV_VALUE_BYTES, is_protected_durable};
 use crate::legacy_import::CleanupManifest;
 use crate::legacy_import::snapshot::{
-    decode_hot_shell_snapshot, encode_composite_key, open_standalone_readonly,
-    stage_thread_outbox_dir,
+    decode_hot_shell_snapshot, open_standalone_readonly, stage_thread_outbox_dir,
 };
-use crate::legacy_import::validate::{
-    list_user_tables, validate_note_outbox_payload, verify_table_columns,
-};
-use crate::shell_cards::ShellCardUpsert;
+use crate::legacy_import::sources_legacy_dbs::{stage_client_db, stage_hot_shell_db};
+use crate::legacy_import::validate::{list_user_tables, verify_table_columns};
+use crate::shell_cards::{MAX_SHELL_CARD_JSON_BYTES, ShellCardUpsert};
 use crate::sibling_store::SHELL_STORE_FILENAME;
 
 /// Maximum legacy SQLite rows read per table before failing closed on overflow.
@@ -38,9 +38,15 @@ pub const MAX_LEGACY_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum aggregate UTF-8 bytes staged in memory during one cutover (16 MiB, bounded for mobile RAM).
 pub const MAX_STAGED_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 
-const RETIRED_PART12_KEY: &str = "goat.mobile.part12.v1";
-const LEGACY_HOT_SHELL_SNAPSHOT_KEY: &str = "hot-shell:v1";
-const LEGACY_CATALOG_METADATA_KEY: &str = "goat.catalog.metadata.v2";
+pub(super) const RETIRED_PART12_KEY: &str = "goat.mobile.part12.v1";
+pub(super) const LEGACY_HOT_SHELL_SNAPSHOT_KEY: &str = "hot-shell:v1";
+pub(super) const LEGACY_CATALOG_METADATA_KEY: &str = "goat.catalog.metadata.v2";
+/// Marker stamped into `goat-hot-shell.db` by RN #6443 once its data was migrated to
+/// `conversations.sqlite`; when present, stale rows in `goat-hot-shell.db` must not be resurrected.
+pub const LEGACY_DB_MIGRATED_MARKER_KEY: &str = "goat2:legacy-migrated-to-rust:v1";
+/// Authoritative completion sentinel committed into `conversations.sqlite` by RN #6443; when
+/// present, `goat-hot-shell.db` is superseded even if its best-effort marker was never written.
+pub const RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY: &str = "goat2:legacy-hot-shell-migrated:v1";
 
 /// One App Group key-value item supplied by the native host for one-time cutover.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +62,8 @@ pub struct AppGroupEntry {
 pub struct LegacyImportSources {
     pub hot_shell_db_path: Option<PathBuf>,
     pub client_db_path: Option<PathBuf>,
+    #[serde(default)]
+    pub conversations_db_path: Option<PathBuf>,
     pub thread_outbox_dir: Option<PathBuf>,
     pub app_group_entries: Vec<AppGroupEntry>,
 }
@@ -73,6 +81,7 @@ pub struct StagedLegacyImport {
     pub cleanup_manifest: CleanupManifest,
     staged_bytes: usize,
     seen_kv_keys: HashSet<(String, String)>,
+    seen_card_keys: HashSet<(String, String)>,
 }
 
 impl StagedLegacyImport {
@@ -101,7 +110,26 @@ impl StagedLegacyImport {
         Ok(())
     }
 
-    pub(crate) fn push_card(&mut self, card: ShellCardUpsert) -> Result<(), CacheError> {
+    /// Inserts a KV entry only if `(namespace, key)` was not already staged from a higher-priority
+    /// source (such as post-#6443 `conversations.sqlite`). Returns `true` when inserted.
+    pub(crate) fn push_kv_if_absent(&mut self, write: KvWrite) -> Result<bool, CacheError> {
+        if self
+            .seen_kv_keys
+            .contains(&(write.namespace.clone(), write.key.clone()))
+        {
+            return Ok(false);
+        }
+        self.push_kv(write)?;
+        Ok(true)
+    }
+
+    /// Inserts a shell card unless `(environment_id, thread_id)` was already staged from a
+    /// higher-priority source. Returns `true` when inserted.
+    pub(crate) fn push_card(&mut self, card: ShellCardUpsert) -> Result<bool, CacheError> {
+        let key = (card.environment_id.clone(), card.thread_id.clone());
+        if !self.seen_card_keys.insert(key) {
+            return Ok(false);
+        }
         self.account_bytes(
             card.environment_id.len()
                 + card.thread_id.len()
@@ -110,17 +138,17 @@ impl StagedLegacyImport {
                 + card.json_blob.len(),
         )?;
         self.shell_cards.push(card);
-        Ok(())
+        Ok(true)
     }
 }
 
-enum ReadonlyHandle {
+pub(super) enum ReadonlyHandle {
     Tracked(TrackedExternalConn),
     Standalone(Connection),
 }
 
 impl ReadonlyHandle {
-    fn conn(&self) -> &Connection {
+    pub(super) fn conn(&self) -> &Connection {
         match self {
             ReadonlyHandle::Tracked(c) => c.conn(),
             ReadonlyHandle::Standalone(c) => c,
@@ -146,14 +174,17 @@ pub(crate) fn stage_legacy_sources_tracked(
     stage_inner(sources, now_ms, Some(destination_path), Some(guard))
 }
 
-fn check_cancel(guard: Option<&ExternalOpGuard>) -> Result<(), CacheError> {
+pub(super) fn check_cancel(guard: Option<&ExternalOpGuard>) -> Result<(), CacheError> {
     if let Some(g) = guard {
         g.check_cancelled()?;
     }
     Ok(())
 }
 
-fn open_legacy(path: &Path, guard: Option<&ExternalOpGuard>) -> Result<ReadonlyHandle, CacheError> {
+pub(super) fn open_legacy(
+    path: &Path,
+    guard: Option<&ExternalOpGuard>,
+) -> Result<ReadonlyHandle, CacheError> {
     if let Some(g) = guard {
         return Ok(ReadonlyHandle::Tracked(g.open_readonly_sqlite(path)?));
     }
@@ -231,6 +262,10 @@ fn stage_inner(
         Some(p) => inspect_legacy_db_path("client_db_path", p, canonical_dest.as_deref())?,
         None => None,
     };
+    let conv_canonical = match &sources.conversations_db_path {
+        Some(p) => inspect_legacy_db_path("conversations_db_path", p, canonical_dest.as_deref())?,
+        None => None,
+    };
     if let (Some(h), Some(c)) = (&hot_canonical, &client_canonical)
         && h == c
     {
@@ -238,10 +273,43 @@ fn stage_inner(
             "hot_shell_db_path and client_db_path alias the same file".into(),
         ));
     }
+    if let (Some(conv), Some(h)) = (&conv_canonical, &hot_canonical)
+        && conv == h
+    {
+        return Err(CacheError::InvalidInput(
+            "conversations_db_path and hot_shell_db_path alias the same file".into(),
+        ));
+    }
+    if let (Some(conv), Some(c)) = (&conv_canonical, &client_canonical)
+        && conv == c
+    {
+        return Err(CacheError::InvalidInput(
+            "conversations_db_path and client_db_path alias the same file".into(),
+        ));
+    }
+
+    // Stage post-#6443 conversations.sqlite (kv_entries + shell_cards) FIRST because it is newer
+    // than goat-hot-shell.db. NEVER add conversations.sqlite to cleanup_manifest.legacy_file_paths
+    // since it remains the active conversation baselines database.
+    let mut has_conversations_stage = false;
+    let mut conversations_superseded_hot_shell = false;
+    if let (Some(raw_path), Some(_)) = (&sources.conversations_db_path, &conv_canonical) {
+        check_cancel(guard)?;
+        conversations_superseded_hot_shell =
+            stage_conversations_db(raw_path, now_ms, guard, &mut staged)?;
+        has_conversations_stage = true;
+    }
 
     if let (Some(raw_path), Some(_)) = (&sources.hot_shell_db_path, &hot_canonical) {
         check_cancel(guard)?;
-        stage_hot_shell_db(raw_path, now_ms, guard, &mut staged)?;
+        stage_hot_shell_db(
+            raw_path,
+            now_ms,
+            has_conversations_stage,
+            conversations_superseded_hot_shell,
+            guard,
+            &mut staged,
+        )?;
         staged
             .cleanup_manifest
             .legacy_file_paths
@@ -295,276 +363,348 @@ fn stage_inner(
     Ok(staged)
 }
 
-fn row_cap_plus_one() -> i64 {
+pub(super) fn row_cap_plus_one() -> i64 {
     i64::try_from(MAX_LEGACY_ROWS.saturating_add(1)).unwrap_or(i64::MAX)
 }
 
-fn stage_hot_shell_db(
-    path: &Path,
-    now_ms: i64,
-    guard: Option<&ExternalOpGuard>,
-    staged: &mut StagedLegacyImport,
-) -> Result<(), CacheError> {
-    let handle = open_legacy(path, guard)?;
-    let conn = handle.conn();
-    let tables = list_user_tables(conn)?;
-    if !tables.contains("hot_shell_kv") {
-        return Err(CacheError::InvalidInput(
-            "hot_shell_db_path does not contain required legacy hot_shell_kv table; refusing cutover".into(),
-        ));
-    }
-    if tables.len() != 1 {
-        return Err(CacheError::InvalidInput(
-            "hot_shell_db_path contains unexpected tables outside legacy hot_shell_kv schema; refusing cutover".into(),
-        ));
-    }
-    verify_table_columns(conn, "hot_shell_kv", &["key", "value", "updated_at"])?;
-    let mut stmt =
-        conn.prepare("SELECT key, value, updated_at FROM hot_shell_kv ORDER BY key ASC LIMIT ?1")?;
-    let rows = stmt.query_map([row_cap_plus_one()], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-    let mut seen_rows = 0usize;
+fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool, CacheError> {
+    let sql = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
     for row in rows {
-        check_cancel(guard)?;
-        let (key, value, updated_at) = row?;
-        seen_rows += 1;
-        if seen_rows > MAX_LEGACY_ROWS {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy hot_shell_kv exceeds MAX_LEGACY_ROWS ({MAX_LEGACY_ROWS}); refusing incomplete cutover"
-            )));
+        if row? == column {
+            return Ok(true);
         }
-        if key == RETIRED_PART12_KEY {
-            continue;
-        }
-        if key.is_empty() {
-            return Err(CacheError::InvalidInput(
-                "legacy hot_shell_kv contains empty key; refusing incomplete cutover".into(),
-            ));
-        }
-        if value.len() > MAX_KV_VALUE_BYTES {
-            return Err(CacheError::InvalidInput(format!(
-                "legacy hot_shell_kv key {key:?} exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
-            )));
-        }
-        if key == LEGACY_HOT_SHELL_SNAPSHOT_KEY {
-            decode_hot_shell_snapshot(&value, updated_at.max(now_ms), staged)?;
-        }
-        let (namespace, durability) = if key == LEGACY_CATALOG_METADATA_KEY {
-            ("catalog", KvDurability::Durable)
-        } else if is_protected_durable("legacy_kv", &key) {
-            ("legacy_kv", KvDurability::Durable)
-        } else {
-            ("legacy_kv", KvDurability::Volatile)
-        };
-        staged.push_kv(KvWrite {
-            namespace: namespace.to_owned(),
-            key,
-            value,
-            durability,
-            expires_at_ms: None,
-            updated_at_ms: updated_at,
-        })?;
-        staged.imported_kv_entries += 1;
     }
-    Ok(())
+    Ok(false)
 }
 
-fn stage_client_db(
+fn decode_sql_text_or_blob(val: ValueRef<'_>, context: &str) -> Result<String, rusqlite::Error> {
+    match val {
+        ValueRef::Text(bytes) | ValueRef::Blob(bytes) => {
+            String::from_utf8(bytes.to_vec()).map_err(|err| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Blob,
+                    Box::new(std::io::Error::new(
+                        ErrorKind::InvalidData,
+                        format!("{context}: invalid UTF-8 ({err})"),
+                    )),
+                )
+            })
+        }
+        other => Err(rusqlite::Error::InvalidColumnType(
+            0,
+            context.to_owned(),
+            other.data_type(),
+        )),
+    }
+}
+
+/// Opens an actively writable WAL SQLite database (`conversations.sqlite`) strictly read-only
+/// WITHOUT `immutable=1` so concurrent WAL writers never cause torn reads or `SQLITE_CORRUPT`.
+fn open_live_readonly_sqlite(path: &Path) -> Result<Connection, CacheError> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.file_type().is_file() {
+        return Err(CacheError::InvalidInput(format!(
+            "conversations_db_path ({}) must be a regular file (symlinks and directories are rejected)",
+            path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if meta.nlink() > 1 {
+            return Err(CacheError::InvalidInput(format!(
+                "conversations_db_path ({}) has multiple hard links (nlink={}); refusing ambiguous WAL identity",
+                path.display(),
+                meta.nlink()
+            )));
+        }
+    }
+    let canonical = fs::canonicalize(path)?;
+    let conn = Connection::open_with_flags(
+        &canonical,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(Duration::from_millis(50))?;
+    conn.pragma_update(None, "query_only", true)?;
+    conn.pragma_update(None, "mmap_size", 0)?;
+    Ok(conn)
+}
+
+fn stage_conversations_db(
     path: &Path,
     now_ms: i64,
     guard: Option<&ExternalOpGuard>,
     staged: &mut StagedLegacyImport,
-) -> Result<(), CacheError> {
-    const ALLOWED_CLIENT_TABLES: &[&str] = &[
-        "note_outbox",
-        "client_preferences",
-        "shell_cache_rows",
-        "client_cache",
-    ];
-    let handle = open_legacy(path, guard)?;
-    let conn = handle.conn();
+) -> Result<bool, CacheError> {
+    check_cancel(guard)?;
+    // Open live conversations.sqlite without `immutable=1` while holding `ExternalOpGuard` so
+    // concurrent ConversationCache WAL writers stay safe and connection close completes before
+    // `quiesce_and_close` can finish.
+    let conn = open_live_readonly_sqlite(path)?;
+    let result = stage_conversations_db_on_conn(&conn, now_ms, guard, staged);
+    conn.flush_prepared_statement_cache();
+    let _ = conn.close();
+    result
+}
+
+fn stage_conversations_db_on_conn(
+    conn: &Connection,
+    now_ms: i64,
+    guard: Option<&ExternalOpGuard>,
+    staged: &mut StagedLegacyImport,
+) -> Result<bool, CacheError> {
     let tables = list_user_tables(conn)?;
-    if tables.is_empty() {
+    let has_kv = tables.contains("kv_entries");
+    let has_cards = tables.contains("shell_cards");
+    let has_scopes = tables.contains("scopes");
+    if !has_kv && !has_cards && !has_scopes {
         return Err(CacheError::InvalidInput(
-            "client_db_path contains no legacy mobile client DB tables; refusing cutover".into(),
+            "conversations_db_path does not contain conversations.sqlite tables (scopes/kv_entries/shell_cards); refusing cutover".into(),
         ));
     }
-    for table in &tables {
-        if !ALLOWED_CLIENT_TABLES.contains(&table.as_str()) {
-            return Err(CacheError::InvalidInput(format!(
-                "client_db_path contains unexpected table {table:?} outside legacy client DB schema; refusing cutover"
-            )));
-        }
-    }
-    let has_note_outbox = tables.contains("note_outbox");
-    let has_preferences = tables.contains("client_preferences");
-    let has_shell_rows = tables.contains("shell_cache_rows");
-    let has_client_cache = tables.contains("client_cache");
 
-    if has_note_outbox {
+    if has_kv {
+        if table_has_column(conn, "kv_entries", "namespace")? {
+            return Err(CacheError::InvalidInput(
+                "conversations_db_path kv_entries has sibling shell-store schema (namespace column); refusing cutover".into(),
+            ));
+        }
         verify_table_columns(
             conn,
-            "note_outbox",
-            &["environment_id", "path", "payload", "updated_at"],
+            "kv_entries",
+            &["key", "value", "updated_at_ms", "expires_at_ms"],
         )?;
     }
-    if has_preferences {
+
+    if has_cards {
+        if table_has_column(conn, "shell_cards", "environment_id")? {
+            return Err(CacheError::InvalidInput(
+                "conversations_db_path shell_cards has sibling shell-store schema (environment_id column); refusing cutover".into(),
+            ));
+        }
         verify_table_columns(
             conn,
-            "client_preferences",
-            &["singleton", "payload", "updated_at"],
-        )?;
-    }
-    if has_shell_rows {
-        verify_table_columns(
-            conn,
-            "shell_cache_rows",
-            &["environment_id", "row_key", "payload", "updated_at"],
-        )?;
-    }
-    if has_client_cache {
-        verify_table_columns(
-            conn,
-            "client_cache",
+            "shell_cards",
             &[
-                "environment_id",
-                "kind",
-                "cache_key",
-                "schema_version",
+                "machine_id",
+                "thread_id",
+                "project_id",
+                "title",
+                "status",
+                "running",
+                "needs_you",
+                "archived",
+                "updated_at_ms",
                 "payload",
-                "updated_at",
             ],
         )?;
     }
 
-    if has_note_outbox {
+    // Stage indexed post-#6443 shell_cards first so they take precedence over any older
+    // `hot-shell:v1` snapshot cards inside kv_entries.
+    if has_cards {
         let mut stmt = conn.prepare(
-            "SELECT environment_id, path, payload, updated_at
-             FROM note_outbox ORDER BY updated_at ASC LIMIT ?1",
+            "SELECT machine_id, thread_id, project_id, title, status, running, needs_you,
+                    archived, updated_at_ms, payload
+             FROM shell_cards
+             ORDER BY updated_at_ms DESC, thread_id ASC, machine_id ASC
+             LIMIT ?1",
         )?;
         let rows = stmt.query_map([row_cap_plus_one()], |row| {
+            let payload_bytes: Vec<u8> = match row.get_ref(9)? {
+                ValueRef::Blob(b) | ValueRef::Text(b) => b.to_vec(),
+                ValueRef::Null => Vec::new(),
+                other => {
+                    return Err(rusqlite::Error::InvalidColumnType(
+                        9,
+                        "payload".to_owned(),
+                        other.data_type(),
+                    ));
+                }
+            };
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                payload_bytes,
             ))
         })?;
-        let mut count = 0usize;
+        let mut seen_rows = 0usize;
         for row in rows {
             check_cancel(guard)?;
-            let (env_id, note_path, payload, updated_at) = row?;
-            count += 1;
-            if count > MAX_LEGACY_ROWS {
+            let (
+                machine_id,
+                thread_id,
+                project_id,
+                title,
+                status,
+                running,
+                needs_you,
+                archived,
+                updated_at_ms,
+                payload_bytes,
+            ) = row?;
+            seen_rows += 1;
+            if seen_rows > MAX_LEGACY_ROWS {
                 return Err(CacheError::InvalidInput(format!(
-                    "legacy note_outbox exceeds MAX_LEGACY_ROWS ({MAX_LEGACY_ROWS}); refusing incomplete cutover"
+                    "conversations.sqlite shell_cards exceeds MAX_LEGACY_ROWS ({MAX_LEGACY_ROWS}); refusing incomplete cutover"
                 )));
             }
-            if env_id.is_empty() || note_path.is_empty() {
-                return Err(CacheError::InvalidInput(
-                    "legacy note_outbox row has empty environment_id or path; refusing incomplete cutover".into(),
-                ));
+            if machine_id.is_empty() || thread_id.is_empty() {
+                continue;
             }
-            if payload.len() > MAX_KV_VALUE_BYTES {
-                return Err(CacheError::InvalidInput(format!(
-                    "legacy note_outbox entry ({env_id:?}, {note_path:?}) exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
-                )));
+            let kind = if thread_id.starts_with("bot:") {
+                "bot".to_owned()
+            } else {
+                "thread".to_owned()
+            };
+            let effective_status = if archived != 0 {
+                "archived".to_owned()
+            } else if !status.is_empty() {
+                status
+            } else if needs_you != 0 {
+                "needs_you".to_owned()
+            } else if running != 0 {
+                "running".to_owned()
+            } else {
+                "idle".to_owned()
+            };
+            let payload_str =
+                if !payload_bytes.is_empty() && payload_bytes.len() <= MAX_SHELL_CARD_JSON_BYTES {
+                    std::str::from_utf8(&payload_bytes).ok().map(str::to_owned)
+                } else {
+                    None
+                };
+            let parsed_payload = payload_str
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<JsonValue>(s).ok());
+            let subtitle = parsed_payload
+                .as_ref()
+                .and_then(JsonValue::as_object)
+                .and_then(|obj| {
+                    obj.get("latestAnswerExcerpt")
+                        .or_else(|| obj.get("preview"))
+                        .or_else(|| obj.get("subtitle"))
+                        .and_then(JsonValue::as_str)
+                })
+                .unwrap_or("")
+                .to_owned();
+            let unread_count = parsed_payload
+                .as_ref()
+                .and_then(JsonValue::as_object)
+                .and_then(|obj| {
+                    obj.get("unreadCount")
+                        .or_else(|| obj.get("openAsks"))
+                        .and_then(JsonValue::as_u64)
+                        .and_then(|v| u32::try_from(v).ok())
+                })
+                .unwrap_or_else(|| u32::from(needs_you != 0));
+            let json_blob = payload_str.unwrap_or_else(|| {
+                serde_json::json!({
+                    "machineId": machine_id,
+                    "threadId": thread_id,
+                    "projectId": project_id,
+                    "status": effective_status,
+                    "running": running != 0,
+                    "needsYou": needs_you != 0,
+                    "archived": archived != 0,
+                    "updatedAtMs": updated_at_ms,
+                })
+                .to_string()
+            });
+            if staged.push_card(ShellCardUpsert {
+                environment_id: machine_id,
+                thread_id,
+                kind,
+                title,
+                subtitle,
+                project_id,
+                status: effective_status,
+                owned: true,
+                unread_count,
+                sort_ts_ms: updated_at_ms,
+                json_blob,
+            })? {
+                staged.imported_shell_cards += 1;
             }
-            validate_note_outbox_payload(&env_id, &note_path, &payload)?;
-            let key = encode_composite_key(&env_id, &note_path)?;
-            staged.push_kv(KvWrite {
-                namespace: "note_outbox".to_owned(),
-                key: key.clone(),
-                value: payload,
-                durability: KvDurability::Durable,
-                expires_at_ms: None,
-                updated_at_ms: updated_at,
-            })?;
-            staged.cleanup_manifest.note_outbox_keys.push(key);
-            staged.imported_outbox_entries += 1;
         }
     }
 
-    if has_preferences {
-        let mut stmt =
-            conn.prepare("SELECT payload, updated_at FROM client_preferences LIMIT 2")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+    let mut has_migrated_sentinel = false;
+    if has_kv {
+        let mut stmt = conn.prepare(
+            "SELECT key, value, updated_at_ms, expires_at_ms
+             FROM kv_entries
+             ORDER BY key ASC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map([row_cap_plus_one()], |row| {
+            let key: String = row.get(0)?;
+            let value = decode_sql_text_or_blob(row.get_ref(1)?, "conversations kv_entries.value")?;
+            let updated_at_ms: i64 = row.get(2)?;
+            let expires_at_ms: Option<i64> = row.get(3)?;
+            Ok((key, value, updated_at_ms, expires_at_ms))
         })?;
+        let mut seen_rows = 0usize;
         for row in rows {
             check_cancel(guard)?;
-            let (payload, updated_at) = row?;
-            if payload.len() > MAX_KV_VALUE_BYTES {
-                return Err(CacheError::InvalidInput(
-                    "legacy client_preferences exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover".into(),
-                ));
+            let (key, value, updated_at_ms, expires_at_ms) = row?;
+            seen_rows += 1;
+            if seen_rows > MAX_LEGACY_ROWS {
+                return Err(CacheError::InvalidInput(format!(
+                    "conversations.sqlite kv_entries exceeds MAX_LEGACY_ROWS ({MAX_LEGACY_ROWS}); refusing incomplete cutover"
+                )));
             }
-            let parsed: JsonValue = serde_json::from_str(&payload).map_err(|err| {
-                CacheError::InvalidInput(format!(
-                    "legacy client_preferences has invalid JSON ({err}); refusing incomplete cutover"
-                ))
-            })?;
-            if !parsed.is_object() {
+            if expires_at_ms.is_some_and(|exp| exp <= now_ms) {
+                continue;
+            }
+            if key == RETIRED_PART12_KEY {
+                continue;
+            }
+            if key.is_empty() {
                 return Err(CacheError::InvalidInput(
-                    "legacy client_preferences must be a JSON object; refusing incomplete cutover"
+                    "conversations.sqlite kv_entries contains empty key; refusing incomplete cutover"
                         .into(),
                 ));
             }
-            staged.push_kv(KvWrite {
-                namespace: "preferences".to_owned(),
-                key: "client_preferences".to_owned(),
-                value: payload,
-                durability: KvDurability::Durable,
-                expires_at_ms: None,
-                updated_at_ms: updated_at,
-            })?;
-            staged.imported_kv_entries += 1;
-        }
-    }
-
-    if has_shell_rows {
-        let mut stmt = conn.prepare(
-            "SELECT environment_id, row_key, payload, updated_at
-             FROM shell_cache_rows ORDER BY updated_at DESC LIMIT ?1",
-        )?;
-        let rows = stmt.query_map([row_cap_plus_one()], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        let mut count = 0usize;
-        for row in rows {
-            check_cancel(guard)?;
-            let (env_id, row_key, payload, updated_at) = row?;
-            count += 1;
-            if count > MAX_LEGACY_ROWS {
+            if value.len() > MAX_KV_VALUE_BYTES {
                 return Err(CacheError::InvalidInput(format!(
-                    "legacy shell_cache_rows exceeds MAX_LEGACY_ROWS ({MAX_LEGACY_ROWS}); refusing incomplete cutover"
+                    "conversations.sqlite kv_entries key {key:?} exceeds MAX_KV_VALUE_BYTES; refusing incomplete cutover"
                 )));
             }
-            if env_id.is_empty() || row_key.is_empty() || payload.len() > MAX_KV_VALUE_BYTES {
-                continue;
+            if key == RUST_SHELL_LEGACY_MIGRATION_SENTINEL_KEY && !value.trim().is_empty() {
+                has_migrated_sentinel = true;
             }
-            let key = encode_composite_key(&env_id, &row_key)?;
+            if key == LEGACY_HOT_SHELL_SNAPSHOT_KEY {
+                decode_hot_shell_snapshot(&value, updated_at_ms.max(now_ms), false, staged)?;
+            }
+            let (namespace, durability) = if key == LEGACY_CATALOG_METADATA_KEY {
+                ("catalog", KvDurability::Durable)
+            } else if is_protected_durable("legacy_kv", &key) {
+                ("legacy_kv", KvDurability::Durable)
+            } else {
+                ("legacy_kv", KvDurability::Volatile)
+            };
             staged.push_kv(KvWrite {
-                namespace: "legacy_shell_rows".to_owned(),
+                namespace: namespace.to_owned(),
                 key,
-                value: payload,
-                durability: KvDurability::Volatile,
-                expires_at_ms: None,
-                updated_at_ms: updated_at.max(now_ms),
+                value,
+                durability,
+                expires_at_ms,
+                updated_at_ms,
             })?;
             staged.imported_kv_entries += 1;
         }
     }
 
-    Ok(())
+    Ok(has_migrated_sentinel)
 }

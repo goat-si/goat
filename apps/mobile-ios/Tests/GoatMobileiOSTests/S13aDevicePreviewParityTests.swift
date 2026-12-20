@@ -72,7 +72,7 @@ final class S13aDevicePreviewWireTests: XCTestCase {
     }
 
     func testSourcesShowNoInventedDeviceSentences() throws {
-        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/DevicePreview", isDirectory: true)
+        let directory = NativeDesignGateTests.sourcesDirectory.appendingPathComponent("Features/LiveView/DevicePreview", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
         let text = try files.filter { $0.pathExtension == "swift" }.map { try String(contentsOf: $0, encoding: .utf8) }.joined()
         for sentence in [

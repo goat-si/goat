@@ -69,7 +69,7 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
     func testBug1_ComposerModelPillDoesNotOpenHomeOrHardcodeNilProvider() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/GoatBotFull/GoatBotComposerViews.swift")
+            .appendingPathComponent("Sources/Features/Bots/Chat/GoatBotComposerViews.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         XCTAssertFalse(
             source.contains("viewModel.navigation.openHome()"),
@@ -280,7 +280,7 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
     func testBug3_GoatBotChatViewUsesToolbarWhenLiveInsteadOfDoubleHeaderRow() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/GoatBotFull/GoatBotChatView.swift")
+            .appendingPathComponent("Sources/Features/Bots/Chat/GoatBotChatView.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         XCTAssertTrue(
             source.contains(".toolbar {"),
@@ -293,7 +293,7 @@ final class LiveTF3GoatBotParityTests: XCTestCase {
     func testBug4_BotsComponentsDoesNotHardcodeGoatGlyphForAllBots() throws {
         let file = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots/BotsComponents.swift")
+            .appendingPathComponent("Sources/Features/Bots/Tab/BotsComponents.swift")
         let source = try String(contentsOf: file, encoding: .utf8)
         XCTAssertFalse(
             source.contains("Roster profiles have no face shape on BotRosterItem, so the shared goat glyph stands in."),

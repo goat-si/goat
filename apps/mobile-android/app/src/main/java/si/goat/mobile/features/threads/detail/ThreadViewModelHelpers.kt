@@ -1,0 +1,144 @@
+package si.goat.mobile.features.threads.detail
+
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSuggestion
+import si.goat.mobile.features.threads.OutboxMessageItem
+import si.goat.mobile.features.threads.SuggestionTrigger
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadFeedItem
+
+internal data class SubagentRevealTarget(
+    val groupId: String,
+    val foldToExpand: String?,
+) {
+    val stableKey: String get() = "subagent-group:$groupId"
+}
+
+internal fun mergeLiveComposerSuggestions(
+    threadId: String,
+    snapshotSuggestions: List<ComposerSuggestion>,
+    liveSuggestions: List<ComposerSuggestion>,
+    workspaceThreads: List<ThreadSummary>,
+    availableModels: List<ComposerModelOption>,
+): List<ComposerSuggestion> {
+    val out = LinkedHashMap<String, ComposerSuggestion>()
+    for (s in snapshotSuggestions) out[s.id] = s
+    for (s in liveSuggestions) out.putIfAbsent(s.id, s)
+    for (t in workspaceThreads.take(20)) {
+        if (t.id == threadId) continue
+        out.putIfAbsent(
+            "thread:${t.id}",
+            ComposerSuggestion(
+                id = "thread:${t.id}",
+                trigger = SuggestionTrigger.MENTION,
+                insertText = "@thread:${t.id} ",
+                title = t.title,
+                subtitle = t.projectName.ifBlank { t.environmentName },
+            ),
+        )
+        if (t.pullRequestNumber != null) {
+            val prNum = t.pullRequestNumber
+            out.putIfAbsent(
+                "pr:$prNum",
+                ComposerSuggestion(
+                    id = "pr:$prNum",
+                    trigger = SuggestionTrigger.PULL_REQUEST,
+                    insertText = "#$prNum ",
+                    title = "#$prNum ${t.title}",
+                    subtitle = t.pullRequestUrl ?: t.projectName,
+                ),
+            )
+        }
+    }
+    for (m in availableModels.take(10)) {
+        out.putIfAbsent(
+            "model:${m.id}",
+            ComposerSuggestion(
+                id = "model:${m.id}",
+                trigger = SuggestionTrigger.MENTION,
+                insertText = "@model:${m.id} ",
+                title = m.label,
+                subtitle = m.provider,
+            ),
+        )
+    }
+    return out.values.toList()
+}
+
+internal fun resolveThreadFeedLoadState(
+    effectiveSnapshot: ThreadDetailSnapshot?,
+    cacheInvalidationReason: String?,
+    connectionState: CoreConnectionState,
+    isRetryingLoad: Boolean,
+    explicitLoadError: String?,
+): ThreadFeedLoadState = when {
+    effectiveSnapshot != null -> ThreadFeedLoadState.Ready
+    isRetryingLoad -> ThreadFeedLoadState.Loading
+    explicitLoadError != null -> ThreadFeedLoadState.Error(explicitLoadError)
+    cacheInvalidationReason != null -> ThreadFeedLoadState.Error(cacheInvalidationReason)
+    else -> when (connectionState) {
+        is CoreConnectionState.Connecting,
+        is CoreConnectionState.Reconnecting,
+        is CoreConnectionState.Connected,
+        -> ThreadFeedLoadState.Loading
+        is CoreConnectionState.Unbound -> ThreadFeedLoadState.Error(connectionState.reason)
+        CoreConnectionState.Disconnected -> ThreadFeedLoadState.Error(
+            "Host disconnected. Retry once the connection is restored.",
+        )
+        is CoreConnectionState.AuthExpired -> ThreadFeedLoadState.Error(connectionState.message)
+        is CoreConnectionState.Error -> ThreadFeedLoadState.Error(connectionState.message)
+    }
+}
+
+internal fun resolveLatestSubagentRevealTarget(
+    items: List<ThreadFeedItem>,
+    presentationRows: List<ThreadFeedPresentationRow>,
+): SubagentRevealTarget? {
+    val latestSubagentItem = items.firstOrNull { it.subagent != null } ?: return null
+    val targetRunId = latestSubagentItem.runId
+    val chrono = items.asReversed()
+    val latestIdx = chrono.indexOfLast { it.subagent != null }
+    if (latestIdx < 0) return null
+    var anchorIdx = latestIdx
+    while (anchorIdx > 0 && chrono[anchorIdx - 1].subagent != null && chrono[anchorIdx - 1].runId == targetRunId) {
+        anchorIdx -= 1
+    }
+    val groupId = "sub:${chrono[anchorIdx].id}"
+    val foldToExpand = presentationRows
+        .filterIsInstance<ThreadFeedPresentationRow.RunFold>()
+        .firstOrNull { !it.expanded && (targetRunId == null || it.runId == targetRunId) }
+        ?.foldId
+    return SubagentRevealTarget(groupId = groupId, foldToExpand = foldToExpand)
+}
+
+internal fun mergePendingEditDraft(
+    current: ThreadDraftEntry,
+    item: OutboxMessageItem,
+    maxAttachments: Int,
+): ThreadDraftEntry? {
+    val text = when {
+        item.text.isEmpty() -> current.draftText
+        current.draftText.isEmpty() -> item.text
+        current.draftText == item.text || current.draftText.endsWith("\n\n${item.text}") -> current.draftText
+        else -> "${current.draftText}\n\n${item.text}"
+    }
+    val attachments = item.attachments.filterNot { it in current.attachments }
+    if (current.attachments.size + attachments.size > maxAttachments) return null
+    return current.appendDraftFiles(attachments).copy(draftText = text)
+}
+
+internal fun actionResultFeedback(result: CoreActionResult): String? = when (result) {
+    CoreActionResult.Accepted -> null
+    is CoreActionResult.QueuedOffline -> result.message
+    is CoreActionResult.Unavailable -> result.reason
+    is CoreActionResult.Rejected -> result.message
+}
+
+internal fun actionResultError(result: CoreActionResult): String? = when (result) {
+    CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
+    is CoreActionResult.Unavailable -> result.reason
+    is CoreActionResult.Rejected -> result.message
+}

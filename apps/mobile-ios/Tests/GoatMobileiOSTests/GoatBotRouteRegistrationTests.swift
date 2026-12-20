@@ -43,7 +43,7 @@ final class GoatBotRouteRegistrationTests: XCTestCase {
     func testNoConversationFallbackRemains() throws {
         let bots = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Bots", isDirectory: true)
+            .appendingPathComponent("Sources/Features/Bots/Tab", isDirectory: true)
         let files = try FileManager.default.contentsOfDirectory(at: bots, includingPropertiesForKeys: nil)
         let source = try files.filter { $0.pathExtension == "swift" }
             .map { try String(contentsOf: $0, encoding: .utf8) }.joined()

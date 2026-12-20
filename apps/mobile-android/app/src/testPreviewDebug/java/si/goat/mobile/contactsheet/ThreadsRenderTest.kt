@@ -35,28 +35,28 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowTrace
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.FleetSelectionStore
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PaletteProject
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.ThreadsFilterStore
-import si.goat.mobile.core.ThreadsTerminalClient
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.transport.FleetSelectionStore
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.models.PaletteProject
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.storage.ThreadsFilterStore
+import si.goat.mobile.features.threads.ThreadsTerminalClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.features.threads.ProcessThreadsTabFilter
-import si.goat.mobile.ui.features.threads.ThreadsInlineSearchRow
-import si.goat.mobile.ui.features.threads.ThreadsScreen
-import si.goat.mobile.ui.features.threads.ThreadsTabHeaderTitle
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.workspace.GoatWorkspaceApp
+import si.goat.mobile.features.threads.list.ProcessThreadsTabFilter
+import si.goat.mobile.features.threads.list.ThreadsInlineSearchRow
+import si.goat.mobile.features.threads.list.ThreadsScreen
+import si.goat.mobile.features.threads.list.ThreadsTabHeaderTitle
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.navigation.GoatWorkspaceApp
 
 /**
  * Headless Robolectric behavior verification and Light/Dark app-shell PNG captures for Threads

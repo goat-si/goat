@@ -437,3 +437,110 @@ async fn a_bare_gh_name_is_resolved_without_fork() {
         "unexpected error: {error:?}"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gh_driver_routes_by_owner_repo_for_repo_flag_api_and_origin_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let gh = dir.path().join("gh");
+    let script = r#"#!/bin/sh
+case "$1 $2" in
+  'auth token')
+    [ "$4" = github.com ] && [ "$6" = bob ] && { printf 'tok-bob\n'; exit 0; }
+    [ "$4" = github.com ] && [ "$6" = alice ] && { printf 'tok-alice\n'; exit 0; }
+    exit 1;;
+  'api --hostname')
+    if [ "$4" = user ]; then
+      [ "$GH_TOKEN" = tok-bob ] && { printf 'bob\n'; exit 0; }
+      [ "$GH_TOKEN" = tok-alice ] && { printf 'alice\n'; exit 0; }
+      exit 1
+    fi
+    printf '%s\n' "$GH_TOKEN"; exit 0;;
+  'pr list'|'pr create')
+    printf '%s\n' "$GH_TOKEN"; exit 0;;
+esac
+exit 1
+"#;
+    std::fs::write(&gh, script).unwrap();
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cli = CliCredentials::new(CliCredentialConfig {
+        gh_program: Some(gh.clone()),
+        env: Some(HashMap::from([
+            ("PATH".into(), dir.path().as_os_str().to_owned()),
+            ("HOME".into(), dir.path().as_os_str().to_owned()),
+        ])),
+        search_dirs: Some(vec![]),
+        timeout: None,
+    });
+    cli.set_repo_account_routes(HashMap::from([
+        ("github.com/acme".to_owned(), "bob".to_owned()),
+        ("github.com/acme/special".to_owned(), "alice".to_owned()),
+    ]));
+    assert!(
+        goat2_host_testkit::git()
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        goat2_host_testkit::git()
+            .args([
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/widgets.git"
+            ])
+            .current_dir(dir.path())
+            .status()
+            .unwrap()
+            .success()
+    );
+    let driver = GhCliPrDriver::with_credentials(gh, cli);
+
+    // 1. Origin fallback routes acme/widgets -> bob.
+    assert_eq!(
+        driver
+            .run_gh(dir.path(), &["pr", "create"], None)
+            .await
+            .unwrap()
+            .trim(),
+        "tok-bob"
+    );
+    // 2. 2-segment --repo acme/special routes to exact repo account alice.
+    assert_eq!(
+        driver
+            .run_gh(dir.path(), &["pr", "list", "--repo", "acme/special"], None)
+            .await
+            .unwrap()
+            .trim(),
+        "tok-alice"
+    );
+    // 3. gh api repos/acme/special/pulls routes to alice (not dropped to host-level).
+    assert_eq!(
+        driver
+            .run_gh(
+                dir.path(),
+                &[
+                    "api",
+                    "--hostname",
+                    "github.com",
+                    "repos/acme/special/pulls?state=open"
+                ],
+                None,
+            )
+            .await
+            .unwrap()
+            .trim(),
+        "tok-alice"
+    );
+    // 4. Malformed --repo fails closed.
+    assert!(
+        driver
+            .run_gh(dir.path(), &["pr", "list", "--repo", "onlyone"], None)
+            .await
+            .is_err()
+    );
+}

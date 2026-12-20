@@ -9,13 +9,18 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskWorkspaceMode
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskLoad
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.PendingPromptNotice
+import si.goat.mobile.features.threads.newtask.SharedPreferencesNewTaskDraftPersistence
 
 /** Review finding 2: a draft survives the process (RN use-composer-drafts.ts:976-1053 persists and hydrates). */
 @RunWith(RobolectricTestRunner::class)

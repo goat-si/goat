@@ -320,7 +320,7 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
     // MARK: - 1. Cold Start Cutover Sentinel & Zero DispatchQueue.main.sync (Cat 1 P0)
 
     func testProtectedDataGateHasZeroMainSyncAndNotificationCacheTracksUnlockAndRelock() throws {
-        let sourceURL = sourcesRoot().appendingPathComponent("Cutover/ProtectedDataGate.swift")
+        let sourceURL = sourcesRoot().appendingPathComponent("App/ProtectedDataGate.swift")
         let source = try String(contentsOf: sourceURL, encoding: .utf8)
         let executableLines = source.components(separatedBy: .newlines).filter { line in
             let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -1186,7 +1186,7 @@ final class LiveTF5PerfAAndInboxTests: XCTestCase {
             .detail(.goatBot(botId: "ops", rosterEnvironmentId: "env-mbp"))
         )
         // Incomplete bot links fall back safely to the Bots tab.
-        XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bot/env-studio")!), .tab(.bots))
+        XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bots/env-studio")!), .tab(.bots))
         XCTAssertEqual(GoatDeepLink.parse(URL(string: "goat2://bot//researcher")!), .tab(.bots))
 
         // Notification userInfo carrying botId preserves both botId and environmentId.

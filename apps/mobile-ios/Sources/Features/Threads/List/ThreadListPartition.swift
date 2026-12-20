@@ -1,0 +1,348 @@
+import Foundation
+
+/// Port of RN `buildThreadListV2Items`, `buildThreadListV2ListItems`, and `foldThreadListV2`
+/// (`threadListV2.ts:432-855`, `threadListV2LaunchFold.ts`, `launchFold.ts`) with O(N) single-pass
+/// parent-child launch-group folding and host `children` count rollup.
+public enum ThreadListPartition {
+    /// RN `THREAD_LIST_V2_SETTLED_INITIAL_COUNT`: ordinary rows on page 1.
+    public static let previewCount = 10
+    /// RN `PROJECT_THREAD_PAGE_COUNT`: ordinary rows each Show more adds.
+    public static let pageCount = 20
+
+    /// RN `resolveThreadPriorityRank` + `holdThreadPriorityRank` (`threadListPriority.ts:164-205`):
+    /// 0 approval, input or child attention; 1 working or waiting; 2 unseen completion or woke, or a held
+    /// row whose settled state is unchanged.
+    public static func priorityRank(
+        _ thread: ThreadSummary,
+        lifecycle: ThreadListLifecycle = ThreadListLifecycle(),
+        settled: Bool,
+        heldSettled: Bool?
+    ) -> Int? {
+        // RN ranks only Approval and Input as asking the person; a guest Request is not ranked
+        // (`threadListPriority.ts:170-176`).
+        switch thread.status {
+        case .approval, .input: return 0
+        default: break
+        }
+        if lifecycle.needsInput || lifecycle.hasChildAttention { return 0 }
+        // A waiting runtime lifts only a thread the host calls ready; RN resolves Request before Waiting
+        // (`threadListPriority.ts:36-59`).
+        if thread.status == .working || thread.status == .waiting || (lifecycle.isWaiting && thread.status == .ready) {
+            return 1
+        }
+        if thread.unreadCount > 0 || lifecycle.isWoke { return 2 }
+        if let heldSettled, heldSettled == settled { return 2 }
+        return nil
+    }
+
+    enum Section { case snoozed, priority(Int), settled, pinned, active, working }
+
+    struct FoldResult {
+        let roots: [ThreadSummary]
+        let childrenByParentID: [String: [ThreadSummary]]
+        let parentByChildID: [String: String]
+        let liftByID: [String: LaunchLift]
+        let stateByID: [String: LaunchChildState]
+        let unseenChildIDs: Set<String>
+    }
+
+    public static func build(_ input: ThreadListPartitionInput) -> ThreadListLayout {
+        let query = input.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lifecycle = input.lifecycle
+        // RN drops the hidden GOAT Bot threads only while not searching (`threadListV2.ts:490-495`)
+        // and always excludes archived threads and side chats.
+        let hidesBots = input.hidesGoatBotThreads && query.isEmpty
+        let live = input.threads.filter {
+            !$0.isArchived
+                && $0.sideChatOfThreadID == nil
+                && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: $0.id))
+        }
+        let scoped = live.filter { thread in
+            if let machineID = input.machineID, thread.machineID != machineID { return false }
+            if let project = input.projectName {
+                let matchesProject = project == ThreadProjectOption.noProjectKey
+                    ? thread.isScratchProject
+                    : thread.projectKey == project
+                if !matchesProject {
+                    // RN keeps active work and queued sends from other projects listed while not searching
+                    // (`threadListV2.ts:488-495`, `isActiveThreadWork` in `threadInbox.ts:70-75`).
+                    let life = lifecycle.lifecycle(for: thread.id)
+                    let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
+                        || (life.isWaiting && thread.status == .ready)
+                        || life.needsInput || life.hasChildAttention || life.hasQueuedSend
+                    return query.isEmpty && activeWork
+                }
+            }
+            return true
+        }
+
+        func state(_ thread: ThreadSummary) -> (snoozed: Bool, settled: Bool, caps: ThreadListCapabilities) {
+            let caps = lifecycle.capabilities(forMachine: thread.machineID)
+            let life = lifecycle.lifecycle(for: thread.id)
+            // RN `effectiveSnoozed` (`threadSettled.ts:155-163`) and `threadListV2Settled` (`threadListV2LaunchFold.ts:99-107`).
+            let snoozed = caps.contains(.snooze) && !life.raisedHandWhileSnoozed
+                && (life.snoozedUntil.map { $0 > input.now } ?? false)
+            let settled = caps.contains(.settlement) && life.settled && !life.hasQueuedSend
+            return (snoozed, settled, caps)
+        }
+
+        func section(_ thread: ThreadSummary, lift: LaunchLift? = nil) -> Section {
+            let current = state(thread)
+            if current.snoozed { return .snoozed }
+            let life = lifecycle.lifecycle(for: thread.id)
+            let ownRank = priorityRank(thread, lifecycle: life, settled: current.settled,
+                                       heldSettled: input.priorityHolds[thread.id])
+            if let rank = liftedPriorityRank(ownRank, lift: lift) {
+                return .priority(rank)
+            }
+            if current.settled { return .settled }
+            if thread.isPinned { return .pinned }
+            if input.preferences.workingShelfEnabled && life.isWorking {
+                return .working
+            }
+            return .active
+        }
+
+        let hasAnyThreads = !live.isEmpty
+
+        if !query.isEmpty {
+            return searchLayout(scoped: scoped, query: query, input: input, section: { section($0, lift: nil) }, hasAny: hasAnyThreads)
+        }
+
+        // Cross-machine / cross-project launch join (RN `threadListV2.ts:570-615`):
+        // if a parent is in scope, pull in its foldable descendants from `live` via O(N) BFS so
+        // child counts and expanded children stay complete across machines/folders.
+        let (listed, launchedJoins) = joinFoldableDescendants(
+            scoped: scoped,
+            allLive: live,
+            hasScopeFilter: input.machineID != nil || input.projectName != nil
+        )
+        let fold = foldChildren(listed: listed, state: state, lifecycle: lifecycle)
+        let roots = launchedJoins.isEmpty
+            ? fold.roots
+            : fold.roots.filter { !launchedJoins.contains($0.id) }
+
+        var priority: [(Int, ThreadSummary)] = []
+        var pinned: [ThreadSummary] = []
+        var active: [ThreadSummary] = []
+        var working: [ThreadSummary] = []
+        var snoozed: [ThreadSummary] = []
+        var settled: [ThreadSummary] = []
+        for thread in roots {
+            switch section(thread, lift: fold.liftByID[thread.id]) {
+            case .snoozed: snoozed.append(thread)
+            case .priority(let rank): priority.append((rank, thread))
+            case .settled: settled.append(thread)
+            case .pinned: pinned.append(thread)
+            case .active: active.append(thread)
+            case .working: working.append(thread)
+            }
+        }
+        // RN `sortByRankThenPrompt` (`packages/goat2-client/src/shared/threadSort.ts:49-61`,
+        // `apps/mobile/src/features/threads/threadListV2.ts:843-847`):
+        // lowest rank first (0 requests -> 1 working/waiting -> 2 unread/woke/held), then newest
+        // user prompt (`lastPromptAt ?? updatedAt`) descending — NEVER pinned-first or `updatedAt` churn —
+        // then deterministic key ascending (preserving input offset when neither thread has a timestamp).
+        let orderedPriority = priority.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.0 != rhs.element.0 {
+                    return lhs.element.0 < rhs.element.0
+                }
+                let lhsAt = lhs.element.1.lastPromptAt ?? lhs.element.1.updatedAt
+                let rhsAt = rhs.element.1.lastPromptAt ?? rhs.element.1.updatedAt
+                if lhsAt != nil || rhsAt != nil {
+                    let lSec = lhsAt?.timeIntervalSince1970 ?? 0
+                    let rSec = rhsAt?.timeIntervalSince1970 ?? 0
+                    if lSec != rSec { return lSec > rSec }
+                    let lKey = "\(lhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: lhs.element.1.id))"
+                    let rKey = "\(rhs.element.1.machineID):\(HostScopedThreadID.rawThreadID(from: rhs.element.1.id))"
+                    if lKey != rKey { return lKey.localizedCompare(rKey) == .orderedAscending }
+                }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element.1)
+        let orderedSnoozed = snoozed.enumerated().sorted { lhs, rhs in
+            let left = lifecycle.lifecycle(for: lhs.element.id).snoozedUntil ?? .distantFuture
+            let right = lifecycle.lifecycle(for: rhs.element.id).snoozedUntil ?? .distantFuture
+            return (left, lhs.offset) < (right, rhs.offset)
+        }.map(\.element)
+
+        // A selected folded child keeps its outermost root visible in shelves & paging windows.
+        let routeAncestors = ancestorIDs(of: input.selectedThreadID, parentByChildID: fold.parentByChildID)
+        let routeAncestorSet = Set(routeAncestors)
+        let routeKeySet: Set<String> = if let sel = input.selectedThreadID {
+            routeAncestorSet.union([sel])
+        } else {
+            routeAncestorSet
+        }
+        let selectedRootID = routeAncestors.last ?? input.selectedThreadID
+        let isSelectedRoot = { (thread: ThreadSummary) in thread.id == selectedRootID }
+
+        let prefs = input.preferences
+        let window = Self.window(
+            unread: priority.filter { $0.0 == 2 }.map(\.1), active: active, settled: settled,
+            expanded: prefs.settledShelfExpanded, limit: input.pageLimit, order: roots,
+            isSelected: isSelectedRoot, isOrdinary: { thread in
+                let life = lifecycle.lifecycle(for: thread.id)
+                let lift = fold.liftByID[thread.id]
+                let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
+                    || life.needsInput || life.hasChildAttention
+                    || lift == .approval || lift == .input || lift == .working
+                return !thread.isPinned && !activeWork && !life.hasQueuedSend
+            })
+        let visibleWorking = prefs.workingShelfExpanded ? working : working.filter(isSelectedRoot)
+        let visibleSnoozed = prefs.snoozedShelfExpanded ? orderedSnoozed : orderedSnoozed.filter(isSelectedRoot)
+        let pagedSettled = settled.filter { !window.hidden.contains($0.id) }
+        let visibleSettled = prefs.settledShelfExpanded ? pagedSettled : pagedSettled.filter(isSelectedRoot)
+        let windowActive = active.filter { !window.hidden.contains($0.id) }
+        let windowPriority = orderedPriority.filter { !window.hidden.contains($0.id) }
+
+        func isGroupExpanded(_ parentID: String) -> Bool {
+            if routeAncestorSet.contains(parentID) {
+                return !input.routeCollapsedLaunchGroups.contains(parentID)
+            }
+            return input.expandedLaunchGroups[parentID] == true
+        }
+
+        let revealParentIDs = routeAncestors.filter {
+            !input.routeCollapsedLaunchGroups.contains($0) && input.expandedLaunchGroups[$0] != true
+        }
+
+        func appendRowWithChildren(
+            _ thread: ThreadSummary,
+            variant: ThreadListRowVariant,
+            snoozed: Bool,
+            pinned: Bool,
+            depth: Int,
+            moveIndex: Int? = nil,
+            moveCount: Int = 0,
+            into items: inout [ThreadListItem]
+        ) {
+            let children = fold.childrenByParentID[thread.id] ?? []
+            let loadedStates = children.map { fold.stateByID[$0.id] ?? .finished }
+            let summary = summarizeLaunchGroup(loadedStates, hostCounts: thread.childCounts)
+            // C-Gate P1-1: Host `children.total` includes archived subagents (card.rs:290-314).
+            // Never fabricate an empty phantom fold row solely from archived-only counts.
+            let hasActiveHostChildren = thread.childCounts.running > 0 || thread.childCounts.needsYou > 0
+            let hasGroup = !children.isEmpty || hasActiveHostChildren
+            items.append(.row(ThreadListRowModel(
+                thread: thread,
+                lifecycle: lifecycle.lifecycle(for: thread.id),
+                variant: variant,
+                snoozed: snoozed,
+                pinned: pinned,
+                canMoveUp: depth == 0 ? (moveIndex.map { $0 > 0 } ?? false) : false,
+                canMoveDown: depth == 0 ? (moveIndex.map { $0 < moveCount - 1 } ?? false) : false,
+                depth: depth,
+                lift: fold.liftByID[thread.id],
+                hasLaunchGroup: hasGroup
+            )))
+            guard hasGroup else { return }
+
+            let expanded = isGroupExpanded(thread.id)
+            items.append(.launchGroup(ThreadListLaunchGroupModel(
+                parentID: thread.id,
+                depth: depth,
+                summary: summary,
+                expanded: expanded,
+                loadedCount: children.count,
+                onRoute: routeAncestorSet.contains(thread.id)
+            )))
+            guard expanded, !children.isEmpty else { return }
+
+            let limit = input.launchGroupLimits[thread.id] ?? LaunchFoldConstants.page
+            let routeIndex = routeKeySet.isEmpty ? nil : children.firstIndex(where: { routeKeySet.contains($0.id) })
+            // Pass `unsent: 0` until host `launch_pages` pagination is wired so `+N more` is only
+            // shown when more loaded children can actually be revealed by `showMoreLaunchChildren`.
+            let groupLayout = layoutLaunchGroup(
+                children,
+                expanded: true,
+                limit: limit,
+                routeIndex: routeIndex,
+                unsent: 0
+            )
+            for child in groupLayout.shown {
+                let childState = state(child)
+                let childSlim = childState.snoozed || (childState.settled && variant == .slim)
+                appendRowWithChildren(
+                    child,
+                    variant: childSlim ? .slim : .card,
+                    snoozed: childState.snoozed,
+                    pinned: false,
+                    depth: depth + 1,
+                    into: &items
+                )
+            }
+            if groupLayout.hiddenCount > 0 {
+                items.append(.launchMore(parentID: thread.id, depth: depth, hidden: groupLayout.hiddenCount))
+            }
+        }
+
+        var items: [ThreadListItem] = []
+        if !windowPriority.isEmpty {
+            items.append(.priorityHeader(count: windowPriority.count))
+            for thread in windowPriority {
+                appendRowWithChildren(thread, variant: .card, snoozed: false, pinned: thread.isPinned, depth: 0, into: &items)
+            }
+        }
+        var activeItems: [ThreadListItem] = []
+        for (index, thread) in pinned.enumerated() {
+            appendRowWithChildren(
+                thread, variant: .card, snoozed: false, pinned: true, depth: 0,
+                moveIndex: index, moveCount: pinned.count, into: &activeItems
+            )
+        }
+        for (index, thread) in windowActive.enumerated() {
+            appendRowWithChildren(
+                thread, variant: .card, snoozed: false, pinned: false, depth: 0,
+                moveIndex: index, moveCount: windowActive.count, into: &activeItems
+            )
+        }
+        if !windowPriority.isEmpty && !activeItems.isEmpty {
+            items.append(.threadsDivider)
+        }
+        items += activeItems
+        if !working.isEmpty {
+            items.append(.shelfHeader(.working, count: working.count, expanded: prefs.workingShelfExpanded))
+            for thread in visibleWorking {
+                appendRowWithChildren(thread, variant: .card, snoozed: false, pinned: false, depth: 0, into: &items)
+            }
+        }
+        if !orderedSnoozed.isEmpty {
+            items.append(.shelfHeader(.snoozed, count: orderedSnoozed.count, expanded: prefs.snoozedShelfExpanded))
+            for thread in visibleSnoozed {
+                appendRowWithChildren(thread, variant: .slim, snoozed: true, pinned: false, depth: 0, into: &items)
+            }
+        }
+        let hiddenSettled = max(0, settled.count - pagedSettled.count)
+        if !settled.isEmpty {
+            items.append(.shelfHeader(.settled, count: settled.count, expanded: prefs.settledShelfExpanded))
+            for thread in visibleSettled {
+                appendRowWithChildren(thread, variant: .slim, snoozed: false, pinned: false, depth: 0, into: &items)
+            }
+        }
+        var foldedUnseenByParentID: [String: [String]] = [:]
+        if !fold.unseenChildIDs.isEmpty {
+            for thread in windowPriority {
+                let unseen = collectFoldedUnseenIDs(under: thread.id, fold: fold)
+                if !unseen.isEmpty {
+                    foldedUnseenByParentID[thread.id] = unseen
+                }
+            }
+        }
+        return ThreadListLayout(
+            items: items,
+            priorityThreadIDs: windowPriority.map(\.id),
+            workingCount: working.count,
+            snoozedCount: orderedSnoozed.count,
+            settledCount: settled.count,
+            hiddenSettledCount: hiddenSettled,
+            hiddenIdleCount: window.hiddenIdle,
+            idleCount: window.idleCount,
+            hasAnyThreads: hasAnyThreads,
+            launchRouteAncestorIDs: routeAncestors,
+            launchRevealParentIDs: revealParentIDs,
+            foldedUnseenByParentID: foldedUnseenByParentID
+        )
+    }
+}

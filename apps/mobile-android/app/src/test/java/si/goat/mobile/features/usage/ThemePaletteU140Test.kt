@@ -7,14 +7,14 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.UnboundGoatCoreClient
-import si.goat.mobile.ui.theme.GoatThemePaletteId
-import si.goat.mobile.ui.theme.GoatThemePalettes
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
+import si.goat.mobile.designsystem.theme.GoatThemePaletteId
+import si.goat.mobile.designsystem.theme.GoatThemePalettes
 
 /**
  * Pass-2 U1-40 verification: 6 curated Recessed Precision palettes + Material You gating
@@ -189,7 +189,7 @@ class ThemePaletteU140Test {
 
     @Test
     fun mainActivityRoutesCuratedPalettesAndMaterialYouWithoutModifyingUiTheme() {
-        val mainActivity = readAndroidMainSource("MainActivity.kt")
+        val mainActivity = readAndroidMainSource("app/app/MainActivity.kt")
         assertTrue(
             "MainActivity must gate Material You per appearance via isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)",
             mainActivity.contains("preferences.isMaterialYouActive(darkTheme, Build.VERSION.SDK_INT)"),
@@ -212,16 +212,16 @@ class ThemePaletteU140Test {
 
         // Lane A4 ownership guard: ui/theme/ stays decoupled from AppPreferences and Material You id routing.
         val themeSources = listOf(
-            "ui/theme/GoatTheme.kt",
-            "ui/theme/GoatThemePalettes.kt",
-            "ui/theme/GoatTokens.kt",
+            "designsystem/theme/GoatTheme.kt",
+            "designsystem/theme/GoatThemePalettes.kt",
+            "designsystem/theme/GoatTokens.kt",
         ).associateWith(::readAndroidMainSource)
         themeSources.forEach { (path, content) ->
             assertFalse("$path must not reference AppPreferences", content.contains("AppPreferences"))
             assertFalse("$path must not reference isMaterialYouActive", content.contains("isMaterialYouActive"))
             assertFalse("$path must not reference material-you", content.contains(AppPreferences.MATERIAL_YOU_THEME_ID))
         }
-        val goatTheme = themeSources.getValue("ui/theme/GoatTheme.kt")
+        val goatTheme = themeSources.getValue("designsystem/theme/GoatTheme.kt")
         assertTrue(goatTheme.contains("fun GoatNativeTheme("))
         assertTrue(goatTheme.contains("dynamicColor: Boolean = false"))
         assertTrue(goatTheme.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.S"))
@@ -333,12 +333,12 @@ class ThemePaletteU140Test {
         assertEquals("grove", updatedSystemDark.lightThemeId)
         assertEquals("iris", updatedSystemDark.darkThemeId)
 
-        val coreClientSource = readAndroidMainSource("core/GoatCoreClient.kt")
+        val coreClientSource = readAndroidMainSource("core/models/GoatCoreClient.kt")
         assertTrue(
             "GoatCoreClient.setThemeId must be @Deprecated in favor of setThemeIdForAppearance",
             coreClientSource.contains("ReplaceWith(\"setThemeIdForAppearance(darkTheme, themeId)\")"),
         )
-        val modelsSource = readAndroidMainSource("core/PairingAndSettingsModels.kt")
+        val modelsSource = readAndroidMainSource("core/auth/PairingAndSettingsModels.kt")
         assertTrue(
             "AppPreferences.withThemeId must be @Deprecated in favor of withThemeIdForAppearance",
             modelsSource.contains("ReplaceWith(\"withThemeIdForAppearance(darkTheme, rawThemeId)\")"),

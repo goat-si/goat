@@ -13,19 +13,19 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.features.goatbotfull.GoatBotDraftAttachment
-import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
-import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
+import si.goat.mobile.features.bots.chat.GoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.ScheduledTaskEditorCatalog
-import si.goat.mobile.features.settingssuite.ScheduledTaskRecord
-import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
-import si.goat.mobile.features.settingssuite.SettingsScheduledTaskEditorViewModel
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskEditorCatalog
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditorViewModel
+import si.goat.mobile.features.settings.SettingsSuiteService
 
 /** C-Gate round 1 and 2 fixes: stale scheduled-task loads and attachments staged while a send runs. */
 @OptIn(ExperimentalCoroutinesApi::class)

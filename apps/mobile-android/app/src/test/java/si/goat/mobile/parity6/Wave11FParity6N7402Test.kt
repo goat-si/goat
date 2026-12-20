@@ -15,20 +15,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.R
-import si.goat.mobile.features.threadboard.BoardMembership
-import si.goat.mobile.features.threadboard.BoardPlanInput
-import si.goat.mobile.features.threadboard.BoardPlanView
-import si.goat.mobile.features.threadboard.BoardPostInput
-import si.goat.mobile.features.threadboard.BoardReceiptState
-import si.goat.mobile.features.threadboard.BoardRescueAction
-import si.goat.mobile.features.threadboard.BoardRescueClient
-import si.goat.mobile.features.threadboard.BoardRescueResult
-import si.goat.mobile.features.threadboard.BoardWriteResult
-import si.goat.mobile.features.threadboard.ThreadBoardClient
-import si.goat.mobile.features.threadboard.ThreadBoardLoadState
-import si.goat.mobile.features.threadboard.ThreadBoardViewModel
-import si.goat.mobile.features.threadboard.encodeRemoteMachineThreadId
-import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.features.threads.board.BoardMembership
+import si.goat.mobile.features.threads.board.BoardPlanInput
+import si.goat.mobile.features.threads.board.BoardPlanView
+import si.goat.mobile.features.threads.board.BoardPostInput
+import si.goat.mobile.features.threads.board.BoardReceiptState
+import si.goat.mobile.features.threads.board.BoardRescueAction
+import si.goat.mobile.features.threads.board.BoardRescueClient
+import si.goat.mobile.features.threads.board.BoardRescueResult
+import si.goat.mobile.features.threads.board.BoardWriteResult
+import si.goat.mobile.features.threads.board.ThreadBoardClient
+import si.goat.mobile.features.threads.board.ThreadBoardLoadState
+import si.goat.mobile.features.threads.board.ThreadBoardViewModel
+import si.goat.mobile.features.threads.board.encodeRemoteMachineThreadId
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 /**
  * Parity6 regression tests for N7-402:

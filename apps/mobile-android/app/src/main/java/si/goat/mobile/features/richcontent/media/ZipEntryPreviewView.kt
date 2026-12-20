@@ -37,13 +37,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
-import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.core.media.HostMediaPayload
 import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
-import si.goat.mobile.ui.components.GoatHeaderCircleButton
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.components.GoatHeaderCircleButton
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /** In-place preview of a single file selected inside [ZipArchiveScreenBody] (`ZipArchiveView.tsx:661-900`). */
 @Composable

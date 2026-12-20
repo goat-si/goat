@@ -30,8 +30,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.core.HostMediaPayload
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.core.media.HostMediaPayload
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)

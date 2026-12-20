@@ -1,8 +1,7 @@
+import { trimEndChars } from "./linearText.ts";
+
 export const normalizeHostname = (host: string): string =>
-  host
-    .toLowerCase()
-    .replace(/^\[|\]$/g, "")
-    .replace(/\.+$/u, "");
+  trimEndChars(host.toLowerCase().replace(/^\[|\]$/g, ""), ".");
 
 const parseIpv4Address = (host: string): readonly number[] | null => {
   const parts = normalizeHostname(host).split(".").map(Number);

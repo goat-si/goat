@@ -12,23 +12,30 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestActor
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestReactionContent
-import si.goat.mobile.features.pullrequests.data.PullRequestReactionInput
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideResult
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideRun
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.PullRequestThreadComment
-import si.goat.mobile.features.pullrequests.data.PullRequestThreadCommentsResult
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestActor
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestReactionContent
+import si.goat.mobile.features.prs.data.PullRequestReactionInput
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideResult
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideRun
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.PullRequestThreadComment
+import si.goat.mobile.features.prs.data.PullRequestThreadCommentsResult
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRouteName
+import si.goat.mobile.features.prs.activity.ActivityVisibilityPreferenceStore
+import si.goat.mobile.features.prs.activity.GuideNoticeKind
+import si.goat.mobile.features.prs.activity.PullRequestActivityStateHolder
+import si.goat.mobile.features.prs.activity.PullRequestDiscussionStateHolder
+import si.goat.mobile.features.prs.activity.PullRequestGuideStateHolder
+import si.goat.mobile.features.prs.activity.PullRequestGuideStopLoader
+import si.goat.mobile.features.prs.activity.registerPullRequestActivityDestinations
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestActivityStateHoldersTest {

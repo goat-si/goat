@@ -10,16 +10,21 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffRevision
-import si.goat.mobile.features.pullrequests.data.PullRequestFileViewedChange
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestDiffRevision
+import si.goat.mobile.features.prs.data.PullRequestFileViewedChange
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.files.PullRequestDiffRow
+import si.goat.mobile.features.prs.files.PullRequestFileDiffStateHolder
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
+import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
+import si.goat.mobile.features.prs.files.PullRequestParsedDiff
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestFilesStateHolderTest {
@@ -330,7 +335,7 @@ class PullRequestFilesStateHolderTest {
                         patch = "diff --git a/big.kt b/big.kt\n--- a/big.kt\n+++ b/big.kt\n",
                         truncated = false,
                         nextCursor = null,
-                        omittedFileStats = listOf(si.goat.mobile.features.pullrequests.data.PullRequestOmittedFileStat("big.kt", 10, 2)),
+                        omittedFileStats = listOf(si.goat.mobile.features.prs.data.PullRequestOmittedFileStat("big.kt", 10, 2)),
                     ),
                 )
             }

@@ -21,7 +21,15 @@ pub const WS_CLOSE_REVOKED: u16 = 4401;
 pub const MAX_RPC_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// Default maximum number of concurrent in-flight requests tracked by one multiplexer.
-pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 256;
+pub const DEFAULT_MAX_PENDING_REQUESTS: usize = 1024;
+
+/// Default fair per-environment cap on concurrent in-flight requests (12.5% of global cap so a
+/// busy Pool Hub can burst ~80-100 RPCs without starving the remaining hosts in a 21-host fleet).
+pub const DEFAULT_MAX_PENDING_PER_ENV: usize = 128;
+
+fn default_max_pending_per_env() -> usize {
+    DEFAULT_MAX_PENDING_PER_ENV
+}
 
 /// Default maximum number of active stream subscriptions tracked by one multiplexer.
 pub const DEFAULT_MAX_ACTIVE_SUBSCRIPTIONS: usize = 512;
@@ -137,6 +145,8 @@ pub struct RpcSessionConfig {
     pub wire_protocol: RpcWireProtocol,
     pub max_frame_bytes: usize,
     pub max_pending_requests: usize,
+    #[serde(default = "default_max_pending_per_env")]
+    pub max_pending_per_env: usize,
     pub max_active_subscriptions: usize,
     pub default_timeout_ms: u64,
     pub max_timeout_ms: u64,
@@ -148,6 +158,7 @@ impl Default for RpcSessionConfig {
             wire_protocol: RpcWireProtocol::HostWs,
             max_frame_bytes: MAX_RPC_FRAME_BYTES,
             max_pending_requests: DEFAULT_MAX_PENDING_REQUESTS,
+            max_pending_per_env: DEFAULT_MAX_PENDING_PER_ENV,
             max_active_subscriptions: DEFAULT_MAX_ACTIVE_SUBSCRIPTIONS,
             default_timeout_ms: DEFAULT_RPC_TIMEOUT_MS,
             max_timeout_ms: MAX_RPC_TIMEOUT_MS,
@@ -167,6 +178,12 @@ impl RpcSessionConfig {
         if self.max_pending_requests == 0 {
             return Err(RpcError::InvalidRequest {
                 field: "max_pending_requests".into(),
+                reason: "must be greater than 0".into(),
+            });
+        }
+        if self.max_pending_per_env == 0 {
+            return Err(RpcError::InvalidRequest {
+                field: "max_pending_per_env".into(),
                 reason: "must be greater than 0".into(),
             });
         }

@@ -24,11 +24,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
-import si.goat.mobile.core.GoatRichContentHost
-import si.goat.mobile.core.HostCallResult
-import si.goat.mobile.core.McpAppBridge
-import si.goat.mobile.core.McpAppDocument
-import si.goat.mobile.core.McpAppSession
+import si.goat.mobile.core.media.GoatRichContentHost
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.McpAppBridge
+import si.goat.mobile.core.media.McpAppDocument
+import si.goat.mobile.core.media.McpAppSession
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator

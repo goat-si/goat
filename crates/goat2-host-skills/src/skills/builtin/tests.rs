@@ -144,6 +144,10 @@ fn sections_fit_codex_entry_budget_and_have_no_currency_mentions_in_named_skills
     );
     assert!(!CODE_MODE_SKILL_MD.contains('$'));
     assert!(!CODE_MODE_SKILL_CORE.contains('$'));
+    assert!(CODE_MODE_SKILL_CORE.contains("Default to `goat_run` for >=2 calls"));
+    assert!(CODE_MODE_SKILL_CORE.contains("goat.parallel"));
+    assert!(CODE_MODE_SKILL_MD.contains("## Default to `goat_run` First"));
+    assert!(CODE_MODE_SKILL_MD.contains("read -> filter -> act"));
     assert!(browser_skill_core(|_| false).len() < 4000);
     assert!(browser_skill_core(|_| true).len() < 4000);
     assert!(COMPUTER_USE_SKILL_CORE.len() < 4000);

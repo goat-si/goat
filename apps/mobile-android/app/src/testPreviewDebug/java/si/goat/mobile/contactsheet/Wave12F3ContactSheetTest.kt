@@ -16,22 +16,22 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.features.goatbotfull.GoatBotChatScreen
-import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotChatScreen
+import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsActions
-import si.goat.mobile.features.settingssuite.SettingsHubScreen
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSubScreen
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.machines.SettingsHubScreen
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.pages.SettingsSubScreen
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 
 /**
  * Headless Light and Dark renders of the screens and states the pass-7 follow-up changed: the Settings list with

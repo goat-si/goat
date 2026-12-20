@@ -13,6 +13,8 @@
 
 use std::time::Duration;
 
+pub use crate::linux_pressure::CpuPsi;
+
 /// macOS's own memory pressure level (`kern.memorystatus_vm_pressure_level`, XNU
 /// bsd/kern/kern_memorystatus_notify.c: NOTE_MEMORYSTATUS_PRESSURE_NORMAL 1, _WARN 2, _CRITICAL 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -181,14 +183,8 @@ impl Psi {
 
 /// (MemAvailable, MemTotal) in bytes from /proc/meminfo.
 pub fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
-    let kb = |key: &str| {
-        text.lines()
-            .find(|l| l.starts_with(key))
-            .and_then(|l| l.split_whitespace().nth(1))
-            .and_then(|v| v.parse::<u64>().ok())
-            .map(|v| v * 1024)
-    };
-    Some((kb("MemAvailable:")?, kb("MemTotal:")?))
+    let info = crate::linux_pressure::parse_meminfo_detailed(text)?;
+    Some((info.available_bytes, info.total_bytes))
 }
 
 /// One snapshot of a recorded Mac (the lane's fixtures: `### <name> <unix seconds>`, then

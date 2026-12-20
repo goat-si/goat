@@ -1,0 +1,762 @@
+package si.goat.mobile.features.threads.detail
+
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.threads.ComposerSuggestion
+import si.goat.mobile.features.threads.OutboxStatus
+import si.goat.mobile.features.threads.SuggestionTrigger
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.ThreadExtendedActionsClient
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadRunBoundary
+import si.goat.mobile.features.threads.ThreadsListActionsClient
+import si.goat.mobile.features.threads.agents.ComposerTriggerAction
+import si.goat.mobile.features.threads.agents.SubagentPillSegment
+import si.goat.mobile.features.threads.attach.ComposerAttachText
+import si.goat.mobile.features.threads.attach.providerAttachmentLimitError
+import si.goat.mobile.features.threads.openApprovals
+
+class ThreadViewModel(
+    private val threadId: String,
+    private val coreClient: GoatCoreClient,
+    private val scope: CoroutineScope,
+    draftStore: ThreadDraftStore? = null,
+    private val resolveComposerText: (ComposerAttachText) -> String = { text ->
+        when (text) {
+            is ComposerAttachText.Raw -> text.text
+            is ComposerAttachText.Res -> error(
+                "ThreadViewModel requires resolveComposerText to format resource ${text.id}",
+            )
+            is ComposerAttachText.Joined -> error(
+                "ThreadViewModel requires resolveComposerText to format joined resource text",
+            )
+        }
+    },
+    private val includeLegacyPresentationRows: Boolean = true,
+) {
+    private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
+
+    private data class CacheInvalidation(val seq: Long, val reason: String)
+
+    private data class LegacyPresentationKey(
+        val items: List<ThreadFeedItem>,
+        val runBoundaries: List<ThreadRunBoundary>,
+        val isStreaming: Boolean,
+        val expandedRunFoldIds: Set<String>,
+        val expandedWorkGroupIds: Set<String>,
+        val expandedSubagentGroupIds: Set<String>,
+        val expandedToolCallIds: Set<String>,
+    )
+
+    /**
+     * Reactive cache-invalidation signal. Retained snapshot state lives outside any observed
+     * `MutableStateFlow` so incoming snapshots never self-mutate a combined flow and double-fire.
+     */
+    private val invalidation = MutableStateFlow<CacheInvalidation?>(null)
+    private val invalidationSeq = AtomicLong(0L)
+
+    @Volatile
+    private var retainedSnapshot: ThreadDetailSnapshot? = null
+    @Volatile
+    private var cacheInvalidated: Boolean = false
+    private var lastProcessedInvalidationSeq: Long = 0L
+    private var cacheInvalidationReason: String? = null
+
+    private var cachedPresentationKey: LegacyPresentationKey? = null
+    private var cachedPresentationRows: List<ThreadFeedPresentationRow> = emptyList()
+    private var cachedSubagentItems: List<ThreadFeedItem>? = null
+    private var cachedSubagentPill: SubagentPillSegment? = null
+
+    internal var combineEvalCountForTests: Int = 0
+        private set
+    internal var presentationProjectionCountForTests: Int = 0
+        private set
+
+    private data class EphemeralChromeState(
+        val showModelPickerSheet: Boolean = false,
+        val showAttachPickerSheet: Boolean = false,
+        val feedbackMessage: String? = null,
+        val isRetryingLoad: Boolean = false,
+        val loadErrorMessage: String? = null,
+        val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
+        val hasBoard: Boolean = false,
+        val liveMentionSuggestions: List<ComposerSuggestion> = emptyList(),
+    )
+
+    private val chrome = MutableStateFlow(EphemeralChromeState())
+    private var mentionSearchJob: Job? = null
+
+    val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
+
+    private val connectionStateFlow = coreClient.workspace
+        .map { it.connectionState }
+        .distinctUntilChanged()
+
+    val uiState: StateFlow<ThreadUiState> = combine(
+        coreClient.observeThread(threadId),
+        invalidation,
+        connectionStateFlow,
+        store.observe(threadId),
+        chrome,
+    ) { liveSnapshot, invalidationEvent, connectionState, draft, chromeState ->
+        combineEvalCountForTests += 1
+        if (invalidationEvent != null && invalidationEvent.seq != lastProcessedInvalidationSeq) {
+            lastProcessedInvalidationSeq = invalidationEvent.seq
+            retainedSnapshot = null
+            cacheInvalidated = true
+            cacheInvalidationReason = invalidationEvent.reason
+        }
+        val effectiveSnapshot = when {
+            liveSnapshot != null -> {
+                retainedSnapshot = liveSnapshot
+                cacheInvalidated = false
+                cacheInvalidationReason = null
+                liveSnapshot
+            }
+            cacheInvalidated -> null
+            else -> retainedSnapshot
+        }
+        val trigger = detectActiveComposerTrigger(draft.draftText)
+        val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
+        val mergedSuggestions = if (popoverActive) {
+            mergeLiveComposerSuggestions(
+                threadId = threadId,
+                snapshotSuggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                liveSuggestions = chromeState.liveMentionSuggestions,
+                workspaceThreads = coreClient.workspace.value.threads,
+                availableModels = effectiveSnapshot?.availableModels.orEmpty(),
+            )
+        } else {
+            emptyList()
+        }
+        val suggestions = if (popoverActive) filterComposerSuggestions(mergedSuggestions, trigger) else emptyList()
+        val popoverState = if (popoverActive) {
+            buildComposerPopoverState(
+                activeTrigger = trigger,
+                suggestions = mergedSuggestions,
+                hasBoard = chromeState.hasBoard,
+                offersSideChat = true,
+                offersClear = true,
+                offersFork = true,
+                offersPlanMode = effectiveSnapshot?.availableModels?.any { model ->
+                    model.modes.any { it.equals("plan", ignoreCase = true) }
+                } == true,
+            )
+        } else {
+            null
+        }
+        val items = effectiveSnapshot?.items.orEmpty()
+        val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
+        val isStreaming = liveSnapshot?.isStreaming ?: false
+        val presentationRows = projectPresentationRows(items, runBoundaries, isStreaming, draft)
+        val subagentPill = if (cachedSubagentItems === items || cachedSubagentItems == items) {
+            cachedSubagentPill
+        } else {
+            deriveThreadSubagentPill(items).also {
+                cachedSubagentItems = items
+                cachedSubagentPill = it
+            }
+        }
+        val feedLoadState = resolveThreadFeedLoadState(
+            effectiveSnapshot = effectiveSnapshot,
+            cacheInvalidationReason = if (cacheInvalidated) cacheInvalidationReason else null,
+            connectionState = connectionState,
+            isRetryingLoad = chromeState.isRetryingLoad,
+            explicitLoadError = chromeState.loadErrorMessage,
+        )
+
+        ThreadUiState(
+            threadId = threadId,
+            title = effectiveSnapshot?.title ?: "Thread",
+            environmentName = effectiveSnapshot?.environmentName.orEmpty(),
+            modelLabel = effectiveSnapshot?.modelLabel.orEmpty(),
+            isStreaming = isStreaming,
+            isOffline = liveSnapshot?.isOffline ?: (effectiveSnapshot != null),
+            isSending = draft.isSending,
+            items = items,
+            unreadBelowCount = effectiveSnapshot?.unreadBelowCount ?: 0,
+            outbox = effectiveSnapshot?.outbox.orEmpty(),
+            draftText = draft.draftText,
+            attachments = draft.attachments,
+            composerSelection = effectiveSnapshot?.composerSelection ?: ComposerSelection(),
+            availableModels = effectiveSnapshot?.availableModels.orEmpty(),
+            activeTrigger = trigger,
+            autocompleteSuggestions = suggestions,
+            popoverState = popoverState,
+            expandedToolCallIds = draft.expandedToolCallIds,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            runBoundaries = runBoundaries,
+            presentationRows = presentationRows,
+            subagentPill = subagentPill,
+            showModelPickerSheet = chromeState.showModelPickerSheet,
+            showAttachPickerSheet = chromeState.showAttachPickerSheet,
+            feedbackMessage = chromeState.feedbackMessage,
+            hasSnapshot = effectiveSnapshot != null,
+            hasPendingApproval = effectiveSnapshot?.openApprovals()?.isNotEmpty() == true,
+            localWorkspaceAvailable = threadLocalWorkspaceAvailable(effectiveSnapshot),
+            projectName = effectiveSnapshot?.projectName.orEmpty(),
+            inFlightActionIds = draft.inFlightActionIds,
+            actionErrors = draft.actionErrors,
+            feedLoadState = feedLoadState,
+        )
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.Eagerly,
+        initialValue = run {
+            val initialDraft = store.get(threadId)
+            ThreadUiState(
+                threadId = threadId,
+                isSending = initialDraft.isSending,
+                draftText = initialDraft.draftText,
+                attachments = initialDraft.attachments,
+                expandedToolCallIds = initialDraft.expandedToolCallIds,
+                expandedRunFoldIds = initialDraft.expandedRunFoldIds,
+                expandedWorkGroupIds = initialDraft.expandedWorkGroupIds,
+                expandedSubagentGroupIds = initialDraft.expandedSubagentGroupIds,
+                inFlightActionIds = initialDraft.inFlightActionIds,
+                actionErrors = initialDraft.actionErrors,
+                feedLoadState = resolveThreadFeedLoadState(
+                    effectiveSnapshot = null,
+                    cacheInvalidationReason = null,
+                    connectionState = coreClient.workspace.value.connectionState,
+                    isRetryingLoad = false,
+                    explicitLoadError = null,
+                ),
+            )
+        },
+    )
+
+    private fun projectPresentationRows(
+        items: List<ThreadFeedItem>,
+        runBoundaries: List<ThreadRunBoundary>,
+        isStreaming: Boolean,
+        draft: ThreadDraftEntry,
+    ): List<ThreadFeedPresentationRow> {
+        if (!includeLegacyPresentationRows) return emptyList()
+        val key = LegacyPresentationKey(
+            items = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
+        )
+        if (key == cachedPresentationKey) return cachedPresentationRows
+        presentationProjectionCountForTests += 1
+        return buildThreadFeedPresentation(
+            itemsNewestFirst = items,
+            runBoundaries = runBoundaries,
+            isStreaming = isStreaming,
+            expandedRunFoldIds = draft.expandedRunFoldIds,
+            expandedWorkGroupIds = draft.expandedWorkGroupIds,
+            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+            expandedToolCallIds = draft.expandedToolCallIds,
+        ).also {
+            cachedPresentationKey = key
+            cachedPresentationRows = it
+        }
+    }
+
+    /**
+     * Reactively clears the retained snapshot (for confirmed thread deletion or host switch) and
+     * transitions [uiState] immediately when the live stream is absent.
+     */
+    fun invalidateCachedSnapshot(reason: String = "Thread is no longer available.") {
+        invalidation.value = CacheInvalidation(seq = invalidationSeq.incrementAndGet(), reason = reason)
+    }
+
+    /** Transitions an unresolved initial load from Loading into an explicit retryable Error state. */
+    fun markInitialLoadFailed(reason: String = "Timed out waiting for thread snapshot.") {
+        if (uiState.value.hasSnapshot) return
+        chrome.update { it.copy(isRetryingLoad = false, loadErrorMessage = reason) }
+    }
+
+    fun updateDraftText(value: String) {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        store.mutate(threadId) { it.copy(draftText = value, draftRevision = it.draftRevision + 1L) }
+        refreshLiveMentionSuggestions(detectActiveComposerTrigger(value))
+    }
+
+    private fun refreshLiveMentionSuggestions(trigger: ActiveTriggerQuery?) {
+        mentionSearchJob?.cancel()
+        mentionSearchJob = null
+        val query = trigger?.takeIf { it.trigger == SuggestionTrigger.MENTION }
+            ?.query?.removePrefix("file:")?.trim().orEmpty()
+        if (query.isEmpty()) {
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
+                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
+            }
+            return
+        }
+        mentionSearchJob = scope.launch {
+            val res = runCatching { coreClient.searchFiles(threadId, query, limit = 15) }.getOrNull()
+            if (res is CoreValueResult.Success) {
+                val mapped = res.value.map { match ->
+                    ComposerSuggestion(
+                        id = "file:${match.path}",
+                        trigger = SuggestionTrigger.MENTION,
+                        insertText = "@file:${match.path} ",
+                        title = match.path.substringAfterLast('/').ifBlank { match.path },
+                        subtitle = match.path,
+                    )
+                }
+                chrome.update { it.copy(liveMentionSuggestions = mapped) }
+            }
+        }
+    }
+
+    fun dismissPopover() {
+        val currentTrigger = uiState.value.activeTrigger ?: return
+        chrome.update { it.copy(dismissedPopoverTrigger = currentTrigger) }
+    }
+
+    fun selectPopoverRow(
+        row: ComposerPopoverRow,
+        onOpenBoard: (() -> Unit)? = null,
+        onOpenThread: ((String) -> Unit)? = null,
+    ) {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        if (row.action != null) {
+            replaceActiveTrigger("")
+            handlePopoverAction(row.action, onOpenBoard, onOpenThread)
+            return
+        }
+        replaceActiveTrigger(row.insertText)
+    }
+
+    private fun replaceActiveTrigger(replacement: String) {
+        store.mutate(threadId) { current ->
+            val trigger = detectActiveComposerTrigger(current.draftText)
+            val nextDraft = if (trigger != null) {
+                current.draftText.substring(0, trigger.startIndex) + replacement
+            } else {
+                current.draftText + replacement
+            }
+            current.copy(draftText = nextDraft, draftRevision = current.draftRevision + 1L)
+        }
+    }
+
+    private fun handlePopoverAction(
+        action: ComposerTriggerAction,
+        onOpenBoard: (() -> Unit)?,
+        onOpenThread: ((String) -> Unit)?,
+    ) {
+        when (action) {
+            ComposerTriggerAction.OPEN_MODEL_PICKER -> openModelPicker()
+            ComposerTriggerAction.OPEN_STATUS -> {
+                val state = uiState.value
+                val modeText = state.composerSelection.mode.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                val effortText = state.composerSelection.effort.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                val conn = if (state.isOffline) "Offline" else "Connected"
+                showFeedback("${state.composerSelection.modelLabel}$effortText$modeText · $conn")
+            }
+            ComposerTriggerAction.OPEN_BOARD -> onOpenBoard?.invoke()
+            ComposerTriggerAction.SET_PLAN_MODE ->
+                updateComposerSelection(uiState.value.composerSelection.copy(mode = "Plan"))
+            ComposerTriggerAction.SET_DEFAULT_MODE -> {
+                val defaultMode = uiState.value.availableModels
+                    .firstOrNull { it.id == uiState.value.composerSelection.modelId }
+                    ?.modes?.firstOrNull() ?: "Code"
+                updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
+            }
+            ComposerTriggerAction.FORK -> launchGuarded("Could not fork thread.") {
+                val listActions = coreClient as? ThreadsListActionsClient
+                val (res, newThreadId) = if (listActions != null) {
+                    listActions.forkThread(threadId, newWorktree = false)
+                } else {
+                    val latestMsgId = uiState.value.items.firstOrNull()?.id.orEmpty()
+                    if (latestMsgId.isNotEmpty()) {
+                        coreClient.forkThreadFromMessage(threadId, latestMsgId)
+                    } else {
+                        CoreActionResult.Unavailable("Connect to a live host to fork this thread.") to null
+                    }
+                }
+                handleActionResult(res)
+                if (res == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) {
+                    onOpenThread?.invoke(newThreadId)
+                }
+            }
+            ComposerTriggerAction.CLEAR -> {
+                store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
+                val ext = coreClient as? ThreadExtendedActionsClient
+                if (ext != null) {
+                    launchGuarded("Could not clear session.") {
+                        val res = ext.clearThreadSession(threadId)
+                        if (res == CoreActionResult.Accepted) showFeedback("Session cleared.") else handleActionResult(res)
+                    }
+                } else {
+                    showFeedback("Composer cleared.")
+                }
+            }
+        }
+    }
+
+    fun prepareSideChat(onOpenThread: ((String) -> Unit)? = null) {
+        chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        val ext = coreClient as? ThreadExtendedActionsClient
+        if (ext != null && onOpenThread != null) {
+            val currentDraft = store.get(threadId).draftText.trim()
+            launchGuarded("Could not open side chat.") {
+                val (res, createdId) = ext.createSideChat(threadId, currentDraft.ifEmpty { null })
+                if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
+                    if (currentDraft.isNotEmpty()) {
+                        store.mutate(threadId) { it.copy(draftText = "", draftRevision = it.draftRevision + 1L) }
+                    }
+                    onOpenThread(createdId)
+                } else {
+                    handleActionResult(res)
+                }
+            }
+            return
+        }
+        store.mutate(threadId) { current ->
+            val existing = current.draftText.trimStart()
+            val next = when {
+                existing.startsWith("/side ") || existing.startsWith("/btw ") -> current.draftText
+                existing.isEmpty() -> "/side "
+                else -> "/side $existing"
+            }
+            current.copy(draftText = next, draftRevision = current.draftRevision + 1L)
+        }
+    }
+
+    fun showFeedback(message: String) {
+        chrome.update { it.copy(feedbackMessage = message) }
+    }
+
+    fun setHasBoard(available: Boolean) {
+        chrome.update { if (it.hasBoard == available) it else it.copy(hasBoard = available) }
+    }
+
+    fun applySuggestion(suggestion: ComposerSuggestion) {
+        chrome.update { it.copy(feedbackMessage = null) }
+        replaceActiveTrigger(suggestion.insertText)
+    }
+
+    fun openModelPicker() {
+        if (!uiState.value.hasSnapshot || uiState.value.availableModels.isEmpty()) return
+        chrome.update { it.copy(showModelPickerSheet = true) }
+    }
+
+    fun dismissModelPicker() {
+        chrome.update { it.copy(showModelPickerSheet = false) }
+    }
+
+    fun openAttachPicker() {
+        if (!uiState.value.hasSnapshot) return
+        chrome.update { it.copy(showAttachPickerSheet = true) }
+    }
+
+    fun dismissAttachPicker() {
+        chrome.update { it.copy(showAttachPickerSheet = false) }
+    }
+
+    fun addAttachment(name: String, kind: AttachmentKind, sizeLabel: String) {
+        if (!uiState.value.hasSnapshot) return
+        chrome.update { it.copy(showAttachPickerSheet = false) }
+        addAttachments(listOf(ComposerAttachment("", name, kind, sizeLabel)))
+    }
+
+    /** Appends validated real attachments up to the 100-item contract cap; returns rejected overflow count. */
+    fun addAttachments(newAttachments: List<ComposerAttachment>): Int {
+        if (!uiState.value.hasSnapshot || newAttachments.isEmpty()) return 0
+        var rejected = 0
+        store.mutate(threadId) { current ->
+            val remaining = (MAX_COMPOSER_ATTACHMENTS - current.attachments.size).coerceAtLeast(0)
+            val accepted = newAttachments.take(remaining)
+            rejected = (newAttachments.size - accepted.size).coerceAtLeast(0)
+            if (accepted.isEmpty()) return@mutate current
+            current.appendDraftFiles(accepted)
+        }
+        return rejected
+    }
+
+    fun removeAttachment(attachmentId: String) {
+        store.mutate(threadId) { current ->
+            current.copy(
+                attachments = current.attachments.filterNot { it.id == attachmentId },
+                draftRevision = current.draftRevision + 1L,
+            )
+        }
+    }
+
+    private fun toggleDraftId(id: String, read: (ThreadDraftEntry) -> Set<String>, write: (ThreadDraftEntry, Set<String>) -> ThreadDraftEntry) {
+        store.mutate(threadId) { current ->
+            val cur = read(current)
+            write(current, if (id in cur) cur - id else cur + id)
+        }
+    }
+
+    fun toggleToolCallExpanded(itemId: String) = toggleDraftId(itemId, { it.expandedToolCallIds }) { d, s -> d.copy(expandedToolCallIds = s) }
+
+    fun toggleRunFold(foldId: String) = toggleDraftId(foldId, { it.expandedRunFoldIds }) { d, s -> d.copy(expandedRunFoldIds = s) }
+
+    fun toggleWorkGroup(groupId: String) = toggleDraftId(groupId, { it.expandedWorkGroupIds }) { d, s -> d.copy(expandedWorkGroupIds = s) }
+
+    fun toggleSubagentGroup(groupId: String) = toggleDraftId(groupId, { it.expandedSubagentGroupIds }) { d, s -> d.copy(expandedSubagentGroupIds = s) }
+
+    /**
+     * Expands the enclosing [ThreadFeedPresentationRow.RunFold] (if folded) and the latest turn's
+     * [ThreadFeedPresentationRow.SubagentGroup] in one atomic state update so tapping the floating
+     * subagents capsule reveals the subagents immediately. Returns the target subagent group's
+     * `stableKey` so the caller can scroll to it.
+     */
+    fun revealLatestSubagents(): String? {
+        val state = uiState.value
+        val target = resolveLatestSubagentRevealTarget(state.items, state.presentationRows) ?: return null
+        store.mutate(threadId) { current ->
+            current.copy(
+                expandedRunFoldIds = if (target.foldToExpand != null) current.expandedRunFoldIds + target.foldToExpand else current.expandedRunFoldIds,
+                expandedSubagentGroupIds = current.expandedSubagentGroupIds + target.groupId,
+            )
+        }
+        return target.stableKey
+    }
+
+    /**
+     * Retries loading/syncing the thread snapshot without clearing any already-rendered feed items.
+     * If refresh succeeds yet the snapshot remains unavailable, transitions explicitly to Error.
+     */
+    fun retryLoad() {
+        runReservedAction(
+            actionId = RETRY_LOAD_ACTION_ID,
+            onBeforeLaunch = { chrome.update { it.copy(isRetryingLoad = true, loadErrorMessage = null, feedbackMessage = null) } },
+            onAbort = { chrome.update { it.copy(isRetryingLoad = false) } },
+        ) {
+            var loadError: String? = null
+            try {
+                loadError = when (val result = coreClient.refreshWorkspace()) {
+                    CoreActionResult.Accepted -> {
+                        val live = coreClient.observeThread(threadId).value
+                        val retained = retainedSnapshot.takeUnless { cacheInvalidated }
+                        if (live == null && retained == null) "Thread snapshot is unavailable." else null
+                    }
+                    else -> actionResultFeedback(result)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                loadError = "Could not load thread (${error::class.simpleName ?: "LoadError"})."
+            } finally {
+                chrome.update {
+                    it.copy(
+                        isRetryingLoad = false,
+                        loadErrorMessage = loadError,
+                        feedbackMessage = loadError ?: it.feedbackMessage,
+                    )
+                }
+            }
+            null
+        }
+    }
+
+    fun clearActionError(actionId: String) {
+        store.setActionError(threadId, actionId, null)
+    }
+
+    /**
+     * Atomically reserves one shared per-thread send slot in [ThreadDraftStore] tagged with the
+     * current `draftRevision` and unique token.
+     */
+    fun sendMessage() {
+        if (!scope.isActive) return
+        // The contract rejects the turn otherwise (chatAttachment.ts:208-225); the draft and attachments stay.
+        providerAttachmentLimitError(uiState.value.attachments)?.let { limitError ->
+            chrome.update { it.copy(feedbackMessage = resolveComposerText(limitError)) }
+            return
+        }
+        val reservation = store.tryReserveSend(threadId) ?: return
+        val selection = uiState.value.composerSelection
+        chrome.update { it.copy(feedbackMessage = null) }
+
+        val job = scope.launch {
+            var shouldClearDraft = false
+            try {
+                val result = coreClient.sendMessageWithOptions(
+                    threadId = threadId,
+                    text = reservation.draftText,
+                    selection = selection,
+                    attachments = reservation.attachments,
+                )
+                shouldClearDraft = result == CoreActionResult.Accepted || result is CoreActionResult.QueuedOffline
+                chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val category = error::class.simpleName ?: "SendError"
+                chrome.update { it.copy(feedbackMessage = "Could not send message ($category). Draft preserved.") }
+            } finally {
+                store.finishSend(threadId, reservation, clearDraftIfUnchanged = shouldClearDraft)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) store.finishSend(threadId, reservation, clearDraftIfUnchanged = false)
+        }
+    }
+
+    fun updateComposerSelection(selection: ComposerSelection) {
+        launchGuarded("Could not update model selection.") {
+            val result = coreClient.updateComposerSelection(threadId, selection)
+            chrome.update { it.copy(showModelPickerSheet = false) }
+            handleActionResult(result)
+        }
+    }
+
+    fun stopRun() {
+        launchGuarded("Could not stop active run.") { handleActionResult(coreClient.stopThreadRun(threadId)) }
+    }
+
+    fun retryOutbox(outboxId: String) {
+        runReservedAction(actionId = outboxId) {
+            try {
+                val result = coreClient.retryOutboxItem(threadId, outboxId)
+                handleActionResult(result)
+                actionResultError(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                val msg = "Could not retry queued message (${error::class.simpleName ?: "ActionError"})"
+                chrome.update { it.copy(feedbackMessage = msg) }
+                msg
+            }
+        }
+    }
+
+    fun cancelOutbox(outboxId: String) {
+        runReservedAction(actionId = outboxId) {
+            try {
+                handleActionResult(coreClient.cancelOutboxItem(threadId, outboxId))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                chrome.update { it.copy(feedbackMessage = "Could not cancel queued message (${error::class.simpleName ?: "ActionError"})") }
+            }
+            null
+        }
+    }
+
+    fun editPending(outboxId: String) {
+        val item = uiState.value.outbox.firstOrNull { it.id == outboxId } ?: return
+        if (item.status == OutboxStatus.SENDING || item.isCreation) return
+        runReservedAction(actionId = outboxId) {
+            var removed = false
+            var before: ThreadDraftEntry? = null
+            var tooManyAttachments = false
+            val merged = store.mutate(threadId) { current ->
+                before = current
+                mergePendingEditDraft(current, item, MAX_COMPOSER_ATTACHMENTS) ?: run {
+                    tooManyAttachments = true
+                    current
+                }
+            }
+            if (tooManyAttachments) {
+                chrome.update { it.copy(feedbackMessage = "Remove attachments from the composer before editing this message.") }
+                return@runReservedAction null
+            }
+            try {
+                val result = withContext(NonCancellable) {
+                    coreClient.cancelOutboxItem(threadId, outboxId).also { removed = it == CoreActionResult.Accepted }
+                }
+                handleActionResult(result)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                chrome.update { it.copy(feedbackMessage = "Could not edit queued message (${error::class.simpleName ?: "ActionError"})") }
+            } finally {
+                if (!removed) {
+                    store.mutate(threadId) { current ->
+                        if (current.draftRevision == merged.draftRevision) {
+                            current.copy(
+                                draftText = before!!.draftText,
+                                attachments = before!!.attachments,
+                                draftRevision = current.draftRevision + 1,
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+            null
+        }
+    }
+
+    fun markScrolledToBottom() {
+        if (uiState.value.unreadBelowCount > 0) {
+            launchGuarded("Could not clear unread count.") { coreClient.clearThreadUnreadBelow(threadId) }
+        }
+    }
+
+    fun dismissFeedback() {
+        chrome.update { it.copy(feedbackMessage = null) }
+    }
+
+    private fun runReservedAction(
+        actionId: String,
+        onBeforeLaunch: () -> Unit = {},
+        onAbort: () -> Unit = {},
+        block: suspend () -> String?,
+    ) {
+        if (!scope.isActive) return
+        val reservation = store.tryReserveAction(threadId, actionId) ?: return
+        onBeforeLaunch()
+        val job = scope.launch {
+            var actionError: String? = null
+            try {
+                actionError = block()
+            } finally {
+                store.finishAction(threadId, reservation, actionError)
+            }
+        }
+        job.invokeOnCompletion { cause ->
+            if (cause != null) {
+                onAbort()
+                store.releaseInFlightAction(threadId, reservation.actionId, reservation.token)
+            }
+        }
+    }
+
+    private fun launchGuarded(fallbackMessage: String, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                chrome.update { it.copy(feedbackMessage = "$fallbackMessage (${error::class.simpleName ?: "ActionError"})") }
+            }
+        }
+    }
+
+    private fun handleActionResult(result: CoreActionResult) {
+        chrome.update { it.copy(feedbackMessage = actionResultFeedback(result)) }
+    }
+
+    private companion object {
+        const val RETRY_LOAD_ACTION_ID = "__thread_retry_load__"
+        const val MAX_COMPOSER_ATTACHMENTS = 100
+    }
+}

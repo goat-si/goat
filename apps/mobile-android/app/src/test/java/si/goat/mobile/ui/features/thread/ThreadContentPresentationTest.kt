@@ -5,6 +5,12 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.features.threads.detail.ThreadConnectionPhase
+import si.goat.mobile.features.threads.detail.ThreadContentPresentation
+import si.goat.mobile.features.threads.detail.ThreadSyncStatus
+import si.goat.mobile.features.threads.detail.canRetryThreadContentPresentation
+import si.goat.mobile.features.threads.detail.projectThreadContentPresentation
+import si.goat.mobile.features.threads.detail.threadSyncStatusLabel
 
 class ThreadContentPresentationTest {
     @Test fun cachedDetailWinsEvenWhenDisconnectedOrDeleted() {

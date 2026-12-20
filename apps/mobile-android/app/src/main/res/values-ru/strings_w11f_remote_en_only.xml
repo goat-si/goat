@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">Симулятор iOS</string>
+    <string name="w11f_device_default_android_physical">Устройство Android</string>
+    <string name="w11f_device_default_android_emulator">Эмулятор Android</string>
+    <string name="w11f_device_screen_iphone">Экран iPhone</string>
+    <string name="w11f_device_screen_ios_simulator">Экран симулятора iOS</string>
+    <string name="w11f_device_screen_android_physical">Экран устройства Android</string>
+    <string name="w11f_device_screen_android_emulator">Экран эмулятора Android</string>
+    <string name="w11f_device_reconnecting_controls">Переподключение управления устройством…</string>
+    <string name="w11f_device_ok">ОК</string>
+    <string name="w11f_device_tools_ownership">Сервер GOAT этой среды сам выбирает версии инструментов устройств для себя и своих SSH-хостов. Обновите этот сервер, чтобы получить новые версии инструментов; обновление только браузера или мобильного приложения не обновляет удалённый сервер.</string>
+    <string name="w11f_device_tools_policy_unchecked">Версии ещё не проверялись. Переподключите хост и проверьте версии.</string>
+    <string name="w11f_device_tools_policy_update_pending">Ожидается обновление. Необходимые инструменты будут автоматически установлены при следующем использовании. Хосту требуется доступ к сети; более старая установка не используется в качестве резервной.</string>
+    <string name="w11f_device_tools_policy_auto">Необходимые инструменты устанавливаются автоматически при необходимости. Проверка версий ничего не устанавливает и не запускает.</string>
+    <string name="w11f_device_tools_not_checked">Версии инструментов устройств не проверялись.</string>
+    <string name="w11f_device_tools_hub_name">Хаб устройств</string>
+    <string name="w11f_device_tools_agent_name">Инструменты агента</string>
+    <string name="w11f_device_tools_none">нет</string>
+    <string name="w11f_device_tools_installed_word">установлено</string>
+    <string name="w11f_device_tools_required_word">требуется</string>
+    <string name="w11f_device_tools_running_word">запущено</string>
+    <string name="w11f_remote_could_not_release_control">Не удалось освободить управление.</string>
+    <string name="w11f_remote_could_not_take_control">Не удалось перехватить управление.</string>
+</resources>

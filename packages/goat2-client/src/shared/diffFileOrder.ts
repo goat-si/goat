@@ -1,3 +1,5 @@
+import { isJsWhitespace, NextCharIndex, type LinearScanMeter } from "./linearText.ts";
+
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing diff ordering entry");
   return value;
@@ -84,7 +86,124 @@ function resolveRelative(fromPath: string, specifier: string): string {
   return segments.join("/");
 }
 
-const IMPORT_SPECIFIER = /(?:\bfrom|\bimport|\brequire\s*\()\s*\(?\s*["']([^"']+)["']/g;
+export interface ImportSpecifierMatch {
+  readonly start: number;
+  readonly end: number;
+  readonly specifier: string;
+}
+
+function isAsciiWord(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function skipWhitespace(text: string, from: number, meter?: LinearScanMeter): number {
+  let end = from;
+  while (end < text.length) {
+    if (meter) meter.steps += 1;
+    if (!isJsWhitespace(text.charAt(end))) break;
+    end += 1;
+  }
+  return end;
+}
+
+/**
+ * Replaces the global import regex. Failed keyword candidates never rescan quote contents because
+ * NextCharIndex computes each next-quote table once; whitespace runs contain no later keyword start.
+ */
+export function scanImportSpecifiers(
+  line: string,
+  meter?: LinearScanMeter,
+): ImportSpecifierMatch[] {
+  const singleQuote = new NextCharIndex(line, meter);
+  const doubleQuote = new NextCharIndex(line, meter);
+  const matches: ImportSpecifierMatch[] = [];
+  let index = 0;
+  while (index < line.length) {
+    if (meter) meter.steps += 1;
+    const boundary = index === 0 || !isAsciiWord(line.charAt(index - 1));
+    let cursor = -1;
+    if (boundary && line.startsWith("from", index)) {
+      cursor = index + 4;
+    } else if (boundary && line.startsWith("import", index)) {
+      cursor = index + 6;
+    } else if (boundary && line.startsWith("require", index)) {
+      cursor = skipWhitespace(line, index + 7, meter);
+      if (line.charAt(cursor) !== "(") {
+        index += 1;
+        continue;
+      }
+      cursor += 1;
+    } else {
+      index += 1;
+      continue;
+    }
+
+    cursor = skipWhitespace(line, cursor, meter);
+    if (line.charAt(cursor) === "(") cursor += 1;
+    cursor = skipWhitespace(line, cursor, meter);
+    const quote = line.charAt(cursor);
+    if (quote !== "'" && quote !== '"') {
+      index += 1;
+      continue;
+    }
+    const captureStart = cursor + 1;
+    const nextSingle = singleQuote.next("'", captureStart);
+    const nextDouble = doubleQuote.next('"', captureStart);
+    const captureEnd =
+      nextSingle < 0 ? nextDouble : nextDouble < 0 ? nextSingle : Math.min(nextSingle, nextDouble);
+    if (captureEnd <= captureStart) {
+      index += 1;
+      continue;
+    }
+    matches.push({
+      start: index,
+      end: captureEnd + 1,
+      specifier: line.slice(captureStart, captureEnd),
+    });
+    index = captureEnd + 1;
+  }
+  return matches;
+}
+
+function isLineTerminator(char: string): boolean {
+  return char === "\n" || char === "\r" || char === "\u2028" || char === "\u2029";
+}
+
+/** Replaces an unanchored `marker.*$` regex without crossing JavaScript line terminators. */
+function stripLastLineSuffix(
+  text: string,
+  markers: ReadonlyArray<string>,
+  meter?: LinearScanMeter,
+): string {
+  const end = text.length;
+  let start = end;
+  while (start > 0) {
+    if (meter) meter.steps += 1;
+    if (isLineTerminator(text.charAt(start - 1))) break;
+    start -= 1;
+  }
+  for (let index = start; index < end; index += 1) {
+    if (meter) meter.steps += 1;
+    if (markers.some((marker) => text.startsWith(marker, index) && index + marker.length <= end)) {
+      return text.slice(0, index) + text.slice(end);
+    }
+  }
+  return text;
+}
+
+export function stripBundlerQuery(specifier: string, meter?: LinearScanMeter): string {
+  return stripLastLineSuffix(specifier, ["?"], meter);
+}
+
+export function stripTestFileSuffix(name: string, meter?: LinearScanMeter): string {
+  return stripLastLineSuffix(name, [".test.", ".spec."], meter);
+}
 
 function importedPaths(
   path: string,
@@ -94,11 +213,9 @@ function importedPaths(
 ): ReadonlySet<string> {
   const imported = new Set<string>();
   for (const line of lines) {
-    IMPORT_SPECIFIER.lastIndex = 0;
-    let match = IMPORT_SPECIFIER.exec(line);
-    while (match !== null) {
+    for (const match of scanImportSpecifiers(line)) {
       // Bundler queries such as `?worker` or `?url` name the same file.
-      const specifier = (match[1] ?? "").replace(/\?.*$/, "");
+      const specifier = stripBundlerQuery(match.specifier);
       const resolved = stripModuleExtension(
         specifier.startsWith(".") ? resolveRelative(path, specifier) : specifier,
       );
@@ -107,7 +224,6 @@ function importedPaths(
         byModulePath.get(`${resolved}/index`) ??
         byModuleName.get(moduleName(resolved));
       if (target !== undefined && target !== path) imported.add(target);
-      match = IMPORT_SPECIFIER.exec(line);
     }
   }
   return imported;
@@ -135,7 +251,7 @@ function orderByImports(
 // `a.logic.test.ts` covers `a.logic.ts` while `a.browser.test.ts` covers `a.ts`, so the longest
 // dotted prefix that names a source file wins.
 function testedSourcePosition(path: string, sourcePositions: ReadonlyMap<string, number>): number {
-  let name = (path.split("/").at(-1) ?? "").replace(/\.(?:test|spec)\..*$/, "");
+  let name = stripTestFileSuffix(path.split("/").at(-1) ?? "");
   while (true) {
     const position = sourcePositions.get(name);
     if (position !== undefined) return position;

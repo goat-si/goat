@@ -10,15 +10,17 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestStackMembership
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLink
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLinkSource
-import si.goat.mobile.features.pullrequests.data.ThreadPullRequestSnapshot
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestStackMembership
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.ThreadPullRequestLink
+import si.goat.mobile.features.prs.data.ThreadPullRequestLinkSource
+import si.goat.mobile.features.prs.data.ThreadPullRequestSnapshot
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.prs.thread.ThreadPullRequestsStateHolder
+import si.goat.mobile.features.prs.thread.orderThreadPullRequestLines
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ThreadPullRequestsStateHolderTest {

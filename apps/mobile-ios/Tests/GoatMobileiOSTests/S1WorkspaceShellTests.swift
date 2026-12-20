@@ -465,7 +465,7 @@ final class S1WorkspaceShellTests: XCTestCase {
     func testShellHasNoConnectionBanner() throws {
         let sources = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Workspace")
+            .appendingPathComponent("Sources/Navigation")
         for file in ["WorkspaceShellView.swift", "WorkspacePadShell.swift", "WorkspaceMuseDock.swift"] {
             let source = try String(contentsOf: sources.appendingPathComponent(file), encoding: .utf8)
             XCTAssertFalse(source.contains("connectionBannerMessage"), "\(file): RN has no root connection banner")

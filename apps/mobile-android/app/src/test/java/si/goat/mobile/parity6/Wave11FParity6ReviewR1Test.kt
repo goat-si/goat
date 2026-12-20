@@ -19,19 +19,19 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.conversationfind.HistorySearchClient
-import si.goat.mobile.features.conversationfind.HistorySearchRequest
-import si.goat.mobile.features.conversationfind.HistorySearchResult
-import si.goat.mobile.features.conversationfind.historySearchClientFor
-import si.goat.mobile.features.devicepreview.isGoatEntryOnTop
-import si.goat.mobile.features.voiceinput.GlobalVoiceInputRegistry
-import si.goat.mobile.features.voiceinput.VoiceDraftBinding
-import si.goat.mobile.features.voiceinput.VoiceDraftSnapshot
-import si.goat.mobile.features.voiceinput.VoiceInputBar
+import si.goat.mobile.features.threads.find.HistorySearchClient
+import si.goat.mobile.features.threads.find.HistorySearchRequest
+import si.goat.mobile.features.threads.find.HistorySearchResult
+import si.goat.mobile.features.threads.find.historySearchClientFor
+import si.goat.mobile.features.liveview.devicepreview.isGoatEntryOnTop
+import si.goat.mobile.features.voice.GlobalVoiceInputRegistry
+import si.goat.mobile.features.voice.VoiceDraftBinding
+import si.goat.mobile.features.voice.VoiceDraftSnapshot
+import si.goat.mobile.features.voice.VoiceInputBar
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatStackEntry
 import si.goat.mobile.navigation.GoatThreadRef
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /** Review round 1 of the parity pass 6 PR: focus under a sheet, history hits with nowhere to go, Stop and send across recomposition. */
 @RunWith(RobolectricTestRunner::class)

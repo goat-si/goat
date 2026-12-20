@@ -28,6 +28,7 @@ use crate::policy::admission::{
 };
 use crate::policy::entitlement::{Entitlement, extract_entitlement_token};
 use crate::policy::proxy::client_source_key;
+use crate::policy::route_auth::check_uplink_route_token;
 use crate::policy::ws_ticket::WS_TUNNEL_SUBPROTOCOL;
 use crate::room::Sock;
 use crate::route::{self, AdminRoute, Route};
@@ -204,6 +205,7 @@ impl Core {
                 false,
                 SocketJwt::default(),
                 None,
+                None,
             ) else {
                 return too_many();
             };
@@ -223,14 +225,38 @@ impl Core {
                 return http_error(status, reason, &[]);
             }
         };
+        let route_token_hash = if role == Role::Node {
+            let active = self.active_route_token_hash(&node_id);
+            match check_uplink_route_token(
+                req.headers(),
+                self.env.policy.config().require_route_token,
+                ent.as_ref(),
+                active,
+            ) {
+                Ok(h) => h,
+                Err(HttpRefusal { status, reason }) => {
+                    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::FORBIDDEN);
+                    return http_error(status, reason, &[]);
+                }
+            }
+        } else {
+            None
+        };
         let control = matches!(role, Role::Client | Role::Tunnel)
             && query_get(req.uri().query(), wire::CHANNEL_PARAM) == wire::CHANNEL_CONTROL
             && self.env.policy.control_channel(ent.as_ref());
         let had_ent_token = !extract_entitlement_token(req.headers()).is_empty();
         let ent = ent.map(Arc::new);
-        let Some((k, victim, handler)) =
-            self.reserve(&node_id, &ip, role, control, role == Role::Node, jwt, ent)
-        else {
+        let Some((k, victim, handler)) = self.reserve(
+            &node_id,
+            &ip,
+            role,
+            control,
+            role == Role::Node,
+            jwt,
+            ent,
+            route_token_hash,
+        ) else {
             return too_many();
         };
         if let Some(v) = victim {

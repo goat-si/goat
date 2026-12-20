@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">iOS 模拟器</string>
+    <string name="w11f_device_default_android_physical">Android 设备</string>
+    <string name="w11f_device_default_android_emulator">Android 模拟器</string>
+    <string name="w11f_device_screen_iphone">iPhone 屏幕</string>
+    <string name="w11f_device_screen_ios_simulator">iOS 模拟器屏幕</string>
+    <string name="w11f_device_screen_android_physical">Android 设备屏幕</string>
+    <string name="w11f_device_screen_android_emulator">Android 模拟器屏幕</string>
+    <string name="w11f_device_reconnecting_controls">正在重新连接设备控制…</string>
+    <string name="w11f_device_ok">好</string>
+    <string name="w11f_device_tools_ownership">此环境的 GOAT 服务器会为自身及其 SSH 主机选择设备工具版本。请更新该服务器以获取更新的工具版本；仅更新浏览器或移动应用不会更新远程服务器。</string>
+    <string name="w11f_device_tools_policy_unchecked">尚未检查版本。请重新连接主机并检查版本。</string>
+    <string name="w11f_device_tools_policy_update_pending">有待处理的更新。所需工具将在下次使用时自动安装。主机需要网络连接；不会回退使用旧版本安装。</string>
+    <string name="w11f_device_tools_policy_auto">所需工具会在需要时自动安装。检查版本不会安装或启动任何内容。</string>
+    <string name="w11f_device_tools_not_checked">尚未检查设备工具版本。</string>
+    <string name="w11f_device_tools_hub_name">设备中心</string>
+    <string name="w11f_device_tools_agent_name">代理工具</string>
+    <string name="w11f_device_tools_none">无</string>
+    <string name="w11f_device_tools_installed_word">已安装</string>
+    <string name="w11f_device_tools_required_word">必需</string>
+    <string name="w11f_device_tools_running_word">运行中</string>
+    <string name="w11f_remote_could_not_release_control">无法释放控制权。</string>
+    <string name="w11f_remote_could_not_take_control">无法接管控制权。</string>
+</resources>

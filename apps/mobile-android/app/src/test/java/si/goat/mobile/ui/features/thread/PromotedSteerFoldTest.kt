@@ -3,7 +3,17 @@ package si.goat.mobile.ui.features.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
-import si.goat.mobile.core.*
+import si.goat.mobile.features.threads.ThreadFeedActivity
+import si.goat.mobile.features.threads.ThreadFeedInputIntent
+import si.goat.mobile.features.threads.ThreadFeedItem
+import si.goat.mobile.features.threads.ThreadFeedItemKind
+import si.goat.mobile.features.threads.ThreadFeedLifecycle
+import si.goat.mobile.features.threads.ThreadFeedMessage
+import si.goat.mobile.features.threads.ThreadMessageKind
+import si.goat.mobile.features.threads.detail.ThreadFeedActivityGroup
+import si.goat.mobile.features.threads.detail.ThreadFeedGroupedEntry
+import si.goat.mobile.features.threads.detail.deriveRunFolds
+import si.goat.mobile.features.threads.detail.steerIntentBadge
 
 class PromotedSteerFoldTest {
     @Test fun promotedSteerBadgeIncludesUnreadState() {

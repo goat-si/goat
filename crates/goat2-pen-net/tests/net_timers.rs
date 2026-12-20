@@ -535,11 +535,14 @@ async fn a_direct_client_that_stops_answering_pings_is_closed_4408_after_the_pon
     })
     .await;
     clock.advance(DIRECT_PING_INTERVAL);
-    eventually("the pong wait starts", || {
-        clock.next_sleep() == Some(DIRECT_PONG_TIMEOUT)
-    })
-    .await;
-    clock.advance(DIRECT_PONG_TIMEOUT);
+    let ticks = (DIRECT_PONG_TIMEOUT.as_millis() / DIRECT_LIVENESS_TICK.as_millis()) as usize;
+    for _ in 0..ticks {
+        eventually("the liveness tick arms", || {
+            clock.next_sleep() == Some(DIRECT_LIVENESS_TICK)
+        })
+        .await;
+        clock.advance(DIRECT_LIVENESS_TICK);
+    }
     assert_eq!(
         recv(&session).await,
         Err(LinkError::closed(close_code::TIMEOUT))
@@ -725,8 +728,8 @@ async fn a_direct_keepalive_takes_only_the_pong_of_its_own_ping() {
     })
     .await;
     clock.advance(DIRECT_PING_INTERVAL);
-    eventually("the pong wait starts", || {
-        clock.next_sleep() == Some(DIRECT_PONG_TIMEOUT)
+    eventually("the liveness tick starts", || {
+        clock.next_sleep() == Some(DIRECT_LIVENESS_TICK)
     })
     .await;
     // A pong with another payload answers nothing either; the client never reads, so it never sends the real one.
@@ -737,7 +740,14 @@ async fn a_direct_keepalive_takes_only_the_pong_of_its_own_ping() {
         .await
         .expect("data");
     assert_eq!(recv(&session).await.expect("data"), b"after-wrong");
-    clock.advance(DIRECT_PONG_TIMEOUT);
+    let ticks = (DIRECT_PONG_TIMEOUT.as_millis() / DIRECT_LIVENESS_TICK.as_millis()) as usize;
+    for _ in 0..ticks {
+        eventually("the liveness tick arms", || {
+            clock.next_sleep() == Some(DIRECT_LIVENESS_TICK)
+        })
+        .await;
+        clock.advance(DIRECT_LIVENESS_TICK);
+    }
     assert_eq!(
         recv(&session).await,
         Err(LinkError::closed(close_code::TIMEOUT))

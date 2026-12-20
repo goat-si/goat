@@ -26,13 +26,16 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.features.pullrequests.data.PullRequestStack
-import si.goat.mobile.features.pullrequests.data.PullRequestState
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.PullRequestStack
+import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.detail.PullRequestConfirmations
+import si.goat.mobile.features.prs.detail.PullRequestDetailScreen
+import si.goat.mobile.features.prs.detail.PullRequestDetailUiState
 
 /**
  * Headless Light/Dark renders for the A7 PR detail slice.

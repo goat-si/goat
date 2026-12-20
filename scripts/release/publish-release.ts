@@ -21,51 +21,20 @@ export type PublishOutcome = "published" | "already-published" | "dry-run";
 export const SHA256SUMS_MLDSA65_SIG_FILE = "SHA256SUMS.mldsa65.sig";
 export const MAX_MLDSA65_SIG_FILE_BYTES = 8 * 1024;
 
-export interface LocalReleaseAsset {
-  readonly name: string;
-  readonly size: number;
-  readonly sha256: string;
-}
-
-export interface GitHubReleaseAsset {
-  readonly id: number;
-  readonly name: string;
-  readonly size: number;
-  readonly digest?: string | null;
-  readonly state?: string;
-}
-
+export interface LocalReleaseAsset { readonly name: string; readonly size: number; readonly sha256: string; }
+export interface GitHubReleaseAsset { readonly id: number; readonly name: string; readonly size: number; readonly digest?: string | null; readonly state?: string; }
 export interface GitHubRelease {
-  readonly id: number;
-  readonly tag_name: string;
-  readonly draft: boolean;
-  readonly prerelease: boolean;
-  readonly html_url?: string;
-  readonly name?: string | null;
-  readonly published_at?: string | null;
+  readonly id: number; readonly tag_name: string; readonly draft: boolean; readonly prerelease: boolean;
+  readonly html_url?: string; readonly name?: string | null; readonly published_at?: string | null;
 }
-
-export interface GitHubContentsEntry {
-  readonly sha: string;
-}
+export interface GitHubContentsEntry { readonly sha: string; }
 
 export interface GitHubReleasesClient {
   listReleases(): Promise<readonly GitHubRelease[]>;
   listAssets(releaseId: number): Promise<readonly GitHubReleaseAsset[]>;
   getRelease(releaseId: number): Promise<GitHubRelease>;
-  createDraft(input: {
-    readonly tag: string;
-    readonly name: string;
-    readonly body: string;
-    readonly prerelease: boolean;
-    readonly target?: string;
-  }): Promise<GitHubRelease>;
-  publishDraft(input: {
-    readonly id: number;
-    readonly prerelease: boolean;
-    readonly name: string;
-    readonly body: string;
-  }): Promise<void>;
+  createDraft(input: { readonly tag: string; readonly name: string; readonly body: string; readonly prerelease: boolean; readonly target?: string }): Promise<GitHubRelease>;
+  publishDraft(input: { readonly id: number; readonly tag: string; readonly prerelease: boolean; readonly makeLatest: "false" | "true"; readonly name: string; readonly body: string }): Promise<void>;
   deleteAsset(assetId: number): Promise<void>;
   uploadAsset(releaseId: number, name: string, bytes: Uint8Array): Promise<GitHubReleaseAsset>;
   downloadAsset(assetId: number): Promise<Uint8Array>;
@@ -525,19 +494,11 @@ function isObjectRecord(value: unknown): value is Record<string, unknown> {
 function parseGitHubRelease(raw: unknown): GitHubRelease {
   if (!isObjectRecord(raw)) throw new PublishReleaseError("Invalid GitHub release payload.");
   const { id, tag_name, draft, prerelease, html_url, name, published_at } = raw;
-  if (
-    typeof id !== "number" ||
-    typeof tag_name !== "string" ||
-    typeof draft !== "boolean" ||
-    typeof prerelease !== "boolean"
-  ) {
+  if (typeof id !== "number" || typeof tag_name !== "string" || typeof draft !== "boolean" || typeof prerelease !== "boolean") {
     throw new PublishReleaseError("Malformed GitHub release response.");
   }
   return {
-    id,
-    tag_name,
-    draft,
-    prerelease,
+    id, tag_name, draft, prerelease,
     html_url: typeof html_url === "string" ? html_url : undefined,
     name: typeof name === "string" || name === null ? name : undefined,
     published_at: typeof published_at === "string" || published_at === null ? published_at : undefined,
@@ -550,13 +511,7 @@ function parseGitHubAsset(raw: unknown): GitHubReleaseAsset {
   if (typeof id !== "number" || typeof name !== "string" || typeof size !== "number") {
     throw new PublishReleaseError("Malformed GitHub release asset response.");
   }
-  return {
-    id,
-    name,
-    size,
-    digest: typeof digest === "string" || digest === null ? digest : undefined,
-    state: typeof state === "string" ? state : undefined,
-  };
+  return { id, name, size, digest: typeof digest === "string" || digest === null ? digest : undefined, state: typeof state === "string" ? state : undefined };
 }
 
 function parseGitHubContents(raw: unknown): GitHubContentsEntry {
@@ -668,17 +623,24 @@ export function createGitHubReleasesClient(
             target_commitish: target,
             draft: true,
             prerelease,
-            make_latest: prerelease ? "false" : "true",
+            make_latest: "false",
             name,
             body,
           }),
         ),
       ),
-    publishDraft: async ({ id, prerelease, name, body }) => {
+    publishDraft: async ({ id, tag, prerelease, makeLatest, name, body }) => {
+      if (!tag || tag.trim().length === 0) {
+        throw new PublishReleaseError("GitHub release PATCH requires explicit tag_name.");
+      }
+      if (makeLatest === "true" && prerelease) {
+        throw new PublishReleaseError("Prerelease must not set make_latest=true.");
+      }
       await jsonRequest(`${base}/releases/${id}`, "PATCH", {
+        tag_name: tag,
         draft: false,
         prerelease,
-        make_latest: prerelease ? "false" : "true",
+        make_latest: makeLatest,
         name,
         body,
       });
@@ -768,9 +730,14 @@ async function syncRepositoryFiles(
     if (sha256Hex(bytes) !== local.sha256) {
       throw new PublishReleaseError(`Local asset changed during repo sync: ${target.localName}.`);
     }
+    const expectedBlobSha = gitBlobSha(bytes);
     const existing = await client.getContents(target.repoPath);
-    if (existing?.sha !== gitBlobSha(bytes)) {
+    if (existing?.sha !== expectedBlobSha) {
       await client.putContents(target.repoPath, bytes, options.tag, existing?.sha);
+      const verified = await client.getContents(target.repoPath);
+      if (verified?.sha !== expectedBlobSha) {
+        throw new PublishReleaseError(`Synced repository file verification failed for ${target.repoPath}.`);
+      }
     }
   }
 }
@@ -844,12 +811,18 @@ export async function publishRelease(input: {
   const candidateSerial = liveSerial !== null ? parseFeedSerialFromJson(NodeFS.readFileSync(NodePath.join(options.dir, `${feedName}.json`), "utf8")) : null;
 
   if (existingPublished) {
+    if (existingPublished.prerelease !== prerelease) {
+      throw new PublishReleaseError(`Release tag ${options.tag} is already published with mismatched prerelease flag.`);
+    }
     if (!(await allRemoteAssetsMatch(client, existingPublished.id, localAssets))) {
       throw new PublishReleaseError(`Release tag ${options.tag} is already published with different bytes.`);
     }
     const serialSuperseded = liveSerial !== null && (candidateSerial === null || liveSerial > candidateSerial);
     if (!isRcStage && findNewerPublishedVersion(releases, options.channel, options.version) === null && !serialSuperseded) {
       await syncRepositoryFiles(client, options, localByName);
+      if (!prerelease) {
+        await client.publishDraft({ id: existingPublished.id, tag: options.tag, prerelease: false, makeLatest: "true", name: options.name, body: notes });
+      }
     }
     return { outcome: "already-published", releaseUrl: existingPublished.html_url ?? fallbackUrl, assetCount: localAssets.length, notes };
   }
@@ -901,16 +874,20 @@ export async function publishRelease(input: {
     throw new PublishReleaseError("Draft assets differ after reconciliation.");
   }
 
-  // Publish live FIRST, confirm non-draft state, and only then sync feeds/installers to main.
-  await client.publishDraft({ id: draft.id, prerelease, name: options.name, body: notes });
-
+  // Stage 1: publish non-draft with explicit tag_name and make_latest="false", verify public tag + assets + feeds.
+  await client.publishDraft({ id: draft.id, tag: options.tag, prerelease, makeLatest: "false", name: options.name, body: notes });
   const published = await client.getRelease(draft.id);
-  if (published.draft || published.prerelease !== prerelease) {
-    throw new PublishReleaseError(`Published release must be a non-draft ${prerelease ? "prerelease" : "stable release"}.`);
+  if (published.draft || published.tag_name !== options.tag || published.prerelease !== prerelease) {
+    throw new PublishReleaseError(`Published release must be a non-draft ${prerelease ? "prerelease" : "stable release"} for ${options.tag}.`);
   }
-
+  if (!(await allRemoteAssetsMatch(client, published.id, localAssets))) {
+    throw new PublishReleaseError("Published release assets failed post-publish verification.");
+  }
   if (!isRcStage) await syncRepositoryFiles(client, options, localByName);
-
+  // Stage 2: promote stable non-prerelease to make_latest="true" only after public tag, assets, and feeds are verified.
+  if (!prerelease) {
+    await client.publishDraft({ id: published.id, tag: options.tag, prerelease: false, makeLatest: "true", name: options.name, body: notes });
+  }
   return { outcome: "published", releaseUrl: published.html_url ?? fallbackUrl, assetCount: localAssets.length, notes };
 }
 

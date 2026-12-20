@@ -34,25 +34,25 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowChoreographer
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.PreviewComposerAttachHostCalls
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.PreviewComposerAttachHostCalls
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.features.thread.ThreadFeedController
-import si.goat.mobile.ui.features.thread.ThreadPendingRequestSlot
-import si.goat.mobile.core.PendingUserInput
-import si.goat.mobile.core.UserInputQuestion
-import si.goat.mobile.core.UserInputOption
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.features.threads.detail.ThreadFeedController
+import si.goat.mobile.features.threads.detail.ThreadPendingRequestSlot
+import si.goat.mobile.features.threads.PendingUserInput
+import si.goat.mobile.features.threads.UserInputQuestion
+import si.goat.mobile.features.threads.UserInputOption
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.threads.ThreadDetailSnapshot
 import kotlinx.coroutines.flow.MutableStateFlow
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
 import java.io.File
 import java.io.FileOutputStream
 import java.time.Duration
@@ -215,7 +215,7 @@ class A8QuestionAttachRenderTest {
     @Composable
     private fun PendingQuestionFixture(
         question: UserInputQuestion,
-        hostCalls: si.goat.mobile.core.ComposerAttachHostCalls,
+        hostCalls: si.goat.mobile.features.threads.ComposerAttachHostCalls,
         attachments: List<ComposerAttachment> = emptyList(),
     ) {
         val scope = rememberCoroutineScope()

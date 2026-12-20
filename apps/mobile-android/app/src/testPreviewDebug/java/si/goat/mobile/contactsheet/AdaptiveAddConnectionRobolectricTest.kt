@@ -9,9 +9,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.UnboundGoatCoreClient
+import si.goat.mobile.core.rpc.UnboundGoatCoreClient
 import si.goat.mobile.navigation.GoatRouteName
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTab
 
 /**
  * Pass-4 N5-106: without a paired hub the split's empty detail offers Scan QR code, which opens Add environment

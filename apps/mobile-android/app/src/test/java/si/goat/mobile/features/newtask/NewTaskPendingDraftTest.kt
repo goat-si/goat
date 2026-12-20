@@ -2,11 +2,17 @@ package si.goat.mobile.features.newtask
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
-import si.goat.mobile.core.AttachmentKind
-import si.goat.mobile.core.ComposerAttachment
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.features.threads.AttachmentKind
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.features.threads.newtask.NO_PROJECT_START_LOCATION_ID
+import si.goat.mobile.features.threads.newtask.NewTaskDraftState
+import si.goat.mobile.features.threads.newtask.NewTaskFlowStore
+import si.goat.mobile.features.threads.newtask.NewTaskStartOutcome
+import si.goat.mobile.features.threads.newtask.newTaskPendingDraftSubtitle
+import si.goat.mobile.features.threads.newtask.newTaskPendingDraftTitle
 
 /** Pass 6 N7-204: a saved draft's row, titled as RN deriveUnsentThreadTitle does (projectThreadStartTurn.ts:91-108). */
 class NewTaskPendingDraftTest {

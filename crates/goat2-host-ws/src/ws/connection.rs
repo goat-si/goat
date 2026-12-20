@@ -367,6 +367,12 @@ pub(super) async fn connection(
                             p.update_hub_bot_model(&app.host, &tx, &conn_alive, &roster_slots, frame);
                             continue;
                         }
+                        if let Some(ref p) = phone
+                            && phone::roster::is_hub_relay_frame(&frame)
+                        {
+                            p.relay_hub_bot_action(&app.host, &tx, &conn_alive, &roster_slots, conn_id, frame);
+                            continue;
+                        }
                         if let ClientFrame::UpdateBot { req_id, .. } = &frame
                             && let Some(error) = phone::roster::stray_expected_owner(&frame)
                         {
@@ -681,6 +687,9 @@ pub(super) async fn connection(
                                 };
                                 match reply {
                                     Ok(mut value) => {
+                                        if let Some(item) = value.turn_item.as_deref_mut() {
+                                            goat2_host_kit::genui_sanitize::sanitize_turn_item(item);
+                                        }
                                         if from_phone {
                                             goat2_host_ports::scheduled_tasks::edit::strip_nonlocal_scheduled_task_fields(&mut value);
                                         }

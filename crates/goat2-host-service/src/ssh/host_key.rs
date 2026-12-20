@@ -95,6 +95,222 @@ fn windows_system_dir() -> Option<PathBuf> {
     }
 }
 
+/// Validated `SSH_ASKPASS` (and optional FIDO2/U2F `-sk` `SecurityKeyProvider`) configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshAskpassConfig {
+    program: PathBuf,
+    security_key_provider: Option<PathBuf>,
+}
+
+impl SshAskpassConfig {
+    /// Validates an `SSH_ASKPASS` program path/command.
+    ///
+    /// Rejects empty/whitespace-only strings, control characters (NUL/CR/LF/tabs), and leading
+    /// dashes while allowing internal spaces (e.g. `C:\Program Files\...`).
+    pub fn new(program: impl AsRef<str>) -> Result<Self, String> {
+        let program = validate_askpass_program(program.as_ref())?;
+        Ok(Self {
+            program,
+            security_key_provider: None,
+        })
+    }
+
+    /// Attaches a validated OpenSSH `SecurityKeyProvider` path for hardware FIDO2/U2F (`-sk`) keys.
+    pub fn with_security_key_provider(mut self, provider: impl AsRef<str>) -> Result<Self, String> {
+        self.security_key_provider = Some(validate_security_key_provider(provider.as_ref())?);
+        Ok(self)
+    }
+
+    /// The validated `SSH_ASKPASS` program path.
+    pub fn program(&self) -> &Path {
+        &self.program
+    }
+
+    /// Optional validated `SecurityKeyProvider` path for `-sk` hardware keys.
+    pub fn security_key_provider(&self) -> Option<&Path> {
+        self.security_key_provider.as_deref()
+    }
+
+    /// The quoted OpenSSH `-o` option value for `SecurityKeyProvider`, when configured.
+    pub(crate) fn security_key_provider_option(&self) -> Option<String> {
+        self.security_key_provider
+            .as_ref()
+            .map(|p| format!("SecurityKeyProvider=\"{}\"", p.display()))
+    }
+}
+
+/// How OpenSSH handles key-passphrase and hardware FIDO2/U2F (`-sk`) confirmation prompts.
+///
+/// Defaults to [`Self::BatchOnly`] (`BatchMode=yes`) so background probes and unattended transports
+/// remain strictly fail-closed and never prompt or hang on stdin.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SshAuthMode {
+    /// Strict non-interactive mode (`BatchMode=yes`, `SSH_ASKPASS_REQUIRE=never`).
+    #[default]
+    BatchOnly,
+    /// Opt-in hardware-key (`-sk`) and passphrase authentication delegated strictly to a validated
+    /// `SSH_ASKPASS` helper (`BatchMode=no`, `PasswordAuthentication=no`,
+    /// `KbdInteractiveAuthentication=no`, `NumberOfPasswordPrompts=0`, `SSH_ASKPASS_REQUIRE=force`).
+    /// Never reads from stdin or `/dev/tty`.
+    Askpass(SshAskpassConfig),
+}
+
+impl SshAuthMode {
+    /// Explicit validated opt-in to an `SSH_ASKPASS` helper.
+    pub fn askpass(program: impl AsRef<str>) -> Result<Self, String> {
+        Ok(Self::Askpass(SshAskpassConfig::new(program)?))
+    }
+
+    /// Explicit validated opt-in to an `SSH_ASKPASS` helper with an explicit `-sk`
+    /// `SecurityKeyProvider` middleware path.
+    pub fn askpass_with_sk_provider(
+        program: impl AsRef<str>,
+        provider: impl AsRef<str>,
+    ) -> Result<Self, String> {
+        Ok(Self::Askpass(
+            SshAskpassConfig::new(program)?.with_security_key_provider(provider)?,
+        ))
+    }
+
+    /// Detects askpass configuration from the process environment (`SSH_ASKPASS`,
+    /// `SSH_ASKPASS_REQUIRE`, and optional `SSH_SK_PROVIDER`), failing closed to
+    /// [`Self::BatchOnly`] whenever askpass is absent, disabled (`SSH_ASKPASS_REQUIRE=never`), or
+    /// invalid.
+    pub fn from_env() -> Self {
+        Self::from_env_lookup(|key| std::env::var(key).ok())
+    }
+
+    /// Pure testable variant of [`Self::from_env`] using a caller-provided env lookup.
+    pub fn from_env_lookup<F>(lookup: F) -> Self
+    where
+        F: Fn(&str) -> Option<String>,
+    {
+        if lookup("SSH_ASKPASS_REQUIRE")
+            .as_deref()
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("never"))
+        {
+            return Self::BatchOnly;
+        }
+        let Some(raw_program) = lookup("SSH_ASKPASS") else {
+            return Self::BatchOnly;
+        };
+        let Ok(mut cfg) = SshAskpassConfig::new(&raw_program) else {
+            return Self::BatchOnly;
+        };
+        if let Some(raw_provider) = lookup("SSH_SK_PROVIDER")
+            && !raw_provider.trim().is_empty()
+        {
+            match cfg.with_security_key_provider(&raw_provider) {
+                Ok(updated) => cfg = updated,
+                // Fail closed if an explicitly configured provider path is malformed/unsafe.
+                Err(_) => return Self::BatchOnly,
+            }
+        }
+        Self::Askpass(cfg)
+    }
+}
+
+fn validate_askpass_program(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("SSH_ASKPASS helper path must not be empty.".into());
+    }
+    if raw.chars().any(char::is_control) {
+        return Err("SSH_ASKPASS helper path must not contain control characters.".into());
+    }
+    if trimmed.starts_with('-') {
+        return Err("SSH_ASKPASS helper path must not start with '-'.".into());
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+fn validate_security_key_provider(raw: &str) -> Result<PathBuf, String> {
+    let path = validate_askpass_program(raw)?;
+    let text = path.to_string_lossy();
+    if text.contains('"') || text.contains('%') || text.ends_with('\\') {
+        return Err(
+            "SSH SecurityKeyProvider path contains characters forbidden in OpenSSH options.".into(),
+        );
+    }
+    Ok(path)
+}
+
+/// Iterates over OpenSSH `-o <option>` values appearing strictly before the `--` separator.
+fn ssh_dash_o_options(args: &[String]) -> impl Iterator<Item = &str> {
+    let option_slice = match args.iter().position(|a| a == "--") {
+        Some(idx) => &args[..idx],
+        None => args,
+    };
+    let mut i = 0usize;
+    std::iter::from_fn(move || {
+        while i < option_slice.len() {
+            let arg = option_slice[i].as_str();
+            if arg == "-o" {
+                i += 1;
+                if i < option_slice.len() {
+                    let val = option_slice[i].as_str();
+                    i += 1;
+                    return Some(val);
+                }
+                return None;
+            }
+            if let Some(inline) = arg.strip_prefix("-o")
+                && !inline.is_empty()
+            {
+                i += 1;
+                return Some(inline);
+            }
+            i += 1;
+        }
+        None
+    })
+}
+
+/// Whether `args` invokes an active `ProxyCommand` jump hop (as opposed to `none` or absent)
+/// before the `--` separator.
+fn has_active_proxy_command(args: &[String]) -> bool {
+    ssh_dash_o_options(args)
+        .any(|opt| opt.starts_with("ProxyCommand=") && opt != "ProxyCommand=none")
+}
+
+/// Decides whether the spawned OpenSSH process should receive the configured `SSH_ASKPASS`
+/// environment (`SSH_ASKPASS` + `SSH_ASKPASS_REQUIRE=force`) or have askpass scrubbed
+/// (`SSH_ASKPASS=""` + `SSH_ASKPASS_REQUIRE=never`).
+///
+/// Rules:
+/// - [`SshAuthMode::BatchOnly`] always scrubs askpass.
+/// - Config-only `ssh -G` runs always scrub askpass.
+/// - Non-auth final-hop probes (`BatchMode=yes` / `PreferredAuthentications=none` before `--`)
+///   scrub askpass unless an active `ProxyCommand=` jump hop is present, in which case the jump
+///   hop needs `SSH_ASKPASS` to authenticate while the final hop stays non-interactive.
+pub fn should_use_askpass_env(auth_mode: &SshAuthMode, args: &[String]) -> bool {
+    let SshAuthMode::Askpass(_) = auth_mode else {
+        return false;
+    };
+    if args.first().map(String::as_str) == Some("-G") {
+        return false;
+    }
+    let non_interactive_final_hop = ssh_dash_o_options(args)
+        .any(|opt| opt == "BatchMode=yes" || opt == "PreferredAuthentications=none");
+    if non_interactive_final_hop && !has_active_proxy_command(args) {
+        return false;
+    }
+    true
+}
+
+/// Applies the fail-closed or askpass environment policy to a spawned OpenSSH `Command`.
+pub(crate) fn apply_auth_env(cmd: &mut Command, auth_mode: &SshAuthMode, args: &[String]) {
+    if should_use_askpass_env(auth_mode, args)
+        && let SshAuthMode::Askpass(cfg) = auth_mode
+    {
+        cmd.env("SSH_ASKPASS", cfg.program())
+            .env("SSH_ASKPASS_REQUIRE", "force");
+    } else {
+        cmd.env("SSH_ASKPASS", "")
+            .env("SSH_ASKPASS_REQUIRE", "never");
+    }
+}
+
 /// Runs `ssh` with arguments, stdin closed, output captured. Injectable for tests.
 #[async_trait]
 pub trait SshRunner: Send + Sync + 'static {
@@ -108,6 +324,11 @@ pub trait SshRunner: Send + Sync + 'static {
     fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
         openssh_program("ssh")
     }
+
+    /// Authentication prompt policy for sign-in and jump hops (defaults to strict `BatchOnly`).
+    fn auth_mode(&self) -> SshAuthMode {
+        SshAuthMode::BatchOnly
+    }
 }
 
 /// The system `ssh` (OpenSSH), spawned under the spawn lock.
@@ -117,6 +338,8 @@ pub struct ProcessSshRunner {
     pub client: OpenSshClient,
     /// The home whose GOAT files are secured before each start ([crate::ssh::pin::secure_all]); None: the person's.
     pub home: Option<PathBuf>,
+    /// Authentication prompt policy (defaults to strict [`SshAuthMode::BatchOnly`]).
+    pub auth_mode: SshAuthMode,
 }
 
 #[async_trait]
@@ -130,6 +353,7 @@ impl SshRunner for ProcessSshRunner {
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
         let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.no_console_window();
+        apply_auth_env(&mut cmd, &self.auth_mode, &args);
         cmd.args(&args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -152,6 +376,10 @@ impl SshRunner for ProcessSshRunner {
 
     fn ssh_program(&self) -> Result<PathBuf, SshTransportError> {
         self.client.program("ssh")
+    }
+
+    fn auth_mode(&self) -> SshAuthMode {
+        self.auth_mode.clone()
     }
 }
 
@@ -181,6 +409,42 @@ pub const PROBE_FLOOR: [&str; 21] = [
     "ConnectTimeout=10",
 ];
 
+/// Builds the hardened OpenSSH probe/auth floor for `auth_mode`.
+///
+/// - [`SshAuthMode::BatchOnly`] emits the exact [`PROBE_FLOOR`] (`BatchMode=yes`).
+/// - [`SshAuthMode::Askpass`] emits `BatchMode=no` paired with `PasswordAuthentication=no`,
+///   `KbdInteractiveAuthentication=no`, and `NumberOfPasswordPrompts=0` (plus an optional quoted
+///   `SecurityKeyProvider`), keeping every other hardening option from [`PROBE_FLOOR`] intact so
+///   FIDO2/U2F (`-sk`) keys and `SSH_ASKPASS` helpers work without ever prompting for passwords or
+///   reading stdin.
+pub fn probe_floor_args(auth_mode: &SshAuthMode) -> Vec<String> {
+    match auth_mode {
+        SshAuthMode::BatchOnly => PROBE_FLOOR.iter().map(|s| (*s).to_owned()).collect(),
+        SshAuthMode::Askpass(cfg) => {
+            let mut args: Vec<String> = [
+                "-T",
+                "-o",
+                "BatchMode=no",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "NumberOfPasswordPrompts=0",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            args.extend(PROBE_FLOOR[3..].iter().map(|s| (*s).to_owned()));
+            if let Some(sk_opt) = cfg.security_key_provider_option() {
+                args.push("-o".into());
+                args.push(sk_opt);
+            }
+            args
+        }
+    }
+}
+
 /// The file ssh reads as "no known hosts" on this platform.
 #[cfg(windows)]
 pub const NULL_FILE: &str = "NUL";
@@ -201,7 +465,16 @@ pub fn destination_args(dest: &SshDestination) -> Vec<String> {
 }
 
 fn with_floor(options: &[&str], extra: &[String], dest_args: Vec<String>) -> Vec<String> {
-    let mut args: Vec<String> = PROBE_FLOOR.iter().map(|s| (*s).to_owned()).collect();
+    with_floor_for(&SshAuthMode::BatchOnly, options, extra, dest_args)
+}
+
+fn with_floor_for(
+    auth_mode: &SshAuthMode,
+    options: &[&str],
+    extra: &[String],
+    dest_args: Vec<String>,
+) -> Vec<String> {
+    let mut args = probe_floor_args(auth_mode);
     for o in options {
         args.push("-o".into());
         args.push((*o).to_owned());
@@ -420,7 +693,9 @@ pub enum SignIn {
 }
 
 pub async fn check_sign_in(runner: &dyn SshRunner, extra: &[String], alias: &str) -> SignIn {
-    let args = with_floor(
+    let auth_mode = runner.auth_mode();
+    let args = with_floor_for(
+        &auth_mode,
         &["StrictHostKeyChecking=yes"],
         extra,
         vec!["--".into(), alias.to_owned()],
@@ -626,6 +901,8 @@ pub async fn jump_options(
         .map_err(|e| e.to_string())?
         .to_string_lossy()
         .into_owned();
+    let auth_mode = runner.auth_mode();
+    let hop_floor = probe_floor_args(&auth_mode);
     let mut proxy: Option<String> = None;
     for hop in &hops {
         let dest =
@@ -634,7 +911,7 @@ pub async fn jump_options(
                     "A jump host in ~/.ssh/config is not a valid SSH destination.".to_owned()
                 })?;
         let mut args: Vec<String> = vec![program.clone()];
-        args.extend(PROBE_FLOOR.iter().map(|s| (*s).to_owned()));
+        args.extend(hop_floor.iter().cloned());
         args.extend([
             "-o".to_owned(),
             "StrictHostKeyChecking=yes".to_owned(),

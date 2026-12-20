@@ -756,6 +756,10 @@ pub(super) async fn execute_3(
                 )
                 .into());
             }
+            use goat2_host_kit::media_turn::validate_turn_content;
+            let has_att = attachments.as_ref().is_some_and(|a| !a.is_empty());
+            validate_turn_content(&text, has_att, !context_records.is_empty())
+                .map_err(|msg| command_error(Reason::InvalidRequest, msg))?;
             // P5-W: a strategy on a send chooses the workspace of a thread that has none and
             // no message yet (v1 message.dispatch defer_start: the workspace is prepared before
             // the run this message starts, Orchestrator.ts:6321). GOAT 2's workspace belongs to

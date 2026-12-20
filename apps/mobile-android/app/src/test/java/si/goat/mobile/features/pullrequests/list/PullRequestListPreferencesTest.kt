@@ -7,12 +7,25 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestChecksFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestDraftFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.data.PullRequestChecksFilter
+import si.goat.mobile.features.prs.data.PullRequestDraftFilter
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.InMemoryPullRequestListPreferencesStore
+import si.goat.mobile.features.prs.list.PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
+import si.goat.mobile.features.prs.list.PULL_REQUEST_VIEW_NAME_MAX_LENGTH
+import si.goat.mobile.features.prs.list.PullRequestListControls
+import si.goat.mobile.features.prs.list.PullRequestListPreferences
+import si.goat.mobile.features.prs.list.PullRequestListPreferencesCodec
+import si.goat.mobile.features.prs.list.PullRequestListSort
+import si.goat.mobile.features.prs.list.PullRequestSavedView
+import si.goat.mobile.features.prs.list.PullRequestSavedViewScope
+import si.goat.mobile.features.prs.list.SavedViewsStatus
+import si.goat.mobile.features.prs.list.pullRequestViewMatches
+import si.goat.mobile.features.prs.list.pullRequestViewNameError
 
 /**
  * Red-first unit tests for saved views naming/matching, versioned preference serialization,

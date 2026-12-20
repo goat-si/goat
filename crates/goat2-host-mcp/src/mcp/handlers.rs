@@ -467,7 +467,9 @@ async fn run_handler(
             if a.timeout_ms.is_some_and(|n| n > 60000) {
                 return invalid(e, "timeoutMs exceeds 60000".into());
             }
-            let guard = thread_wait_guard(&a);
+            let remote =
+                a.host.is_some() || host.thread_wait_uses_remote_host(caller, &a.thread_id);
+            let guard = thread_wait_guard_for(&a, remote);
             match tokio::time::timeout(guard, host.thread_wait(caller, a)).await {
                 Ok(result) => result,
                 Err(_) => SurfaceResult::err(

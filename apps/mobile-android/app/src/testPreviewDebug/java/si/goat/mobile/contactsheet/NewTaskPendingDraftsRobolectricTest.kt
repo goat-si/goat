@@ -13,9 +13,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.features.newtask.NewTaskFlowHolder
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.features.threads.newtask.NewTaskFlowHolder
 
 /**
  * Pass 6 N7-204 in the running app: a saved draft (left with Back, or restored after the process died) is listed in

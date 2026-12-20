@@ -2,6 +2,18 @@ package si.goat.mobile.core
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import si.goat.mobile.core.auth.ConnectionRouteKind
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.transport.FleetCounts
+import si.goat.mobile.core.transport.FleetFilter
+import si.goat.mobile.core.transport.FleetMachine
+import si.goat.mobile.core.transport.FleetStatus
+import si.goat.mobile.core.auth.HostConnectionSummary
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.transport.buildFleetSwitcherListItems
+import si.goat.mobile.core.transport.computeFleetCounts
+import si.goat.mobile.core.transport.filterAndSortFleetMachines
+import si.goat.mobile.core.transport.fleetMachines
 
 class FleetListModelTest {
     private val machines = listOf(

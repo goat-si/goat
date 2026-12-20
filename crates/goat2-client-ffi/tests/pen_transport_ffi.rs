@@ -319,6 +319,7 @@ fn ffi_open_send_close_and_explained_refusals_against_go() {
         max_pending_opens: 4,
         allow_loopback_direct: false,
         enforce_relay_allowlist: false,
+        direct_hints_path: None,
     })
     .expect("manager");
 
@@ -610,6 +611,7 @@ fn socket_caps_duplicate_ids_and_cancel_open_work() {
         max_pending_opens: 2,
         allow_loopback_direct: false,
         enforce_relay_allowlist: false,
+        direct_hints_path: None,
     })
     .expect("manager");
 
@@ -660,6 +662,7 @@ fn learns_direct_from_authenticated_go_and_reconnects_without_a_relay() {
         max_pending_opens: 4,
         allow_loopback_direct: true,
         enforce_relay_allowlist: false,
+        direct_hints_path: None,
     })
     .expect("manager");
 
@@ -742,6 +745,7 @@ fn loopback_config() -> PenTransportConfig {
         max_pending_opens: 4,
         allow_loopback_direct: true,
         enforce_relay_allowlist: false,
+        direct_hints_path: None,
     }
 }
 

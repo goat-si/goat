@@ -1,0 +1,654 @@
+package si.goat.mobile.core.auth
+
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskBranchPage
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskFleetStartRequest
+import si.goat.mobile.core.models.NewTaskFleetStartResult
+import si.goat.mobile.core.models.NewTaskModelCatalog
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskPullRequestHead
+import si.goat.mobile.core.models.NewTaskStartRequest
+import si.goat.mobile.core.models.NewTaskStarted
+import si.goat.mobile.core.models.NewTaskUploadedAttachment
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.core.models.PaletteProject
+import si.goat.mobile.core.models.ThreadMessageSearchMatch
+import si.goat.mobile.core.models.resolveNewTaskInteractionMode
+import si.goat.mobile.core.rpc.LiveGoatCoreClient
+import si.goat.mobile.core.rpc.LiveGoatCoreClientActions
+import si.goat.mobile.core.rpc.LiveGoatCoreClientFeedParser
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.features.git.LiveGitHostCalls
+import si.goat.mobile.features.notes.LiveNotesHostCalls
+import si.goat.mobile.features.threads.ComposerAttachment
+import si.goat.mobile.features.threads.ComposerModelOption
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.features.usage.LiveGoatCoreClientUsageAndCatalog
+import si.goat.mobile.features.usage.ScopedLedgerResultStatus
+import si.goat.mobile.features.usage.ScopedUsageLedgerData
+import si.goat.mobile.features.usage.UsageFleetMachine
+import si.goat.mobile.features.usage.UsageFleetOverview
+import si.goat.mobile.features.usage.UsageFleetThread
+import si.goat.mobile.features.usage.UsageFleetThreadState
+import si.goat.mobile.features.usage.UsageMachineLedgerReport
+import si.goat.mobile.features.usage.UsageMachineLedgerStatus
+import si.goat.mobile.features.usage.UsageScopedTarget
+import si.goat.mobile.features.usage.UsageWindowRequest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Extracted NewTask catalog/RPCs, Command Palette search, extended Usage ledger, and Thread
+ * fork/history pagination helper backing [LiveCloudAndNewTaskCalls].
+ */
+internal class LiveNewTaskAndHistoryCalls(
+    private val runtime: LiveGoatCoreClientRuntime,
+    private val actions: LiveGoatCoreClientActions,
+) {
+    private val lastProjectFlow = MutableStateFlow<NewTaskProjectRef?>(null)
+    private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
+    private val inFlightOlderHistoryThreads = ConcurrentHashMap.newKeySet<String>()
+    private val fleetProjectsVersion = MutableStateFlow(0L)
+    private val fleetProjectsByEnv = ConcurrentHashMap<String, List<NewTaskProject>>()
+    private val fleetModelsByEnv = ConcurrentHashMap<String, List<ComposerModelOption>>()
+    private val fleetDefaultSelectionByEnv = ConcurrentHashMap<String, ComposerSelection>()
+
+    private fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    val newTaskCatalog: StateFlow<NewTaskCatalog> = combine(
+        runtime.workspaceFlow,
+        runtime.frames.projectsVersion,
+        runtime.newTaskCatalogFlow,
+        lastProjectFlow,
+        fleetProjectsVersion,
+    ) { workspace, _, runtimeCatalog, lastProject, _ ->
+        val fleetByEnvId = runtimeCatalog.environments.associateBy { it.environmentId }
+        val envs = workspace.hosts.map { host ->
+            val phase = when {
+                host.isOnline || runtime.isConnected(host.id) -> NewTaskConnectionPhase.CONNECTED
+                host.authExpired -> NewTaskConnectionPhase.ERROR
+                else -> NewTaskConnectionPhase.OFFLINE
+            }
+            NewTaskEnvironment(
+                environmentId = host.id,
+                label = host.name,
+                phase = phase,
+                statusText = fleetByEnvId[host.id]?.statusText ?: host.routeKind.label,
+                fleet = fleetByEnvId[host.id]?.fleet,
+                canOperate = phase == NewTaskConnectionPhase.CONNECTED,
+                canWriteSourceControl = phase == NewTaskConnectionPhase.CONNECTED,
+            )
+        }
+        val frameProjects = runtime.frames.allProjects().map { (envId, proj) ->
+            NewTaskProject(environmentId = envId, id = proj.id, title = proj.title, workspaceRoot = proj.workspaceRoot, isArchived = proj.archived)
+        }
+        val seenKeys = frameProjects.mapTo(HashSet()) { it.environmentId to it.id }
+        val projects = frameProjects + fleetProjectsByEnv.values.flatten().filter { (it.environmentId to it.id) !in seenKeys }
+        val threadProjects = buildMap<String, NewTaskProjectRef> {
+            for (thread in workspace.threads) {
+                val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
+                projects.firstOrNull { it.environmentId == parsed.environmentId && it.title == thread.projectName }
+                    ?.let { put(parsed.threadId, it.ref) }
+            }
+        }
+        NewTaskCatalog(
+            attached = true,
+            isLoadingConnections = workspace.isLoading,
+            hasConnections = envs.isNotEmpty(),
+            hasLoadedProjects = projects.isNotEmpty() || envs.none { it.phase == NewTaskConnectionPhase.CONNECTED },
+            environments = envs,
+            projects = projects,
+            threadProjects = threadProjects,
+            lastProject = lastProject,
+            useLastProject = true,
+        )
+    }.stateIn(runtime.scope, SharingStarted.Eagerly, NewTaskCatalog(attached = true))
+
+    suspend fun loadNewTaskModels(environmentId: String): CoreValueResult<NewTaskModelCatalog> {
+        val models = runtime.frames.usageAndCatalog.availableModels(environmentId)
+            .ifEmpty { fleetModelsByEnv[environmentId].orEmpty() }
+        val defaultSelection = fleetDefaultSelectionByEnv[environmentId]
+            ?.takeIf { sel -> models.any { it.id == sel.modelId } }
+            ?: models.firstOrNull()?.let { ComposerSelection(modelId = it.id, modelLabel = it.label, providerInstanceId = it.providerInstanceId) }
+        return CoreValueResult.Success(NewTaskModelCatalog(models = models, defaultSelection = defaultSelection))
+    }
+
+    private fun resolveAbsoluteProjectCwd(environmentId: String, projectId: String): String? =
+        runtime.frames.projectsForEnvironment(environmentId)
+            .firstOrNull { it.id == projectId }?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }
+            ?: fleetProjectsByEnv[environmentId]?.firstOrNull { it.id == projectId }?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }
+
+    suspend fun loadNewTaskBranches(
+        environmentId: String,
+        projectId: String,
+        query: String,
+        cursor: String?,
+    ): CoreValueResult<NewTaskBranchPage> {
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val params = JSONObject().put("cwd", cwd).put("limit", 100).apply {
+            machineRef?.let { put("machine", it) }
+            if (query.isNotBlank()) put("query", query)
+            cursor?.toIntOrNull()?.let { put("cursor", it) }
+        }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_LIST_REFS, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val payload = root.optJSONObject("listRefs") ?: root
+                val arr = payload.optJSONArray("refs") ?: payload.optJSONArray("branches") ?: JSONArray()
+                val branches = buildList(arr.length()) {
+                    for (i in 0 until arr.length()) {
+                        val b = arr.optJSONObject(i) ?: continue
+                        val name = b.optString("name").ifBlank { continue }
+                        add(
+                            NewTaskBranch(
+                                name = name,
+                                current = b.optBoolean("current", false),
+                                isDefault = b.optBoolean("isDefault", false),
+                                isRemote = b.optBoolean("isRemote", false),
+                                worktreePath = if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
+                            ),
+                        )
+                    }
+                }
+                val next = if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }
+                CoreValueResult.Success(NewTaskBranchPage(branches = branches, nextCursor = next))
+            }
+        }
+    }
+
+    suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String): CoreValueResult<NewTaskBranch> {
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val params = JSONObject().put("cwd", cwd).put("branch", branch).apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGitHostCalls.METHOD_GIT_CHECKOUT_BRANCH, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> CoreValueResult.Success(NewTaskBranch(name = branch, current = true))
+        }
+    }
+
+    private fun buildStartThreadParams(
+        environmentId: String,
+        fallbackEnvId: String?,
+        machineRef: JSONObject?,
+        projectId: String,
+        worktreePath: String?,
+        workspaceRoot: String,
+        text: String,
+        attachments: JSONArray?,
+        runtimeModeWire: String,
+        interactionModeWire: String,
+        workspaceMode: NewTaskWorkspaceMode,
+        branch: String?,
+        startFromOrigin: Boolean,
+        selection: ComposerSelection,
+    ): JSONObject = JSONObject().apply {
+        put("kind", "user")
+        machineRef?.let { put("machine", it) }
+        if (projectId.isNotBlank()) put("projectId", projectId)
+        val effectiveCwd = worktreePath?.trim()?.takeIf { it.isNotEmpty() }
+            ?: workspaceRoot.trim().takeIf { it.isNotEmpty() && it != "." }
+        if (!effectiveCwd.isNullOrBlank()) put("cwd", effectiveCwd)
+        if (text.isNotBlank()) put("text", text)
+        if (attachments != null && attachments.length() > 0) put("attachments", attachments)
+        put("runtimeMode", runtimeModeWire)
+        put("interactionMode", interactionModeWire)
+        val cleanBranch = branch?.trim()?.takeIf { it.isNotEmpty() }
+        put(
+            "workspaceStrategy",
+            JSONObject().apply {
+                if (workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
+                    // S9-03: Rust WorkspaceStrategy::Worktree expects baseRef, not branch.
+                    put("type", "worktree").put("startFromOrigin", startFromOrigin)
+                    cleanBranch?.let { put("baseRef", it) }
+                } else {
+                    put("type", "root")
+                    cleanBranch?.let { put("branch", it) }
+                }
+            },
+        )
+        val modelId = selection.modelId.trim()
+        val inst = if (modelId.isEmpty()) null else {
+            selection.providerInstanceId?.takeIf { it.isNotBlank() }
+                ?: runtime.frames.usageAndCatalog.providerInstanceId(environmentId, modelId)
+                ?: fleetModelsByEnv[environmentId]?.firstOrNull { it.id == modelId }?.providerInstanceId
+                ?: fallbackEnvId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId) }
+        }
+        if (!inst.isNullOrBlank()) {
+            put(
+                "modelSelection",
+                JSONObject().put("instanceId", inst).put("model", modelId).apply {
+                    LiveGoatCoreClientUsageAndCatalog.mapEffortToWire(selection.effort)?.let { effort ->
+                        put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", effort)))
+                    }
+                },
+            )
+        }
+    }
+
+    suspend fun startNewTask(request: NewTaskStartRequest): CoreValueResult<NewTaskStarted> {
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(request.environmentId)
+        val baseText = request.text.trim()
+        val effectiveText = if (
+            request.workspaceMode == NewTaskWorkspaceMode.WORKTREE &&
+            !request.pullRequestReference.isNullOrBlank() &&
+            !baseText.contains(request.pullRequestReference.trim())
+        ) {
+            val ref = request.pullRequestReference.trim()
+            if (baseText.isEmpty()) ref else "$baseText\n\nPR: $ref"
+        } else baseText
+        val encoded = request.attachments.mapNotNull { LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(it) }
+        val params = buildStartThreadParams(
+            environmentId = request.environmentId,
+            fallbackEnvId = transportEnv,
+            machineRef = machineRef,
+            projectId = request.projectId,
+            worktreePath = request.worktreePath,
+            workspaceRoot = request.workspaceRoot,
+            text = effectiveText,
+            attachments = if (encoded.isNotEmpty()) JSONArray(encoded) else null,
+            runtimeModeWire = request.runtimeMode.wire,
+            interactionModeWire = resolveNewTaskInteractionMode(request.interactionMode).wire,
+            workspaceMode = request.workspaceMode,
+            branch = request.branch,
+            startFromOrigin = request.startFromOrigin,
+            selection = request.selection,
+        )
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_START_THREAD, params, request.requestId)) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val tid = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
+                if (tid.isBlank()) CoreValueResult.Failure("Host returned no thread ID.")
+                else CoreValueResult.Success(NewTaskStarted(request.environmentId, tid))
+            }
+        }
+    }
+
+    fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult {
+        lastProjectFlow.value = ref
+        return CoreActionResult.Accepted
+    }
+
+    suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<String?> {
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val params = JSONObject()
+            .put("cwd", cwd)
+            .put("pullRequest", JSONObject().put("host", "github.com").put("repository", repository).put("number", number))
+            .apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, "pull_request_linked_threads", params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val arr = (root?.optJSONObject("pullRequestLinkedThreads") ?: root)?.optJSONArray("threads")
+                val id = (0 until (arr?.length() ?: 0)).firstNotNullOfOrNull { idx ->
+                    val t = arr?.optJSONObject(idx) ?: return@firstNotNullOfOrNull null
+                    if (t.isNull("archivedAt") || t.optString("archivedAt").isBlank()) t.optString("id").ifBlank { null } else null
+                }
+                CoreValueResult.Success(id)
+            }
+        }
+    }
+
+    suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int): CoreValueResult<NewTaskPullRequestHead> {
+        val cwd = resolveAbsoluteProjectCwd(environmentId, projectId)
+            ?: return CoreValueResult.Failure("Project workspace path is not loaded yet.")
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(environmentId)
+        val params = JSONObject()
+            .put("cwd", cwd)
+            .put("pullRequest", JSONObject().put("host", "github.com").put("repository", repository).put("number", number))
+            .put("includeDetail", true)
+            .apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClientDevSurfaces.METHOD_PR_GET, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val detailObj = root.optJSONObject("pullRequestDetail")
+                val summaryObj = detailObj?.optJSONObject("summary") ?: root.optJSONObject("pullRequest")
+                    ?: root.optJSONObject("detail") ?: detailObj ?: root
+                val headBranch = summaryObj.optString("headBranch").ifBlank { detailObj?.optString("headBranch").orEmpty().ifBlank { "main" } }
+                val url = summaryObj.optString("url").ifBlank { detailObj?.optString("url").orEmpty() }
+                CoreValueResult.Success(NewTaskPullRequestHead(headBranch = headBranch, url = url))
+            }
+        }
+    }
+
+    fun prepareFleetStartAttachments(attachments: List<ComposerAttachment>): CoreValueResult<List<NewTaskUploadedAttachment>> {
+        if (attachments.isEmpty()) return CoreValueResult.Success(emptyList())
+        val uploaded = attachments.mapNotNull { att ->
+            val id = att.id.trim()
+            val name = att.name.trim()
+            val mime = att.mimeType?.trim().orEmpty()
+            if (id.isNotEmpty() && name.isNotEmpty() && mime.isNotEmpty() && (att.sizeBytes ?: 0L) > 0L) {
+                NewTaskUploadedAttachment(id, LiveGoatCoreClientUsageAndCatalog.encodeAttachmentWire(att)?.toString() ?: "")
+            } else null
+        }
+        return if (uploaded.size == attachments.size) CoreValueResult.Success(uploaded)
+        else CoreValueResult.Failure("Uploading uncached attachments for remote fleet thread starts requires an uploaded attachment reference.", isUnavailable = false)
+    }
+
+    suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
+        val attachmentsArr = JSONArray().apply {
+            for (att in request.uploadedAttachments) {
+                val parsed = runCatching { JSONObject(att.reference) }.getOrNull()
+                if (parsed != null && parsed.has("id") && parsed.has("type")) put(parsed)
+                else if (att.attachmentId.isNotBlank()) put(JSONObject().put("type", "file").put("id", att.attachmentId).put("name", att.attachmentId))
+            }
+        }
+        val params = buildStartThreadParams(
+            environmentId = request.machineEnvironmentId,
+            fallbackEnvId = request.transportEnvironmentId,
+            machineRef = runtime.machineRefJson(request.machineEnvironmentId),
+            projectId = request.projectId,
+            worktreePath = request.worktreePath,
+            workspaceRoot = request.workspaceRoot,
+            text = request.text.trim(),
+            attachments = attachmentsArr,
+            runtimeModeWire = request.runtimeMode.wire,
+            interactionModeWire = resolveNewTaskInteractionMode(request.interactionMode).wire,
+            workspaceMode = request.workspaceMode,
+            branch = request.branch,
+            startFromOrigin = request.startFromOrigin,
+            selection = request.selection,
+        )
+        return when (val res = runtime.performCanonicalRpc(request.transportEnvironmentId, LiveGoatCoreClient.METHOD_START_THREAD, params, request.commandId)) {
+            is CoreValueResult.Failure -> if (res.isUnavailable) NewTaskFleetStartResult.UnknownOutcome(res.message) else NewTaskFleetStartResult.Refused(res.message)
+            is CoreValueResult.Success -> {
+                val tid = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
+                if (tid.isBlank()) NewTaskFleetStartResult.UnknownOutcome("Host did not return thread ID.")
+                else NewTaskFleetStartResult.Started(tid)
+            }
+        }
+    }
+
+    suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> {
+        val params = JSONObject().put("machine", runtime.machineRefJson(machineEnvironmentId))
+        return when (val res = runtime.performCanonicalRpc(transportEnvironmentId, LiveNotesHostCalls.METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                hydrateFleetMachineOptions(machineEnvironmentId, res.value)
+                CoreValueResult.Success(Unit)
+            }
+        }
+    }
+
+    fun hydrateFleetMachineOptions(machineEnvironmentId: String, rawJson: String) {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
+        val options = root.optJSONObject("machineNewThreadOptions") ?: root.optJSONObject("options") ?: root
+        options.optJSONArray("projects")?.let { projectsArr ->
+            fleetProjectsByEnv[machineEnvironmentId] = buildList(projectsArr.length()) {
+                for (i in 0 until projectsArr.length()) {
+                    val p = projectsArr.optJSONObject(i) ?: continue
+                    val id = p.optString("id", "").trim().ifEmpty { continue }
+                    add(NewTaskProject(environmentId = machineEnvironmentId, id = id, title = p.optString("title", id).trim().ifEmpty { id }, workspaceRoot = p.optString("workspaceRoot", "").trim(), isArchived = p.optBoolean("archived", false)))
+                }
+            }
+            fleetProjectsVersion.value += 1L
+        }
+        options.optJSONArray("providers")?.let { providersArr ->
+            runtime.frames.usageAndCatalog.handleProvidersFrame(machineEnvironmentId, JSONObject().put("providers", providersArr))
+            runtime.frames.usageAndCatalog.availableModels(machineEnvironmentId).takeIf { it.isNotEmpty() }?.let { fleetModelsByEnv[machineEnvironmentId] = it }
+        }
+        options.optJSONArray("models")?.takeIf { fleetModelsByEnv[machineEnvironmentId].isNullOrEmpty() }?.let { modelsArr ->
+            val parsed = buildList(modelsArr.length()) {
+                for (i in 0 until modelsArr.length()) {
+                    val m = modelsArr.optJSONObject(i) ?: continue
+                    val slug = m.optString("slug", m.optString("id", "")).trim().ifEmpty { continue }
+                    val label = m.optString("name", m.optString("displayName", slug)).trim().ifEmpty { slug }
+                    val providerLabel = m.optString("provider", m.optString("driver", "")).trim().ifEmpty { "Provider" }
+                    val instanceId = m.optString("providerInstanceId", m.optString("instanceId", "")).trim().ifEmpty { null }
+                    add(ComposerModelOption(id = slug, label = label, provider = providerLabel, providerInstanceId = instanceId, efforts = emptyList(), modes = listOf("Code", "Plan", "Auto")))
+                }
+            }
+            if (parsed.isNotEmpty()) fleetModelsByEnv[machineEnvironmentId] = parsed
+        }
+        (options.optJSONObject("defaultModelSelection") ?: options.optJSONObject("defaultSelection"))?.let { def ->
+            val modelId = def.optString("model", def.optString("modelId", "")).trim()
+            val instanceId = def.optString("instanceId", def.optString("providerInstanceId", "")).trim().ifEmpty { null }
+            if (modelId.isNotEmpty()) fleetDefaultSelectionByEnv[machineEnvironmentId] = ComposerSelection(modelId = modelId, modelLabel = modelId, providerInstanceId = instanceId)
+        }
+    }
+
+    suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String): CoreActionResult =
+        actions.rpcToAction(hostEnvironmentId, "update_settings", JSONObject().put("defaultExecutionMachine", machineEnvironmentId))
+
+    fun loadPaletteProjects(): CoreValueResult<List<PaletteProject>> = CoreValueResult.Success(
+        runtime.frames.allProjects().map { (envId, proj) ->
+            PaletteProject(envId, proj.id, proj.title, proj.workspaceRoot, proj.pinned, proj.archived)
+        },
+    )
+
+    suspend fun searchThreadMessagesScoped(
+        environmentIds: List<String>,
+        query: String,
+        scope: String? = null,
+        threadId: String? = null,
+        projectIds: List<String>? = null,
+    ): CoreValueResult<List<ThreadMessageSearchMatch>> {
+        val targets = environmentIds.ifEmpty { runtime.workspaceFlow.value.hosts.map { it.id } }.distinct()
+        val trimmedQuery = query.trim().take(200)
+        if (targets.isEmpty() || trimmedQuery.codePointCount(0, trimmedQuery.length) < 2) return CoreValueResult.Success(emptyList())
+        val cleanScope = scope?.trim()?.lowercase()?.takeIf { it in setOf("thread", "subtree", "project", "all") }
+        val rawThreadId = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it).threadId }
+        val matches = coroutineScope {
+            targets.map { envId ->
+                async {
+                    val (transportEnv, _) = runtime.resolveTransportAndMachine(envId)
+                    val params = JSONObject().put("query", trimmedQuery).put("limit", 30).apply {
+                        if (cleanScope != null) put("scope", cleanScope)
+                        if ((cleanScope == "thread" || cleanScope == "subtree") && !rawThreadId.isNullOrBlank()) put("threadId", rawThreadId)
+                        if (cleanScope == "project" && !projectIds.isNullOrEmpty()) put("projectIds", JSONArray(projectIds.take(200)))
+                    }
+                    val res = runtime.performCanonicalRpc(transportEnv ?: envId, "search_threads", params, freshCid())
+                    if (res !is CoreValueResult.Success) return@async emptyList()
+                    val root = runCatching { JSONObject(res.value) }.getOrNull() ?: return@async emptyList()
+                    val wrapper = root.optJSONObject("searchThreads") ?: root
+                    val arr = wrapper.optJSONArray("matches") ?: wrapper.optJSONArray("hits")
+                        ?: root.optJSONArray("matches") ?: root.optJSONArray("hits") ?: return@async emptyList()
+                    buildList(arr.length()) {
+                        for (i in 0 until arr.length()) {
+                            val h = arr.optJSONObject(i) ?: continue
+                            add(
+                                ThreadMessageSearchMatch(
+                                    environmentId = h.optString("host").ifBlank { envId },
+                                    threadId = h.optString("threadId"),
+                                    messageId = h.optString("messageId").ifBlank { "hit-$i" },
+                                    source = h.optString("source", "assistant"),
+                                    snippet = h.optString("snippet"),
+                                    quality = if (h.has("quality")) h.optDouble("quality") else null,
+                                    hits = if (h.has("hits")) h.optInt("hits") else null,
+                                    messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
+                                ),
+                            )
+                        }
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        return CoreValueResult.Success(matches)
+    }
+
+    suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> {
+        val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf { runtime.isConnected(it) }
+        val params = JSONObject().apply {
+            if (refresh) put("refresh", true)
+            when (target) {
+                UsageScopedTarget.Fleet -> put("fleet", true)
+                // P1-15: Omit `machine` when querying a directly connected host.
+                is UsageScopedTarget.Machine -> if (directEnvId == null) put("machine", runtime.machineRefJson(target.nodeId))
+            }
+        }
+        val viaHostLabel = directEnvId?.let { id -> runtime.workspaceFlow.value.hosts.firstOrNull { it.id == id }?.name }
+            ?: runtime.workspaceFlow.value.activeEnvironmentName ?: "Host"
+        return when (val res = runtime.performCanonicalRpc(directEnvId, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
+            is CoreValueResult.Failure -> {
+                val lower = res.message.lowercase()
+                if (listOf("unknown_frame", "not_available", "unsupported", "invalid_request").any { lower.contains(it) }) {
+                    CoreValueResult.Success(ScopedUsageLedgerData(status = ScopedLedgerResultStatus.UNSUPPORTED, viaHostLabel = viaHostLabel))
+                } else res
+            }
+            is CoreValueResult.Success -> {
+                // S10-05: Parse canonical query_usage response (`usageLedger` + `usageLedgerScope`).
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val ledger = root.optJSONObject("usageLedger") ?: root.optJSONObject("value")?.optJSONObject("usageLedger") ?: root.optJSONObject("snapshot")
+                val reportObj = root.optJSONObject("usageLedgerScope") ?: root.optJSONObject("value")?.optJSONObject("usageLedgerScope")
+                val targetEnvId = if (target is UsageScopedTarget.Machine) target.nodeId else (directEnvId ?: runtime.activeEnvironmentId ?: "fleet")
+                val targetLabel = if (target is UsageScopedTarget.Machine) target.name.ifBlank { target.nodeId } else "All machines"
+                val summary = ledger?.let {
+                    runtime.frames.usageAndCatalog.parseLedgerToEnvironmentSummary(
+                        environmentId = targetEnvId,
+                        label = targetLabel,
+                        localNodeId = targetEnvId,
+                        connected = directEnvId != null || runtime.workspaceFlow.value.hosts.any { h -> h.isOnline },
+                        ledger = it,
+                        window = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC"),
+                    )
+                }
+                CoreValueResult.Success(
+                    ScopedUsageLedgerData(
+                        status = ScopedLedgerResultStatus.READY,
+                        viaHostLabel = viaHostLabel,
+                        summary = summary,
+                        machines = parseScopedMachineReports(reportObj?.optJSONArray("machines")),
+                        omittedMachines = reportObj?.optInt("omittedMachines", 0)?.coerceAtLeast(0) ?: 0,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseScopedMachineReports(arr: JSONArray?): List<UsageMachineLedgerReport> = buildList(arr?.length() ?: 0) {
+        for (i in 0 until (arr?.length() ?: 0)) {
+            val obj = arr?.optJSONObject(i) ?: continue
+            val machineObj = obj.optJSONObject("machine")
+            val nodeId = machineObj?.optString("nodeId", "")?.trim().orEmpty().ifEmpty { continue }
+            val name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId }
+            val status = when (obj.optString("status", "").trim().lowercase()) {
+                "reporting" -> UsageMachineLedgerStatus.REPORTING
+                "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
+                else -> UsageMachineLedgerStatus.UNREACHABLE
+            }
+            val totalsAll = obj.optJSONObject("totals")?.optJSONObject("all")
+            val totalTokens = totalsAll?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }?.optLong("totalTokens")
+            val costUsd = totalsAll?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }?.optDouble("effectiveCostUsd")?.takeIf { !it.isNaN() }
+            add(UsageMachineLedgerReport(nodeId, name, status, totalTokens, costUsd))
+        }
+    }
+
+    suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> {
+        val workspace = runtime.workspaceFlow.value
+        val hosts = workspace.hosts
+        val threadsByEnv = workspace.threads.groupBy { HostScopedThreadId.parse(it.id, it.environmentId).environmentId }
+        val reportByNode = HashMap<String, UsageMachineLedgerReport>()
+        if (hosts.any { it.isOnline || runtime.isConnected(it.id) }) {
+            val fleetResp = runtime.performCanonicalRpc(null, LiveGoatCoreClient.METHOD_QUERY_USAGE, JSONObject().put("fleet", true), null)
+            if (fleetResp is CoreValueResult.Success) {
+                val root = runCatching { JSONObject(fleetResp.value) }.getOrNull()
+                val reportObj = root?.optJSONObject("usageLedgerScope") ?: root?.optJSONObject("value")?.optJSONObject("usageLedgerScope")
+                parseScopedMachineReports(reportObj?.optJSONArray("machines")).forEach { reportByNode[it.nodeId] = it }
+            }
+        }
+        val machines = hosts.map { host ->
+            val envThreads = threadsByEnv[host.id].orEmpty().filter { it.isRunning || it.needsAttention }.map { t ->
+                UsageFleetThread(
+                    threadId = t.id,
+                    environmentId = host.id,
+                    title = t.title.ifBlank { t.id },
+                    state = if (t.needsAttention) UsageFleetThreadState.ATTENTION else UsageFleetThreadState.RUNNING,
+                    agentLabel = t.projectName.ifBlank { host.name },
+                )
+            }
+            val answering = when (reportByNode[host.id]?.status) {
+                UsageMachineLedgerStatus.REPORTING -> true
+                UsageMachineLedgerStatus.UNREACHABLE -> false
+                else -> host.isOnline || runtime.isConnected(host.id)
+            }
+            UsageFleetMachine(id = host.id, environmentId = host.id, label = host.name, answering = answering, connectionLabel = host.routeKind.label, threads = envThreads)
+        }
+        return CoreValueResult.Success(UsageFleetOverview(machines = machines))
+    }
+
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val params = JSONObject().put("threadId", scoped.threadId).apply { if (messageId.isNotBlank()) put("runId", messageId) }
+        return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, "fork_thread", params, freshCid())) {
+            is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message) to null
+            is CoreValueResult.Success -> {
+                val created = runCatching { JSONObject(res.value).optString("threadId") }.getOrDefault("")
+                val env = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+                CoreActionResult.Accepted to created.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.format(env, it) }
+            }
+        }
+    }
+
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        if (!inFlightOlderHistoryThreads.add(scoped.compositeId)) return CoreActionResult.Accepted
+        try {
+            val minExistingSeq = runtime.threadFlows[scoped.compositeId]?.value?.items?.mapNotNull { it.seq?.takeIf { s -> s > 0L } }?.minOrNull()
+            val trackedOldest = listOfNotNull(oldestLoadedSeqByThread[scoped.compositeId], runtime.oldestLoadedSeqForThread(scoped.compositeId)).minOrNull()
+            val beforeSeq = listOfNotNull(trackedOldest, minExistingSeq).minOrNull()
+                ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L } ?: 9_007_199_254_740_991L
+            if (beforeSeq <= 1L) {
+                runtime.threadFlows[scoped.compositeId]?.update { it?.copy(hasMoreHistory = false) }
+                return CoreActionResult.Accepted
+            }
+            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+            val params = JSONObject().put("threadId", scoped.threadId).put("before", beforeSeq).put("limit", 50).apply { machineRef?.let { put("machine", it) } }
+            return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+                is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
+                is CoreValueResult.Success -> {
+                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    val minSeq = page.oldestSeq ?: page.minSeq.takeIf { it > 0L } ?: Long.MAX_VALUE
+                    val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
+                    if (minSeq < Long.MAX_VALUE) {
+                        oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
+                        runtime.recordOldestLoadedSeq(scoped.compositeId, minSeq)
+                    }
+                    page.items.forEach { item ->
+                        item.attachments.forEach { att -> runtime.frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id) }
+                    }
+                    val nextHasMore = page.hasMore && !(page.items.isEmpty() && minSeq == Long.MAX_VALUE) && minSeq > 1L && (minSeq == Long.MAX_VALUE || cursorAdvanced)
+                    val flow = runtime.threadFlows.getOrPut(scoped.compositeId) { MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId)) }
+                    flow.update { current ->
+                        val base = current ?: runtime.defaultThreadSnapshot(scoped.compositeId)
+                        val existingIds = base.items.mapTo(HashSet()) { it.id }
+                        val olderUnique = page.items.filterNot { it.id in existingIds }
+                        val nextItems = if (olderUnique.isNotEmpty()) {
+                            val hasSeq = base.items.any { (it.seq ?: 0L) > 0L } && olderUnique.any { (it.seq ?: 0L) > 0L }
+                            if (hasSeq) LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(base.items, olderUnique.asReversed(), evictStreamingPlaceholders = false)
+                            else base.items + olderUnique
+                        } else base.items
+                        base.copy(items = nextItems, hasMoreHistory = nextHasMore)
+                    }
+                    CoreActionResult.Accepted
+                }
+            }
+        } finally {
+            inFlightOlderHistoryThreads.remove(scoped.compositeId)
+        }
+    }
+}

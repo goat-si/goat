@@ -1,0 +1,529 @@
+package si.goat.mobile.features.library
+
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.core.media.LiveRichContentHost
+import si.goat.mobile.core.rpc.LiveGoatCoreClientRuntime
+import si.goat.mobile.features.bots.BotLibraryContent
+import si.goat.mobile.features.bots.BotLibraryFile
+import si.goat.mobile.features.bots.BotLibraryListing
+import si.goat.mobile.features.bots.GoatBotLibraryClient
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.devtools.LiveGoatCoreClientDevSurfaces
+import si.goat.mobile.features.git.GitDeleteBranchOutcome
+import si.goat.mobile.features.git.GitPreparePullRequestThreadMode
+import si.goat.mobile.features.git.GitPreparePullRequestThreadOutcome
+import si.goat.mobile.features.git.GitThreadStatusSnapshot
+import si.goat.mobile.features.git.WorkspaceGitStatusResult
+import si.goat.mobile.features.git.WorkspaceSearchContentsResult
+import si.goat.mobile.features.prs.data.PullRequestChangeType
+import si.goat.mobile.features.prs.data.PullRequestDiffFileContentsResult
+import si.goat.mobile.features.settings.AppEventAttemptRecord
+import si.goat.mobile.features.settings.AppEventCatalogEntry
+import si.goat.mobile.features.settings.AppearanceSettingsResult
+import si.goat.mobile.features.settings.BotNotesWriteResult
+import si.goat.mobile.features.settings.ComputerUseAppsResult
+import si.goat.mobile.features.settings.ComputerUseControlStateResult
+import si.goat.mobile.features.settings.ComputerUsePermissionsResult
+import si.goat.mobile.features.settings.DirectoryBrowseResult
+import si.goat.mobile.features.settings.ForgeProviderStatusRecord
+import si.goat.mobile.features.settings.GlobalSkillsInventoryResult
+import si.goat.mobile.features.settings.PublishRepositoryResult
+import si.goat.mobile.features.settings.VcsPatchResult
+import si.goat.mobile.features.settings.WebhookDeliveryRecord
+
+/**
+ * Live implementation of [GoatLibraryClient], [GoatMemoryClient], and [GoatBotLibraryClient]
+ * backed by Rust `MemoryStoreHandle` ([RustMemoryStoreBridge]) over canonical GOAT 2 RPCs.
+ *
+ * Wire discipline (`P1-17`, `S5-06`, `S5-07`):
+ * - All `memory_*` RPCs are strictly 1-hop (`machine` is NEVER sent; remote fleet peers fail cleanly).
+ * - `memoryStatus()` awaits the initial `memory_status` frame after subscribing (bounded wait).
+ * - `memoryWriteFile()` passes `baseRevision` for optimistic conflict detection.
+ * - `readBotLibraryFile()` never falls back to relative `cwd = "."`.
+ */
+internal class LiveLibraryAndMemoryClients(
+    internal val runtime: LiveGoatCoreClientRuntime,
+    private val richContent: LiveRichContentHost,
+) : GoatLibraryClient, GoatMemoryClient, GoatBotLibraryClient {
+
+    private data class ArtifactLookupEntry(val artifactId: String, val latestVersion: Int, val kind: String)
+
+    private val botArtifactsByKey = ConcurrentHashMap<Pair<String, String>, ArtifactLookupEntry>()
+    private val subscribedMemorySocketByEnv = ConcurrentHashMap<String, String>()
+    private val lastMemoryRevisionByKey = ConcurrentHashMap<Pair<String, String>, String>()
+    private val memoryStoresByEnv = ConcurrentHashMap<String, RustMemoryStoreHandle>()
+
+    internal fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    internal fun memoryStoreFor(environmentId: String): RustMemoryStoreHandle =
+        memoryStoresByEnv.computeIfAbsent(environmentId.trim(), RustMemoryStoreBridge::open)
+
+    override val libraryProjects: StateFlow<List<LibraryProject>> = combine(
+        runtime.frames.projectsVersion,
+        runtime.workspaceFlow,
+    ) { _, ws ->
+        val threadsByEnv = ws.threads.groupBy { it.environmentId }
+        runtime.frames.allProjects()
+            .filterNot { (_, proj) -> proj.archived }
+            .map { (envId, proj) ->
+                val count = threadsByEnv[envId].orEmpty().count { thread ->
+                    runtime.frames.threadsListMetadata.value[thread.id]?.projectId == proj.id ||
+                        thread.projectName.equals(proj.title, ignoreCase = true)
+                }
+                LibraryProject(envId, proj.id, proj.title, proj.workspaceRoot, count)
+            }
+    }.stateIn(runtime.scope, SharingStarted.Eagerly, emptyList())
+
+    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>>
+        get() = runtime.frames.phoneCapabilities
+
+    // ---- GoatMemoryClient (strictly 1-hop: machine = None) ----
+
+    private fun requireDirectMemoryEnv(environmentId: String): String {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) {
+            throw MemoryClientException("Memory requires a direct connection to this computer.", code = "not_available")
+        }
+        return envId
+    }
+
+    override suspend fun memoryStatus(environmentId: String): MemoryStatus? {
+        val envId = environmentId.trim()
+        val currentSocket = runtime.resolveAttachedSocket(envId)?.socketId ?: return null
+        if (subscribedMemorySocketByEnv.put(envId, currentSocket) != currentSocket) {
+            runtime.subscribeOnHost("ws:memory:$envId", envId, "subscribe_memory", null)
+        }
+        runtime.frames.memoryStatusFor(envId)?.let { return it }
+        return withTimeoutOrNull(MEMORY_STATUS_AWAIT_MS) {
+            while (runtime.resolveAttachedSocket(envId)?.socketId == currentSocket) {
+                runtime.frames.memoryStatusFor(envId)?.let { return@withTimeoutOrNull it }
+                delay(MEMORY_STATUS_POLL_MS)
+            }
+            null
+        }
+    }
+
+    override suspend fun memoryListFiles(environmentId: String): List<MemoryFile> {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val root = runDirectMemoryRpc(envId, "memory_list_files", JSONObject().put("includeConflicts", true))
+        val arr = root.optJSONArray("memoryFiles") ?: root.optJSONArray("files") ?: JSONArray()
+        val files = arr.mapObjects { obj ->
+            val path = obj.optText("path").trim().ifEmpty { return@mapObjects null }
+            MemoryFile(
+                path = path,
+                bytes = obj.optLong("bytes", 0L),
+                hasConflict = obj.optBoolean("hasConflict", false),
+                title = obj.optText("title").ifBlank { null },
+                subtitle = obj.optText("subtitle").ifBlank { null },
+                summary = obj.optText("summary").ifBlank { null },
+                provenance = obj.optText("provenance").ifBlank { null },
+            )
+        }
+        runCatching {
+            memoryStoreFor(envId).hydrateEntries(
+                entries = files.map { f ->
+                    RustMemoryEntry(
+                        entryId = f.path,
+                        environmentId = envId,
+                        bucket = RustMemoryBucket.Shared,
+                        scope = RustMemoryScope.WORKSPACE,
+                        kind = RustMemoryEntryKind.FACT,
+                        title = f.title ?: f.path,
+                        content = f.summary.orEmpty(),
+                        tags = emptyList(),
+                        revision = lastMemoryRevisionByKey[envId to f.path]?.takeIf { it.isNotBlank() } ?: "listed:${f.bytes}",
+                        updatedAtMs = 0L,
+                        readOnly = false,
+                    )
+                },
+                incomplete = false,
+                incompleteReason = null,
+            )
+        }
+        return files
+    }
+
+    override suspend fun memoryReadFile(environmentId: String, path: String): MemoryDocument {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val root = runDirectMemoryRpc(envId, "memory_read_file", JSONObject().put("path", path))
+        val doc = root.optJSONObject("memoryFile") ?: root
+        val content = doc.optText("content")
+        val resolvedPath = doc.optText("path").ifBlank { path }
+        val bytes = doc.optLong("bytes", content.toByteArray(Charsets.UTF_8).size.toLong())
+        val rev = doc.optText("revision").ifBlank { doc.optText("baseRevision") }
+        if (rev.isNotBlank()) lastMemoryRevisionByKey[envId to resolvedPath] = rev
+        runCatching {
+            memoryStoreFor(envId).upsertRemoteEntry(
+                RustMemoryEntry(
+                    entryId = resolvedPath,
+                    environmentId = envId,
+                    bucket = RustMemoryBucket.Shared,
+                    scope = RustMemoryScope.WORKSPACE,
+                    kind = RustMemoryEntryKind.FACT,
+                    title = resolvedPath,
+                    content = content,
+                    tags = emptyList(),
+                    revision = rev.ifBlank { "read:$bytes" },
+                    updatedAtMs = System.currentTimeMillis(),
+                    readOnly = false,
+                ),
+            )
+        }
+        return MemoryDocument(path = resolvedPath, content = content, bytes = bytes)
+    }
+
+    fun lastKnownMemoryRevision(environmentId: String, path: String): String? =
+        lastMemoryRevisionByKey[environmentId.trim() to path]
+
+    /** Writes a memory file strictly 1-hop (`machine: None`) with optimistic `baseRevision` concurrency guard (`P1-17`). */
+    suspend fun memoryWriteFile(
+        environmentId: String,
+        path: String,
+        content: String,
+        baseRevision: String? = lastKnownMemoryRevision(environmentId, path),
+    ): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().put("path", path).put("content", content).apply {
+            baseRevision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("baseRevision", it) }
+        }
+        val root = runDirectMemoryRpc(envId, "memory_write_file", params)
+        val newRev = root.optJSONObject("memoryEdit")?.optText("revision").orEmpty()
+            .ifBlank { root.optJSONObject("value")?.optJSONObject("memoryEdit")?.optText("revision").orEmpty() }
+            .ifBlank { root.optText("revision") }
+            .ifBlank { root.optJSONObject("memoryWrite")?.optText("revision").orEmpty() }
+        if (newRev.isNotBlank()) {
+            lastMemoryRevisionByKey[envId to path] = newRev
+            runCatching {
+                memoryStoreFor(envId).upsertRemoteEntry(
+                    RustMemoryEntry(path, envId, RustMemoryBucket.Shared, RustMemoryScope.WORKSPACE,
+                        RustMemoryEntryKind.FACT, path, content, emptyList(), newRev, System.currentTimeMillis(), false),
+                )
+            }
+        }
+        return root
+    }
+
+    /** Forgets memory entries strictly 1-hop (`MemoryForget` rejects unknown fields like `baseRevision`). */
+    suspend fun memoryForget(
+        environmentId: String,
+        path: String? = null,
+        memoryId: String? = null,
+        sentence: String? = null,
+        sourceId: String? = null,
+    ): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val params = JSONObject().apply {
+            putTrimmed("path", path); putTrimmed("memoryId", memoryId)
+            putTrimmed("sentence", sentence); putTrimmed("sourceId", sourceId)
+        }
+        return runDirectMemoryRpc(envId, "memory_forget", params)
+    }
+
+    suspend fun memorySearch(
+        environmentId: String,
+        query: String,
+        limit: Int = 20,
+        scope: String? = null,
+        projectKey: String? = null,
+        threadId: String? = null,
+    ): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val cleanQuery = query.trim().ifEmpty {
+            throw MemoryClientException("Search query must not be empty.", code = "invalid_request")
+        }
+        val cleanScope = scope?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanScope != null && cleanScope !in VALID_MEMORY_SCOPES) {
+            throw MemoryClientException("Unsupported memory scope '$cleanScope'.", code = "invalid_request")
+        }
+        val params = JSONObject().put("query", cleanQuery).put("limit", limit.coerceIn(1, 100)).apply {
+            cleanScope?.let { put("scope", it) }
+            putTrimmed("projectKey", projectKey); putTrimmed("threadId", threadId)
+        }
+        return runDirectMemoryRpc(envId, "memory_search", params)
+    }
+
+    suspend fun memoryListHistoryRuns(environmentId: String, limit: Int = 20, kind: String? = null): JSONObject {
+        val envId = requireDirectMemoryEnv(environmentId)
+        val cleanKind = kind?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanKind != null && cleanKind !in VALID_MEMORY_HISTORY_KINDS) {
+            throw MemoryClientException("Unsupported memory history kind '$cleanKind'.", code = "invalid_request")
+        }
+        val params = JSONObject().put("limit", limit.coerceIn(1, 100)).apply { cleanKind?.let { put("kind", it) } }
+        return runDirectMemoryRpc(envId, "memory_list_history_runs", params)
+    }
+
+    suspend fun memoryEffectivePrompt(environmentId: String, botId: String? = null): JSONObject =
+        runDirectMemoryRpc(requireDirectMemoryEnv(environmentId), "memory_effective_prompt", JSONObject().apply { putTrimmed("botId", botId) })
+
+    suspend fun memoryExternalSources(environmentId: String): JSONObject =
+        runDirectMemoryRpc(requireDirectMemoryEnv(environmentId), "memory_external_sources", JSONObject())
+
+    // ---- Delegated PAR-08 / PAR-11 / PAR-12 / PAR-13 RPCs (LibraryParityRpcExtensions.kt) ----
+
+    suspend fun proactiveAction(environmentId: String, action: JSONObject): CoreValueResult<JSONObject> =
+        performDirectOneHopRpc(environmentId, "proactive_action", JSONObject().put("action", action)) { it }
+
+    suspend fun listForgeProviders(environmentId: String, cwd: String? = null, threadId: String? = null): CoreValueResult<List<ForgeProviderStatusRecord>> =
+        execListForgeProviders(environmentId, cwd, threadId)
+
+    suspend fun publishRepository(
+        environmentId: String, cwd: String, provider: String, repository: String,
+        expectedAccount: String, visibility: String, remoteName: String, protocol: String, threadId: String? = null,
+    ): CoreValueResult<PublishRepositoryResult> =
+        execPublishRepository(environmentId, cwd, provider, repository, expectedAccount, visibility, remoteName, protocol, threadId)
+
+    suspend fun browseDirectory(environmentId: String, partialPath: String, cwd: String? = null): CoreValueResult<DirectoryBrowseResult> =
+        execBrowseDirectory(environmentId, partialPath, cwd)
+
+    suspend fun vcsPatch(
+        environmentId: String, threadId: String, from: String, to: String, paths: List<String>, ignoreWhitespace: Boolean = false,
+    ): CoreValueResult<VcsPatchResult> = execVcsPatch(environmentId, threadId, from, to, paths, ignoreWhitespace)
+
+    suspend fun readAppearance(environmentId: String): CoreValueResult<AppearanceSettingsResult> =
+        execReadAppearance(environmentId)
+
+    suspend fun stopComputerUse(environmentId: String, reason: String? = null): CoreValueResult<ComputerUseControlStateResult> =
+        execStopComputerUse(environmentId, reason)
+
+    suspend fun computerUsePermissions(environmentId: String): CoreValueResult<ComputerUsePermissionsResult> =
+        execComputerUsePermissions(environmentId)
+
+    fun subscribePullRequest(environmentId: String, cwd: String, host: String, repository: String, number: Int, threadId: String? = null): AutoCloseable? =
+        execSubscribePullRequest(environmentId, cwd, host, repository, number, threadId)
+
+    fun subscribePullRequestRefreshes(environmentId: String): AutoCloseable? =
+        openDirectSubscription(environmentId, "pr-refreshes:${environmentId.trim()}", "subscribe_pull_request_refreshes", null)
+
+    fun subscribeVcsBranch(environmentId: String, cwd: String, threadId: String? = null): AutoCloseable? =
+        execSubscribeVcsBranch(environmentId, cwd, threadId)
+
+    fun subscribeWorkspace(environmentId: String, cwd: String, directories: List<String>, threadId: String? = null): AutoCloseable? =
+        execSubscribeWorkspace(environmentId, cwd, directories, threadId)
+
+    fun subscribeFleetUsage(environmentId: String): AutoCloseable? =
+        openDirectSubscription(environmentId, "fleet-usage:${environmentId.trim()}", "subscribe_fleet_usage", null)
+
+    fun subscribeProjectClones(environmentId: String): AutoCloseable? =
+        openDirectSubscription(environmentId, "project-clones:${environmentId.trim()}", "subscribe_project_clones", null)
+
+    suspend fun listWebhookDeliveries(environmentId: String, scheduledTaskId: String, deliveryId: String? = null): CoreValueResult<List<WebhookDeliveryRecord>> =
+        execListWebhookDeliveries(environmentId, scheduledTaskId, deliveryId)
+
+    suspend fun replayWebhookDelivery(environmentId: String, scheduledTaskId: String, deliveryId: String): CoreValueResult<String> =
+        execReplayWebhookDelivery(environmentId, scheduledTaskId, deliveryId)
+
+    suspend fun testWebhookTask(environmentId: String, scheduledTaskId: String, body: String? = null): CoreValueResult<String> =
+        execTestWebhookTask(environmentId, scheduledTaskId, body)
+
+    suspend fun listAppEventCatalog(environmentId: String): CoreValueResult<List<AppEventCatalogEntry>> =
+        execListAppEventCatalog(environmentId)
+
+    suspend fun listAppEventAttempts(environmentId: String, scheduledTaskId: String): CoreValueResult<List<AppEventAttemptRecord>> =
+        execListAppEventAttempts(environmentId, scheduledTaskId)
+
+    suspend fun testAppEventTask(environmentId: String, scheduledTaskId: String, text: String? = null): CoreValueResult<AppEventAttemptRecord> =
+        execTestAppEventTask(environmentId, scheduledTaskId, text)
+
+    suspend fun listComputerUseApps(environmentId: String, threadId: String): CoreValueResult<ComputerUseAppsResult> =
+        execListComputerUseApps(environmentId, threadId)
+
+    suspend fun resumeComputerUse(environmentId: String): CoreValueResult<ComputerUseControlStateResult> =
+        execResumeComputerUse(environmentId)
+
+    suspend fun revokeComputerUseApp(environmentId: String, threadId: String, app: String): CoreValueResult<ComputerUseAppsResult> =
+        execRevokeComputerUseApp(environmentId, threadId, app)
+
+    suspend fun rescanGlobalSkills(environmentId: String, threadId: String? = null, cwd: String? = null, includeBuiltIn: Boolean? = null): CoreValueResult<GlobalSkillsInventoryResult> =
+        execRescanGlobalSkills(environmentId, threadId, cwd, includeBuiltIn)
+
+    suspend fun writeBotNotes(environmentId: String, botId: String, text: String, expectedRevision: String? = null): CoreValueResult<BotNotesWriteResult> =
+        execWriteBotNotes(environmentId, botId, text, expectedRevision)
+
+    suspend fun gitDeleteBranch(environmentId: String, cwd: String, branch: String, force: Boolean = false, threadId: String? = null): CoreValueResult<GitDeleteBranchOutcome> =
+        execGitDeleteBranch(environmentId, cwd, branch, force, threadId)
+
+    suspend fun gitPreparePullRequestThread(
+        environmentId: String, cwd: String, reference: String,
+        mode: GitPreparePullRequestThreadMode = GitPreparePullRequestThreadMode.WORKTREE, threadId: String? = null,
+    ): CoreValueResult<GitPreparePullRequestThreadOutcome> = execGitPreparePullRequestThread(environmentId, cwd, reference, mode, threadId)
+
+    suspend fun pullRequestDiffFileContents(
+        environmentId: String, cwd: String, host: String, repository: String, number: Int,
+        changeType: PullRequestChangeType, oldPath: String, newPath: String, commit: String? = null, threadId: String? = null,
+    ): CoreValueResult<PullRequestDiffFileContentsResult> =
+        execPullRequestDiffFileContents(environmentId, cwd, host, repository, number, changeType, oldPath, newPath, commit, threadId)
+
+    suspend fun vcsRefreshUpstream(
+        environmentId: String, cwd: String, threadId: String? = null, includePr: Boolean = false, includeBranchChanges: Boolean = true,
+    ): CoreValueResult<GitThreadStatusSnapshot> = execVcsRefreshUpstream(environmentId, cwd, threadId, includePr, includeBranchChanges)
+
+    suspend fun workspaceGitStatus(environmentId: String, cwd: String, threadId: String? = null): CoreValueResult<WorkspaceGitStatusResult> =
+        execWorkspaceGitStatus(environmentId, cwd, threadId)
+
+    suspend fun workspaceSearchContents(
+        environmentId: String, cwd: String, query: String, limit: Int = 100,
+        caseSensitive: Boolean = false, wholeWord: Boolean = false, useRegex: Boolean = false, threadId: String? = null,
+    ): CoreValueResult<WorkspaceSearchContentsResult> =
+        execWorkspaceSearchContents(environmentId, cwd, query, limit, caseSensitive, wholeWord, useRegex, threadId)
+
+    // ---- Shared RPC helpers ----
+
+    internal fun openDirectSubscription(environmentId: String, scopeId: String, topic: String, params: JSONObject?): AutoCloseable? {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) return null
+        val subId = runtime.subscribeOnHostWithId(scopeId, envId, topic, params) ?: return null
+        return AutoCloseable { runtime.unsubscribeOnHost(envId, subId) }
+    }
+
+    internal fun openRoutedSubscription(environmentId: String, scopeId: String, topic: String, params: JSONObject): AutoCloseable? {
+        val envId = environmentId.trim().ifEmpty { return null }
+        val route = runtime.resolveRouteTarget(envId) ?: return null
+        if (runtime.resolveAttachedSocket(route.transportEnvironmentId) == null) return null
+        val wireParams = JSONObject(params.toString()).apply {
+            if (!has("machine")) route.remoteMachine?.let { (n, name) -> put("machine", JSONObject().put("nodeId", n).put("name", name)) }
+        }
+        val subId = runtime.subscribeOnHostWithId(scopeId, route.transportEnvironmentId, topic, wireParams) ?: return null
+        return AutoCloseable { runtime.unsubscribeOnHost(route.transportEnvironmentId, subId) }
+    }
+
+    internal suspend fun <T> performDirectOneHopRpc(
+        environmentId: String,
+        method: String,
+        params: JSONObject,
+        parse: (JSONObject) -> T,
+    ): CoreValueResult<T> {
+        val envId = environmentId.trim()
+        if (envId.isEmpty() || runtime.resolveAttachedSocket(envId) == null) {
+            return CoreValueResult.Failure("RPC '$method' requires a direct connection to this computer.", isUnavailable = true, errorCode = "not_available")
+        }
+        return when (val res = runtime.performCanonicalRpc(envId, method, params, freshCid())) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> CoreValueResult.Success(parse(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
+        }
+    }
+
+    internal suspend fun <T> performRoutedJsonRpc(
+        environmentId: String,
+        method: String,
+        params: JSONObject,
+        includeClientRequestId: Boolean = true,
+        parse: (JSONObject) -> T,
+    ): CoreValueResult<T> = when (val res = runtime.performRoutedRpc(environmentId.trim(), method, params, if (includeClientRequestId) freshCid() else null)) {
+        is CoreValueResult.Failure -> res
+        is CoreValueResult.Success -> CoreValueResult.Success(parse(runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
+    }
+
+    private suspend fun runDirectMemoryRpc(envId: String, method: String, params: JSONObject): JSONObject =
+        when (val res = runtime.performCanonicalRpc(envId, method, params, freshCid())) {
+            is CoreValueResult.Failure -> throw MemoryClientException(res.message, code = res.errorCode ?: if (res.isUnavailable) "not_available" else null)
+            is CoreValueResult.Success -> runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+        }
+
+    // ---- GoatBotLibraryClient ----
+
+    override suspend fun listBotNotes(environmentId: String): BotNotes {
+        val botId = runtime.frames.botRoster.machines.value[environmentId]?.profiles?.values
+            ?.firstOrNull { it.entry.isMain }?.entry?.id?.takeIf { it.isNotBlank() } ?: DEFAULT_MAIN_BOT_ID
+        return when (val res = runtime.performCanonicalRpc(environmentId, "list_bot_notes", JSONObject().put("botId", botId), freshCid())) {
+            is CoreValueResult.Failure -> throw BotNotesException(
+                tag = if (res.message.contains("not_authorized", true) || res.message.contains("forbidden", true)) {
+                    "EnvironmentAuthorizationError"
+                } else {
+                    "ChannelGatewayError"
+                },
+                reason = res.message,
+            )
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val notesObj = root.optJSONObject("notes") ?: root
+                val arr = notesObj.optJSONArray("notes") ?: root.optJSONArray("notes") ?: JSONArray()
+                val list = arr.mapObjectsIndexed { i, n ->
+                    val text = n.optText("text").ifBlank { return@mapObjectsIndexed null }
+                    BotNote(
+                        index = n.optInt("index", i),
+                        text = text,
+                        date = n.optText("date").ifBlank { null },
+                        replaces = n.optText("replaces").ifBlank { null },
+                        replacedBy = n.optNullableInt("replacedBy"),
+                    )
+                }
+                BotNotes(notes = list, truncated = notesObj.optBoolean("truncated", false))
+            }
+        }
+    }
+
+    override suspend fun listBotLibraryFiles(environmentId: String): BotLibraryListing {
+        val listRead = when (val r = richContent.listArtifacts(environmentId)) {
+            is HostCallResult.Success -> r.value
+            is HostCallResult.Failure -> throw IllegalStateException(r.error.message ?: "Could not load GOAT Bot's files.")
+        }
+        val files = listRead.records.map { rec ->
+            val relPath = rec.title.trim().ifBlank { rec.artifactId }
+            botArtifactsByKey[environmentId to relPath] = ArtifactLookupEntry(rec.artifactId, rec.latestVersion.coerceAtLeast(1), rec.kind)
+            BotLibraryFile(relPath, 0L, if (rec.updatedAtMs > 0L) rec.updatedAtMs else rec.createdAtMs)
+        }
+        return BotLibraryListing(files = files, truncated = !listRead.complete)
+    }
+
+    override suspend fun readBotLibraryFile(environmentId: String, relativePath: String): BotLibraryContent {
+        botArtifactsByKey[environmentId to relativePath]?.let { entry ->
+            return when (val textRes = richContent.readArtifactText(environmentId, entry.artifactId, entry.latestVersion)) {
+                is HostCallResult.Success -> BotLibraryContent(
+                    mimeType = mimeTypeForArtifactKind(textRes.value.artifact.kind.ifBlank { entry.kind }, relativePath),
+                    bytes = textRes.value.text.toByteArray(Charsets.UTF_8),
+                )
+                is HostCallResult.Failure -> throw IllegalStateException(textRes.error.message ?: "Could not read artifact '$relativePath'.")
+            }
+        }
+        val absoluteRoot = runtime.frames.allProjects()
+            .firstOrNull { (envId, proj) -> envId == environmentId && !proj.archived && isAbsolutePath(proj.workspaceRoot) }
+            ?.second?.workspaceRoot?.takeIf(::isAbsolutePath)
+            ?: throw IllegalStateException("File '$relativePath' is not available on this host.")
+        val params = JSONObject().put("cwd", absoluteRoot).put("relativePath", relativePath)
+        return when (val res = runtime.performCanonicalRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_READ_FILE, params, freshCid())) {
+            is CoreValueResult.Failure -> throw IllegalStateException(res.message)
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val fileObj = root.optJSONObject("workspaceFile") ?: root
+                val contents = fileObj.optText("contents").ifEmpty { fileObj.optText("content") }
+                BotLibraryContent(mimeTypeForPath(relativePath), contents.toByteArray(Charsets.UTF_8))
+            }
+        }
+    }
+
+    private fun isAbsolutePath(path: String?): Boolean {
+        val t = path?.trim().orEmpty()
+        return t.isNotEmpty() && t != "." && t != "/" && (t.startsWith("/") ||
+            (t.length >= 3 && t[0].isLetter() && t[1] == ':' && (t[2] == '\\' || t[2] == '/')))
+    }
+
+    private fun mimeTypeForArtifactKind(kind: String, path: String): String = when (kind.lowercase()) {
+        "markdown" -> "text/markdown"; "html" -> "text/html"; "svg" -> "image/svg+xml"
+        "chart_json" -> "application/json"; "mermaid", "code" -> "text/plain"
+        else -> mimeTypeForPath(path)
+    }
+
+    private fun mimeTypeForPath(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+        "md", "markdown" -> "text/markdown"; "html", "htm" -> "text/html"; "svg" -> "image/svg+xml"
+        "json" -> "application/json"; "png" -> "image/png"; "jpg", "jpeg" -> "image/jpeg"
+        "webp" -> "image/webp"; "gif" -> "image/gif"; "pdf" -> "application/pdf"; else -> "text/plain"
+    }
+
+    companion object {
+        private const val DEFAULT_MAIN_BOT_ID = "goat"
+        private const val MEMORY_STATUS_AWAIT_MS: Long = 1_500L
+        private const val MEMORY_STATUS_POLL_MS: Long = 25L
+        private val VALID_MEMORY_SCOPES = setOf("user", "project", "thread")
+        private val VALID_MEMORY_HISTORY_KINDS = setOf("extraction", "dreaming", "edit", "remove", "revert")
+    }
+}

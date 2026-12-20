@@ -8,6 +8,7 @@
 //! fallback head start or once every caller relay failed. Only the winner is confirmed; every other link closes 1000
 //! unconfirmed. The handshake itself is the caller's (`start`), so this crate needs no Noise: the node wires it.
 
+use super::dial_memory::DialMemory;
 use super::plan::{
     FailureTally, HeadStarts, PathKind, RelayWinnerCache, StartFailure, direct_wait, ends_race,
     plan_candidates,
@@ -15,7 +16,7 @@ use super::plan::{
 use crate::clock::{Cancel, SharedClock};
 use crate::conn::{BoxConn, LinkError, close_code};
 use crate::direct::DIRECT_LABEL;
-use crate::limits::DIAL_RACE_TIMEOUT;
+use crate::limits::{DIAL_MEMORY_HEAD_START, DIAL_RACE_TIMEOUT};
 use crate::socket::{DialOptions, NetEnv, Trace, Tracer, closed_event, dial, dial_direct};
 use futures_util::future::BoxFuture;
 use std::collections::HashMap;
@@ -161,6 +162,12 @@ pub struct Race {
     pub head_starts: HeadStarts,
     /// The relay-winner cache this race reads and updates.
     pub winners: RelayWinnerCache,
+    /// Bounded 24h per-(peer_id, network_fingerprint) direct candidate/port memory.
+    pub dial_memory: DialMemory,
+    /// Active network context fingerprint for [`Self::dial_memory`].
+    pub network_fingerprint: String,
+    /// Head start given to a live remembered direct candidate over other direct candidates.
+    pub dial_memory_head_start: Duration,
     /// The bound of the dials ([`DIAL_RACE_TIMEOUT`]).
     pub timeout: Duration,
     /// Sees each stage.
@@ -170,10 +177,14 @@ pub struct Race {
 impl Race {
     /// A race on `clock` with Go's head starts and its own winner cache.
     pub fn new(clock: SharedClock, winners: RelayWinnerCache) -> Self {
+        let dial_memory = DialMemory::new(clock.clone());
         Self {
             clock,
             head_starts: HeadStarts::default(),
             winners,
+            dial_memory,
+            network_fingerprint: String::new(),
+            dial_memory_head_start: DIAL_MEMORY_HEAD_START,
             timeout: DIAL_RACE_TIMEOUT,
             trace: None,
         }
@@ -228,6 +239,8 @@ struct Shared {
     direct_failed: Cancel,
     primary_failed: Cancel,
     primary_relay_failed: Cancel,
+    remembered_failed: Cancel,
+    remembered_direct: Option<String>,
     tracer: Arc<Tracer>,
 }
 
@@ -269,10 +282,13 @@ impl Shared {
         true
     }
 
-    fn failed(&self, kind: PathKind, is_primary_relay: bool) {
+    fn failed(&self, kind: PathKind, url: &str, is_primary_relay: bool) {
         let mut st = self.lock();
         if is_primary_relay {
             self.primary_relay_failed.cancel();
+        }
+        if self.remembered_direct.as_deref() == Some(url) {
+            self.remembered_failed.cancel();
         }
         match kind {
             PathKind::Direct => {
@@ -332,11 +348,17 @@ impl Race {
         start: StartFn<P>,
         owner: &Cancel,
     ) -> Result<RaceWin<P::Secure>, RaceError> {
-        let plan = plan_candidates(direct, relays, fallback);
+        let (ordered_direct, remembered_direct) =
+            self.dial_memory
+                .order_candidates(node_id, &self.network_fingerprint, direct);
+        let plan = plan_candidates(&ordered_direct, relays, fallback);
         if plan.is_empty() {
             return Err(RaceError::NoPaths);
         }
         let direct_count = plan.iter().filter(|c| c.kind == PathKind::Direct).count();
+        let has_remembered_wait = remembered_direct.is_some()
+            && direct_count > 1
+            && !self.dial_memory_head_start.is_zero();
         let caller_relays: Vec<&str> = plan
             .iter()
             .filter(|c| c.kind.is_caller_relay())
@@ -384,11 +406,13 @@ impl Race {
             },
             direct_failed,
             primary_relay_failed: Cancel::new(),
+            remembered_failed: Cancel::new(),
+            remembered_direct: remembered_direct.clone(),
             tracer: Tracer::new(self.trace.clone(), &self.clock),
         });
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Outcome<P>>(plan.len());
         for cand in plan.clone() {
-            let (shared, tx, dialer, start, clock, dctx, caller) = (
+            let (shared, tx, dialer, start, clock, dctx, caller, owner_ref) = (
                 shared.clone(),
                 tx.clone(),
                 dialer.clone(),
@@ -396,11 +420,18 @@ impl Race {
                 self.clock.clone(),
                 dctx.clone(),
                 caller.clone(),
+                owner.clone(),
             );
             let (node_id, primary_relay, fallback_wait) = (
                 node_id.to_owned(),
                 primary_relay.clone(),
                 head + self.head_starts.fallback,
+            );
+            let (dial_memory, net_fp, remembered_dir, dial_mem_head_start) = (
+                self.dial_memory.clone(),
+                self.network_fingerprint.clone(),
+                remembered_direct.clone(),
+                self.dial_memory_head_start,
             );
             let primary_wait = self.head_starts.primary;
             tokio::spawn(async move {
@@ -413,6 +444,32 @@ impl Race {
                     refusal: false,
                 };
                 let lost_race = || StartError::Other("another relay answered first".into());
+                if cand.kind == PathKind::Direct
+                    && has_remembered_wait
+                    && remembered_dir.as_deref() != Some(u.as_str())
+                {
+                    wait_any(
+                        &clock,
+                        Some(dial_mem_head_start),
+                        &[
+                            &shared.remembered_failed,
+                            &shared.decided,
+                            &shared.direct_ctx,
+                        ],
+                    )
+                    .await;
+                    if shared.is_decided() {
+                        let _ = tx.send(lost(lost_race())).await;
+                        return;
+                    }
+                    if shared.direct_ctx.is_cancelled() {
+                        shared.failed(cand.kind, &u, false);
+                        let _ = tx
+                            .send(lost(StartError::Other("race timed out".into())))
+                            .await;
+                        return;
+                    }
+                }
                 match cand.kind {
                     PathKind::Fallback => {
                         // Waits for every caller relay to fail without the node's answer, or for the fallback head
@@ -484,7 +541,14 @@ impl Race {
                 let c = match dialed {
                     Ok(c) => c,
                     Err(e) => {
-                        shared.failed(cand.kind, is_primary_relay);
+                        if is_direct
+                            && !shared.is_decided()
+                            && !owner_ref.is_cancelled()
+                            && !dctx.is_cancelled()
+                        {
+                            dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                        }
+                        shared.failed(cand.kind, &u, is_primary_relay);
                         shared.tracer.emit(
                             if ctx.is_cancelled() {
                                 "cancelled"
@@ -534,7 +598,10 @@ impl Race {
                             let _ = tx.send(lost(lost_race())).await;
                             return;
                         }
-                        shared.failed(cand.kind, is_primary_relay);
+                        if is_direct && !owner_ref.is_cancelled() && !dctx.is_cancelled() {
+                            dial_memory.evict_on_failure(&node_id, &net_fp, &u);
+                        }
+                        shared.failed(cand.kind, &u, is_primary_relay);
                         let event = if err == StartError::BadMessage2 {
                             "bad answer".to_owned()
                         } else {
@@ -624,6 +691,13 @@ impl Race {
                             c.close(close_code::NORMAL).await;
                         }
                         if is_direct {
+                            if !owner.is_cancelled() {
+                                self.dial_memory.evict_on_failure(
+                                    node_id,
+                                    &self.network_fingerprint,
+                                    &r.url,
+                                );
+                            }
                             // Close codes travel outside Noise and a direct socket is plain ws: none is the node's.
                             return Err(RaceError::DirectPath(e.to_string()));
                         }
@@ -638,6 +712,13 @@ impl Race {
                 }
                 if direct_count > 0 {
                     self.winners.note_winner(node_id, !is_direct);
+                }
+                if is_direct {
+                    self.dial_memory
+                        .record(node_id, &self.network_fingerprint, &r.url);
+                } else if let Some(ref rem) = remembered_direct {
+                    self.dial_memory
+                        .evict_on_failure(node_id, &self.network_fingerprint, rem);
                 }
                 let label = if is_direct {
                     DIRECT_LABEL.to_owned()

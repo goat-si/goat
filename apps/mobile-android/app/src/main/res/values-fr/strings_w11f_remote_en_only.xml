@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_device_default_iphone">iPhone</string>
+    <string name="w11f_device_default_ios_simulator">Simulateur iOS</string>
+    <string name="w11f_device_default_android_physical">Appareil Android</string>
+    <string name="w11f_device_default_android_emulator">Émulateur Android</string>
+    <string name="w11f_device_screen_iphone">Écran d’iPhone</string>
+    <string name="w11f_device_screen_ios_simulator">Écran du simulateur iOS</string>
+    <string name="w11f_device_screen_android_physical">Écran d’appareil Android</string>
+    <string name="w11f_device_screen_android_emulator">Écran de l’émulateur Android</string>
+    <string name="w11f_device_reconnecting_controls">Reconnexion des contrôles de l’appareil…</string>
+    <string name="w11f_device_ok">OK</string>
+    <string name="w11f_device_tools_ownership">Le serveur GOAT de cet environnement choisit les versions des outils d’appareil pour lui-même et ses hôtes SSH. Mettez à jour ce serveur pour recevoir des versions plus récentes ; mettre à jour uniquement votre navigateur ou votre application mobile ne met pas à jour un serveur distant.</string>
+    <string name="w11f_device_tools_policy_unchecked">Les versions n’ont pas été vérifiées. Reconnectez l’hôte et vérifiez les versions.</string>
+    <string name="w11f_device_tools_policy_update_pending">Mise à jour en attente. Les outils requis s’installeront automatiquement lors de la prochaine utilisation. L’hôte a besoin d’un accès réseau ; aucune ancienne installation n’est utilisée en repli.</string>
+    <string name="w11f_device_tools_policy_auto">Les outils requis sont installés automatiquement lorsque nécessaire. La vérification des versions n’installe ni ne démarre rien.</string>
+    <string name="w11f_device_tools_not_checked">Les versions des outils d’appareil n’ont pas été vérifiées.</string>
+    <string name="w11f_device_tools_hub_name">Hub d’appareils</string>
+    <string name="w11f_device_tools_agent_name">Outils de l\'agent</string>
+    <string name="w11f_device_tools_none">aucun</string>
+    <string name="w11f_device_tools_installed_word">installé</string>
+    <string name="w11f_device_tools_required_word">requis</string>
+    <string name="w11f_device_tools_running_word">en cours</string>
+    <string name="w11f_remote_could_not_release_control">Impossible de libérer le contrôle.</string>
+    <string name="w11f_remote_could_not_take_control">Impossible de prendre le contrôle.</string>
+</resources>

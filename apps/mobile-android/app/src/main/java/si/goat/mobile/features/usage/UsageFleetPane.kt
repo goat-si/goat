@@ -60,16 +60,9 @@ import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
-import si.goat.mobile.core.UsageFleetCloudRun
-import si.goat.mobile.core.UsageFleetMachine
-import si.goat.mobile.core.UsageFleetOverview
-import si.goat.mobile.core.UsageFleetThread
-import si.goat.mobile.core.UsageFleetThreadState
-import si.goat.mobile.core.UsageHubAccessNotice
-import si.goat.mobile.core.UsagePeerMachine
-import si.goat.mobile.ui.theme.GoatColorTokens
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.designsystem.theme.GoatColorTokens
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatTokens
 
 private const val MAX_ORBIT_NODES = 8
 

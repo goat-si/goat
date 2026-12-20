@@ -4,14 +4,35 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.NewTaskBranch
-import si.goat.mobile.core.NewTaskCatalog
-import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskEnvironment
-import si.goat.mobile.core.NewTaskProject
-import si.goat.mobile.core.NewTaskProjectRef
-import si.goat.mobile.core.NewTaskWorkspaceMode
-import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.models.NewTaskBranch
+import si.goat.mobile.core.models.NewTaskCatalog
+import si.goat.mobile.core.models.NewTaskConnectionPhase
+import si.goat.mobile.core.models.NewTaskEnvironment
+import si.goat.mobile.core.models.NewTaskProject
+import si.goat.mobile.core.models.NewTaskProjectRef
+import si.goat.mobile.core.models.NewTaskWorkspaceMode
+import si.goat.mobile.core.models.ThreadSummary
+import si.goat.mobile.features.threads.newtask.LinkedPrompt
+import si.goat.mobile.features.threads.newtask.NewThreadLink
+import si.goat.mobile.features.threads.newtask.PromptLinkRepository
+import si.goat.mobile.features.threads.newtask.PromptLinkResolution
+import si.goat.mobile.features.threads.newtask.PromptLinkResult
+import si.goat.mobile.features.threads.newtask.buildProjectPickerRows
+import si.goat.mobile.features.threads.newtask.deriveProjectEmptyState
+import si.goat.mobile.features.threads.newtask.displayWorkspacePath
+import si.goat.mobile.features.threads.newtask.effectiveNewTaskBranch
+import si.goat.mobile.features.threads.newtask.filterNewTaskBranches
+import si.goat.mobile.features.threads.newtask.filterProjectPickerRows
+import si.goat.mobile.features.threads.newtask.managedWorktreeSourceFolder
+import si.goat.mobile.features.threads.newtask.newTaskBranchBadge
+import si.goat.mobile.features.threads.newtask.newTaskBranchLabel
+import si.goat.mobile.features.threads.newtask.newTaskWorkspaceLabel
+import si.goat.mobile.features.threads.newtask.noProjectStartLocation
+import si.goat.mobile.features.threads.newtask.parseNewThreadLink
+import si.goat.mobile.features.threads.newtask.promptLinkNotice
+import si.goat.mobile.features.threads.newtask.resolvePromptLink
+import si.goat.mobile.features.threads.newtask.sanitizeLinkedPrompt
+import si.goat.mobile.features.threads.newtask.shouldCheckoutNewTaskBranch
 
 /** RN new-task-project-picker.ts, promptLinks.ts and new-task-context-presentation.ts. */
 class NewTaskPickerAndLinkTest {

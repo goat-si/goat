@@ -3,14 +3,6 @@ package si.goat.mobile.features.notes
 import androidx.annotation.StringRes
 import java.text.Normalizer
 import si.goat.mobile.R
-import si.goat.mobile.core.NoteModelSelection
-import si.goat.mobile.core.NoteOutboxRow
-import si.goat.mobile.core.NoteOutboxState
-import si.goat.mobile.core.NoteStartWorkRequest
-import si.goat.mobile.core.NoteStatus
-import si.goat.mobile.core.NoteSummaryItem
-import si.goat.mobile.core.NoteThreadLink
-import si.goat.mobile.core.NoteWorkTarget
 import si.goat.mobile.navigation.GoatRouteParams
 
 /** RN route param keys for `NoteConflict` and `NoteStartWork` (`Stack.tsx:693-705`). */
