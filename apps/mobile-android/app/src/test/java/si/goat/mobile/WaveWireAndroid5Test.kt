@@ -304,6 +304,15 @@ class WaveWireAndroid5Test {
         val coord = LiveHostRpcSessionCoordinator(maxPendingPerEnv = 128, ffiAdapter = fakeRustAdapter)
         val epoch = coord.attachSocket("env-rust", "sock-rust-1")
         assertEquals(5L, epoch)
+        coord.registerSubscription(
+            scopeId = "ws:cards:env-rust",
+            environmentId = "env-rust",
+            socketId = "sock-rust-1",
+            attachmentEpoch = epoch,
+            topic = "subscribe_cards",
+            paramsJson = """{"includeRemote":true}""",
+            cursor = """{"epoch":"ep-1","cardSeq":9}""",
+        )
         val replayed = coord.replaySubscriptionsForEnvironment("env-rust", "sock-rust-1", epoch)
         assertEquals(1, replayCalls.size)
         assertEquals(1, replayed.size)
@@ -1010,5 +1019,234 @@ class WaveWireAndroid5Test {
         runCurrent()
         assertNotNull("Second discovery attempt must recover and bind board", secondFlow.value)
         assertEquals("brd_retry", secondFlow.value!!.boardId)
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. C-Gate Round 2 Regression Proofs (P1 #1 & P1 #2)
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cgateR2_rs6_disconnectAndUnregisterUseSeparateFfiSubIdAndPreventZombieReplay() {
+        val unsubscribedFfiIds = CopyOnWriteArrayList<String>()
+        val removedScopes = CopyOnWriteArrayList<String>()
+        val fakeRustAdapter = object : RustRpcFfiAdapter {
+            override fun configuredMaxPendingPerEnv(): Int = 128
+            override fun attachSocket(environmentId: String, socketId: String): Long = 3L
+            override fun clearRevocation(environmentId: String): Boolean = true
+            override fun onSocketClosed(environmentId: String, socketId: String, attachmentEpoch: Long, closeCode: Int?): Boolean = false
+            override fun subscribe(
+                scopeId: String,
+                environmentId: String,
+                socketId: String,
+                attachmentEpoch: Long,
+                topic: String,
+                paramsJson: String?,
+                cursor: String?,
+            ): ReplayedHostSubscription = ReplayedHostSubscription(
+                subscriptionId = "ffi-id-$scopeId",
+                scopeId = scopeId,
+                environmentId = environmentId,
+                topic = topic,
+                paramsJson = paramsJson,
+                cursor = cursor,
+                payloadJson = """{"type":"$topic"}""",
+                fromRustFfi = true,
+            )
+            override fun unsubscribe(subscriptionId: String): String? {
+                unsubscribedFfiIds.add(subscriptionId)
+                return null
+            }
+            override fun removeScope(scopeId: String) {
+                removedScopes.add(scopeId)
+            }
+            override fun replaySubscriptionsForEnvironment(
+                environmentId: String,
+                socketId: String,
+                attachmentEpoch: Long,
+            ): List<ReplayedHostSubscription> = listOf(
+                // Even if Rust had stale entries, coordinator must never resurrect cleared/removed scopes.
+                ReplayedHostSubscription("ffi-id-stale", "", environmentId, "subscribe_cards", null, null, """{"type":"subscribe_cards"}""", true),
+            )
+        }
+        val coord = LiveHostRpcSessionCoordinator(maxPendingPerEnv = 128, ffiAdapter = fakeRustAdapter)
+        val epoch = coord.attachSocket("env-1", "sock-1")
+        coord.registerSubscription("thread:env-1::thr-x", "env-1", "sock-1", epoch, "subscribe_thread", """{"threadId":"thr-x"}""", null)
+        // Binding bridge subscription ID must NOT clobber ffiSubscriptionId.
+        coord.bindSubscriptionId("env-1", "thread:env-1::thr-x", "bridge-sub-thr-x")
+        coord.unregisterSubscription("env-1", "bridge-sub-thr-x")
+        assertTrue(
+            "Unregistering via bridge subId must unsubscribe the Rust ffiSubscriptionId",
+            unsubscribedFfiIds.contains("ffi-id-thread:env-1::thr-x"),
+        )
+        assertTrue(removedScopes.contains("thread:env-1::thr-x"))
+
+        // Explicit disconnect / clearEnvironmentSubscriptions prevents zombie replay on next connect.
+        coord.registerSubscription("ws:cards:env-1", "env-1", "sock-1", epoch, "subscribe_cards", """{"includeRemote":true}""", null)
+        coord.clearEnvironmentSubscriptions("env-1")
+        assertTrue(removedScopes.contains("ws:cards:env-1"))
+        assertTrue(
+            "Cleared environment must not replay zombie subscriptions",
+            coord.replaySubscriptionsForEnvironment("env-1", "sock-1", epoch).isEmpty(),
+        )
+    }
+
+    @Test
+    fun cgateR2_par04_boardResyncEpochChangeClearsOldEventsReceiptsAndHighWater() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        var currentEpoch = "ep-1"
+        val subscribeBoardParams = CopyOnWriteArrayList<JSONObject>()
+        val boardListeners = CopyOnWriteArrayList<(JSONObject) -> Unit>()
+
+        val fakeClient = object : GoatCoreClient by PreviewGoatCoreClient(), LiveViewHostRpc {
+            override val liveViewDispatcher = dispatcher
+            override suspend fun performLiveViewRpc(
+                environmentId: String?,
+                method: String,
+                params: JSONObject,
+                clientRequestId: String?,
+            ): CoreValueResult<String> = when (method) {
+                "subscribe_board" -> {
+                    subscribeBoardParams.add(params)
+                    CoreValueResult.Success("{}")
+                }
+                "unsubscribe_board" -> CoreValueResult.Success("{}")
+                "board_action" -> {
+                    when (params.getJSONObject("action").getString("action")) {
+                        "list_for_thread" -> CoreValueResult.Success(
+                            JSONObject().put(
+                                "boardAction",
+                                JSONObject().put(
+                                    "result",
+                                    JSONObject().put(
+                                        "boards",
+                                        JSONArray().put(
+                                            JSONObject().put(
+                                                "summary",
+                                                JSONObject().put("boardId", "brd_ep").put("epoch", "ep-1").put("highWater", 500L),
+                                            ),
+                                        ),
+                                    ),
+                                ),
+                            ).toString(),
+                        )
+                        "read" -> if (currentEpoch == "ep-1") {
+                            CoreValueResult.Success(
+                                JSONObject().put(
+                                    "boardAction",
+                                    JSONObject().put(
+                                        "result",
+                                        JSONObject()
+                                            .put("boardId", "brd_ep")
+                                            .put("epoch", "ep-1")
+                                            .put("highWater", 500L)
+                                            .put(
+                                                "events",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("seq", 500L)
+                                                        .put("eventId", "ev-old-500")
+                                                        .put("author", JSONObject().put("kind", "member").put("memberId", "m-1"))
+                                                        .put("kind", "ask")
+                                                        .put("text", "Old epoch")
+                                                        .put("rootEventId", "ev-old-500"),
+                                                ),
+                                            )
+                                            .put(
+                                                "resolvedReceipts",
+                                                JSONArray().put(
+                                                    JSONObject().put("eventId", "ev-old-500").put("state", "resolved"),
+                                                ),
+                                            ),
+                                    ),
+                                ).toString(),
+                            )
+                        } else {
+                            CoreValueResult.Success(
+                                JSONObject().put(
+                                    "boardAction",
+                                    JSONObject().put(
+                                        "result",
+                                        JSONObject()
+                                            .put("boardId", "brd_ep")
+                                            .put("epoch", "ep-2")
+                                            .put("highWater", 2L)
+                                            .put(
+                                                "events",
+                                                JSONArray().put(
+                                                    JSONObject()
+                                                        .put("seq", 2L)
+                                                        .put("eventId", "ev-new-2")
+                                                        .put("author", JSONObject().put("kind", "member").put("memberId", "m-1"))
+                                                        .put("kind", "progress")
+                                                        .put("text", "New epoch")
+                                                        .put("rootEventId", "ev-new-2"),
+                                                ),
+                                            ),
+                                    ),
+                                ).toString(),
+                            )
+                        }
+                        "members" -> CoreValueResult.Success(JSONObject().put("boardAction", JSONObject().put("result", JSONObject().put("memberships", JSONArray()))).toString())
+                        "plan_read" -> CoreValueResult.Success(JSONObject().put("boardAction", JSONObject().put("result", JSONObject().put("plan", JSONObject().put("revision", 1L)))).toString())
+                        "channel" -> CoreValueResult.Success(JSONObject().put("boardAction", JSONObject().put("result", JSONObject().put("channels", JSONArray()))).toString())
+                        else -> CoreValueResult.Success("{}")
+                    }
+                }
+                else -> CoreValueResult.Success("{}")
+            }
+            override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String = "sub-$scopeId"
+            override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) = Unit
+            override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable = AutoCloseable {}
+            override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable = AutoCloseable {}
+            override fun registerBoardUpdateListener(listener: (JSONObject) -> Unit): AutoCloseable {
+                boardListeners.add(listener)
+                return AutoCloseable { boardListeners.remove(listener) }
+            }
+            override fun registerBrowserTabOwnerListener(listener: (String, JSONObject) -> Unit): AutoCloseable = AutoCloseable {}
+            override fun registerComputerUseStateListener(listener: (String, JSONObject) -> Unit): AutoCloseable = AutoCloseable {}
+            override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> = CoreValueResult.Failure("unused", isUnavailable = true)
+            override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> = CoreValueResult.Failure("unused", isUnavailable = true)
+            override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> = CoreValueResult.Failure("unused", isUnavailable = true)
+        }
+
+        val services = liveWave11FServices(fakeClient)
+        val binding = services.thread!!.board("env-1", "env-1::thr-ep").value!!
+        val vm = ThreadBoardViewModel(client = binding.client, boardId = binding.boardId)
+        val handle = binding.connect(vm)
+        try {
+            runCurrent()
+            assertEquals(listOf("ev-old-500"), vm.uiState.value.events.map { it.eventId })
+
+            // Switch server to ep-2 and send Resync(currentEpoch = "ep-2").
+            currentEpoch = "ep-2"
+            boardListeners.forEach { listener ->
+                listener(
+                    JSONObject()
+                        .put("boardId", "brd_ep")
+                        .put(
+                            "update",
+                            JSONObject()
+                                .put("type", "resync")
+                                .put("error", JSONObject().put("code", "epoch_changed").put("currentEpoch", "ep-2")),
+                        ),
+                )
+            }
+            runCurrent()
+
+            assertEquals(
+                "Old epoch events must not leak into new epoch after Resync",
+                listOf("ev-new-2"),
+                vm.uiState.value.events.map { it.eventId },
+            )
+            assertFalse(
+                "Old epoch receipts must be dropped on epoch change",
+                vm.uiState.value.receipts.containsKey("ev-old-500"),
+            )
+            val resub = subscribeBoardParams.last()
+            assertEquals("ep-2", resub.getString("epoch"))
+            assertEquals(2L, resub.getLong("afterSeq"))
+        } finally {
+            handle.close()
+        }
     }
 }

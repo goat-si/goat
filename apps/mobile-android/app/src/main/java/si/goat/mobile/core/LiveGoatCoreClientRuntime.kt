@@ -907,10 +907,8 @@ internal class LiveGoatCoreClientRuntime(
                 subscribeOnHost(scopeId, id, topic, null)
             }
         }
-        if (replayed.isEmpty()) {
-            activeThreadIdsByEnv[id]?.takeIf { it.isNotBlank() }?.let { activeRawTid ->
-                ensureThreadSubscribed(HostScopedThreadId(id, activeRawTid))
-            }
+        activeThreadIdsByEnv[id]?.takeIf { it.isNotBlank() }?.let { activeRawTid ->
+            ensureThreadSubscribed(HostScopedThreadId(id, activeRawTid))
         }
 
         if (!cardsSubOk) {
@@ -1143,7 +1141,9 @@ internal class LiveGoatCoreClientRuntime(
             val resolvedName = paired?.label?.trim()?.takeIf { it.isNotEmpty() }
                 ?: summary?.name?.trim()?.takeIf { it.isNotEmpty() }
                 ?: resolved.name
-            return JSONObject().put("nodeId", resolved.nodeId).put("name", resolvedName.take(256))
+            return JSONObject()
+                .put("nodeId", resolved.nodeId)
+                .put("name", sanitizeMachineDisplayName(resolvedName, resolved.nodeId))
         }
         val safeNodeId = buildString(rawNodeId.length) {
             for (ch in rawNodeId) {
@@ -1157,17 +1157,19 @@ internal class LiveGoatCoreClientRuntime(
         val rawName = paired?.label?.trim()?.takeIf { it.isNotEmpty() }
             ?: summary?.name?.trim()?.takeIf { it.isNotEmpty() }
             ?: trimmed.ifEmpty { safeNodeId }
-        val safeName = buildString(rawName.length) {
-            for (ch in rawName) {
+        return JSONObject().put("nodeId", safeNodeId).put("name", sanitizeMachineDisplayName(rawName, safeNodeId))
+    }
+
+    private fun sanitizeMachineDisplayName(raw: String, fallback: String): String =
+        buildString(raw.length) {
+            for (ch in raw) {
                 val disallowed = ch.isISOControl() || ch == '\u2028' || ch == '\u2029'
                 append(if (disallowed) ' ' else ch)
             }
         }
             .trim()
-            .ifEmpty { safeNodeId }
+            .ifEmpty { fallback }
             .take(256)
-        return JSONObject().put("nodeId", safeNodeId).put("name", safeName)
-    }
 
     fun subscribeOnHost(
         scopeId: String,
@@ -1366,6 +1368,7 @@ internal interface RustRpcFfiAdapter {
         cursor: String?,
     ): ReplayedHostSubscription?
     fun unsubscribe(subscriptionId: String): String?
+    fun removeScope(scopeId: String) = Unit
     fun replaySubscriptionsForEnvironment(
         environmentId: String,
         socketId: String,
@@ -1442,6 +1445,10 @@ private class UniFFIHostRpcAdapter(
     override fun unsubscribe(subscriptionId: String): String? {
         val raw = UniFFIReflectionSupport.invokeInstance(handle, "unsubscribe", subscriptionId) ?: return null
         return UniFFIReflectionSupport.readNullableString(raw, "payloadJson")
+    }
+
+    override fun removeScope(scopeId: String) {
+        runCatching { UniFFIReflectionSupport.invokeInstance(handle, "removeScope", scopeId) }
     }
 
     override fun replaySubscriptionsForEnvironment(
@@ -1540,7 +1547,8 @@ internal class LiveHostRpcSessionCoordinator(
         val topic: String,
         val paramsJson: String?,
         var cursor: String?,
-        var subscriptionId: String? = null,
+        var ffiSubscriptionId: String? = null,
+        var bridgeSubscriptionId: String? = null,
     )
 
     private val lock = Any()
@@ -1635,7 +1643,10 @@ internal class LiveHostRpcSessionCoordinator(
         if (scopeId.startsWith("thread:") && !bucket.containsKey(scopeId)) {
             val threadKeys = bucket.keys.filter { it.startsWith("thread:") }
             if (threadKeys.size >= MAX_RETAINED_THREAD_SUBSCRIPTIONS_PER_ENV) {
-                bucket.remove(threadKeys.first())
+                val evictedKey = threadKeys.first()
+                val evicted = bucket.remove(evictedKey)
+                evicted?.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+                runCatching { ffi?.removeScope(evictedKey) }
             }
         }
         val ownEpoch = epochByEnv[environmentId] ?: attachmentEpoch ?: 1L
@@ -1643,7 +1654,7 @@ internal class LiveHostRpcSessionCoordinator(
         val rustSub = runCatching {
             ffi?.subscribe(scopeId, environmentId, socketId, ownEpoch, topic, paramsJson, cursor)
         }.getOrNull()
-        desired.subscriptionId = rustSub?.subscriptionId
+        desired.ffiSubscriptionId = rustSub?.subscriptionId
         bucket[scopeId] = desired
         rustSub ?: ReplayedHostSubscription(
             subscriptionId = null,
@@ -1658,7 +1669,7 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun bindSubscriptionId(environmentId: String, scopeId: String, subscriptionId: String) = synchronized(lock) {
-        desiredByEnv[environmentId]?.get(scopeId)?.subscriptionId = subscriptionId
+        desiredByEnv[environmentId]?.get(scopeId)?.bridgeSubscriptionId = subscriptionId
     }
 
     fun updateSubscriptionCursor(environmentId: String, scopeId: String, cursor: String) = synchronized(lock) {
@@ -1666,18 +1677,32 @@ internal class LiveHostRpcSessionCoordinator(
     }
 
     fun unregisterSubscription(environmentId: String, subscriptionId: String) = synchronized(lock) {
-        runCatching { ffi?.unsubscribe(subscriptionId) }
-        desiredByEnv[environmentId]?.entries?.removeAll { (_, v) -> v.subscriptionId == subscriptionId }
+        val bucket = desiredByEnv[environmentId]
+        val matched = bucket?.values?.firstOrNull {
+            it.bridgeSubscriptionId == subscriptionId || it.ffiSubscriptionId == subscriptionId
+        }
+        if (matched != null) {
+            bucket.remove(matched.scopeId)
+            matched.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+            runCatching { ffi?.removeScope(matched.scopeId) }
+        } else {
+            runCatching { ffi?.unsubscribe(subscriptionId) }
+        }
     }
 
     fun removeScope(environmentId: String, scopeId: String) = synchronized(lock) {
         val removed = desiredByEnv[environmentId]?.remove(scopeId)
-        removed?.subscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+        removed?.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+        runCatching { ffi?.removeScope(scopeId) }
     }
 
     fun clearEnvironmentSubscriptions(environmentId: String) {
         synchronized(lock) {
-            desiredByEnv.remove(environmentId)
+            val removed = desiredByEnv.remove(environmentId)?.values.orEmpty()
+            for (sub in removed) {
+                sub.ffiSubscriptionId?.let { runCatching { ffi?.unsubscribe(it) } }
+                runCatching { ffi?.removeScope(sub.scopeId) }
+            }
         }
     }
 
@@ -1691,6 +1716,7 @@ internal class LiveHostRpcSessionCoordinator(
         val expectedEpoch = epochByEnv[environmentId] ?: return@synchronized emptyList()
         if (attachmentEpoch != expectedEpoch) return@synchronized emptyList()
         val retained = desiredByEnv[environmentId]?.values?.toList().orEmpty()
+        if (retained.isEmpty()) return@synchronized emptyList()
         val localFfi = ffi
         if (localFfi != null) {
             val fromRust = runCatching {
@@ -1698,7 +1724,8 @@ internal class LiveHostRpcSessionCoordinator(
             }.getOrNull().orEmpty()
             if (fromRust.isNotEmpty()) {
                 val claimed = HashSet<Int>(fromRust.size)
-                return@synchronized fromRust.map { frame ->
+                val matchedFrames = ArrayList<ReplayedHostSubscription>(fromRust.size)
+                for (frame in fromRust) {
                     val exactScopeIdx = if (frame.scopeId.isNotEmpty()) {
                         retained.indexOfFirst { it.scopeId == frame.scopeId }
                     } else {
@@ -1712,28 +1739,27 @@ internal class LiveHostRpcSessionCoordinator(
                         } ?: retained.indices.firstOrNull { i -> i !in claimed && retained[i].topic == frame.topic }
                             ?: -1
                     }
-                    val meta = if (matchedIdx >= 0) {
-                        claimed.add(matchedIdx)
-                        retained[matchedIdx]
-                    } else {
-                        null
+                    if (matchedIdx < 0) continue
+                    claimed.add(matchedIdx)
+                    val meta = retained[matchedIdx]
+                    if (!frame.subscriptionId.isNullOrBlank()) {
+                        meta.ffiSubscriptionId = frame.subscriptionId
                     }
-                    if (meta != null) {
-                        // Prefer the latest cursor tracked in `desiredByEnv` over any stale initial cursor.
+                    // Prefer the latest cursor tracked in `desiredByEnv` over any stale initial cursor.
+                    matchedFrames.add(
                         frame.copy(
                             scopeId = frame.scopeId.ifEmpty { meta.scopeId },
                             paramsJson = frame.paramsJson ?: meta.paramsJson,
                             cursor = meta.cursor ?: frame.cursor,
-                        )
-                    } else {
-                        frame
-                    }
+                        ),
+                    )
                 }
+                if (matchedFrames.isNotEmpty()) return@synchronized matchedFrames
             }
         }
         retained.map { sub ->
             ReplayedHostSubscription(
-                subscriptionId = sub.subscriptionId,
+                subscriptionId = sub.bridgeSubscriptionId ?: sub.ffiSubscriptionId,
                 scopeId = sub.scopeId,
                 environmentId = sub.environmentId,
                 topic = sub.topic,

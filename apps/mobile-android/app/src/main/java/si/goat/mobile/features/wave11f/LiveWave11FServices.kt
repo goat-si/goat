@@ -1794,7 +1794,16 @@ internal class RustProjectedThreadBoardBinding(
                     )
                 }
                 is ProjectedBoardUpdate.Resync -> {
-                    if (update.currentEpoch != null) snapshot = snapshot.copy(epoch = update.currentEpoch)
+                    if (update.currentEpoch != null && update.currentEpoch != snapshot.epoch) {
+                        // Epoch changed: drop stale old-epoch events/receipts/highWater immediately
+                        // so subsequent loadSnapshotOnce & subscribe_board never merge old-epoch state.
+                        snapshot = snapshot.copy(
+                            epoch = update.currentEpoch,
+                            highWater = 0L,
+                            events = emptyList(),
+                            receipts = emptyMap(),
+                        )
+                    }
                     needsReload = update.requiresFullReload
                 }
                 is ProjectedBoardUpdate.Unknown -> Unit
@@ -1830,62 +1839,84 @@ internal class RustProjectedThreadBoardBinding(
         }
         val readObj = extractActionResult(readRes.value)
         val projectedRead = MobileWireBoardProjector.projectBoardReadResult(readObj.toString())
+        val existingSnap = synchronized(lock) { snapshot }
+        val sameEpochAsExisting = projectedRead == null ||
+            projectedRead.epoch == null ||
+            existingSnap.epoch == null ||
+            projectedRead.epoch == existingSnap.epoch
 
         val membersAction = JSONObject().put("action", "members").put("input", JSONObject().put("boardId", boardId).put("includeInactive", true))
         val membersRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(membersAction), freshCid())
         val memberships = if (membersRes is CoreValueResult.Success) {
             val mObj = extractActionResult(membersRes.value)
             MobileWireBoardProjector.decodeMemberships(mObj.optJSONArray("memberships") ?: mObj.optJSONArray("members"))
+        } else if (sameEpochAsExisting && existingSnap.memberships.isNotEmpty()) {
+            existingSnap.memberships
         } else {
             projectedRead?.members.orEmpty()
         }
 
-        val existingFlags = synchronized(lock) { Triple(snapshot.plan.readOnly, snapshot.plan.tombstoned, snapshot.activeCount) }
         val planAction = JSONObject().put("action", "plan_read").put("input", JSONObject().put("boardId", boardId))
         val planRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(planAction), freshCid())
         val plan = if (planRes is CoreValueResult.Success) {
             val pObj = extractActionResult(planRes.value)
-            MobileWireBoardProjector.decodePlan(pObj.optJSONObject("plan") ?: pObj, existingFlags.first, existingFlags.second)
+            MobileWireBoardProjector.decodePlan(pObj.optJSONObject("plan") ?: pObj, existingSnap.plan.readOnly, existingSnap.plan.tombstoned)
+        } else if (sameEpochAsExisting) {
+            existingSnap.plan
         } else {
-            BoardPlanView(readOnly = existingFlags.first, tombstoned = existingFlags.second)
+            BoardPlanView(readOnly = existingSnap.plan.readOnly, tombstoned = existingSnap.plan.tombstoned)
         }
 
         val channelsAction = JSONObject().put("action", "channel").put("input", JSONObject().put("boardId", boardId).put("op", "list"))
         val channelsRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(channelsAction), freshCid())
         val channels = if (channelsRes is CoreValueResult.Success) {
             MobileWireBoardProjector.decodeChannels(extractActionResult(channelsRes.value).optJSONArray("channels"))
+        } else if (sameEpochAsExisting) {
+            existingSnap.channels
         } else {
             emptyList()
         }
 
         synchronized(lock) {
             val liveActive = memberships.count { it.active }
+            val sameEpoch = projectedRead == null ||
+                projectedRead.epoch == null ||
+                snapshot.epoch == null ||
+                projectedRead.epoch == snapshot.epoch
             val nextEvents = if (projectedRead != null) {
-                val sameEpoch = projectedRead.epoch == null || snapshot.epoch == null || projectedRead.epoch == snapshot.epoch
-                val newerPushEvents = if (sameEpoch) {
-                    snapshot.events.filter { it.seq > projectedRead.highWater }
+                if (sameEpoch) {
+                    val newerPushEvents = snapshot.events.filter { it.seq > projectedRead.highWater }
+                    val byId = LinkedHashMap<String, BoardEvent>(projectedRead.events.size + newerPushEvents.size)
+                    for (ev in projectedRead.events) byId[ev.eventId] = ev
+                    for (ev in newerPushEvents) byId[ev.eventId] = ev
+                    byId.values.sortedBy { it.seq }
                 } else {
-                    emptyList()
+                    projectedRead.events
                 }
-                val byId = LinkedHashMap<String, BoardEvent>(projectedRead.events.size + newerPushEvents.size)
-                for (ev in projectedRead.events) byId[ev.eventId] = ev
-                for (ev in newerPushEvents) byId[ev.eventId] = ev
-                byId.values.sortedBy { it.seq }
             } else {
                 snapshot.events
             }
             val nextReceipts = if (projectedRead != null) {
-                val merged = LinkedHashMap<String, BoardReceiptState>(snapshot.receipts)
-                for ((evId, st) in projectedRead.receipts) {
-                    merged[evId] = advanceBoardReceipt(merged[evId], st)
+                if (sameEpoch) {
+                    val merged = LinkedHashMap<String, BoardReceiptState>(snapshot.receipts)
+                    for ((evId, st) in projectedRead.receipts) {
+                        merged[evId] = advanceBoardReceipt(merged[evId], st)
+                    }
+                    merged
+                } else {
+                    projectedRead.receipts
                 }
-                merged
             } else {
                 snapshot.receipts
             }
+            val nextHighWater = if (projectedRead != null && !sameEpoch) {
+                maxOf(projectedRead.highWater, nextEvents.lastOrNull()?.seq ?: 0L)
+            } else {
+                maxOf(projectedRead?.highWater ?: 0L, nextEvents.lastOrNull()?.seq ?: 0L, snapshot.highWater)
+            }
             snapshot = Snapshot(
                 epoch = projectedRead?.epoch ?: snapshot.epoch,
-                highWater = maxOf(projectedRead?.highWater ?: 0L, nextEvents.lastOrNull()?.seq ?: 0L, snapshot.highWater),
+                highWater = nextHighWater,
                 events = nextEvents,
                 receipts = nextReceipts,
                 memberships = memberships,
@@ -1894,7 +1925,7 @@ internal class RustProjectedThreadBoardBinding(
                     readOnly = snapshot.plan.readOnly || plan.readOnly,
                     tombstoned = snapshot.plan.tombstoned || plan.tombstoned,
                 ),
-                activeCount = if (memberships.isNotEmpty()) liveActive else existingFlags.third,
+                activeCount = if (memberships.isNotEmpty()) liveActive else existingSnap.activeCount,
             )
         }
         pushSnapshotToViewModels()

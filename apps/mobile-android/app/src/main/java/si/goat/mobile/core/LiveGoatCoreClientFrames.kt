@@ -1663,14 +1663,15 @@ internal object MobileWireFfi {
     fun parseRemoteThreadId(threadId: String): ParsedRemoteThreadId? {
         testAdapter?.parseRemoteThreadId(threadId)?.let { return it }
         topLevelClassOrNull()?.let { cls ->
-            runCatching {
+            val call = runCatching {
                 UniFFIReflectionSupport.invokeStatic(cls, "wireParseRemoteThreadId", threadId)?.let { raw ->
                     ParsedRemoteThreadId(
                         machineNodeId = UniFFIReflectionSupport.readString(raw, "machineNodeId"),
                         rawThreadId = UniFFIReflectionSupport.readString(raw, "rawThreadId"),
                     )
                 }
-            }.getOrNull()?.let { return it }
+            }
+            if (call.isSuccess) return call.getOrNull()
         }
         if (!threadId.startsWith("goat2-remote:")) return null
         val rest = threadId.removePrefix("goat2-remote:")

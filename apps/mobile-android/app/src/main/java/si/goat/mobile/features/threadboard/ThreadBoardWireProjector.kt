@@ -204,8 +204,11 @@ internal object MobileWireBoardProjector {
                 ProjectedBoardUpdate.Plan(boardId, frameMachineNodeId, decodePlan(planObj))
             }
             "channels" -> {
-                val arr = update.optJSONArray("channels") ?: rawUpdate?.optJSONArray("channels")
-                ProjectedBoardUpdate.Channels(boardId, frameMachineNodeId, decodeChannels(arr))
+                val updateArr = update.optJSONArray("channels")
+                val rawArr = rawUpdate?.optJSONArray("channels")
+                val preferRaw = rawArr != null && rawArr.length() > 0 && rawArr.optJSONObject(0) != null &&
+                    (updateArr == null || updateArr.length() == 0 || updateArr.optJSONObject(0) == null)
+                ProjectedBoardUpdate.Channels(boardId, frameMachineNodeId, decodeChannels(if (preferRaw) rawArr else (updateArr ?: rawArr)))
             }
             "summary" -> {
                 val rawSummary = update.optJSONObject("summary") ?: rawUpdate?.optJSONObject("summary")
@@ -387,10 +390,15 @@ internal object MobileWireBoardProjector {
         if (arr == null) return emptyList()
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
-                val c = arr.optJSONObject(i) ?: continue
-                if (c.optBoolean("archived", false)) continue
-                val name = c.nonBlank("name") ?: continue
-                add(BoardChannel(name = name, createdAtMs = parseTimestampMs(c, "createdAtMs", "created_at_ms", "createdAt", "created_at")))
+                val c = arr.optJSONObject(i)
+                if (c != null) {
+                    if (c.optBoolean("archived", false)) continue
+                    val name = c.nonBlank("name") ?: continue
+                    add(BoardChannel(name = name, createdAtMs = parseTimestampMs(c, "createdAtMs", "created_at_ms", "createdAt", "created_at")))
+                } else if (!arr.isNull(i)) {
+                    val name = arr.optString(i, "").trim()
+                    if (name.isNotEmpty()) add(BoardChannel(name = name, createdAtMs = 0L))
+                }
             }
         }
     }
