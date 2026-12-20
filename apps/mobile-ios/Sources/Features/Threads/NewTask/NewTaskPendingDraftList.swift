@@ -22,6 +22,12 @@ public final class NewTaskPendingDraftList {
     @ObservationIgnored private var submissionStates: [String: NewTaskPendingSubmissionState] = [:]
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
     @ObservationIgnored private var refreshTask: Task<Void, Never>?
+    @ObservationIgnored private var isRefreshing = false
+    @ObservationIgnored private var needsFollowUpRefresh = false
+    @ObservationIgnored private var hasConfirmedEmptyOutbox = false
+    @ObservationIgnored private var lastRefreshCompletedAt: ContinuousClock.Instant?
+    @ObservationIgnored private let refreshDebounceDuration: Duration
+    @ObservationIgnored private let refreshMinInterval: Duration
     /// Closes what still shows a discarded draft (its screen, its view model, the active draft). Set by the registration.
     @ObservationIgnored public var onDiscarded: @MainActor (String) -> Void = { _ in }
 
@@ -34,6 +40,8 @@ public final class NewTaskPendingDraftList {
         environmentGate: @escaping @MainActor (_ environmentId: String) -> (connected: Bool, canOperate: Bool) = { _ in (false, false) },
         draftLiveState: @escaping @MainActor (_ draftId: String) -> NewTaskPendingDraftLiveState = { _ in .idle },
         retryDraftUpload: @escaping @MainActor (_ draftId: String) -> Bool = { _ in false },
+        refreshDebounceDuration: Duration = .milliseconds(120),
+        refreshMinInterval: Duration = .milliseconds(400),
         open: @escaping @MainActor (GoatRoute) -> Void
     ) {
         self.store = store
@@ -44,6 +52,8 @@ public final class NewTaskPendingDraftList {
         self.environmentGateLookup = environmentGate
         self.draftLiveStateLookup = draftLiveState
         self.retryDraftUploadHandler = retryDraftUpload
+        self.refreshDebounceDuration = refreshDebounceDuration
+        self.refreshMinInterval = refreshMinInterval
         self.openRoute = open
         syncLiveDraftStatesAndReload()
 
@@ -54,19 +64,37 @@ public final class NewTaskPendingDraftList {
             MainActor.assumeIsolated {
                 self?.syncLiveDraftStatesAndReload()
                 if self?.store.records.contains(where: { $0.pendingSubmission != nil }) == true {
+                    self?.hasConfirmedEmptyOutbox = false
                     self?.scheduleRefresh()
                 }
             }
         })
         observers.append(center.addObserver(
             forName: .goatPendingOutboxDidChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleRefresh() }
+        ) { [weak self] notification in
+            let hasNewThreadChanges = notification.userInfo?[PendingOutboxNotificationKey.hasNewThreadChanges] as? Bool
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if hasNewThreadChanges == false && self.canShortCircuitEmptyOutbox {
+                    return
+                }
+                self.hasConfirmedEmptyOutbox = false
+                self.scheduleRefresh()
+            }
         })
         observers.append(center.addObserver(
             forName: .goatLiveWorkspaceDidChange, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.scheduleRefresh() }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.canShortCircuitEmptyOutbox {
+                    if !self.store.records.isEmpty {
+                        self.reload()
+                    }
+                    return
+                }
+                self.scheduleRefresh()
+            }
         })
         observers.append(center.addObserver(
             forName: NewTaskDraftViewModel.liveStateDidChangeNotification, object: nil, queue: .main
@@ -82,10 +110,47 @@ public final class NewTaskPendingDraftList {
         }
     }
 
+    private var canShortCircuitEmptyOutbox: Bool {
+        let hasLegacyPending = store.records.contains(where: { $0.pendingSubmission != nil })
+        guard !hasLegacyPending, pendingCreations.isEmpty, pendingCreationsError == nil else {
+            return false
+        }
+        guard let client, client.servesPendingNewThreadCreations else {
+            return true
+        }
+        return hasConfirmedEmptyOutbox
+    }
+
     private func scheduleRefresh() {
-        refreshTask?.cancel()
+        if isRefreshing {
+            needsFollowUpRefresh = true
+            return
+        }
+        // Starvation-free trailing coalesce: if a debounced/throttled refresh is already armed,
+        // keep it scheduled rather than cancelling and restarting on every workspace tick.
+        if refreshTask != nil {
+            return
+        }
+        let now = ContinuousClock.now
+        let debounceTarget = now.advanced(by: refreshDebounceDuration)
+        let throttleTarget = lastRefreshCompletedAt?.advanced(by: refreshMinInterval) ?? now
+        let targetInstant = debounceTarget > throttleTarget ? debounceTarget : throttleTarget
+        let delay = now.duration(to: targetInstant)
+
         refreshTask = Task { @MainActor [weak self] in
-            guard let self, !Task.isCancelled else { return }
+            if delay > .zero {
+                do {
+                    try await Task.sleep(for: delay)
+                } catch {
+                    if let self { self.refreshTask = nil }
+                    return
+                }
+            }
+            guard let self, !Task.isCancelled else {
+                if let self { self.refreshTask = nil }
+                return
+            }
+            self.refreshTask = nil
             await self.refreshSubmissionStates()
         }
     }
@@ -139,26 +204,50 @@ public final class NewTaskPendingDraftList {
     /// Reads durable pending new-thread creations from `client.pendingNewThreadCreations()`, resolves draft live state
     /// (`isSubmitting`, fleet upload failure), and reconciles any legacy/unattached pending submission records.
     public func refreshSubmissionStates() async {
+        guard !Task.isCancelled else { return }
+        refreshTask?.cancel()
+        refreshTask = nil
+        isRefreshing = true
+        needsFollowUpRefresh = false
+        defer {
+            isRefreshing = false
+            lastRefreshCompletedAt = ContinuousClock.now
+            if needsFollowUpRefresh && !Task.isCancelled {
+                needsFollowUpRefresh = false
+                scheduleRefresh()
+            }
+        }
+
         var usesOutboxListing = false
         // A client that does not serve the listing keeps Unsent as before it existed (drafts only, no note); one that
         // serves it and fails shows the failure with a retry and keeps the rows it last listed.
         if let client, client.servesPendingNewThreadCreations {
             usesOutboxListing = true
             do {
-                pendingCreations = try await client.pendingNewThreadCreations()
+                let listed = try await client.pendingNewThreadCreations()
+                guard !Task.isCancelled else { return }
+                pendingCreations = listed
                 pendingCreationsError = nil
+                hasConfirmedEmptyOutbox = listed.isEmpty
+            } catch is CancellationError {
+                return
             } catch {
+                guard !Task.isCancelled else { return }
                 pendingCreationsError = error.localizedDescription
+                hasConfirmedEmptyOutbox = false
             }
         } else {
             pendingCreations = []
             pendingCreationsError = nil
+            hasConfirmedEmptyOutbox = true
         }
 
+        guard !Task.isCancelled else { return }
         let outboxMessageIDs = Set(pendingCreations.map(\.messageId))
         let records = store.records
         var next: [String: NewTaskPendingSubmissionState] = [:]
         for record in records {
+            guard !Task.isCancelled else { return }
             switch draftLiveStateLookup(record.draftId) {
             case .submitting:
                 next[record.draftId] = .sendingNow
@@ -179,24 +268,36 @@ public final class NewTaskPendingDraftList {
                 next[record.draftId] = existing
                 continue
             }
-            if let client, let committed = try? await client.newThreadEnqueueStatus(messageId: pending.messageId) {
-                if usesOutboxListing {
-                    // Outbox listing succeeded and does not contain this message: it was already delivered.
-                    next[record.draftId] = .sendingNow
-                } else {
-                    let envId = record.environmentId ?? committed.environmentId
-                    let gate = environmentGateLookup(envId)
-                    next[record.draftId] = .outboxCommitted(
-                        threadRef: committed,
-                        outboxEntryID: NewTaskPendingDrafts.outboxEntryID(forMessageId: pending.messageId),
-                        environmentConnected: gate.connected,
-                        canOperate: gate.canOperate
-                    )
+            if let client {
+                do {
+                    if let committed = try await client.newThreadEnqueueStatus(messageId: pending.messageId) {
+                        guard !Task.isCancelled else { return }
+                        if usesOutboxListing {
+                            // Outbox listing succeeded and does not contain this message: it was already delivered.
+                            next[record.draftId] = .sendingNow
+                        } else {
+                            let envId = record.environmentId ?? committed.environmentId
+                            let gate = environmentGateLookup(envId)
+                            next[record.draftId] = .outboxCommitted(
+                                threadRef: committed,
+                                outboxEntryID: NewTaskPendingDrafts.outboxEntryID(forMessageId: pending.messageId),
+                                environmentConnected: gate.connected,
+                                canOperate: gate.canOperate
+                            )
+                        }
+                    } else {
+                        next[record.draftId] = .unresolved
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    next[record.draftId] = .unresolved
                 }
             } else {
                 next[record.draftId] = .unresolved
             }
         }
+        guard !Task.isCancelled else { return }
         submissionStates = next
         reload()
     }
