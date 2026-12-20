@@ -31,27 +31,13 @@ private val SOCKET_ID_REGEX = Regex("^[a-zA-Z0-9_.-]{1,128}$")
 fun isValidLiveV2SocketId(value: String): Boolean =
     value != "." && value != ".." && SOCKET_ID_REGEX.matches(value)
 
-/**
- * Port of `liveV2TargetRef` (apps/mobile/src/features/voice-input/liveV2.ts:403-416).
- * Resolves `thread:<thread>`, `bot:<bot>`, or `bot:<bot>:thread:<thread>`; returns null for
- * malformed or oversized identifiers instead of falling back to a wider scope.
- */
-fun buildLiveV2TargetRef(threadId: String, botId: String? = null): String? {
-    fun validPart(part: String): Boolean =
-        part.isNotEmpty() && part.trim() == part && !part.contains(':')
-
-    val ref = when {
-        botId == null -> {
-            if (!validPart(threadId)) return null
-            "thread:$threadId"
-        }
-        !validPart(botId) -> return null
-        threadId.isEmpty() -> "bot:$botId"
-        !validPart(threadId) -> return null
-        else -> "bot:$botId:thread:$threadId"
+fun buildLiveV2TargetRef(threadId: String, botId: String? = null): String? = runCatching {
+    val adapter = RustWave2LiveVoiceAdapter.create()
+    val req = JSONObject().put("kind", "target_ref").put("threadId", threadId).apply {
+        if (botId != null) put("botId", botId)
     }
-    return if (withinCodePoints(ref, LIVE_V2_MAX_ID)) ref else null
-}
+    JSONObject(adapter.buildVoiceHttpRequestJson(req.toString()).payloadJson).optStringOrNull("targetRef")
+}.getOrNull()
 
 internal fun withinCodePoints(value: String, max: Int): Boolean {
     if (value.length <= max) return true

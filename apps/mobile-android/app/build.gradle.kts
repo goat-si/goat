@@ -45,8 +45,14 @@ val configuredBindingsDir = readConfigValue("goatPenRsBindingsDir", "GOAT_PEN_RS
 val configuredJniLibsDir = readConfigValue("goatPenRsJniLibsDir", "GOAT_PEN_RS_JNILIBS_DIR")
     ?.let { File(it) }
     ?: goatPenRsModuleDir?.let { File(it, "android/src/main/jniLibs") }
-val hasStandaloneUniFfiBindings = configuredBindingsDir != null &&
-    File(configuredBindingsDir, "expo/modules/goatpenrs/core/goat_client_core.kt").isFile
+val standaloneBindingsFile = configuredBindingsDir?.let {
+    File(it, "expo/modules/goatpenrs/core/goat_client_core.kt")
+}
+val hasStandaloneUniFfiBindings = standaloneBindingsFile?.isFile == true
+val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
+    standaloneBindingsFile!!.useLines { lines ->
+        lines.any { it.contains("open class SettingsSuiteStoreHandle") }
+    }
 
 // Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
 // emulator alongside `arm64-v8a` for physical devices.
@@ -110,6 +116,23 @@ android {
     }
 
     val hasSharedPenCoreModule = rootProject.findProject(":goat-pen-core") != null
+    val sharedPenCoreBindingsFile = if (hasSharedPenCoreModule) {
+        listOfNotNull(
+            configuredBindingsDir?.let { File(it, "expo/modules/goatpenrs/core/goat_client_core.kt") },
+            goatPenRsModuleDir?.let { File(it, "android/bindings/expo/modules/goatpenrs/core/goat_client_core.kt") },
+            goatPenRsModuleDir?.let { File(it, "generated/expo/modules/goatpenrs/core/goat_client_core.kt") },
+        ).firstOrNull { it.isFile }
+    } else {
+        null
+    }
+    val hasWave2SharedUniFfiBindings = sharedPenCoreBindingsFile?.useLines { lines ->
+        lines.any { it.contains("open class SettingsSuiteStoreHandle") }
+    } == true
+    val useDirectUniFfiBindings = if (hasSharedPenCoreModule) {
+        hasWave2SharedUniFfiBindings
+    } else {
+        hasWave2StandaloneUniFfiBindings
+    }
 
     sourceSets {
         getByName("main") {
@@ -123,6 +146,12 @@ android {
                     jniLibs.srcDir(configuredJniLibsDir)
                 }
             }
+            // Compile-time Wave-2 UniFFI activation (zero reflection, 100% R8-safe):
+            // compiles direct `expo.modules.goatpenrs.core.*` bindings whenever Wave-2 UniFFI
+            // sources are linked (all signed releases & Wave-2 native builds), and compiles the
+            // no-op stub seam only when Wave-2 UniFFI bindings are absent (headless CI or pre-Wave-2
+            // Rust trees prior to PR #6888).
+            java.srcDir(if (useDirectUniFfiBindings) "src/uniffiDirect/java" else "src/uniffiStub/java")
         }
     }
 
@@ -362,6 +391,8 @@ val verifyGoatNativeFfiArtifacts = tasks.register("verifyGoatNativeFfiArtifacts"
         val missing = mutableListOf<String>()
         if (!hasStandaloneUniFfiBindings) {
             missing += "Kotlin UniFFI bindings (expo/modules/goatpenrs/core/goat_client_core.kt)"
+        } else if (!hasWave2StandaloneUniFfiBindings) {
+            missing += "Wave-2 UniFFI exports in goat_client_core.kt (SettingsSuiteStoreHandle / wire_rich_ffi missing; build from PR #6888+)"
         }
         val jniDir = configuredJniLibsDir
         for (abi in requiredNativeAbis) {

@@ -26,6 +26,8 @@ import si.goat.mobile.features.prs.data.PullRequestListEntry
 import si.goat.mobile.features.prs.data.PullRequestListResult
 import si.goat.mobile.features.prs.data.PullRequestRef
 import si.goat.mobile.features.prs.data.PullRequestState
+import si.goat.mobile.features.prs.data.RustWave2PrStoreAdapter
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Plain-Kotlin state holder porting `usePullRequestList.ts`, `usePullRequestListControls.ts`,
@@ -39,6 +41,8 @@ class PullRequestListStateHolder(
 ) {
     private val _uiState = MutableStateFlow(PullRequestListUiState())
     val uiState: StateFlow<PullRequestListUiState> = _uiState.asStateFlow()
+    internal val prStore: RustWave2PrStoreAdapter = RustWave2PrStoreAdapter.create()
+    private val storeSeq = AtomicLong(1L)
 
     private var started = false
     private var environmentsLoaded = false
@@ -497,6 +501,8 @@ class PullRequestListStateHolder(
                 val previous = if (resetExisting) null else pagesByEnv[environmentId]
                 val next = PullRequestListLogic.pullRequestListHead(previous, response.value)
                 pagesByEnv[environmentId] = next
+                val seq = storeSeq.getAndIncrement()
+                next.entries.forEach { prStore.upsertListEntry(it, seq) }
                 recordStatsTimestamps(environmentId, next.entries)
                 recordKnownProjects(environmentId, next.entries)
             }

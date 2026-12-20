@@ -47,6 +47,9 @@ sealed interface GoatDeepLink {
         /** Params a link may not set on the pairing form (withoutPairingTarget, appLinking.ts:147-165). */
         private val PAIRING_TARGET_KEYS = setOf("routeFor", "preferRoute", "intent", "replaceEnvironmentId")
 
+        /** Cold-start deep-link buffer backed by Rust `DeepLinkRouterHandle`. */
+        val coldStartRouter: RustDeepLinkRouter = RustDeepLinkRouterBridge.createRouter(maxEntries = 16)
+
         /** Parses a link. Null for links RN does not route (`shouldHandleAppLink`) or that match no route. */
         fun parse(url: String): GoatDeepLink? {
             val colon = url.indexOf(':')
@@ -59,8 +62,8 @@ sealed interface GoatDeepLink {
         /** Path form of [parse], without scheme: e.g. `threads/env-1/thread-9`. */
         fun parse(rawPath: String, query: Map<String, String> = emptyMap()): GoatDeepLink? {
             val path = rawPath.trim('/')
-            // A scheme-only link and the links RN filters out open nothing (appLinking.ts:11-45).
-            if (path.isEmpty() || isFiltered(path)) return null
+            // Screen empty/blocked/traversal paths via Rust DeepLinkRouterHandle policy.
+            if (path.isEmpty() || RustDeepLinkRouterBridge.isBlockedPath(path)) return null
             val segments = path.split("/")
             if (segments.size == 1) {
                 WorkspaceTab.entries.firstOrNull { it.route == segments[0].lowercase() }?.let { return Tab(it) }
@@ -80,16 +83,6 @@ sealed interface GoatDeepLink {
                 route.name.isSettingsPage -> SettingsPage(route)
                 else -> Route(route)
             }
-        }
-
-        private fun isFiltered(path: String): Boolean {
-            val lower = path.lowercase()
-            val first = lower.split("/").first()
-            if (first in setOf("approve", "mesh-join", "web-login", "expo-development-client", "expo-sharing", "connect-onboarding")) {
-                return true
-            }
-            return lower == "oauth/callback" || lower == "oauth/connector-callback" ||
-                lower == "settings/auth" || lower == "settings/waitlist"
         }
 
         /** RN keeps the link's params as the draft, minus the checkout the draft screen takes from the draft. */
