@@ -285,6 +285,7 @@ public enum MarkdownInlineSpan: Sendable, Equatable {
     case strikethrough(String)
     case inlineCode(String)
     case link(label: String, urlString: String)
+    case boldLink(label: String, urlString: String)
     case threadReference(label: String, urlString: String)
 }
 
@@ -345,7 +346,7 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                     var canExtend = true
                     if let last = lastSpans.last {
                         switch last {
-                        case .link, .threadReference:
+                        case .link, .boldLink, .threadReference:
                             canExtend = false
                         case .bold, .italic, .boldItalic, .strikethrough, .inlineCode:
                             if let first = suffix.first, first.isLetter || first.isNumber {
@@ -364,7 +365,7 @@ private final class InlineMarkdownLRUCache: @unchecked Sendable {
                                    !prev.contains(where: \.isWhitespace)
                                 {
                                     switch lastSpans[lastSpans.count - 2] {
-                                    case .link, .threadReference:
+                                    case .link, .boldLink, .threadReference:
                                         canExtend = false
                                     default:
                                         break
@@ -649,17 +650,19 @@ public enum InlineMarkdownParser {
             // 3. Markdown link [label](url)
             if ch == "[" {
                 if linkMatches == nil { linkMatches = LinkMatches(chars, counter: &counter) }
-                if let matches = linkMatches, let (label, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
+                if let matches = linkMatches, let (rawLabel, urlStr, nextIdx) = markdownLink(in: chars, from: index, matches: matches) {
+                    let (label, labelWasBold) = Self.stripOuterEmphasisDelimiters(from: rawLabel)
+                    let isBoldLink = style.contains(.bold) || labelWasBold
                     if let scheme = extractLowercasedScheme(from: urlStr), allowedSchemes.contains(scheme) {
                         if scheme == "goat-thread" {
                             appendSpan(.threadReference(label: label, urlString: urlStr))
                         } else {
-                            appendSpan(.link(label: label, urlString: urlStr))
+                            appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                         }
                     } else if case .file = ThreadFeedLink.classify(urlStr) {
                         // A workspace path or file: URL stays a link; the renderer decides whether it can open it
                         // (RN resolveMarkdownLinkPresentation, lib/markdownLinks.ts).
-                        appendSpan(.link(label: label, urlString: urlStr))
+                        appendSpan(isBoldLink ? .boldLink(label: label, urlString: urlStr) : .link(label: label, urlString: urlStr))
                     } else {
                         // Reject unsafe schemes (e.g. javascript:) as plain non-clickable text
                         plainBuffer.append(label)
@@ -778,6 +781,27 @@ public enum InlineMarkdownParser {
 
         flushPlain()
         return spans
+    }
+
+    /// Strips matching outer emphasis delimiters from a Markdown link label (`[**bold**](url)` -> `("bold", true)`)
+    /// so raw `**` / `__` / `***` markers never leak into rendered link text while preserving bold weight.
+    private static func stripOuterEmphasisDelimiters(from raw: String) -> (label: String, isBold: Bool) {
+        var current = raw
+        var isBold = false
+        for marker in ["***", "**", "__", "~~"] {
+            while current.count > marker.count * 2,
+                  current.hasPrefix(marker),
+                  current.hasSuffix(marker)
+            {
+                let inner = String(current.dropFirst(marker.count).dropLast(marker.count))
+                guard inner.first != " ", inner.last != " ", !inner.isEmpty else { break }
+                if marker == "***" || marker == "**" || marker == "__" {
+                    isBold = true
+                }
+                current = inner
+            }
+        }
+        return (current, isBold)
     }
 
     private static func isEscapablePunctuation(_ ch: Character) -> Bool {

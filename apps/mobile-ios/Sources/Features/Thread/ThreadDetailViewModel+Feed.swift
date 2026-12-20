@@ -26,6 +26,68 @@ extension ThreadDetailViewModel {
         }
     }
 
+    /// Applies a `VisibleThreadDelta` / `text_append` chunk onto the unified `"streaming-tail"` row
+    /// using UTF-16 offset semantics so mid-stream `read_page` refreshes never split bubbles and
+    /// late-join/reconnect snapshot resyncs (`offset == 0` or overlapping prefix) never duplicate text.
+    public func applyStreamingDelta(_ text: String, offsetUTF16: UInt64?, itemID: String?) {
+        let rowID = "streaming-tail"
+        let isNewItem = itemID != nil && activeDeltaItemID != nil && itemID != activeDeltaItemID
+        if let itemID {
+            activeDeltaItemID = itemID
+        }
+        if streamingTail.messageID != rowID {
+            if let previousID = streamingTail.messageID, previousID != rowID {
+                commitStreamingMessageToLoadedState(
+                    messageID: previousID,
+                    text: streamingTail.text,
+                    clearAllStreamingFlags: false
+                )
+            }
+            let existingBody = ensureStreamingRowExists(messageID: rowID)
+            if offsetUTF16 == 0 || isNewItem || existingBody.isEmpty {
+                streamingTail.reset(messageID: rowID, initialText: text)
+            } else {
+                streamingTail.reset(messageID: rowID, initialText: Self.spliceUTF16(existing: existingBody, offset: offsetUTF16, incoming: text))
+            }
+        } else if offsetUTF16 == 0 || isNewItem {
+            streamingTail.reset(messageID: rowID, initialText: text)
+        } else if let offsetUTF16 {
+            let currentUTF16 = UInt64(streamingTail.text.utf16.count)
+            if offsetUTF16 == currentUTF16 {
+                streamingTail.appendChunk(text)
+            } else if offsetUTF16 < currentUTF16 {
+                let spliced = Self.spliceUTF16(existing: streamingTail.text, offset: offsetUTF16, incoming: text)
+                streamingTail.reset(messageID: rowID, initialText: spliced)
+            } else {
+                // Gap detected (missed earlier UTF-16 bytes): append what arrived and reconcile from read_page.
+                streamingTail.appendChunk(text)
+                requestLiveRefresh(debounceMs: 100)
+            }
+        } else {
+            streamingTail.appendChunk(text)
+        }
+
+        if !scrollState.isPinnedToBottom, detachedCountedMessageIDs.insert(rowID).inserted {
+            scrollState.unreadWhileDetachedCount += 1
+        }
+    }
+
+    private static func spliceUTF16(existing: String, offset: UInt64?, incoming: String) -> String {
+        guard let offset else { return existing + incoming }
+        if offset == 0 || existing.isEmpty { return incoming }
+        let utf16 = existing.utf16
+        var clampedOffset = min(Int(clamping: offset), utf16.count)
+        var utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        while clampedOffset > 0, utf16Index.samePosition(in: existing) == nil {
+            clampedOffset -= 1
+            utf16Index = utf16.index(utf16.startIndex, offsetBy: clampedOffset)
+        }
+        guard let stringIndex = utf16Index.samePosition(in: existing) else {
+            return incoming
+        }
+        return String(existing[..<stringIndex]) + incoming
+    }
+
     public func finalizeStreamingTail() {
         let activeID = streamingTail.messageID
         let tailText = streamingTail.text
@@ -36,6 +98,7 @@ extension ThreadDetailViewModel {
             clearAllStreamingFlags: true
         )
         streamingTail.reset(messageID: nil, initialText: "")
+        activeDeltaItemID = nil
     }
 
     public func updateScrollPinnedToBottom(_ isPinned: Bool) {
@@ -164,7 +227,24 @@ extension ThreadDetailViewModel {
     /// `requestedAt` is the `beginSnapshotRequest()` number taken when the fetch started; 0 means older than any queue.
     func applyLoadedDetail(_ detail: ThreadDetailSnapshot, requestedAt: UInt64 = 0) {
         feedUpdateGeneration &+= 1
-        var merged = Self.deduplicatedMessages(detail.messages)
+        // Preserve already-loaded local preview image bytes across server refreshes so newly sent photos
+        // never flicker to a spinner or "Image unavailable" when the server echo omits inline bytes.
+        var existingPreviewsByAttachmentID: [String: Data] = [:]
+        if case .loaded(let current) = loadState {
+            for msg in current.messages {
+                for att in msg.attachments where att.localPreviewData != nil {
+                    existingPreviewsByAttachmentID[att.id] = att.localPreviewData
+                }
+            }
+        }
+        for confirmed in recentlyConfirmedMessages {
+            for att in confirmed.attachments where att.localPreviewData != nil {
+                existingPreviewsByAttachmentID[att.id] = att.localPreviewData
+            }
+        }
+        var merged = Self.deduplicatedMessages(detail.messages).map { message in
+            Self.preservingLocalPreviews(in: message, previewsByAttachmentID: existingPreviewsByAttachmentID)
+        }
         // Drop confirmed entries that the server snapshot now contains; retain any not yet visible in a stale load.
         let serverIDs = Set(merged.map(\.id))
         recentlyConfirmedMessages.removeAll { serverIDs.contains($0.id) }
@@ -216,6 +296,7 @@ extension ThreadDetailViewModel {
             }
         } else {
             streamingTail.reset(messageID: nil, initialText: "")
+            activeDeltaItemID = nil
         }
     }
 
@@ -280,6 +361,48 @@ extension ThreadDetailViewModel {
                 isStreamingActive: existing.isStreamingActive,
                 runState: existing.runState
             )
+        )
+    }
+
+    static func preservingLocalPreviews(
+        in message: ThreadMessageItem,
+        previewsByAttachmentID: [String: Data]
+    ) -> ThreadMessageItem {
+        guard !previewsByAttachmentID.isEmpty, !message.attachments.isEmpty else { return message }
+        var changed = false
+        let nextAttachments = message.attachments.map { att -> ThreadMessageAttachment in
+            guard att.kind == .image, att.localPreviewData == nil,
+                  let preview = previewsByAttachmentID[att.id] else {
+                return att
+            }
+            changed = true
+            return ThreadMessageAttachment(
+                id: att.id,
+                kind: att.kind,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+                source: att.source,
+                localPreviewData: preview
+            )
+        }
+        guard changed else { return message }
+        return ThreadMessageItem(
+            id: message.id,
+            role: message.role,
+            authorLabel: message.authorLabel,
+            body: message.body,
+            timestampLabel: message.timestampLabel,
+            isStreaming: message.isStreaming,
+            createdAt: message.createdAt,
+            updatedAt: message.updatedAt,
+            localTime: message.localTime,
+            toolCalls: message.toolCalls,
+            diffPreview: message.diffPreview,
+            inlineApproval: message.inlineApproval,
+            askRequest: message.askRequest,
+            attachments: nextAttachments,
+            inlineAttachmentIDs: message.inlineAttachmentIDs
         )
     }
 

@@ -10,15 +10,18 @@ extension LiveGoatCoreClientProjections {
     ) -> (messages: [ThreadMessageItem], maxSeq: UInt64, hasOpenRun: Bool, sawRunLifecycle: Bool) {
         let root = parseJSONObject(json)
         let pageObj = (root?["page"] as? [String: Any]) ?? root
-        let rawEntries = (pageObj?["lines"] as? [[String: Any]])
+        let unsortedEntries = (pageObj?["lines"] as? [[String: Any]])
             ?? (pageObj?["items"] as? [[String: Any]])
             ?? (pageObj?["messages"] as? [[String: Any]])
             ?? []
+        let rawEntries = sortedEntriesBySeqAscending(unsortedEntries)
 
         var maxSeq: UInt64 = 0
         var hostRequestIDByScopedItem: [String: String] = [:]
         var hostRequestIDByRunlessItem: [String: String] = [:]
         var finishedRunIDs: Set<String> = []
+        let completedAssistantTextsByRun = collectCompletedAssistantTextsByRun(from: rawEntries)
+        let inputAttributionByID = collectInputAttributions(from: rawEntries)
         for entry in rawEntries {
             let tag = (entry["type"] as? String ?? "").lowercased()
             if tag == "run.finished",
@@ -77,6 +80,7 @@ extension LiveGoatCoreClientProjections {
                     index: index,
                     runID: runID,
                     finishedRunIDs: finishedRunIDs,
+                    inputAttributionByID: inputAttributionByID,
                     createdAt: parseDates(nested).createdAt ?? entryCreatedAt,
                     updatedAt: parseDates(nested).updatedAt ?? entryUpdatedAt,
                     hostRequestIDByScopedItem: hostRequestIDByScopedItem,
@@ -84,6 +88,21 @@ extension LiveGoatCoreClientProjections {
                     includeWorkItemsAsMessages: includeWorkItemsAsMessages,
                     into: &messages
                 )
+                continue
+            }
+
+            if typeTag == "user.notified" {
+                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                if let projectedNotification = projectUserNotifiedEntry(
+                    entry,
+                    index: index,
+                    runID: runID,
+                    createdAt: entryCreatedAt,
+                    updatedAt: entryUpdatedAt,
+                    completedAssistantTextsByRun: completedAssistantTextsByRun
+                ) {
+                    messages.append(projectedNotification)
+                }
                 continue
             }
 
@@ -97,6 +116,9 @@ extension LiveGoatCoreClientProjections {
                 continue
             }
 
+            guard let mappedRole = mapKnownMessageRole(typeTag: typeTag, entry: entry, inheritedAttribution: nil) else {
+                continue
+            }
             let id = (entry["id"] as? String)
                 ?? (entry["inputId"] as? String)
                 ?? (entry["itemId"] as? String)
@@ -104,7 +126,7 @@ extension LiveGoatCoreClientProjections {
                 ?? uint64Value(entry["seq"]).map { "seq-\($0)" }
                 ?? "msg-\(index)"
             let text = extractLineBody(entry)
-            let role = mapRole(typeTag: typeTag)
+            let role = mappedRole
             let author = (entry["author"] as? String)
                 ?? (role == .user ? "You" : (role == .assistant ? "GOAT" : (role == .tool ? "Tool" : "System")))
 
@@ -134,11 +156,14 @@ extension LiveGoatCoreClientProjections {
         let hasOpenRun = activeRunID != nil
         if let activeMarkdownOverride, !activeMarkdownOverride.isEmpty, !(sawRunLifecycle && !hasOpenRun) {
             let trimmedOverride = activeMarkdownOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-            let lastAssistantMatches = messages.last(where: { $0.role == .assistant })?.body
-                .trimmingCharacters(in: .whitespacesAndNewlines) == trimmedOverride
+            let coveredByCompletedAssistant = !trimmedOverride.isEmpty && messages.contains { msg in
+                guard msg.role == .assistant, !msg.isStreaming else { return false }
+                let bodyTrimmed = msg.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                return bodyTrimmed == trimmedOverride || bodyTrimmed.hasPrefix(trimmedOverride)
+            }
             if let lastIdx = messages.lastIndex(where: { $0.role == .assistant && $0.isStreaming }) {
                 messages[lastIdx] = messages[lastIdx].replacing(body: activeMarkdownOverride, isStreaming: true)
-            } else if !lastAssistantMatches {
+            } else if !coveredByCompletedAssistant, !trimmedOverride.isEmpty {
                 messages.append(ThreadMessageItem(
                     id: "streaming-tail", role: .assistant, authorLabel: "GOAT",
                     body: activeMarkdownOverride, timestampLabel: "", isStreaming: true, localTime: .now
@@ -191,6 +216,7 @@ extension LiveGoatCoreClientProjections {
     private static func projectCompletedTurnItem(
         _ item: [String: Any], seq: UInt64?, index: Int, runID: String?,
         finishedRunIDs: Set<String>,
+        inputAttributionByID: [String: InputAttribution],
         createdAt: Date?, updatedAt: Date?,
         hostRequestIDByScopedItem: [String: String], hostRequestIDByRunlessItem: [String: String],
         includeWorkItemsAsMessages: Bool, into messages: inout [ThreadMessageItem]
@@ -208,8 +234,10 @@ extension LiveGoatCoreClientProjections {
             let attachments = decodeMessageAttachments(item["attachments"])
             guard !text.isEmpty || !attachments.isEmpty else { return }
             let userMsgID = (item["messageId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? id
+            let inherited = inputAttributionByID[userMsgID] ?? inputAttributionByID[id]
+            let role = resolveInputRole(entry: item, inherited: inherited)
             messages.append(ThreadMessageItem(
-                id: userMsgID, role: .user, authorLabel: "You", body: text, timestampLabel: "",
+                id: userMsgID, role: role, authorLabel: role == .user ? "You" : "System", body: text, timestampLabel: "",
                 isStreaming: false, createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
                 attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
             ))
@@ -510,11 +538,174 @@ extension LiveGoatCoreClientProjections {
         }
     }
 
-    private static func mapRole(typeTag: String) -> ThreadMessageRole {
-        if typeTag.contains("user") || typeTag.contains("input") { return .user }
-        if typeTag.contains("tool") { return .tool }
-        if typeTag.contains("system") || typeTag.contains("status") || typeTag.contains("error") { return .system }
-        return .assistant
+    struct InputAttribution {
+        let isNonHuman: Bool
+    }
+
+    /// Stably sorts raw log lines by ascending `seq`, preserving original order for ties or unsequenced lines.
+    static func sortedEntriesBySeqAscending(_ rawEntries: [[String: Any]]) -> [[String: Any]] {
+        guard rawEntries.count > 1 else { return rawEntries }
+        var alreadySorted = true
+        var lastSeq: UInt64 = 0
+        var sawUnsequenced = false
+        for entry in rawEntries {
+            if let seq = uint64Value(entry["seq"]) {
+                if sawUnsequenced || seq < lastSeq {
+                    alreadySorted = false
+                    break
+                }
+                lastSeq = seq
+            } else {
+                sawUnsequenced = true
+            }
+        }
+        if alreadySorted { return rawEntries }
+        let indexed = rawEntries.enumerated().map { (offset: $0.offset, seq: uint64Value($0.element["seq"]), entry: $0.element) }
+        return indexed.sorted { lhs, rhs in
+            switch (lhs.seq, rhs.seq) {
+            case (let l?, let r?):
+                return l != r ? l < r : lhs.offset < rhs.offset
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            case (nil, nil):
+                return lhs.offset < rhs.offset
+            }
+        }.map(\.entry)
+    }
+
+    static func collectInputAttributions(from rawEntries: [[String: Any]]) -> [String: InputAttribution] {
+        var map: [String: InputAttribution] = [:]
+        for entry in rawEntries {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            guard tag == "input.accepted" else { continue }
+            guard let inputID = ((entry["inputId"] as? String) ?? (entry["id"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty else { continue }
+            map[inputID] = InputAttribution(isNonHuman: isNonHumanInput(entry))
+        }
+        return map
+    }
+
+    static func isNonHumanInput(_ entry: [String: Any]) -> Bool {
+        let createdBy = ((entry["createdBy"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if createdBy == "system" || createdBy == "agent" || createdBy == "t3code" || createdBy == "automation" {
+            return true
+        }
+        if let fromObj = entry["from"] as? [String: Any],
+           let fromKind = (fromObj["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        {
+            if fromKind == "child" || fromKind == "system" {
+                return true
+            }
+        }
+        if createdBy != "user",
+           let senderThread = (entry["senderThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !senderThread.isEmpty
+        {
+            return true
+        }
+        return false
+    }
+
+    static func resolveInputRole(entry: [String: Any], inherited: InputAttribution?) -> ThreadMessageRole {
+        if inherited?.isNonHuman == true || isNonHumanInput(entry) {
+            return .system
+        }
+        return .user
+    }
+
+    static func collectCompletedAssistantTextsByRun(from rawEntries: [[String: Any]]) -> [String: [String]] {
+        var byRun: [String: [String]] = [:]
+        var activeRunID: String?
+        for entry in rawEntries {
+            let tag = ((entry["type"] as? String) ?? "").lowercased()
+            if tag == "run.started",
+               let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                activeRunID = rid
+            } else if tag == "run.finished" {
+                let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                if rid == nil || activeRunID == nil || activeRunID == rid {
+                    activeRunID = nil
+                }
+            } else if tag == "item.completed",
+                      let nested = entry["item"] as? [String: Any],
+                      ((nested["type"] as? String) ?? "").lowercased() == "assistant_message",
+                      let text = (nested["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty,
+                      let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                        ?? (nested["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                        ?? activeRunID
+            {
+                byRun[rid, default: []].append(text)
+            }
+        }
+        return byRun
+    }
+
+    /// Projects a `user.notified` log line with exact RN parity (`threadProjection.ts:1645-1671`):
+    /// host notices (`kind == "notice"` or `source == "watchdog"|"routine"`) map to `.system`,
+    /// session results/acks map to `.assistant`, and same-run duplicates of an existing completed
+    /// `assistant_message` are suppressed so they never duplicate or pin out of order. NEVER `.user`.
+    static func projectUserNotifiedEntry(
+        _ entry: [String: Any],
+        index: Int,
+        runID: String?,
+        createdAt: Date?,
+        updatedAt: Date?,
+        completedAssistantTextsByRun: [String: [String]]
+    ) -> ThreadMessageItem? {
+        let text = extractLineBody(entry)
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed == "NO_REPLY" || trimmed == "No response." || trimmed == "[SILENT]" {
+            return nil
+        }
+        let kind = ((entry["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let source = ((entry["source"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isHostNotice = kind == "notice" || source == "watchdog" || source == "routine" || entry["stall"] != nil
+        if !isHostNotice, let runID, let runReplies = completedAssistantTextsByRun[runID] {
+            if runReplies.contains(where: { $0 == trimmed || $0.hasPrefix(trimmed) || trimmed.hasPrefix($0) }) {
+                return nil
+            }
+        }
+        let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            ?? uint64Value(entry["seq"]).map { "user-notified-\($0)" }
+            ?? "user-notified-\(index)"
+        let role: ThreadMessageRole = isHostNotice ? .system : .assistant
+        return ThreadMessageItem(
+            id: id,
+            role: role,
+            authorLabel: isHostNotice ? "System" : "GOAT",
+            body: text,
+            timestampLabel: "",
+            isStreaming: false,
+            createdAt: createdAt,
+            updatedAt: updatedAt ?? createdAt
+        )
+    }
+
+    private static func mapKnownMessageRole(
+        typeTag: String,
+        entry: [String: Any],
+        inheritedAttribution: InputAttribution?
+    ) -> ThreadMessageRole? {
+        switch typeTag {
+        case "input.accepted", "user_message", "user":
+            return resolveInputRole(entry: entry, inherited: inheritedAttribution)
+        case "assistant_message", "assistant", "proposed_plan":
+            return .assistant
+        case "tool", "tool_call", "command_execution", "dynamic_tool":
+            return .tool
+        case "system", "system_notice", "status", "error":
+            return .system
+        default:
+            if typeTag.contains("approval") || typeTag.contains("permission")
+                || typeTag.contains("question") || typeTag.contains("decision")
+            {
+                return .assistant
+            }
+            return nil
+        }
     }
 
     private static func extractLineBody(_ entry: [String: Any]) -> String {

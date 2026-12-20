@@ -265,6 +265,9 @@ extension LiveGoatCoreClient {
         let previewData: Data? = (resolvedType == "image" && sizeBytes <= Self.maxImageUploadBytes)
             ? (try? Data(contentsOf: uploadURL))
             : nil
+        if let previewData {
+            cacheUploadedAttachmentPreview(environmentID: envID, attachmentID: resolvedID, data: previewData)
+        }
         return (transportEnvironmentID: envID, metadata: metadata, localPreviewData: previewData)
     }
 

@@ -25,11 +25,11 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) -> CGSize {
         guard let bubble = subviews.first else { return .zero }
-        let containerWidth = proposal.width
-        let maxBubbleWidth = containerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
+        let finiteContainerWidth = proposal.width.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
+        let maxBubbleWidth = finiteContainerWidth.map { max(1, floor($0 * maxWidthFraction)) } ?? fallbackMaxWidth
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let clampedBubbleWidth = min(maxBubbleWidth, measured.width)
-        return CGSize(width: containerWidth ?? clampedBubbleWidth, height: measured.height)
+        return CGSize(width: finiteContainerWidth ?? clampedBubbleWidth, height: measured.height)
     }
 
     public func placeSubviews(
@@ -39,7 +39,8 @@ public struct UserBubbleShrinkWrapLayout: Layout {
         cache: inout ()
     ) {
         guard let bubble = subviews.first else { return }
-        let maxBubbleWidth = max(1, floor(bounds.width * maxWidthFraction))
+        let safeWidth = (bounds.width.isFinite && bounds.width > 0) ? bounds.width : fallbackMaxWidth
+        let maxBubbleWidth = max(1, floor(safeWidth * maxWidthFraction))
         let measured = bubble.sizeThatFits(ProposedViewSize(width: maxBubbleWidth, height: nil))
         let bubbleWidth = min(maxBubbleWidth, measured.width)
         let originX = bounds.maxX - bubbleWidth

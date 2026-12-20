@@ -51,7 +51,15 @@ public enum NativeClientSurface: Sendable, Equatable, Hashable {
 
 public enum NativeClientChange: Sendable, Equatable {
     case workspaceSnapshotChanged(revision: UInt64)
-    case threadDeltaAvailable(environmentID: String, threadID: String, revision: UInt64)
+    case threadDeltaAvailable(
+        environmentID: String,
+        threadID: String,
+        revision: UInt64,
+        itemID: String = "",
+        offsetUTF16: UInt64 = 0,
+        text: String = "",
+        isFinal: Bool = false
+    )
     case inboxSummaryUpdated(needsYouCount: UInt32)
     case outboxChanged(environmentID: String, scopeID: String)
     case rpcResponseReceived(

@@ -237,7 +237,11 @@ extension LiveGoatCoreClient {
         let isOffline = lock.withLock { socketIDByEnv[envID] == nil }
         var pageJSON: String?
         if !isOffline {
-            ensureThreadSubscribed(environmentID: envID, rawThreadID: target.wireThreadID)
+            ensureThreadSubscribed(
+                environmentID: envID,
+                rawThreadID: target.wireThreadID,
+                remoteMachineWire: target.remoteMachineWire
+            )
             let params = buildReadPageParamsJSON(
                 target: target,
                 before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),

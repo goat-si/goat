@@ -17,6 +17,8 @@ public final class ThreadDetailViewModel {
     public let streamingTail = ThreadStreamingTailStore()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
+    /// Coalesces live thread notifications targeting this view model without cancelling in-flight refreshes.
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
 
     public var draftText: String = "" {
         didSet { persistDraft() }
@@ -105,6 +107,8 @@ public final class ThreadDetailViewModel {
     var activeStagingOperationCount: Int = 0
     var pendingStagingTasks: [Task<Void, Never>] = []
     var pendingCleanupTasks: [UUID: Task<Void, Never>] = [:]
+    private var lastAppliedDeltaRevision: UInt64 = 0
+    var activeDeltaItemID: String?
 
     public init(
         threadID: String,
@@ -331,6 +335,76 @@ public final class ThreadDetailViewModel {
                 loadState = .failed(error.localizedDescription)
             }
         }
+    }
+
+    /// Schedules a coalesced silent refresh when live thread events arrive for this thread.
+    public func requestLiveRefresh(debounceMs: UInt64 = 100) {
+        liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
+            await self?.refreshSilently(afterSave: false)
+        }
+    }
+
+    /// Awaits any scheduled live refresh (used by deterministic tests).
+    public func waitForLiveRefreshIdle() async {
+        await liveRefreshCoalescer.waitForIdle()
+    }
+
+    /// Handles a `.goatLiveThreadDidChange` notification: applies non-final coalesced streaming
+    /// deltas inline without firing a `read_page` RPC storm, and coalesces a full silent refresh
+    /// on final deltas or structural thread/card updates. Deduplicates by monotonic `deltaRevision`
+    /// so multiple observers (`GoatAppRootView` + `ThreadScreenFocusEffects`) never double-append.
+    public func handleLiveThreadNotification(_ userInfo: [AnyHashable: Any]?) {
+        guard isDetailLoaded, matchesLiveThreadNotification(userInfo) else { return }
+        if let deltaText = userInfo?["deltaText"] as? String,
+           let deltaIsFinal = userInfo?["deltaIsFinal"] as? Bool
+        {
+            let revision = (userInfo?["deltaRevision"] as? UInt64) ?? 0
+            if revision > 0 {
+                guard revision > lastAppliedDeltaRevision else { return }
+                lastAppliedDeltaRevision = revision
+            }
+            let rawItemID = (userInfo?["deltaItemId"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalizedItemID = rawItemID?.isEmpty == false ? rawItemID : nil
+            let offsetUTF16 = userInfo?["deltaOffsetUtf16"] as? UInt64
+            if !deltaText.isEmpty {
+                applyStreamingDelta(deltaText, offsetUTF16: offsetUTF16, itemID: normalizedItemID)
+            }
+            if deltaIsFinal {
+                finalizeStreamingTail()
+                requestLiveRefresh(debounceMs: 100)
+            }
+            return
+        }
+        requestLiveRefresh(debounceMs: 100)
+    }
+
+    /// Returns true when a `.goatLiveThreadDidChange` notification targets this view model's thread.
+    public func matchesLiveThreadNotification(_ userInfo: [AnyHashable: Any]?) -> Bool {
+        guard let info = userInfo else { return false }
+        let notifScoped = (info["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notifRaw = (info["rawThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? notifScoped.map { HostScopedThreadID.rawThreadID(from: $0) }
+        guard let notifRaw, !notifRaw.isEmpty else { return false }
+        let myRaw = HostScopedThreadID.rawThreadID(from: threadID)
+        guard notifRaw == myRaw || notifScoped == threadID else { return false }
+        if let notifEnv = (info["environmentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !notifEnv.isEmpty
+        {
+            let myEnv: String? = {
+                if let explicit = machineID?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
+                    return explicit
+                }
+                if case .loaded(let detail) = loadState, !detail.summary.machineID.isEmpty {
+                    return detail.summary.machineID
+                }
+                return HostScopedThreadID.environmentID(from: threadID)
+            }()
+            if let myEnv, !myEnv.isEmpty, myEnv != notifEnv {
+                return false
+            }
+        }
+        return true
     }
 
     /// Swift task cancellation, a cancelled URL request, or the calling task cancelled while it waited.

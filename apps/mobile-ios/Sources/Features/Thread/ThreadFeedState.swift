@@ -47,7 +47,26 @@ public enum ThreadFeedSourceResolver {
         }
         let tailDate = feed.entries.last.map(entryDate) ?? Date(timeIntervalSinceReferenceDate: 0)
         for message in messages where !seen.contains(message.id) {
-            entries.append(.message(ThreadFeedMessage(item: message, runID: nil, createdAt: tailDate)))
+            let isLiveOrQueuedTail: Bool = {
+                if message.id == "streaming-tail" || message.isStreaming { return true }
+                if case .queued = message.localTime { return true }
+                if case .sending = message.localTime { return true }
+                return false
+            }()
+            if !isLiveOrQueuedTail,
+               let msgDate = message.createdAt ?? message.updatedAt,
+               let insertIndex = entries.firstIndex(where: { entryDate($0) > msgDate })
+            {
+                entries.insert(
+                    .message(ThreadFeedMessage(item: message, runID: nil, createdAt: msgDate, updatedAt: message.updatedAt ?? msgDate)),
+                    at: insertIndex
+                )
+            } else {
+                let effectiveDate = message.createdAt ?? message.updatedAt ?? tailDate
+                entries.append(.message(ThreadFeedMessage(
+                    item: message, runID: nil, createdAt: effectiveDate, updatedAt: message.updatedAt ?? effectiveDate
+                )))
+            }
         }
         return ThreadFeedSource(
             entries: entries,
@@ -181,13 +200,32 @@ public final class ThreadFeedState {
     public init() {}
 
     /// Rows for the feed, recomputed only when the source or the disclosure changes (never per streamed token:
-    /// streaming text lives in `ThreadStreamingTailStore`).
+    /// streaming text lives in `ThreadStreamingTailStore`). Guarantees unique `row.id`s so `LazyVStack`/`ForEach`
+    /// never crashes on duplicate IDs across merged history pages.
     public func rows(for resolved: ThreadFeedSourceResolver.Resolved) -> [ThreadFeedRow] {
         if let cachedInput, cachedInput.0 == resolved, cachedInput.1 == disclosure { return cachedRows }
-        let rows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: disclosure, timingKnown: resolved.timingKnown)
+        let rawRows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: disclosure, timingKnown: resolved.timingKnown)
+        let rows = Self.deduplicatedRows(rawRows)
         cachedInput = (resolved, disclosure)
         cachedRows = rows
         return rows
+    }
+
+    static func deduplicatedRows(_ rows: [ThreadFeedRow]) -> [ThreadFeedRow] {
+        guard rows.count > 1 else { return rows }
+        var seenIndexByID: [String: Int] = [:]
+        seenIndexByID.reserveCapacity(rows.count)
+        var result: [ThreadFeedRow] = []
+        result.reserveCapacity(rows.count)
+        for row in rows {
+            if let idx = seenIndexByID[row.id] {
+                result[idx] = row
+            } else {
+                seenIndexByID[row.id] = result.count
+                result.append(row)
+            }
+        }
+        return result
     }
 
     /// RN `onToggleTurnFold` (`useThreadFeedRowActions.ts:61-74`).

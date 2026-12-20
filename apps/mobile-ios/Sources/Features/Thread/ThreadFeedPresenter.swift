@@ -228,7 +228,8 @@ public enum ThreadFeedPresenter {
             if case .message(let row) = result.last { return row.message.item.role != .user && row.message.item.isStreaming }
             return false
         }()
-        if isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
+        let hasActiveOpenRun = activeRunID != nil || (source.runlessWorkActive && latestRun == nil)
+        if hasActiveOpenRun, isWorking, source.activeWorkStartedAt != nil, latestRun?.turnEnded != true, !replyIsStreaming,
            !result.contains(where: { $0.id == liveActivityRowID }) {
             let waitingOn = activeRunID.map { runningSubagentsAtRunTail(sourceFeed, runID: $0) } ?? 0
             let label = waitingOn == 0
