@@ -59,7 +59,7 @@ pub fn live_host_bound_port(data_dir: &Path, expected_ui_token: &str) -> Option<
         use std::os::unix::fs::MetadataExt;
         // SAFETY: geteuid has no preconditions.
         let me = unsafe { libc::geteuid() };
-        if meta.uid() != me {
+        if meta.uid() != me || (meta.mode() & 0o077) != 0 {
             return None;
         }
     }
@@ -86,6 +86,16 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    fn write_private(path: &Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).expect("write host.json");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .expect("chmod 0600");
+        }
+    }
+
     #[test]
     fn live_host_bound_port_accepts_verified_record_and_rejects_mismatches() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -96,43 +106,40 @@ mod tests {
         assert_eq!(live_host_bound_port(dir.path(), token), None);
         assert_eq!(live_host_bound_port(dir.path(), ""), None);
 
-        std::fs::write(
+        write_private(
             &path,
-            serde_json::to_vec(&json!({
+            &serde_json::to_vec(&json!({
                 "pid": pid,
                 "port": 41234,
                 "token": token,
             }))
             .expect("json"),
-        )
-        .expect("write host.json");
+        );
         assert_eq!(live_host_bound_port(dir.path(), token), Some(41234));
         assert_eq!(live_host_bound_port(dir.path(), "wrong-token"), None);
 
         // Wrong PID rejected.
-        std::fs::write(
+        write_private(
             &path,
-            serde_json::to_vec(&json!({
+            &serde_json::to_vec(&json!({
                 "pid": pid.wrapping_add(1),
                 "port": 41234,
                 "token": token,
             }))
             .expect("json"),
-        )
-        .expect("write host.json");
+        );
         assert_eq!(live_host_bound_port(dir.path(), token), None);
 
         // Zero port rejected.
-        std::fs::write(
+        write_private(
             &path,
-            serde_json::to_vec(&json!({
+            &serde_json::to_vec(&json!({
                 "pid": pid,
                 "port": 0,
                 "token": token,
             }))
             .expect("json"),
-        )
-        .expect("write host.json");
+        );
         assert_eq!(live_host_bound_port(dir.path(), token), None);
 
         // Oversized file rejected.
@@ -144,7 +151,29 @@ mod tests {
         }))
         .expect("json");
         huge[..payload.len()].copy_from_slice(&payload);
-        std::fs::write(&path, &huge).expect("write oversized host.json");
+        write_private(&path, &huge);
+        assert_eq!(live_host_bound_port(dir.path(), token), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_host_bound_port_rejects_group_or_world_accessible_host_json() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("host.json");
+        let token = "tok-mode-test";
+        write_private(
+            &path,
+            &serde_json::to_vec(&json!({
+                "pid": std::process::id(),
+                "port": 41236,
+                "token": token,
+            }))
+            .expect("json"),
+        );
+        assert_eq!(live_host_bound_port(dir.path(), token), Some(41236));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+            .expect("chmod 0644");
         assert_eq!(live_host_bound_port(dir.path(), token), None);
     }
 

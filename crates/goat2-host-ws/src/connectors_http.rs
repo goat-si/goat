@@ -1670,9 +1670,17 @@ async fn post_phone_oauth_login(
         .filter(|v| v.starts_with("https://"))
         .or_else(|| {
             s.bound_port
-                .or_else(|| s.http_guard.as_ref().and_then(|g| g.config().bound_port))
-                .or_else(|| crate::ws::phone::live_host_bound_port(&s.data_dir, &s.host.ui_token()))
                 .filter(|&port| port != 0)
+                .or_else(|| {
+                    s.http_guard
+                        .as_ref()
+                        .and_then(|g| g.config().bound_port)
+                        .filter(|&port| port != 0)
+                })
+                .or_else(|| {
+                    crate::ws::phone::live_host_bound_port(&s.data_dir, &s.host.ui_token())
+                        .filter(|&port| port != 0)
+                })
                 .map(|port| {
                     format!(
                         "http://127.0.0.1:{port}{}",

@@ -715,25 +715,48 @@ fn has_phone_speech_scope(phones: &Phones, client: &PhoneDeliveryClient) -> bool
 }
 
 /// Runs after [require_paired_phone] on read-only media-gen and bot-avatar HTTP routes:
-/// the client's effective scopes must hold [PHONE_READ_SCOPE].
+/// the client's effective scopes must hold [PHONE_READ_SCOPE], and ephemeral `TemporaryWeb`
+/// sessions may never pivot via `?machine=` peer proxying.
 async fn require_phone_read_scope(
     State(auth): State<PhoneAuth>,
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let allowed = req
-        .extensions()
-        .get::<ConnectInfo<PhoneAddr>>()
-        .is_some_and(|ConnectInfo(PhoneAddr(client))| {
-            has_phone_scope(&auth.phones, client, PHONE_READ_SCOPE)
-        });
-    if !allowed {
+    let Some(ConnectInfo(PhoneAddr(client))) = req.extensions().get::<ConnectInfo<PhoneAddr>>()
+    else {
         return crate::account_http::json_response(
             StatusCode::FORBIDDEN,
             json!({
                 "error": {
                     "code": "forbidden",
                     "message": format!("This endpoint requires {PHONE_READ_SCOPE}.")
+                }
+            }),
+        );
+    };
+    if !has_phone_scope(&auth.phones, client, PHONE_READ_SCOPE) {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "forbidden",
+                    "message": format!("This endpoint requires {PHONE_READ_SCOPE}.")
+                }
+            }),
+        );
+    }
+    if client.is_temporary_web()
+        && req
+            .uri()
+            .query()
+            .is_some_and(|q| url::form_urlencoded::parse(q.as_bytes()).any(|(k, _)| k == "machine"))
+    {
+        return crate::account_http::json_response(
+            StatusCode::FORBIDDEN,
+            json!({
+                "error": {
+                    "code": "temporary_web_forbidden",
+                    "message": "Temporary web sessions cannot proxy requests to peer machines."
                 }
             }),
         );

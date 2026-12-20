@@ -36,11 +36,13 @@ pub(in crate::ws) async fn relay(
         .ok_or_else(denied)?;
     let check = host.clone();
     let live = grant.clone();
+    let outer = caller_authority::current();
     let current = move || {
-        live.current(check.as_ref())
+        outer.as_ref().is_none_or(CallerAuthority::is_allowed)
+            && live.current(check.as_ref())
             && remote_owner(check.as_ref(), &view.0.node_id).as_ref() == Some(&view)
     };
-    if !current() || !caller_authority::still_allowed() {
+    if !current() {
         return Err(denied());
     }
     let (bot, reset) = match &frame {
@@ -112,4 +114,44 @@ where
         return Err(denied());
     }
     reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn chained_caller_authority_observes_outer_revocation_mid_rpc() {
+        let outer_live = Arc::new(AtomicBool::new(true));
+        let inner_live = Arc::new(AtomicBool::new(true));
+        let outer_flag = outer_live.clone();
+        let outer_auth = CallerAuthority::new(move || outer_flag.load(Ordering::Acquire));
+
+        let (mid_before, mid_after) = outer_auth
+            .scope(async move {
+                let outer = caller_authority::current();
+                let inner_flag = inner_live.clone();
+                let chained = CallerAuthority::new(move || {
+                    outer.as_ref().is_none_or(CallerAuthority::is_allowed)
+                        && inner_flag.load(Ordering::Acquire)
+                });
+                chained
+                    .scope(async move {
+                        let before = caller_authority::still_allowed();
+                        // Simulate phone revocation or scope loss while peer RPC is in flight.
+                        outer_live.store(false, Ordering::Release);
+                        let after = caller_authority::still_allowed();
+                        (before, after)
+                    })
+                    .await
+            })
+            .await;
+
+        assert!(mid_before);
+        assert!(
+            !mid_after,
+            "inner CallerAuthority must observe outer revocation without shadowing it"
+        );
+    }
 }

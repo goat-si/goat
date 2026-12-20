@@ -49,6 +49,7 @@ const UPSTREAM_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone)]
 struct PhoneDevicePreviewState {
     host: Arc<dyn WsHost>,
+    auth: PhoneAuth,
     data_dir: Option<PathBuf>,
     bound_port: Option<u16>,
     http: reqwest::Client,
@@ -74,6 +75,7 @@ pub(super) fn router(
 ) -> Router {
     let state = PhoneDevicePreviewState {
         host,
+        auth: auth.clone(),
         data_dir,
         bound_port: bound_port.filter(|&port| port != 0),
         http: build_loopback_client(),
@@ -139,6 +141,24 @@ fn live_access_denied_response(denied: LiveAccessDenied) -> Response {
     error_json(StatusCode::FORBIDDEN, denied.reason(), denied.message())
 }
 
+fn owner_device_preview_admitted(auth: &PhoneAuth, delivery: &PhoneDeliveryClient) -> bool {
+    if auth.gate.is_closed() {
+        return false;
+    }
+    let PhoneDeliveryClient::Client(client) = delivery else {
+        return false;
+    };
+    if client.account_verified {
+        return false;
+    }
+    auth.phones
+        .session_grant(&client.id, &client.noise_pub)
+        .is_some_and(|(trust_level, scopes)| {
+            trust_level == PhoneTrustLevel::Owner
+                && scopes.iter().any(|s| s == "orchestration:operate")
+        })
+}
+
 /// Middleware enforcing Origin rejection + listed `Owner` phone with `orchestration:operate`.
 async fn require_owner_phone_device_preview_access(
     State(auth): State<PhoneAuth>,
@@ -156,18 +176,7 @@ async fn require_owner_phone_device_preview_access(
         .extensions()
         .get::<axum::extract::ConnectInfo<PhoneAddr>>()
         .is_some_and(|axum::extract::ConnectInfo(PhoneAddr(delivery))| {
-            let PhoneDeliveryClient::Client(client) = delivery.as_ref() else {
-                return false;
-            };
-            if client.account_verified {
-                return false;
-            }
-            auth.phones
-                .session_grant(&client.id, &client.noise_pub)
-                .is_some_and(|(trust_level, scopes)| {
-                    trust_level == PhoneTrustLevel::Owner
-                        && scopes.iter().any(|s| s == "orchestration:operate")
-                })
+            owner_device_preview_admitted(&auth, delivery)
         });
     if !allowed {
         return error_json(
@@ -239,11 +248,7 @@ fn is_valid_hub_device_id(raw: &str) -> bool {
 }
 
 fn is_valid_retry_host_id(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.len() <= 64
-        && raw
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    raw == "local"
 }
 
 fn validate_hub_screenshot_query(raw_query: Option<&str>) -> Result<String, Box<Response>> {
@@ -365,12 +370,20 @@ async fn read_validated_json_body(
 
 async fn proxy_loopback(
     state: &PhoneDevicePreviewState,
+    client: &PhoneDeliveryClient,
     ticket: &LiveAccessTicket,
     method: Method,
     path_and_query: &str,
     json_body: Option<Vec<u8>>,
     max_response_bytes: usize,
 ) -> Response {
+    if !owner_device_preview_admitted(&state.auth, client) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "owner_phone_device_preview_required",
+            "Device preview requires a listed owner phone pairing with orchestration:operate scope.",
+        );
+    }
     if let Err(resp) = check_ticket(ticket) {
         return *resp;
     }
@@ -386,7 +399,14 @@ async fn proxy_loopback(
     if let Some(body) = json_body {
         req = req.header(CONTENT_TYPE, "application/json").body(body);
     }
-    // Pre-send ticket check right before hitting loopback upstream.
+    // Pre-send ticket and live-pairing check right before hitting loopback upstream.
+    if !owner_device_preview_admitted(&state.auth, client) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "owner_phone_device_preview_required",
+            "Device preview requires a listed owner phone pairing with orchestration:operate scope.",
+        );
+    }
     if let Err(resp) = check_ticket(ticket) {
         return *resp;
     }
@@ -446,7 +466,15 @@ async fn proxy_loopback(
             "Upstream device response was truncated before Content-Length.",
         );
     }
-    // Post-read ticket check: refuse if remoteLiveAccess.devices was lowered while in flight.
+    // Post-read ticket and live-pairing check: refuse if remoteLiveAccess.devices was lowered or
+    // the phone pairing was revoked while the upstream request was in flight.
+    if !owner_device_preview_admitted(&state.auth, client) {
+        return error_json(
+            StatusCode::FORBIDDEN,
+            "owner_phone_device_preview_required",
+            "Device preview requires a listed owner phone pairing with orchestration:operate scope.",
+        );
+    }
     if let Err(resp) = check_ticket(ticket) {
         return *resp;
     }
@@ -494,6 +522,7 @@ struct ForwardDeviceListRequest {
 
 async fn get_state(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
     _headers: HeaderMap,
 ) -> Response {
@@ -506,6 +535,7 @@ async fn get_state(
     };
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::GET,
         "/api/device/state",
@@ -517,6 +547,7 @@ async fn get_state(
 
 async fn post_list(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
@@ -583,6 +614,7 @@ async fn post_list(
     };
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::POST,
         "/api/device/list",
@@ -594,6 +626,7 @@ async fn post_list(
 
 async fn post_action(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
@@ -611,6 +644,7 @@ async fn post_action(
     };
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::POST,
         "/api/device/action",
@@ -622,6 +656,7 @@ async fn post_action(
 
 async fn post_shutdown(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
     body: Body,
@@ -639,6 +674,7 @@ async fn post_shutdown(
     };
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::POST,
         "/api/device/shutdown",
@@ -650,6 +686,7 @@ async fn post_shutdown(
 
 async fn get_physical_ios_devices(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
 ) -> Response {
     if let Err(resp) = reject_any_query(query.as_deref()) {
@@ -661,6 +698,7 @@ async fn get_physical_ios_devices(
     };
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::GET,
         "/api/device/physical-ios/devices",
@@ -672,6 +710,7 @@ async fn get_physical_ios_devices(
 
 async fn get_physical_ios_screenshot(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     AxumPath(udid): AxumPath<String>,
     RawQuery(query): RawQuery,
 ) -> Response {
@@ -689,6 +728,7 @@ async fn get_physical_ios_screenshot(
     let path = format!("/api/device/physical-ios/{udid}/screenshot");
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::GET,
         &path,
@@ -700,6 +740,7 @@ async fn get_physical_ios_screenshot(
 
 async fn post_physical_ios_act(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     AxumPath(udid): AxumPath<String>,
     RawQuery(query): RawQuery,
     headers: HeaderMap,
@@ -723,6 +764,7 @@ async fn post_physical_ios_act(
     let path = format!("/api/device/physical-ios/{udid}/act");
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::POST,
         &path,
@@ -734,6 +776,7 @@ async fn post_physical_ios_act(
 
 async fn get_serve_sim_screenshot(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = match validate_hub_screenshot_query(query.as_deref()) {
@@ -747,6 +790,7 @@ async fn get_serve_sim_screenshot(
     let path_and_query = format!("/api/device-hub/vendor/serve-sim/api/screenshot?{query}");
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::GET,
         &path_and_query,
@@ -758,6 +802,7 @@ async fn get_serve_sim_screenshot(
 
 async fn get_serve_emu_screenshot(
     State(state): State<PhoneDevicePreviewState>,
+    axum::extract::ConnectInfo(PhoneAddr(client)): axum::extract::ConnectInfo<PhoneAddr>,
     RawQuery(query): RawQuery,
 ) -> Response {
     let query = match validate_hub_screenshot_query(query.as_deref()) {
@@ -771,6 +816,7 @@ async fn get_serve_emu_screenshot(
     let path_and_query = format!("/api/device-hub/vendor/serve-emu/api/screenshot?{query}");
     proxy_loopback(
         &state,
+        &client,
         &ticket,
         Method::GET,
         &path_and_query,

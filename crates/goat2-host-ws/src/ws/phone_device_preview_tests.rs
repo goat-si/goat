@@ -632,15 +632,20 @@ async fn p0_13_enforces_scopes_origin_live_access_list_udid_and_query_allowlists
         let v: serde_json::Value = resp.json().await.expect("json");
         assert_eq!(v["code"], "device_tool_update_forbidden");
     }
-    // Unknown field on PhoneDeviceListRequest rejected 400.
-    let resp = client
-        .post(format!("{base}/api/device/list"))
-        .header("x-test-phone", "owner")
-        .json(&json!({"unknownField": true}))
-        .send()
-        .await
-        .expect("unknown field");
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    // Unknown field or non-local retryHostId on PhoneDeviceListRequest rejected 400.
+    for bad in [
+        json!({"unknownField": true}),
+        json!({"retryHostId": "remote"}),
+    ] {
+        let resp = client
+            .post(format!("{base}/api/device/list"))
+            .header("x-test-phone", "owner")
+            .json(&bad)
+            .send()
+            .await
+            .expect("bad list payload");
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
 
     // Bad UDID & disallowed queries rejected 400.
     for bad in [
@@ -835,6 +840,15 @@ async fn p1_04_splits_read_only_avatar_and_media_gen_gets_onto_read_scope() {
         assert_eq!(resp.status(), StatusCode::FORBIDDEN, "path={path}");
     }
 
+    // TemporaryWeb may read local capabilities, but cannot pivot via ?machine=<peer>.
+    let resp = client
+        .get(format!("{base}/api/media-gen/capabilities?machine=peer-1"))
+        .header("x-test-phone", "temp-web")
+        .send()
+        .await
+        .expect("temp-web peer proxy");
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
     // Mutating routes STILL require `orchestration:operate` (reader gets 403).
     for (method, path) in [
         ("POST", "/api/bots/avatars"),
@@ -915,9 +929,10 @@ async fn p0_21_connectors_oauth_uses_verified_loopback_port_without_cors() {
         .expect("412 without host.json");
     assert_eq!(resp.status(), StatusCode::PRECONDITION_FAILED);
 
-    // After verified host.json is written -> 200 with loopback port.
+    // After verified mode-0600 host.json is written -> 200 with loopback port.
+    let host_json_path = h_disk.data_dir.join("host.json");
     std::fs::write(
-        h_disk.data_dir.join("host.json"),
+        &host_json_path,
         serde_json::to_vec(&json!({
             "pid": std::process::id(),
             "port": 46789,
@@ -926,6 +941,12 @@ async fn p0_21_connectors_oauth_uses_verified_loopback_port_without_cors() {
         .expect("json"),
     )
     .expect("write host.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&host_json_path, std::fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+    }
     let resp = client
         .post(format!("{base_disk}/api/connectors/oauth/login"))
         .header("x-test-phone", "owner")
