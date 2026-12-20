@@ -130,15 +130,15 @@ public struct SubagentRowView: View {
                 HStack(spacing: 8) {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         Text(row.title)
-                            .agentText(size: 14, weight: .medium, relativeTo: .subheadline)
+                            .agentText(size: 15, weight: .semibold, relativeTo: .subheadline)
                             .foregroundStyle(palette.foreground.color)
                             .lineLimit(1)
                         Text("·")
-                            .agentText(size: 12, relativeTo: .caption)
+                            .agentText(size: 13, relativeTo: .caption)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .accessibilityHidden(true)
                         Text(row.statusLabel)
-                            .agentText(size: 12, weight: .medium, relativeTo: .caption)
+                            .agentText(size: 13, weight: .medium, relativeTo: .caption)
                             .foregroundStyle(agentToneColor(row.tone, palette: palette, scheme: colorScheme))
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -146,7 +146,7 @@ public struct SubagentRowView: View {
                     Spacer(minLength: 0)
                     if let elapsed {
                         Text(elapsed)
-                            .agentText(size: 12, relativeTo: .caption, digits: true)
+                            .agentText(size: 13, relativeTo: .caption, digits: true)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                             .layoutPriority(1)
@@ -160,12 +160,12 @@ public struct SubagentRowView: View {
                 .frame(minHeight: 20)
                 HStack(spacing: 6) {
                     if let driver = details?.providerDriver ?? providerDriver {
-                        GoatProviderGlyph(provider: driver, size: 12)
+                        GoatProviderGlyph(provider: driver, size: 13)
                     } else {
-                        Image(systemName: "person.2").font(.system(size: 11))
+                        Image(systemName: "person.2").font(.system(size: 12))
                     }
                     if let label = agentMetadataLabel(metadata) {
-                        Text(label).agentText(size: 12, relativeTo: .caption).lineLimit(1)
+                        Text(label).agentText(size: 13, relativeTo: .caption).lineLimit(1)
                     }
                     if let branch = details?.branch, !branch.isEmpty {
                         workspaceItem("Branch", value: branch, symbol: "arrow.triangle.branch")
@@ -176,11 +176,11 @@ public struct SubagentRowView: View {
                 }
                 .foregroundStyle(palette.foregroundMuted.color)
                 if let memory = details?.memoryLabel {
-                    Text(memory).agentText(size: 12, relativeTo: .caption).foregroundStyle(palette.foregroundMuted.color)
+                    Text(memory).agentText(size: 13, relativeTo: .caption).foregroundStyle(palette.foregroundMuted.color)
                 }
                 if let detail = row.detail, !detail.isEmpty {
                     Text(detail)
-                        .agentText(size: 12, relativeTo: .caption)
+                        .agentText(size: 13, relativeTo: .caption)
                         // RN colors a failed agent's detail with the failed tone's adaptive rose (SubagentRow.tsx:118-126).
                         .foregroundStyle(row.tone == .failed
                             ? agentToneColor(.failed, palette: palette, scheme: colorScheme)
@@ -211,6 +211,8 @@ public struct SubagentRowView: View {
 public struct ThreadAgentsSheetView: View {
     @Environment(\.goatPalette) private var palette
     private let rows: [AgentSheetRow]
+    private let detailsByIndex: [Int: ThreadAgentRowDetails]
+    private let providerDriverByIndex: [Int: String]
     private let onClose: () -> Void
     private let onOpen: (AgentOpenTarget) -> Void
     private let onStop: (AgentStopTarget) -> Void
@@ -218,12 +220,16 @@ public struct ThreadAgentsSheetView: View {
 
     public init(
         rows: [AgentSheetRow],
+        detailsByIndex: [Int: ThreadAgentRowDetails] = [:],
+        providerDriverByIndex: [Int: String] = [:],
         stoppingAgentIDs: Set<String> = [],
         onClose: @escaping () -> Void,
         onOpen: @escaping (AgentOpenTarget) -> Void = { _ in },
         onStop: @escaping (AgentStopTarget) -> Void = { _ in }
     ) {
         self.rows = rows
+        self.detailsByIndex = detailsByIndex
+        self.providerDriverByIndex = providerDriverByIndex
         self.stoppingAgentIDs = stoppingAgentIDs
         self.onClose = onClose
         self.onOpen = onOpen
@@ -232,32 +238,42 @@ public struct ThreadAgentsSheetView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
+            ZStack {
                 Text("Agents")
                     .agentText(size: 18, weight: .semibold, relativeTo: .title3)
                     .foregroundStyle(palette.foreground.color)
-                    .padding(.leading, 20)
-                Spacer(minLength: 0)
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(palette.icon.color)
-                        .frame(width: 44, height: 44)
+                    .accessibilityAddTraits(.isHeader)
+                HStack {
+                    Spacer(minLength: 0)
+                    Button(action: onClose) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(palette.icon.color)
+                            .frame(width: 36, height: 36)
+                            .background(palette.card.color, in: Circle())
+                            .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
+                            .shadow(color: Color.black.opacity(0.08), radius: 4, x: 0, y: 1)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close agents")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close agents")
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
             if rows.isEmpty {
                 Text("No agents in this turn.")
                     .agentText(size: 14, relativeTo: .subheadline)
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 14)
+                    .padding(.top, 24)
             } else {
                 agentSheetList {
                     VStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
                             SubagentRowView(
                                 row: row.model,
                                 elapsed: row.elapsedLabel,
@@ -266,7 +282,9 @@ public struct ThreadAgentsSheetView: View {
                                 onOpen: row.openTarget.map { target in { onOpen(target) } },
                                 stop: zip2(row.stop, row.stopConfirmation).map { target, confirmation in
                                     SubagentRowStop(confirmation: confirmation, stopping: stoppingAgentIDs.contains(target.subagentID)) { onStop(target) }
-                                }
+                                },
+                                details: detailsByIndex[index],
+                                providerDriver: providerDriverByIndex[index]
                             )
                             Rectangle()
                                 .fill(palette.hairlineColor)

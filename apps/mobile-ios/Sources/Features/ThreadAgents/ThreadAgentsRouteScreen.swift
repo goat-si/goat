@@ -23,6 +23,8 @@ public struct ThreadAgentsRouteScreen: View {
         // Without stop permission RN hides Stop and says nothing (SubagentStopButton.tsx:23-33).
         content
         .background(palette.sheet.color)
+        .presentationDragIndicator(.visible)
+        .presentationCornerRadius(24)
         .navigationTitle("Agents")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

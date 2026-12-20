@@ -128,6 +128,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     ?? (rawModel["supportsReasoningEffort"] as? Bool)
                     ?? optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
                 let isDefault = (rawModel["isDefault"] as? Bool) ?? false
+                let subtitle = Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"])
+                let isLegacy = (rawModel["isLegacy"] as? Bool) ?? false
+                let isHidden = (rawModel["isHidden"] as? Bool) ?? false
+                let canHide = (rawModel["canHide"] as? Bool) ?? true
+                let isUnavailable = (rawModel["isUnavailable"] as? Bool) ?? false
 
                 if !instanceID.isEmpty, instanceMap[slug] == nil {
                     instanceMap[slug] = instanceID
@@ -141,7 +146,12 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                         optionDescriptors: optionDescriptors,
                         supportedRuntimeModes: supportedModes,
                         showsInteractionModeToggle: showsToggle,
-                        isDefault: isDefault
+                        isDefault: isDefault,
+                        subtitle: subtitle,
+                        isLegacy: isLegacy,
+                        isHidden: isHidden,
+                        canHide: canHide,
+                        isUnavailable: isUnavailable
                     ))
                     let efforts: [ReasoningEffortLevel] = supportsReasoning ? ReasoningEffortLevel.allCases : []
                     traits[slug] = ComposerModelTraits(

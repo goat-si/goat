@@ -40,6 +40,8 @@ public final class ThreadDetailViewModel {
     public internal(set) var isStagingAttachments: Bool = false
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
+    /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
+    public internal(set) var closedApprovalDecisionIDs: Set<String> = []
     public internal(set) var loadState: ThreadDetailLoadState = .idle
     public internal(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
     public internal(set) var outboxEntries: [OutboxMessageEntry] = [] {

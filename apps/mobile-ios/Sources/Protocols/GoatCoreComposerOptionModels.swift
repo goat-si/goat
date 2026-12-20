@@ -178,6 +178,16 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
     public let showsInteractionModeToggle: Bool
     /// RN `ModelOption.isDefault` (`ThreadSettingsModelStage.tsx:190`).
     public let isDefault: Bool
+    /// RN `ModelOption.subtitle` (sub-provider route disambiguation, `ThreadSettingsModelStage.tsx:195-199`).
+    public let subtitle: String?
+    /// RN `ModelOption.isLegacy` (`ThreadSettingsModelStage.tsx:191`, hidden unless "Show legacy models" or searching).
+    public let isLegacy: Bool
+    /// RN `ModelOption.isHidden` (`ThreadSettingsModelStage.tsx:192`, hidden unless "Manage hidden models").
+    public let isHidden: Bool
+    /// RN `ModelOption.canHide` (`ThreadSettingsModelStage.tsx:203`, allows toggling visibility in "Manage hidden models").
+    public let canHide: Bool
+    /// RN `ModelOption.isUnavailable` (`ThreadSettingsModelStage.tsx:193`, inert row).
+    public let isUnavailable: Bool
 
     public init(
         id: String,
@@ -187,7 +197,12 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         optionDescriptors: [ProviderOptionDescriptor] = [],
         supportedRuntimeModes: [ComposerRuntimeMode] = [],
         showsInteractionModeToggle: Bool = false,
-        isDefault: Bool = false
+        isDefault: Bool = false,
+        subtitle: String? = nil,
+        isLegacy: Bool = false,
+        isHidden: Bool = false,
+        canHide: Bool = true,
+        isUnavailable: Bool = false
     ) {
         self.id = id
         self.displayName = displayName
@@ -197,6 +212,11 @@ public struct ComposerModelOption: Identifiable, Sendable, Equatable, Hashable {
         self.supportedRuntimeModes = supportedRuntimeModes
         self.showsInteractionModeToggle = showsInteractionModeToggle
         self.isDefault = isDefault
+        self.subtitle = subtitle
+        self.isLegacy = isLegacy
+        self.isHidden = isHidden
+        self.canHide = canHide
+        self.isUnavailable = isUnavailable
     }
 }
 
