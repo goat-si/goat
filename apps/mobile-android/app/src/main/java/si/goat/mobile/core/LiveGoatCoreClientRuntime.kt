@@ -636,10 +636,13 @@ internal class LiveGoatCoreClientRuntime(
         return JSONObject().put("nodeId", safeNodeId).put("name", safeName)
     }
 
-    fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean {
-        val attached = resolveAttachedSocket(environmentId) ?: return false
+    fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
+        subscribeOnHostWithId(scopeId, environmentId, topic, params) != null
+
+    fun subscribeOnHostWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? {
+        val attached = resolveAttachedSocket(environmentId) ?: return null
         return runCatching {
-            bridge.subscribeStream(
+            val outbound = bridge.subscribeStream(
                 scopeId = scopeId,
                 environmentId = attached.environmentId,
                 socketId = attached.socketId,
@@ -649,8 +652,8 @@ internal class LiveGoatCoreClientRuntime(
                 cursor = null,
                 sendViaPen = true,
             )
-            true
-        }.getOrDefault(false)
+            outbound.subscriptionId?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     fun unsubscribeOnHost(environmentId: String?, subId: String) {

@@ -37,6 +37,11 @@ internal data class LiveProjectRecord(
     val archived: Boolean = false,
 )
 
+internal data class PhonePushTargetRecord(
+    val baseUrl: String,
+    val accountId: String,
+)
+
 internal class LiveGoatCoreClientFrames(
     private val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
@@ -79,6 +84,12 @@ internal class LiveGoatCoreClientFrames(
 
     private val previewFrameListeners = ConcurrentHashMap<String, Pair<String?, (JSONObject) -> Unit>>()
     private val liveViewControlListeners = ConcurrentHashMap<String, MutableSet<(JSONObject) -> Unit>>()
+    private val pushTargetsByEnv = ConcurrentHashMap<String, PhonePushTargetRecord>()
+    private val phoneIdsByEnv = ConcurrentHashMap<String, String>()
+
+    fun pushTargetFor(environmentId: String): PhonePushTargetRecord? = pushTargetsByEnv[environmentId]
+
+    fun phoneIdFor(environmentId: String): String? = phoneIdsByEnv[environmentId]
 
     fun registerPreviewFrameListener(
         subId: String,
@@ -161,6 +172,8 @@ internal class LiveGoatCoreClientFrames(
         usageAndCatalog.clearEnvironment(environmentId)
         threadModels.clearEnvironment(environmentId)
         terminalState.clearEnvironment(environmentId)
+        pushTargetsByEnv.remove(environmentId)
+        phoneIdsByEnv.remove(environmentId)
         notifyPreviewEnvironmentDisconnected(environmentId)
         publishCards()
         publishInbox()
@@ -239,6 +252,15 @@ internal class LiveGoatCoreClientFrames(
     private fun handlePhoneHello(environmentId: String, socketId: String, root: JSONObject) {
         val reportedEnv = root.optString("environmentId", "").trim()
         val label = root.optString("label", "").trim()
+        val phoneId = root.optString("phoneId", "").trim()
+        if (phoneId.isNotEmpty()) phoneIdsByEnv[environmentId] = phoneId
+        root.optJSONObject("push")?.let { pushObj ->
+            val baseUrl = pushObj.optString("baseUrl", "").trim()
+            val accountId = pushObj.optString("accountId", "").trim()
+            if (baseUrl.isNotEmpty() && accountId.isNotEmpty()) {
+                pushTargetsByEnv[environmentId] = PhonePushTargetRecord(baseUrl = baseUrl, accountId = accountId)
+            }
+        }
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
         botRoster.accept(environmentId, socketId, root)

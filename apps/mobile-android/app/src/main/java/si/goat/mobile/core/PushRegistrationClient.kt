@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 
 /**
@@ -36,60 +35,89 @@ interface PushRegistrationClient {
 
 internal interface LivePushGateway {
     suspend fun register(
-        environmentId: String,
-        pushToken: String,
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
         deviceId: String,
+        platform: String,
+        pushToken: String,
         environment: String,
+        entitlement: String,
     ): Boolean
 
     suspend fun unregister(
-        environmentId: String,
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
         deviceId: String,
+        entitlement: String,
     ): Boolean
 }
 
-internal class PenHttpPushGateway(
-    private val penHttp: LivePenHttp,
+/**
+ * Canonical Pen push gateway backed by Rust `PenPairingService` (`PUT /v1/push/devices/{deviceId}`
+ * and `DELETE /v1/push/devices/{deviceId}` with Ed25519 request proofs and relay origin policy).
+ */
+internal class PenRelayPushGateway(
+    private val bridge: NativeClientBridge,
 ) : LivePushGateway {
     override suspend fun register(
-        environmentId: String,
-        pushToken: String,
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
         deviceId: String,
+        platform: String,
+        pushToken: String,
         environment: String,
-    ): Boolean {
-        val body = JSONObject()
-            .put("platform", "android")
-            .put("pushToken", pushToken)
-            .put("deviceId", deviceId)
-            .put("environment", environment)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        val (status, _) = penHttp.post(environmentId, "/api/push/register", "application/json", body)
-        return status in 200..299
-    }
+        entitlement: String,
+    ): Boolean = bridge.registerPushDevice(
+        noiseKeyB64 = noiseKeyB64,
+        baseUrl = baseUrl,
+        accountId = accountId,
+        deviceId = deviceId,
+        platform = platform,
+        pushToken = pushToken,
+        environment = environment,
+        entitlement = entitlement,
+    )
 
     override suspend fun unregister(
-        environmentId: String,
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
         deviceId: String,
+        entitlement: String,
     ): Boolean {
-        val body = JSONObject()
-            .put("platform", "android")
-            .put("deviceId", deviceId)
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        val (status, _) = penHttp.post(environmentId, "/api/push/unregister", "application/json", body)
-        return status in 200..299
+        bridge.unregisterPushDevice(
+            noiseKeyB64 = noiseKeyB64,
+            baseUrl = baseUrl,
+            accountId = accountId,
+            deviceId = deviceId,
+            entitlement = entitlement,
+        )
+        return true
     }
 }
 
 internal class LiveFcmPushController(
     private val gateway: LivePushGateway,
     private val connectedEnvironments: () -> List<String>,
+    private val pushTargetForEnvironment: (String) -> PhonePushTargetRecord?,
+    private val noiseKeyForEnvironment: (String) -> String?,
     private val deviceIdForEnvironment: (String) -> String,
+    private val entitlementProvider: () -> String,
     private val onStateChanged: (PushRegistrationState) -> Unit,
     private val pushEnvironment: String = if (BuildConfig.DEBUG) "sandbox" else "production",
 ) : PushRegistrationClient {
 
+    private data class RegisteredTarget(
+        val baseUrl: String,
+        val accountId: String,
+        val deviceId: String,
+    )
+
+    private val lock = Any()
+    private val registeredTargetsByEnv = LinkedHashMap<String, RegisteredTarget>()
     private val _state = MutableStateFlow(PushRegistrationState())
     override val pushRegistrationState: StateFlow<PushRegistrationState> = _state.asStateFlow()
 
@@ -98,7 +126,7 @@ internal class LiveFcmPushController(
         environmentId: String?,
     ): CoreActionResult {
         val cleanToken = token.trim()
-        if (cleanToken.isEmpty() || cleanToken.length > 4096 || cleanToken.any { it.isISOControl() || it.isWhitespace() }) {
+        if (cleanToken.isEmpty() || cleanToken.length > 512 || cleanToken.any { it.isISOControl() || it.isWhitespace() }) {
             return CoreActionResult.Rejected("Invalid FCM push token.")
         }
         val targets = resolveTargets(environmentId)
@@ -106,20 +134,44 @@ internal class LiveFcmPushController(
             return CoreActionResult.Unavailable("No paired host is connected.")
         }
         val fingerprint = sha256Hex("android\n$cleanToken\n$pushEnvironment")
+        val entitlement = entitlementProvider()
         val newlyRegistered = LinkedHashSet<String>(_state.value.registeredEnvironments)
+        var anyPushTargetAdvertised = false
         var anySuccess = false
         for (envId in targets) {
+            val pushTarget = pushTargetForEnvironment(envId) ?: continue
+            anyPushTargetAdvertised = true
+            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
             val deviceId = deviceIdForEnvironment(envId).ifBlank { "android-phone" }
             val ok = runCatching {
-                gateway.register(envId, cleanToken, deviceId, pushEnvironment)
+                gateway.register(
+                    noiseKeyB64 = noiseKey,
+                    baseUrl = pushTarget.baseUrl,
+                    accountId = pushTarget.accountId,
+                    deviceId = deviceId,
+                    platform = "android",
+                    pushToken = cleanToken,
+                    environment = pushEnvironment,
+                    entitlement = entitlement,
+                )
             }.getOrDefault(false)
             if (ok) {
                 newlyRegistered.add(envId)
+                synchronized(lock) {
+                    registeredTargetsByEnv[envId] = RegisteredTarget(
+                        baseUrl = pushTarget.baseUrl,
+                        accountId = pushTarget.accountId,
+                        deviceId = deviceId,
+                    )
+                }
                 anySuccess = true
             }
         }
+        if (!anyPushTargetAdvertised) {
+            return CoreActionResult.Unavailable("Connected host has not advertised a push relay target.")
+        }
         if (!anySuccess) {
-            return CoreActionResult.Unavailable("Could not register push notifications with the connected host.")
+            return CoreActionResult.Unavailable("Could not register push notifications with the push relay.")
         }
         _state.update {
             it.copy(
@@ -141,9 +193,22 @@ internal class LiveFcmPushController(
             currentEnvs.isNotEmpty() -> currentEnvs.toList()
             else -> connectedEnvironments()
         }
+        val entitlement = entitlementProvider()
         for (envId in targets) {
-            val deviceId = deviceIdForEnvironment(envId).ifBlank { "android-phone" }
-            runCatching { gateway.unregister(envId, deviceId) }
+            val saved = synchronized(lock) { registeredTargetsByEnv.remove(envId) }
+            val target = saved ?: pushTargetForEnvironment(envId)?.let {
+                RegisteredTarget(it.baseUrl, it.accountId, deviceIdForEnvironment(envId).ifBlank { "android-phone" })
+            } ?: continue
+            val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
+            runCatching {
+                gateway.unregister(
+                    noiseKeyB64 = noiseKey,
+                    baseUrl = target.baseUrl,
+                    accountId = target.accountId,
+                    deviceId = target.deviceId,
+                    entitlement = entitlement,
+                )
+            }
         }
         _state.update { current ->
             val remaining = if (!environmentId.isNullOrBlank()) {
@@ -161,12 +226,8 @@ internal class LiveFcmPushController(
         return CoreActionResult.Accepted
     }
 
-    fun isRegisteredFor(environmentId: String): Boolean {
-        val current = _state.value
-        return current.registered && (environmentId in current.registeredEnvironments)
-    }
-
     fun clearEnvironment(environmentId: String) {
+        synchronized(lock) { registeredTargetsByEnv.remove(environmentId) }
         _state.update { current ->
             if (environmentId !in current.registeredEnvironments) return@update current
             val remaining = current.registeredEnvironments - environmentId

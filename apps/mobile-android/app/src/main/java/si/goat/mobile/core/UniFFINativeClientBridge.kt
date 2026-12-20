@@ -325,6 +325,118 @@ class UniFFINativeClientBridge private constructor(
         penPairingService?.let { svc -> runCatching { invokeInstance(svc, "pairClose", pairingId) } }
     }
 
+    override fun startDeviceLogin(
+        noiseKeyB64: String,
+        loginUrl: String,
+        provider: String,
+        deviceName: String,
+        timeoutMs: Long,
+    ): String {
+        val svc = penPairingService ?: error("PenPairingService unavailable")
+        return invokeInstance(
+            svc,
+            "startDeviceLogin",
+            noiseKeyB64,
+            loginUrl,
+            provider,
+            deviceName,
+            timeoutMs.toULong(),
+        ) as? String ?: error("PenPairingService.startDeviceLogin returned null")
+    }
+
+    override fun pollDeviceToken(
+        noiseKeyB64: String,
+        loginUrl: String,
+        deviceCode: String,
+        timeoutMs: Long,
+    ): String {
+        val svc = penPairingService ?: error("PenPairingService unavailable")
+        return invokeInstance(
+            svc,
+            "pollDeviceToken",
+            noiseKeyB64,
+            loginUrl,
+            deviceCode,
+            timeoutMs.toULong(),
+        ) as? String ?: error("PenPairingService.pollDeviceToken returned null")
+    }
+
+    override fun requestAccountPhoneAdmit(
+        dial: PenPairingDialRequest,
+        assertionJson: String,
+        deviceName: String,
+        platform: String,
+    ): String {
+        val svc = penPairingService ?: error("PenPairingService unavailable")
+        val ffiDial = constructRecord(
+            Class.forName("$PKG.PenServiceDial"),
+            dial.nodeId,
+            dial.remoteNoisePubB64,
+            dial.localNoiseKeyB64,
+            dial.relays,
+            dial.direct,
+            dial.service,
+            dial.timeoutMs,
+        )
+        return invokeInstance(
+            svc,
+            "requestAccountPhoneAdmit",
+            ffiDial,
+            assertionJson,
+            deviceName,
+            platform,
+        ) as? String ?: error("PenPairingService.requestAccountPhoneAdmit returned null")
+    }
+
+    override fun registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ): Boolean {
+        val svc = penPairingService ?: error("PenPairingService unavailable")
+        val raw = invokeInstance(
+            svc,
+            "registerPushDevice",
+            noiseKeyB64,
+            baseUrl,
+            accountId,
+            deviceId,
+            platform,
+            pushToken,
+            environment,
+            entitlement,
+            timeoutMs.toULong(),
+        ) ?: error("PenPairingService.registerPushDevice returned null")
+        return readBoolean(raw, "registered", true)
+    }
+
+    override fun unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: Long,
+    ) {
+        val svc = penPairingService ?: error("PenPairingService unavailable")
+        invokeInstance(
+            svc,
+            "unregisterPushDevice",
+            noiseKeyB64,
+            baseUrl,
+            accountId,
+            deviceId,
+            entitlement,
+            timeoutMs.toULong(),
+        )
+    }
+
     override fun queryShellCards(environmentId: String?, limit: Int): List<NativeShellCardRecord> =
         runCatching {
             val generation = UniFFIReflectionSupport.toLongOrNull(

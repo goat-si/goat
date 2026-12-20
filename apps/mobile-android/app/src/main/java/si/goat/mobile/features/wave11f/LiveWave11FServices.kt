@@ -18,6 +18,7 @@ import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.LiveViewHostRpc
+import java.net.URLEncoder
 import java.util.Collections
 import java.util.UUID
 import si.goat.mobile.features.conversationfind.HistoryHitSource
@@ -181,65 +182,77 @@ private class LiveRemoteBrowserSource(
     override fun connect(threadId: String, viewModel: RemoteBrowserViewModel): AutoCloseable {
         val parsed = HostScopedThreadId.parse(threadId)
         val envId = parsed.environmentId.ifBlank { null }
-        val subId = "preview-browser-${UUID.randomUUID()}"
         val surfaceName = viewModel.uiState.value.control.surface.name.lowercase()
-        val frameListener = liveRpc?.registerPreviewFrameListener(subId) { root ->
-            val event = root.optJSONObject("event") ?: root
-            when (event.optString("type", "").lowercase()) {
-                "frame" -> {
-                    val b64 = event.optString("data", "").trim()
-                    val bytes = decodeBase64Strict(b64) ?: return@registerPreviewFrameListener
-                    val width = event.optInt("width", 0)
-                    val height = event.optInt("height", 0)
-                    val viewportWidth = if (event.has("viewportWidth") && !event.isNull("viewportWidth")) {
-                        event.optInt("viewportWidth", 0).takeIf { it > 0 }
-                    } else {
-                        null
-                    }
-                    val viewportHeight = if (event.has("viewportHeight") && !event.isNull("viewportHeight")) {
-                        event.optInt("viewportHeight", 0).takeIf { it > 0 }
-                    } else {
-                        null
-                    }
-                    val capturedAt = if (event.has("capturedAt") && !event.isNull("capturedAt")) {
-                        event.optLong("capturedAt", -1L).takeIf { it >= 0L }
-                    } else {
-                        null
-                    }
-                    val cursorObj = event.optJSONObject("cursor")
-                    val cursor = cursorObj?.let { c ->
-                        val fx = c.optDouble("fx", Double.NaN)
-                        val fy = c.optDouble("fy", Double.NaN)
-                        if (fx.isFinite() && fy.isFinite()) {
-                            RemoteBrowserCursor(
-                                fx = fx,
-                                fy = fy,
-                                phase = c.optString("phase", "").ifBlank { null },
-                            )
+        val scopeId = "preview:$surfaceName:${parsed.compositeId}"
+        // Never include reserved wire key "subId" in subscribe params; Rust HostRpcClientHandle
+        // assigns and returns the canonical subscriptionId on NativeRpcOutboundFrame.
+        val assignedSubId = liveRpc?.subscribeLiveViewTopicWithId(
+            scopeId = scopeId,
+            environmentId = envId,
+            topic = "subscribe_preview_frames",
+            params = JSONObject()
+                .put("threadId", parsed.threadId)
+                .put("surface", surfaceName),
+        )
+        val frameListener = assignedSubId?.let { subId ->
+            liveRpc?.registerPreviewFrameListener(subId) { root ->
+                val event = root.optJSONObject("event") ?: root
+                when (event.optString("type", "").lowercase()) {
+                    "frame" -> {
+                        val b64 = event.optString("data", "").trim()
+                        val bytes = decodeBase64Strict(b64) ?: return@registerPreviewFrameListener
+                        val width = event.optInt("width", 0)
+                        val height = event.optInt("height", 0)
+                        val viewportWidth = if (event.has("viewportWidth") && !event.isNull("viewportWidth")) {
+                            event.optInt("viewportWidth", 0).takeIf { it > 0 }
                         } else {
                             null
                         }
+                        val viewportHeight = if (event.has("viewportHeight") && !event.isNull("viewportHeight")) {
+                            event.optInt("viewportHeight", 0).takeIf { it > 0 }
+                        } else {
+                            null
+                        }
+                        val capturedAt = if (event.has("capturedAt") && !event.isNull("capturedAt")) {
+                            event.optLong("capturedAt", -1L).takeIf { it >= 0L }
+                        } else {
+                            null
+                        }
+                        val cursorObj = event.optJSONObject("cursor")
+                        val cursor = cursorObj?.let { c ->
+                            val fx = c.optDouble("fx", Double.NaN)
+                            val fy = c.optDouble("fy", Double.NaN)
+                            if (fx.isFinite() && fy.isFinite()) {
+                                RemoteBrowserCursor(
+                                    fx = fx,
+                                    fy = fy,
+                                    phase = c.optString("phase", "").ifBlank { null },
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                        viewModel.onFrame(
+                            RemoteBrowserFrame.Image(
+                                seq = event.optLong("seq", 0L),
+                                width = width,
+                                height = height,
+                                viewportWidth = viewportWidth,
+                                viewportHeight = viewportHeight,
+                                mime = event.optString("mime", "image/jpeg").ifBlank { "image/jpeg" },
+                                bytes = bytes,
+                                capturedAtMs = capturedAt,
+                                cursor = cursor,
+                            ),
+                        )
                     }
-                    viewModel.onFrame(
-                        RemoteBrowserFrame.Image(
-                            seq = event.optLong("seq", 0L),
-                            width = width,
-                            height = height,
-                            viewportWidth = viewportWidth,
-                            viewportHeight = viewportHeight,
-                            mime = event.optString("mime", "image/jpeg").ifBlank { "image/jpeg" },
-                            bytes = bytes,
-                            capturedAtMs = capturedAt,
-                            cursor = cursor,
-                        ),
-                    )
-                }
-                "unavailable" -> {
-                    val reason = event.optString("reason", "unavailable").ifBlank { "unavailable" }
-                    if (reason == "disconnected") {
-                        viewModel.onDisconnected()
-                    } else {
-                        viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
+                    "unavailable" -> {
+                        val reason = event.optString("reason", "unavailable").ifBlank { "unavailable" }
+                        if (reason == "disconnected") {
+                            viewModel.onDisconnected()
+                        } else {
+                            viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
+                        }
                     }
                 }
             }
@@ -270,23 +283,14 @@ private class LiveRemoteBrowserSource(
                 ),
             )
         }
-        val subscribed = liveRpc?.subscribeLiveViewTopic(
-            scopeId = "preview:$surfaceName:${parsed.compositeId}",
-            environmentId = envId,
-            topic = "subscribe_preview_frames",
-            params = JSONObject()
-                .put("subId", subId)
-                .put("threadId", parsed.threadId)
-                .put("surface", surfaceName),
-        ) == true
-        if (!subscribed) {
+        if (assignedSubId == null) {
             viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
         }
         return AutoCloseable {
             frameListener?.close()
             controlListener?.close()
-            if (subscribed) {
-                liveRpc?.unsubscribeLiveViewTopic(envId, subId)
+            if (assignedSubId != null) {
+                liveRpc?.unsubscribeLiveViewTopic(envId, assignedSubId)
             }
         }
     }
@@ -323,34 +327,87 @@ private fun encodeLiveViewInputEvent(input: RemoteBrowserInput): JSONObject = wh
         .put("ignoreCache", false)
 }
 
-private fun encodePhoneRelayInput(input: DeviceInput): JSONObject? {
-    fun norm(v: Double): Int = (v.coerceIn(0.0, 1.0) * 10_000.0).roundToInt().coerceIn(0, 10_000)
-    return when (input) {
-        is DeviceInput.Tap -> JSONObject()
+private fun encodePhysicalIosActCommand(input: DeviceInput): JSONObject? = when (input) {
+    is DeviceInput.Tap -> JSONObject()
+        .put("type", "tap")
+        .put("x", input.x.coerceIn(0.0, 1.0))
+        .put("y", input.y.coerceIn(0.0, 1.0))
+    is DeviceInput.Touch -> when (input.phase) {
+        DeviceTouchPhase.END -> null
+        DeviceTouchPhase.BEGIN, DeviceTouchPhase.MOVE -> JSONObject()
             .put("type", "tap")
-            .put("x", norm(input.x))
-            .put("y", norm(input.y))
-        is DeviceInput.Touch -> when (input.phase) {
-            DeviceTouchPhase.END -> JSONObject().put("type", "releaseHid")
-            DeviceTouchPhase.BEGIN, DeviceTouchPhase.MOVE -> JSONObject()
-                .put("type", "tap")
-                .put("x", norm(input.x))
-                .put("y", norm(input.y))
-        }
-        is DeviceInput.Swipe -> JSONObject()
-            .put("type", "swipe")
-            .put("x1", norm(input.x1))
-            .put("y1", norm(input.y1))
-            .put("x2", norm(input.x2))
-            .put("y2", norm(input.y2))
-            .put("durationMs", input.durationMs.coerceIn(1L, 5_000L))
-        is DeviceInput.Button -> when (input.button) {
-            DeviceHardwareButton.HOME -> JSONObject().put("type", "button").put("name", "home")
-            DeviceHardwareButton.APP_SWITCHER -> JSONObject().put("type", "button").put("name", "appSwitcher")
-            DeviceHardwareButton.BACK -> JSONObject().put("type", "button").put("name", "back")
-            DeviceHardwareButton.ROTATE -> null
-        }
+            .put("x", input.x.coerceIn(0.0, 1.0))
+            .put("y", input.y.coerceIn(0.0, 1.0))
     }
+    is DeviceInput.Swipe -> JSONObject()
+        .put("type", "swipe")
+        .put("x1", input.x1.coerceIn(0.0, 1.0))
+        .put("y1", input.y1.coerceIn(0.0, 1.0))
+        .put("x2", input.x2.coerceIn(0.0, 1.0))
+        .put("y2", input.y2.coerceIn(0.0, 1.0))
+        .put("durationMs", input.durationMs.coerceIn(1L, 5_000L))
+    is DeviceInput.Button -> when (input.button) {
+        DeviceHardwareButton.HOME -> JSONObject().put("type", "button").put("name", "home")
+        DeviceHardwareButton.APP_SWITCHER -> JSONObject()
+            .put("type", "swipe")
+            .put("x1", 0.5)
+            .put("y1", 0.98)
+            .put("x2", 0.5)
+            .put("y2", 0.55)
+            .put("durationMs", 450)
+        DeviceHardwareButton.BACK -> JSONObject().put("type", "button").put("name", "back")
+        DeviceHardwareButton.ROTATE -> null
+    }
+}
+
+private fun urlEncodeSegment(value: String): String =
+    URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+
+/** Natural image size from PNG IHDR or JPEG SOF markers (mirrors RN parsePhysicalIosImageDimensions & iOS imageDimensions). */
+internal fun parsePreviewImageDimensions(bytes: ByteArray): Pair<Int, Int>? {
+    fun u16(offset: Int): Int =
+        if (offset + 1 < bytes.size) ((bytes[offset].toInt() and 0xFF) shl 8) or (bytes[offset + 1].toInt() and 0xFF) else 0
+    fun u32(offset: Int): Int = (u16(offset) shl 16) or u16(offset + 2)
+
+    if (bytes.size >= 24 &&
+        (bytes[0].toInt() and 0xFF) == 0x89 &&
+        bytes[1].toInt() == 0x50 &&
+        bytes[2].toInt() == 0x4E &&
+        bytes[3].toInt() == 0x47 &&
+        bytes[12].toInt() == 0x49 &&
+        bytes[13].toInt() == 0x48 &&
+        bytes[14].toInt() == 0x44 &&
+        bytes[15].toInt() == 0x52
+    ) {
+        val w = u32(16)
+        val h = u32(20)
+        return if (w > 0 && h > 0) w to h else null
+    }
+    if (bytes.size < 4 || (bytes[0].toInt() and 0xFF) != 0xFF || (bytes[1].toInt() and 0xFF) != 0xD8) return null
+    var offset = 2
+    while (offset + 4 <= bytes.size) {
+        if ((bytes[offset].toInt() and 0xFF) != 0xFF) {
+            offset += 1
+            continue
+        }
+        val marker = bytes[offset + 1].toInt() and 0xFF
+        if (marker == 0xD9 || marker == 0xDA) break
+        if (marker == 0x00 || marker == 0x01 || marker in 0xD0..0xD8) {
+            offset += 2
+            continue
+        }
+        val length = u16(offset + 2)
+        if (length < 2 || offset + 2 + length > bytes.size) break
+        val isSof = marker in 0xC0..0xC3 || marker in 0xC5..0xC7 || marker in 0xC9..0xCB || marker in 0xCD..0xCF
+        if (isSof) {
+            if (length < 7 || offset + 9 > bytes.size) break
+            val h = u16(offset + 5)
+            val w = u16(offset + 7)
+            return if (w > 0 && h > 0) w to h else null
+        }
+        offset += 2 + length
+    }
+    return null
 }
 
 private class LiveDevicePreviewSource(
@@ -370,50 +427,54 @@ private class LiveDevicePreviewSource(
 
     override val client: DevicePreviewClient = object : DevicePreviewClient {
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) {
-            val relayInput = encodePhoneRelayInput(input) ?: return
-            val req = JSONObject().apply {
-                put("kind", "phoneInput")
-                put("deviceId", key.deviceId)
-                key.hostId.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
-                put("input", relayInput)
+            val selected = _devices.value.orEmpty().firstOrNull { it.key == key }
+            val envId = key.hostId.takeIf { it.isNotBlank() && it != "local" }
+            val (path, body) = if (selected?.physical == true && selected.platform == DevicePlatform.IOS) {
+                val cmd = encodePhysicalIosActCommand(input) ?: return
+                "/api/device/physical-ios/${urlEncodeSegment(key.deviceId)}/act" to JSONObject().put("command", cmd).toString()
+            } else {
+                val cmd = encodePhysicalIosActCommand(input) ?: return
+                "/api/device/action" to JSONObject()
+                    .put("hostId", key.hostId)
+                    .put("deviceId", key.deviceId)
+                    .put("action", cmd)
+                    .toString()
             }
-            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+            val res = liveRpc?.performDeviceHttpPost(envId, path, body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun shutdown(key: DevicePreviewKey) {
-            val req = JSONObject().apply {
-                put("kind", "phoneInput")
-                put("deviceId", key.deviceId)
-                key.hostId.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
-                put("input", JSONObject().put("type", "releaseHid"))
-            }
-            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+            val envId = key.hostId.takeIf { it.isNotBlank() && it != "local" }
+            val body = JSONObject()
+                .put("hostId", key.hostId)
+                .put("deviceId", key.deviceId)
+                .toString()
+            val res = liveRpc?.performDeviceHttpPost(envId, "/api/device/shutdown", body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun retryHost(hostId: String) {
-            val req = JSONObject().apply {
-                put("kind", "list")
+            val body = JSONObject().apply {
                 hostId.takeIf { it.isNotBlank() }?.let { put("retryHostId", it) }
-            }
-            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+            }.toString()
+            val res = liveRpc?.performDeviceHttpPost(null, "/api/device/list", body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             when (res) {
                 is CoreValueResult.Failure -> error(res.message)
-                is CoreValueResult.Success -> applyListResponse(res.value, fallbackThreadId = null)
+                is CoreValueResult.Success -> applyStateResponse(res.value, fallbackThreadId = null)
             }
         }
 
         override suspend fun inspectDeviceTools() {
-            val req = JSONObject().put("kind", "list").put("inspectOnly", true)
-            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+            val body = JSONObject().put("inspectOnly", true).toString()
+            val res = liveRpc?.performDeviceHttpPost(null, "/api/device/list", body)
                 ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
             when (res) {
                 is CoreValueResult.Failure -> error(res.message)
-                is CoreValueResult.Success -> applyListResponse(res.value, fallbackThreadId = null)
+                is CoreValueResult.Success -> applyStateResponse(res.value, fallbackThreadId = null)
             }
         }
     }
@@ -442,24 +503,24 @@ private class LiveDevicePreviewSource(
                 val selected = snap.selected
                 if (snap.isStreamMounted && selected != null) {
                     val gen = snap.streamGeneration
-                    val req = JSONObject().apply {
-                        put("kind", "phoneFrame")
-                        put("deviceId", selected.deviceId)
-                        selected.hostId.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
-                    }
-                    val res = liveRpc?.performLiveViewRpc(
-                        envId,
-                        "device_settings",
-                        JSONObject().put("request", req),
-                        "crq-${UUID.randomUUID()}",
-                    ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+                    val path = screenshotPathFor(selected)
+                    val res = liveRpc?.fetchDeviceHttpBytes(envId, path)
+                        ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
                     val nextDelayMs = when (res) {
                         is CoreValueResult.Failure -> {
                             viewModel.onStreamError(selected.key, gen, res.message)
                             physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
                         }
                         is CoreValueResult.Success -> {
-                            applyPhoneFrameResponse(viewModel, selected.key, gen, res.value)
+                            val bytes = res.value.first
+                            if (bytes.isEmpty()) {
+                                viewModel.onStreamError(selected.key, gen, "No device preview frame available.")
+                                physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
+                            } else {
+                                val dims = parsePreviewImageDimensions(bytes)
+                                viewModel.onFrame(selected.key, gen, bytes, dims?.first ?: 0, dims?.second ?: 0)
+                                PHYSICAL_IOS_POLL_INTERVAL_MS
+                            }
                         }
                     }
                     delay(nextDelayMs)
@@ -475,24 +536,29 @@ private class LiveDevicePreviewSource(
         }
     }
 
+    private fun screenshotPathFor(device: DevicePreview): String {
+        val encodedId = urlEncodeSegment(device.deviceId)
+        if (device.physical && device.platform == DevicePlatform.IOS) {
+            return "/api/device/physical-ios/$encodedId/screenshot"
+        }
+        val vendor = if (device.platform == DevicePlatform.ANDROID) "serve-emu" else "serve-sim"
+        val hostQuery = device.hostId.takeIf { it.isNotBlank() }?.let { "&hostId=${urlEncodeSegment(it)}" }.orEmpty()
+        return "/api/device-hub/vendor/$vendor/api/screenshot?device=$encodedId$hostQuery"
+    }
+
     private suspend fun refreshDevices(fallbackThreadId: String?, environmentId: String?) {
-        val req = JSONObject().put("kind", "list")
-        val res = liveRpc?.performLiveViewRpc(
-            environmentId,
-            "device_settings",
-            JSONObject().put("request", req),
-            "crq-${UUID.randomUUID()}",
-        ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+        val res = liveRpc?.performDeviceHttpGet(environmentId, "/api/device/state")
+            ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
         when (res) {
             is CoreValueResult.Failure -> {
                 _loadError.value = res.message
                 for (vm in activeViewModels) vm.setLoadError(res.message)
             }
-            is CoreValueResult.Success -> applyListResponse(res.value, fallbackThreadId)
+            is CoreValueResult.Success -> applyStateResponse(res.value, fallbackThreadId)
         }
     }
 
-    private fun applyListResponse(rawJson: String, fallbackThreadId: String?) {
+    private fun applyStateResponse(rawJson: String, fallbackThreadId: String?) {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return
         val payload = root.optJSONObject("deviceSettings") ?: root
         val parsedDevices = parseDevicePreviews(payload, fallbackThreadId)
@@ -504,35 +570,6 @@ private class LiveDevicePreviewSource(
             vm.setHostState(parsedHostState)
             vm.setDevices(parsedDevices)
         }
-    }
-
-    private fun applyPhoneFrameResponse(
-        viewModel: DevicePreviewViewModel,
-        key: DevicePreviewKey,
-        generation: Long,
-        rawJson: String,
-    ): Long {
-        val root = runCatching { JSONObject(rawJson) }.getOrNull()
-        val payload = root?.optJSONObject("deviceSettings") ?: root
-        if (payload == null) {
-            viewModel.onStreamError(key, generation, "Malformed device frame response.")
-            return physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
-        }
-        if (payload.optBoolean("secureScreen", false)) {
-            viewModel.onStreamError(key, generation, "Device screen is protected.")
-            return PHYSICAL_IOS_POLL_INTERVAL_MS
-        }
-        val frameObj = payload.optJSONObject("frame") ?: payload
-        val b64 = frameObj.optString("dataBase64", frameObj.optString("data", "")).trim()
-        val bytes = decodeBase64Strict(b64)
-        if (bytes == null || bytes.isEmpty()) {
-            viewModel.onStreamError(key, generation, "No device preview frame available.")
-            return physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
-        }
-        val width = frameObj.optInt("width", 0)
-        val height = frameObj.optInt("height", 0)
-        viewModel.onFrame(key, generation, bytes, width, height)
-        return PHYSICAL_IOS_POLL_INTERVAL_MS
     }
 
     private fun parseDevicePreviews(payload: JSONObject, fallbackThreadId: String?): List<DevicePreview> {

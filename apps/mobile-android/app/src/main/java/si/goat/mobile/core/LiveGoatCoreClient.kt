@@ -54,6 +54,7 @@ class LiveGoatCoreClient private constructor(
     ThreadsTerminalClient,
     LiveTerminalStreamClient,
     PushRegistrationClient,
+    OAuthCallbackClient,
     LiveViewHostRpc,
     GitHostCalls by surfaces,
     NotesHostCalls by surfaces,
@@ -193,6 +194,7 @@ class LiveGoatCoreClient private constructor(
             hostFor = { pairingController.getHost(it) },
             identityFor = { pairingController.phoneIdentityFor(it) },
             socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
+            ioDispatcher = ioDispatcher,
             execute = penHttpExecutorOverride,
         )
     } else {
@@ -201,23 +203,13 @@ class LiveGoatCoreClient private constructor(
             hostFor = { pairingController.getHost(it) },
             identityFor = { pairingController.phoneIdentityFor(it) },
             socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
+            ioDispatcher = ioDispatcher,
         )
     }
 
-    private val pushController: LiveFcmPushController = LiveFcmPushController(
-        gateway = pushGatewayOverride ?: PenHttpPushGateway(penHttp),
-        connectedEnvironments = { runtime.connectedEnvironmentIds() },
-        deviceIdForEnvironment = { envId ->
-            pairingController.getHost(envId)?.deviceId?.takeIf { it.isNotBlank() }
-                ?: runCatching { pairingController.getOrCreatePhoneIdentity().nodeId }.getOrDefault("android-phone")
-        },
-        onStateChanged = { nextState ->
-            pushRegisteredFlag = nextState.registered
-            runtime.reportPresenceForAll()
-        },
-    )
-
     internal val cloudAuthController = LiveCloudAuthAndQrController(
+        bridge = bridge,
+        penChannel = penChannel,
         secretStore = secretStore,
         pairingControllerProvider = { pairingController },
         penHttp = penHttp,
@@ -237,7 +229,31 @@ class LiveGoatCoreClient private constructor(
                 true
             }.getOrDefault(false)
         },
+        ioDispatcher = ioDispatcher,
         clockMs = clockMs,
+    )
+
+    private val pushController: LiveFcmPushController = LiveFcmPushController(
+        gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge),
+        connectedEnvironments = { runtime.connectedEnvironmentIds() },
+        pushTargetForEnvironment = { envId -> runtime.frames.pushTargetFor(envId) },
+        noiseKeyForEnvironment = { envId ->
+            val host = pairingController.getHost(envId)
+            runCatching {
+                if (host != null) pairingController.phoneIdentityFor(host).noiseKeyB64
+                else pairingController.getOrCreatePhoneIdentity().noiseKeyB64
+            }.getOrNull()
+        },
+        deviceIdForEnvironment = { envId ->
+            runtime.frames.phoneIdFor(envId)?.takeIf { it.isNotBlank() }
+                ?: pairingController.getHost(envId)?.deviceId?.takeIf { it.isNotBlank() }
+                ?: runCatching { pairingController.getOrCreatePhoneIdentity().nodeId }.getOrDefault("android-phone")
+        },
+        entitlementProvider = { cloudAuthController.currentEntitlement() },
+        onStateChanged = { nextState ->
+            pushRegisteredFlag = nextState.registered
+            runtime.reportPresenceForAll()
+        },
     )
     private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
         ::reconnectHostById, penHttp)
@@ -720,7 +736,7 @@ class LiveGoatCoreClient private constructor(
     override suspend fun unregisterFcmPushToken(environmentId: String?): CoreActionResult =
         pushController.unregisterFcmPushToken(environmentId)
 
-    suspend fun handleOAuthCallback(callbackUrl: String) = cloudAuthController.completeOAuthCallback(callbackUrl)
+    override suspend fun handleOAuthCallback(callbackUrl: String) = cloudAuthController.completeOAuthCallback(callbackUrl)
     override suspend fun loadPullRequests(filter: PrFilter) = devSurfaces.loadPullRequests(filter)
     override suspend fun loadPullRequestDetail(prId: String) = devSurfaces.loadPullRequestDetail(prId)
     override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = devSurfaces.setPullRequestWatched(prId, watched)
@@ -777,6 +793,9 @@ class LiveGoatCoreClient private constructor(
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         runtime.subscribeOnHost(scopeId, environmentId, topic, params)
 
+    override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? =
+        runtime.subscribeOnHostWithId(scopeId, environmentId, topic, params)
+
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
         runtime.unsubscribeOnHost(environmentId, subId)
     }
@@ -786,6 +805,40 @@ class LiveGoatCoreClient private constructor(
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         runtime.frames.registerLiveViewControlListener(threadId, listener)
+
+    override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            val (status, body) = penHttp.get(envId, path)
+            if (status in 200..299) CoreValueResult.Success(body)
+            else CoreValueResult.Failure("Device request failed (HTTP $status).")
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
+        }
+    }
+
+    override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            val (status, body) = penHttp.post(envId, path, "application/json", bodyJson.toByteArray(Charsets.UTF_8))
+            if (status in 200..299) CoreValueResult.Success(body)
+            else CoreValueResult.Failure("Device request failed (HTTP $status).")
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
+        }
+    }
+
+    override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            CoreValueResult.Success(penHttp.fetchBytes(envId, path))
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device preview screenshot failed.", isUnavailable = true)
+        }
+    }
 
     // ---- Dual-SQLite 0xdead10cc Lifecycle & Memory Trim ----
 

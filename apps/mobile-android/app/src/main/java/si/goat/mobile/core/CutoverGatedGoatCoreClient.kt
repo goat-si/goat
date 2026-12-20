@@ -58,6 +58,7 @@ class CutoverGatedGoatCoreClient private constructor(
     ThreadsTerminalClient by delegates,
     LiveTerminalStreamClient by delegates,
     PushRegistrationClient by delegates,
+    OAuthCallbackClient by delegates,
     GitHostCalls by delegates,
     NotesHostCalls by delegates,
     MediaHostCalls by delegates,

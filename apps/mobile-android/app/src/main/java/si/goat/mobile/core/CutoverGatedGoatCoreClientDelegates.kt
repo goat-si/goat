@@ -101,6 +101,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
     ThreadsTerminalClient,
     LiveTerminalStreamClient,
     PushRegistrationClient,
+    OAuthCallbackClient,
     LiveViewHostRpc {
 
     lateinit var resolveClient: suspend () -> GoatCoreClient?
@@ -263,6 +264,13 @@ internal class CutoverGatedGoatCoreClientDelegates(
         return client.unregisterFcmPushToken(environmentId)
     }
 
+    // OAuthCallbackClient
+    override suspend fun handleOAuthCallback(callbackUrl: String): CoreValueResult<CloudAccountSnapshot> {
+        val client = resolveClient() as? OAuthCallbackClient
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "OAuth sign-in is unavailable." }, isUnavailable = true)
+        return client.handleOAuthCallback(callbackUrl)
+    }
+
     // LiveViewHostRpc
     override val liveViewDispatcher: kotlinx.coroutines.CoroutineDispatcher
         get() = (currentClient() as? LiveViewHostRpc)?.liveViewDispatcher ?: kotlinx.coroutines.Dispatchers.IO
@@ -276,6 +284,9 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         (currentClient() as? LiveViewHostRpc)?.subscribeLiveViewTopic(scopeId, environmentId, topic, params) == true
 
+    override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? =
+        (currentClient() as? LiveViewHostRpc)?.subscribeLiveViewTopicWithId(scopeId, environmentId, topic, params)
+
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
         (currentClient() as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(environmentId, subId)
     }
@@ -285,6 +296,24 @@ internal class CutoverGatedGoatCoreClientDelegates(
 
     override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
         (currentClient() as? LiveViewHostRpc)?.registerLiveViewControlListener(threadId, listener) ?: AutoCloseable {}
+
+    override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.performDeviceHttpGet(environmentId, path)
+    }
+
+    override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.performDeviceHttpPost(environmentId, path, bodyJson)
+    }
+
+    override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
+        val client = resolveClient() as? LiveViewHostRpc
+            ?: return CoreValueResult.Failure(gateMessage().ifBlank { "Device preview HTTP is unavailable." }, isUnavailable = true)
+        return client.fetchDeviceHttpBytes(environmentId, path)
+    }
 
     // GitHostCalls
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) = gatedValue { it.loadGitStatus(environmentId, threadId, refresh) }

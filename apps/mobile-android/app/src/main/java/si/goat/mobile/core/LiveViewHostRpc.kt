@@ -23,7 +23,15 @@ internal interface LiveViewHostRpc {
         environmentId: String?,
         topic: String,
         params: JSONObject?,
-    ): Boolean
+    ): Boolean = subscribeLiveViewTopicWithId(scopeId, environmentId, topic, params) != null
+
+    /** Subscribes via Rust `HostRpcClientHandle.subscribe` and returns the Rust-assigned `subId`. */
+    fun subscribeLiveViewTopicWithId(
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+    ): String? = null
 
     fun unsubscribeLiveViewTopic(
         environmentId: String?,
@@ -39,4 +47,24 @@ internal interface LiveViewHostRpc {
         threadId: String,
         listener: (JSONObject) -> Unit,
     ): AutoCloseable = AutoCloseable {}
+
+    /** Pen HTTP `/api/device/` GET for phone-accessible device preview routes. */
+    suspend fun performDeviceHttpGet(
+        environmentId: String?,
+        path: String,
+    ): CoreValueResult<String> = CoreValueResult.Failure("Device preview HTTP is unavailable.", isUnavailable = true)
+
+    /** Pen HTTP `/api/device/` POST for phone-accessible device preview routes. */
+    suspend fun performDeviceHttpPost(
+        environmentId: String?,
+        path: String,
+        bodyJson: String,
+    ): CoreValueResult<String> = CoreValueResult.Failure("Device preview HTTP is unavailable.", isUnavailable = true)
+
+    /** Pen HTTP `/api/device/` binary screenshot GET returning raw bytes + MIME type. */
+    suspend fun fetchDeviceHttpBytes(
+        environmentId: String?,
+        path: String,
+    ): CoreValueResult<Pair<ByteArray, String>> =
+        CoreValueResult.Failure("Device preview HTTP is unavailable.", isUnavailable = true)
 }

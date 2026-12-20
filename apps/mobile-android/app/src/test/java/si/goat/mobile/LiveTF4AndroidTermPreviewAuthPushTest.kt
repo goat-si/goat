@@ -41,6 +41,7 @@ import si.goat.mobile.core.LivePushGateway
 import si.goat.mobile.core.LiveTerminalStreamClient
 import si.goat.mobile.core.MobileOAuthContract
 import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.OAuthCallbackClient
 import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.PhoneAlertPoster
 import si.goat.mobile.core.PushRegistrationClient
@@ -330,7 +331,11 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         val handle = browserSource.connect("env-1::t-1", vm)
         try {
             val sub = bridge.sentSubscriptions.last { it.topic == "subscribe_preview_frames" }
-            val subId = JSONObject(sub.paramsJson!!).getString("subId")
+            val subParams = JSONObject(sub.paramsJson!!)
+            assertFalse("subscribe_preview_frames params must NOT contain reserved key 'subId'", subParams.has("subId"))
+            assertEquals("t-1", subParams.getString("threadId"))
+            assertEquals("browser", subParams.getString("surface"))
+            val assignedSubId = "sub-${sub.scopeId}"
             val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x01, 0x02)
             val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
             bridge.emitInboundFrame(
@@ -338,7 +343,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 "sock-1",
                 JSONObject()
                     .put("type", "preview_frame")
-                    .put("subId", subId)
+                    .put("subId", assignedSubId)
                     .put("threadId", "t-1")
                     .put(
                         "event",
@@ -389,7 +394,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
                 "sock-1",
                 JSONObject()
                     .put("type", "preview_frame")
-                    .put("subId", subId)
+                    .put("subId", assignedSubId)
                     .put("threadId", "t-1")
                     .put("event", JSONObject().put("type", "unavailable").put("reason", "privacy_curtain"))
                     .toString(),
@@ -399,62 +404,76 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         } finally {
             handle.close()
         }
+        assertTrue(
+            "Closing preview handle must unsubscribe using the Rust-assigned subId",
+            bridge.sentRawTextFrames.any { (_, raw) ->
+                val obj = JSONObject(raw)
+                obj.optString("type") == "unsubscribe" &&
+                    obj.optString("subId") == "sub-preview:browser:env-1::t-1"
+            },
+        )
     }
 
     @Test
-    fun liveDevicePreviewSourcePopulatesDevicesAndPollsPhoneFrames() = runTest {
+    fun liveDevicePreviewSourcePopulatesDevicesAndPollsScreenshotsOverPenHttp() = runTest {
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val jpegBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0x09, 0x0A)
-        val jpegB64 = Base64.getEncoder().encodeToString(jpegBytes)
-        bridge.rpcResponder = { sent ->
-            if (sent.method == "device_settings") {
-                val req = JSONObject(sent.paramsJson).optJSONObject("request")
-                when (req?.optString("kind")) {
-                    "list" -> true to JSONObject().put(
-                        "deviceSettings",
-                        JSONObject()
-                            .put("supportsHostRetry", true)
-                            .put("supportsToolInspection", true)
-                            .put(
-                                "devices",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("hostId", "env-1")
-                                        .put("deviceId", "sim-1")
-                                        .put("threadId", "env-1::t-1")
-                                        .put("platform", "ios")
-                                        .put("physical", false)
-                                        .put("name", "GOAT Dev iPhone"),
-                                ),
-                            ),
-                    ).toString()
-                    "phoneFrame" -> true to JSONObject().put(
-                        "deviceSettings",
-                        JSONObject()
-                            .put("secureScreen", false)
-                            .put(
-                                "frame",
-                                JSONObject()
-                                    .put("mimeType", "image/jpeg")
-                                    .put("width", 120)
-                                    .put("height", 260)
-                                    .put("dataBase64", jpegB64),
-                            ),
-                    ).toString()
-                    else -> true to "{}"
+        val store = InMemorySecretStore()
+        seedPairedHost(store, envId = "env-1", nodeId = "node-1")
+
+        // Minimal valid PNG header carrying 120x260 dimensions in IHDR
+        val pngBytes = byteArrayOf(
+            0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+            0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 120, 0x00, 0x00, 0x01, 0x04, // width=120, height=260
+        )
+        val penPaths = mutableListOf<String>()
+        val penExecutor: suspend (JSONObject, ByteArray?) -> JSONObject = { req, _ ->
+            val path = req.getString("path")
+            penPaths.add(path)
+            val sink = req.optString("sinkPath")
+            when {
+                path == "/api/device/state" -> {
+                    if (sink.isNotBlank()) {
+                        java.io.File(sink).writeText(
+                            JSONObject()
+                                .put("supportsHostRetry", true)
+                                .put("supportsToolInspection", true)
+                                .put(
+                                    "devices",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("hostId", "env-1")
+                                            .put("deviceId", "sim-1")
+                                            .put("threadId", "env-1::t-1")
+                                            .put("platform", "ios")
+                                            .put("physical", false)
+                                            .put("name", "GOAT Dev iPhone"),
+                                    ),
+                                )
+                                .toString(),
+                        )
+                    }
+                    JSONObject().put("status", 200)
                 }
-            } else {
-                true to "{}"
+                path.startsWith("/api/device-hub/vendor/serve-sim/api/screenshot") -> {
+                    if (sink.isNotBlank()) java.io.File(sink).writeBytes(pngBytes)
+                    JSONObject().put("status", 200).put("contentType", "image/png")
+                }
+                else -> JSONObject().put("status", 404).put("body", "{}")
             }
         }
         val live = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
+            secretStore = store,
             ioDispatcher = dispatcher,
             alertContext = context,
+            penHttpExecutor = penExecutor,
         )
-        bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+        val socketId = bridge.openedManagedSockets.last().second.socketId
+        bridge.emitInboundFrame("env-1", socketId, """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
         runCurrent()
 
         val services = liveWave11FServices(live)
@@ -466,11 +485,14 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         val handle = deviceSource.connect("env-1::t-1", vm)
         try {
             runCurrent()
-            assertEquals("LiveDevicePreviewSource must populate devices from device_settings list", 1, vm.uiState.value.previews.size)
+            assertTrue("Must NOT send LocalUiOnly device_settings over WS", bridge.sentRpcs.none { it.method == "device_settings" })
+            assertTrue("Must fetch state via Pen HTTP /api/device/state", penPaths.contains("/api/device/state"))
+            assertTrue("Must fetch screenshot via Pen HTTP serve-sim", penPaths.any { it.startsWith("/api/device-hub/vendor/serve-sim/api/screenshot") })
+            assertEquals("LiveDevicePreviewSource must populate devices", 1, vm.uiState.value.previews.size)
             assertTrue(vm.uiState.value.hostState.supportsHostRetry)
             assertTrue(vm.uiState.value.hostState.supportsToolInspection)
-            assertNotNull("LiveDevicePreviewSource must deliver phoneFrame bytes", vm.uiState.value.frame)
-            assertTrue(jpegBytes.contentEquals(vm.uiState.value.frame!!))
+            assertNotNull("LiveDevicePreviewSource must deliver screenshot bytes", vm.uiState.value.frame)
+            assertTrue(pngBytes.contentEquals(vm.uiState.value.frame!!))
             assertEquals(120, vm.uiState.value.frameWidth)
             assertEquals(260, vm.uiState.value.frameHeight)
         } finally {
@@ -481,74 +503,74 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
     // ---- 3. Real Cloud Auth & QR Approval ----
 
     @Test
-    fun cloudAuthPkceOAuthLifecycleAndSecretWipeOnSignOut() = runTest {
+    fun cloudAuthUsesPenPairingServiceSignedLoginAndAccountAdmitAndWipesOnSignOut() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
         val store = InMemorySecretStore()
         val openedUrls = mutableListOf<String>()
         val postedCalls = mutableListOf<Pair<String, JSONObject>>()
+        var pollCalls = 0
+        var admitReturnBlankCode = false
+
+        bridge.deviceLoginStartHandler = { _, _, provider, _ ->
+            JSONObject()
+                .put("provider", provider)
+                .put("deviceCode", "dev-code-secret-1")
+                .put("userCode", "ABCD-1234")
+                .put("verificationUri", "https://auth.trygoat.ai/verify")
+                .put("expiresInSec", 600)
+                .put("intervalSec", 5)
+                .toString()
+        }
+        bridge.deviceTokenPollHandler = { _, _, _ ->
+            pollCalls += 1
+            if (pollCalls == 1) {
+                JSONObject().put("pending", true).put("slowDown", false).toString()
+            } else {
+                JSONObject()
+                    .put("pending", false)
+                    .put("accountId", "acct-99")
+                    .put("email", "jun@trygoat.ai")
+                    .put("provider", "google")
+                    .put("assertionJson", """{"body":"verified-body","sig":"verified-sig"}""")
+                    .put("entitlement", "ent-token-1")
+                    .put("meshId", "mesh-99")
+                    .put(
+                        "members",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("nodeId", "node-cloud-1")
+                                .put("name", "Mac Studio")
+                                .put("noisePub", ApprovalCodec.encode(ByteArray(32) { 0x33 }))
+                                .put("relays", JSONArray().put("wss://relay.example"))
+                                .put("online", true),
+                        ),
+                    )
+                    .toString()
+            }
+        }
+        bridge.accountPhoneAdmitHandler = { dial, assertionJson, _, platform ->
+            assertEquals("node-cloud-1", dial.nodeId)
+            assertEquals("android", platform)
+            assertTrue(assertionJson.contains("verified-sig"))
+            JSONObject()
+                .put("requestId", "admit-1")
+                .put("code", if (admitReturnBlankCode) "" else "482910")
+                .put("machineName", "Mac Studio")
+                .put("nodeId", "node-cloud-1")
+                .toString()
+        }
 
         val fakeCloudHttp = object : CloudAuthHttpTransport {
             override suspend fun postJson(url: String, bodyJson: String, bearerToken: String?): CloudHttpResponse {
-                val body = JSONObject(bodyJson)
-                postedCalls.add(url to body)
-                return when {
-                    url.endsWith("/v1/device/start") -> CloudHttpResponse(
-                        status = 200,
-                        body = JSONObject()
-                            .put("deviceCode", "dev-code-secret-1")
-                            .put("userCode", "ABCD-1234")
-                            .put("verificationUri", "https://auth.trygoat.ai/verify")
-                            .put("expiresInSec", 600)
-                            .put("intervalSec", 5)
-                            .toString(),
-                    )
-                    url.endsWith("/v1/device/complete-handoff") -> CloudHttpResponse(
-                        status = 200,
-                        body = """{"ok":true}""",
-                    )
-                    url.endsWith("/v1/device/token") -> CloudHttpResponse(
-                        status = 200,
-                        body = JSONObject()
-                            .put("accountId", "acct-99")
-                            .put("email", "jun@trygoat.ai")
-                            .put("provider", "google")
-                            .put("assertionJson", """{"sig":"verified"}""")
-                            .put("entitlement", "ent-token-1")
-                            .put("meshId", "mesh-99")
-                            .put(
-                                "members",
-                                JSONArray().put(
-                                    JSONObject()
-                                        .put("nodeId", "node-cloud-1")
-                                        .put("name", "Mac Studio")
-                                        .put("online", true),
-                                ),
-                            )
-                            .toString(),
-                    )
-                    url.endsWith("/v1/account/admit") -> CloudHttpResponse(
-                        status = 200,
-                        body = JSONObject()
-                            .put("requestId", "admit-1")
-                            .put("code", "482910")
-                            .put("admitted", false)
-                            .toString(),
-                    )
-                    else -> CloudHttpResponse(status = 404, body = "{}")
+                postedCalls.add(url to JSONObject(bodyJson))
+                return if (url.endsWith("/v1/device/complete-handoff")) {
+                    CloudHttpResponse(status = 200, body = """{"ok":true}""")
+                } else {
+                    CloudHttpResponse(status = 404, body = "{}")
                 }
             }
-
-            override suspend fun getJson(url: String, bearerToken: String?): CloudHttpResponse =
-                CloudHttpResponse(
-                    status = 200,
-                    body = JSONObject().put(
-                        "machines",
-                        JSONArray().put(
-                            JSONObject().put("nodeId", "node-cloud-1").put("name", "Mac Studio").put("online", true),
-                        ),
-                    ).toString(),
-                )
+            override suspend fun getJson(url: String, bearerToken: String?) = CloudHttpResponse(404, "{}")
         }
 
         val live = LiveGoatCoreClient(
@@ -560,8 +582,18 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             cloudHttpTransport = fakeCloudHttp,
             browserLauncher = { url -> openedUrls.add(url); true },
         )
+        val gated = CutoverGatedGoatCoreClient(
+            penChannel = PenChannel.RELEASE,
+            cutoverState = MutableStateFlow<CutoverMigrationState>(CutoverMigrationState.NoLegacyData),
+            underlyingProvider = { live },
+            scope = backgroundScope,
+            ioDispatcher = dispatcher,
+        )
+        assertNotNull("CutoverGatedGoatCoreClient must expose OAuthCallbackClient", gated as? OAuthCallbackClient)
+        assertTrue(MobileOAuthContract.isOAuthCallbackUrl("goat2-dev://oauth/callback?state=s1&handoff=h1"))
+        assertFalse(MobileOAuthContract.isOAuthCallbackUrl("https://evil.example/oauth/callback?state=s1&handoff=h1"))
 
-        // 1) Begin Google OAuth sign-in
+        // 1) Begin Google OAuth sign-in via Rust PenPairingService.startDeviceLogin
         val started = live.pairingHost.beginAccountSignIn()
         assertEquals(CoreActionResult.Accepted, started)
         assertEquals(AccountSessionStatus.SIGNING_IN, live.pairingHost.accountSession.value.status)
@@ -589,12 +621,17 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertEquals(openedUrls[0], openedUrls[1])
 
         // 3) Mismatched OAuth state must fail closed
-        val badCb = live.handleOAuthCallback("$redirectUri?state=wrong-state-value-12345&handoff=h-1")
+        val badCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=wrong-state-value-12345&handoff=h-1")
         assertTrue("Mismatched OAuth state must fail closed", badCb is CoreValueResult.Failure)
 
-        // 4) Valid OAuth callback redeems PKCE verifier + exchanges device token
-        val goodCb = live.handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
-        assertTrue("Valid OAuth callback must complete sign-in", goodCb is CoreValueResult.Success)
+        // 4) First poll returns RFC 8628 pending -> stays paused without signing in
+        val pendingCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
+        assertTrue("Pending poll must NOT sign in prematurely", pendingCb is CoreValueResult.Failure)
+        assertEquals(AccountSessionStatus.SIGNING_IN, live.pairingHost.accountSession.value.status)
+
+        // 5) Second poll returns cryptographically verified assertion -> signs in & persists
+        val goodCb = (gated as OAuthCallbackClient).handleOAuthCallback("$redirectUri?state=$state&handoff=handoff-xyz")
+        assertTrue("Verified poll must complete sign-in", goodCb is CoreValueResult.Success)
         val signedIn = (goodCb as CoreValueResult.Success).value
         assertEquals(CloudAccountStatus.SIGNED_IN, signedIn.status)
         assertEquals("acct-99", signedIn.account?.accountId)
@@ -603,25 +640,31 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertTrue(store.contains(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY))
         assertTrue(store.contains(MobileOAuthContract.CLOUD_META_SECRET_KEY))
 
-        val handoffCall = postedCalls.single { it.first.endsWith("/v1/device/complete-handoff") }.second
+        val handoffCall = postedCalls.last { it.first.endsWith("/v1/device/complete-handoff") }.second
         assertEquals("dev-code-secret-1", handoffCall.getString("deviceCode"))
         assertEquals("handoff-xyz", handoffCall.getString("handoffCode"))
         assertTrue(handoffCall.getString("codeVerifier").length >= 32)
 
-        // 5) Request machine approval transitions cleanly to AWAITING_APPROVAL
+        // 6) Blank SAS code from admit must FAIL CLOSED (never fabricate "000000")
+        admitReturnBlankCode = true
+        val blankCodeRes = live.requestCloudMachineApproval("node-cloud-1")
+        assertTrue("Blank SAS code must fail closed", blankCodeRes is CoreValueResult.Failure)
+
+        // 7) Valid Pen 0x04 account admit transitions cleanly to AWAITING_APPROVAL with real 6-digit SAS code
+        admitReturnBlankCode = false
         val admitRes = live.requestCloudMachineApproval("node-cloud-1")
         assertTrue(admitRes is CoreValueResult.Success)
         assertEquals(CloudAccountStatus.AWAITING_APPROVAL, (admitRes as CoreValueResult.Success).value.status)
         assertEquals("482910", admitRes.value.pendingApproval?.code)
 
-        // 6) Sign out wipes SecureSecretStore tokens & meta and resets state
+        // 8) Sign out wipes SecureSecretStore tokens & meta and resets state
         val signOut = live.pairingHost.signOutAccount()
         assertEquals(CoreActionResult.Accepted, signOut)
         assertFalse(store.contains(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY))
         assertFalse(store.contains(MobileOAuthContract.CLOUD_META_SECRET_KEY))
         assertEquals(AccountSessionStatus.SIGNED_OUT, live.pairingHost.accountSession.value.status)
 
-        // 7) refreshCloudAccount returns real signed-out snapshot (not stubbed failure)
+        // 9) refreshCloudAccount returns real signed-out snapshot
         val refreshed = live.refreshCloudAccount()
         assertTrue(refreshed is CoreValueResult.Success)
         assertEquals(CloudAccountStatus.SIGNED_OUT, (refreshed as CoreValueResult.Success).value.status)
@@ -829,25 +872,32 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         manager.cancelAll()
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()
-        val registeredTokens = mutableListOf<String>()
-        val gateway = object : LivePushGateway {
-            override suspend fun register(environmentId: String, pushToken: String, deviceId: String, environment: String): Boolean {
-                registeredTokens.add("$environmentId:$pushToken")
-                return true
-            }
-            override suspend fun unregister(environmentId: String, deviceId: String): Boolean {
-                registeredTokens.clear()
-                return true
-            }
+        val registeredCalls = mutableListOf<String>()
+        bridge.pushRegisterHandler = { _, baseUrl, accountId, deviceId, platform, pushToken, _, _ ->
+            registeredCalls.add("$baseUrl|$accountId|$deviceId|$platform|$pushToken")
+            true
+        }
+        bridge.pushUnregisterHandler = { _, _, _, _, _ ->
+            registeredCalls.clear()
         }
         val live = LiveGoatCoreClient(
             penChannel = PenChannel.RELEASE,
             bridge = bridge,
             ioDispatcher = dispatcher,
             alertContext = context,
-            pushGateway = gateway,
         )
+        // Before phone_hello advertises a push relay target, registration must fail closed
         bridge.emitInboundFrame("env-1", "sock-1", """{"type":"phone_hello","environmentId":"env-1","label":"Mac"}""")
+        runCurrent()
+        val noTarget = (live as PushRegistrationClient).registerFcmPushToken("fcm-secret-token-abc")
+        assertTrue("Registration without phone_hello.push must fail closed", noTarget is CoreActionResult.Unavailable)
+
+        // Once phone_hello advertises push target + phoneId, PenPairingService.registerPushDevice succeeds
+        bridge.emitInboundFrame(
+            "env-1",
+            "sock-1",
+            """{"type":"phone_hello","environmentId":"env-1","label":"Mac","phoneId":"phone-42","push":{"baseUrl":"https://push.trygoat.ai","accountId":"acct-push-1"}}""",
+        )
         bridge.emitInboundFrame(
             "env-1",
             "sock-1",
@@ -868,12 +918,12 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
             },
         )
 
-        // Register FCM token: never exposes raw token, suppresses duplicate viaPush=true local alerts
+        // Register FCM token via PenRelayPushGateway: never exposes raw token, suppresses duplicate viaPush=true alerts
         val regResult = (live as PushRegistrationClient).registerFcmPushToken("fcm-secret-token-abc")
         assertEquals(CoreActionResult.Accepted, regResult)
         assertTrue(live.pushRegistrationState.value.registered)
         assertFalse(live.pushRegistrationState.value.tokenFingerprint.orEmpty().contains("fcm-secret-token-abc"))
-        assertEquals(1, registeredTokens.size)
+        assertEquals(listOf("https://push.trygoat.ai|acct-push-1|phone-42|android|fcm-secret-token-abc"), registeredCalls)
 
         live.didEnterBackground()
         bridge.emitInboundFrame(
@@ -883,9 +933,10 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         )
         assertTrue("viaPush=true alert must be suppressed while FCM push is registered", manager.activeNotifications.isEmpty())
 
-        // Unregister FCM token: local WS alert resumes
+        // Unregister FCM token via PenPairingService.unregisterPushDevice: local WS alert resumes
         assertEquals(CoreActionResult.Accepted, live.unregisterFcmPushToken())
         assertFalse(live.pushRegistrationState.value.registered)
+        assertTrue(registeredCalls.isEmpty())
         bridge.emitInboundFrame(
             "env-1",
             "sock-1",
