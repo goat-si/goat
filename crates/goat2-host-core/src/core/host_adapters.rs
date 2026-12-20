@@ -83,6 +83,25 @@ impl goat2_engine_api::SignInEnvironmentStore for SignInValues {
     }
 }
 
+pub(super) struct HostInteractiveUiPolicy(pub(super) std::sync::Weak<Inner>);
+impl goat2_engine_api::InteractiveUiPolicy for HostInteractiveUiPolicy {
+    fn check_thread(&self, thread_id: &ThreadId) -> goat2_engine_api::InteractiveUiEligibility {
+        use crate::bot::capabilities::{board_partition, effective_thread_capabilities};
+        use goat2_contracts::{BoardTrustPartition, bot::BotSessionCapabilities};
+        let Some(inner) = self.0.upgrade() else {
+            return goat2_engine_api::InteractiveUiEligibility::UnknownThread;
+        };
+        let card = inner.store.card(thread_id);
+        let host = Host { inner };
+        let personal = card.is_some()
+            && board_partition(&host, thread_id) == BoardTrustPartition::Personal
+            && effective_thread_capabilities(&host, thread_id)
+                == BotSessionCapabilities::PERSONAL_CAPABILITIES;
+        let has_ui = host.inner.bot.presence().has_live_client();
+        goat2_engine_api::InteractiveUiEligibility::evaluate_card(card.as_ref(), personal, has_ui)
+    }
+}
+
 pub(super) struct RegistryUsage(pub(super) std::sync::Weak<Inner>);
 
 impl crate::engine::acp::RegistryUsageSink for RegistryUsage {
@@ -104,5 +123,144 @@ impl crate::engine::acp::RegistryUsageSink for RegistryUsage {
                 .providers
                 .clear_probe_usage(&host, instance_id, epoch);
         }
+    }
+}
+
+#[cfg(test)]
+mod interactive_ui_policy_tests {
+    use super::*;
+    use crate::engine::fake::{FakeEngine, FakeScript};
+    use crate::stall::StallRecorder;
+    use crate::store::LaneAStore;
+    use goat2_contracts::{
+        ClientSurfaceKind, EngineConfig, ModelSelection, ProviderInstanceId, RuntimeMode,
+        ThreadCreated, ThreadKind,
+    };
+    use goat2_engine_api::{InteractiveUiEligibility, InteractiveUiPolicy};
+
+    fn test_host(dir: &std::path::Path) -> Host {
+        let store: Arc<dyn crate::store::ThreadStore> = Arc::new(LaneAStore::open(dir).unwrap().0);
+        let opts = HostOptions::new(
+            dir.to_path_buf(),
+            1,
+            "ui-token".into(),
+            dir.display().to_string(),
+        );
+        Host::open(
+            opts,
+            store,
+            Arc::new(FakeEngine::new(FakeScript::default())),
+            StallRecorder::open(dir).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn create_thread(host: &Host, id: &str, kind: ThreadKind) -> ThreadId {
+        let tid = ThreadId::new(id);
+        let engine = EngineConfig::new(
+            ModelSelection {
+                instance_id: ProviderInstanceId::from("codex"),
+                model: "m".into(),
+                options: None,
+            },
+            RuntimeMode::ApprovalRequired,
+            "/tmp".into(),
+        );
+        host.create(
+            &tid,
+            ThreadCreated {
+                title: "t".into(),
+                kind,
+                engine,
+                parent: None,
+                bot_id: None,
+                project_id: None,
+                workspace: None,
+                forked_from: None,
+                bot_work_kind: None,
+                capability_ceiling: None,
+                launched_by: None,
+                side_chat_of: None,
+                engine_ref: None,
+                client_request_id: None,
+                request_hash: None,
+                follow_up_mode: goat2_contracts::FollowUpMode::Followup,
+            },
+        )
+        .unwrap();
+        tid
+    }
+
+    #[test]
+    fn host_interactive_ui_policy_enforces_owner_headless_and_external_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = test_host(dir.path());
+        let policy = HostInteractiveUiPolicy(Arc::downgrade(&host.inner));
+
+        // Unknown thread fails closed.
+        assert_eq!(
+            policy.check_thread(&ThreadId::new("thr-missing")),
+            InteractiveUiEligibility::UnknownThread
+        );
+
+        // Even if internal background subscribers hold cards_tx receivers, zero live UI presence
+        // must still report Headless!
+        let _bg_sub = host.inner.cards_tx.subscribe();
+        let owner_tid = create_thread(&host, "thr-owner", ThreadKind::User);
+        assert_eq!(
+            policy.check_thread(&owner_tid),
+            InteractiveUiEligibility::Headless
+        );
+
+        // Register a live desktop presence -> owner user thread becomes Allowed.
+        host.inner.bot.presence().update(
+            1,
+            false,
+            goat2_host_kit::presence_registry::PresenceUpdate {
+                seq: 1,
+                device_kind: ClientSurfaceKind::Desktop,
+                focused: true,
+                visible: true,
+                mode: None,
+                active_thread_ids: vec![owner_tid.as_str().to_owned()],
+                selected_inbox_request_id: None,
+                voice_active: false,
+                banners_deliverable: true,
+            },
+        );
+        assert_eq!(
+            policy.check_thread(&owner_tid),
+            InteractiveUiEligibility::Allowed
+        );
+
+        // Non-owner worker / bot threads fail closed even with live UI presence.
+        let worker_tid = create_thread(&host, "thr-worker", ThreadKind::Worker);
+        assert_eq!(
+            policy.check_thread(&worker_tid),
+            InteractiveUiEligibility::NonOwnerThread
+        );
+        let bot_tid = create_thread(&host, "thr-bot", ThreadKind::Bot);
+        assert_eq!(
+            policy.check_thread(&bot_tid),
+            InteractiveUiEligibility::NonOwnerThread
+        );
+
+        // External channel thread fails closed as RestrictedOrExternal.
+        let ext_tid = create_thread(
+            &host,
+            &format!("{}ext-1", goat2_contracts::SLACK_CONVERSATION_THREAD_PREFIX),
+            ThreadKind::User,
+        );
+        assert_eq!(
+            policy.check_thread(&ext_tid),
+            InteractiveUiEligibility::RestrictedOrExternal
+        );
+
+        // Disconnecting the live UI client immediately reverts owner thread to Headless.
+        host.inner.bot.presence().disconnect(1);
+        assert_eq!(
+            policy.check_thread(&owner_tid),
+            InteractiveUiEligibility::Headless
+        );
     }
 }
