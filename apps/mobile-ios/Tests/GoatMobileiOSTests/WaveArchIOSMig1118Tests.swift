@@ -12,12 +12,34 @@ final class WaveArchIOSMig1118Tests: XCTestCase {
             HostMemoryFileEntry(path: "team/deploy.md", bytes: 120, title: "Deploy Runbook", summary: "Blue-green release"),
             HostMemoryFileEntry(path: "notes.md", bytes: 42, title: "Daily Notes", summary: "Local scratch"),
         ]
-        store.hydrate(files: files, incomplete: false, incompleteReason: nil)
+        store.hydrate(files: files, revisions: ["notes.md": "rev-1"], incomplete: false, incompleteReason: nil)
         XCTAssertEqual(store.cachedEntryCount, 2)
+        XCTAssertEqual(store.lastRevision(forPath: "notes.md"), "rev-1")
+        XCTAssertEqual(store.lastRevision(forPath: "team/deploy.md"), "v1")
         let matches = store.filterEntries(query: "deploy")
         XCTAssertEqual(matches.map(\.path), ["team/deploy.md"])
-        store.recordWriteCommit(path: "notes.md", revision: "rev-2")
+        store.recordWriteCommit(path: "notes.md", revision: "rev-2", content: "Updated notes")
         XCTAssertEqual(store.lastRevision(forPath: "notes.md"), "rev-2")
+        store.recordRemoveCommit(path: "notes.md", baseRevision: "")
+        XCTAssertNil(store.lastRevision(forPath: "notes.md"))
+    }
+
+    func testDeepLinkPreservesBotDecisionsAndQueryParams() throws {
+        XCTAssertEqual(GoatDeepLink.parse(try XCTUnwrap(URL(string: "goat2://bot"))), .detail(.goatBot()))
+        XCTAssertEqual(GoatDeepLink.parse(try XCTUnwrap(URL(string: "goat2://bots"))), .tab(.bots))
+        XCTAssertEqual(
+            GoatDeepLink.parse(try XCTUnwrap(URL(string: "goat2://bot?botId=researcher&environmentId=env-studio"))),
+            .detail(.goatBot(botId: "researcher", rosterEnvironmentId: "env-studio"))
+        )
+        XCTAssertEqual(GoatDeepLink.parse(try XCTUnwrap(URL(string: "goat2://decisions"))), .route(.decisions))
+    }
+
+    func testSanitizeCloudAccountErrorScrubsOAuthAndPenSecrets() {
+        let raw = #"{"device_code":"dev123","noiseKey":"nk999"} Bearer tok_abc"#
+        let cleaned = sanitizeCloudAccountError(raw)
+        XCTAssertFalse(cleaned.contains("dev123"))
+        XCTAssertFalse(cleaned.contains("nk999"))
+        XCTAssertFalse(cleaned.contains("tok_abc"))
     }
 
     // MARK: - 2. Artifacts (MIG-18)

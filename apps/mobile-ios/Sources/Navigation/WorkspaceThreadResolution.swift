@@ -106,23 +106,24 @@ extension WorkspaceViewModel {
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let candidates: [[String: Any]] = threads.map { t in
             let updatedMs = Int64((t.updatedAt ?? now).timeIntervalSince1970 * 1000)
-            let runtimeStatus: String = switch t.status {
-            case .working: "running"
-            case .waiting, .approval, .input, .request: "waiting"
-            case .failed, .limited: "failed"
-            case .ready: "idle"
-            }
             var row: [String: Any] = [
                 "environmentId": t.machineID,
                 "threadId": t.id,
                 "createdAtMs": updatedMs,
                 "updatedAtMs": updatedMs,
-                "hasPendingApprovals": t.status == .approval || t.status == .request,
+                "hasPendingApprovals": t.status == .approval,
                 "hasPendingUserInput": t.status == .input,
-                "runtimeStatus": runtimeStatus,
+                "pendingGuestMessageCount": t.status == .request ? 1 : 0,
                 "runtimeIsUsageLimit": t.status == .limited,
                 "pinned": t.isPinned,
             ]
+            // Match `priority.rs:227`: `.ready` omits `runtimeStatus` (never sends `"idle"`, which maps to `Waiting`).
+            switch t.status {
+            case .working: row["runtimeStatus"] = "running"
+            case .waiting: row["runtimeStatus"] = "idle"
+            case .failed, .limited: row["runtimeStatus"] = "failed"
+            case .approval, .input, .request, .ready: break
+            }
             if let promptAt = t.lastPromptAt {
                 row["latestUserMessageAtMs"] = Int64(promptAt.timeIntervalSince1970 * 1000)
             }

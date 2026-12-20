@@ -199,15 +199,13 @@ public func sanitizeCloudAccountError(
     _ raw: String?,
     fallback: String = CloudAccountCopy.signInFallback
 ) -> String {
-    let source = raw ?? ""
-    #if canImport(GoatClientCore)
-    var cleaned = GoatClientCore.wireRedactDiagnosticsText(text: source)
-    #else
-    var cleaned = source
+    var cleaned = (raw ?? "")
         .replacing(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/, with: "[redacted-jwt]")
         .replacing(/(?i)Bearer\s+[A-Za-z0-9._~+\/-]+=*/, with: "Bearer [redacted]")
         .replacing(/(?i)"(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey)"\s*:\s*"[^"]*"/, with: "\"[redacted]\"")
         .replacing(/(?i)(?:device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof)=[^\s&"']+/, with: "[redacted]")
+    #if canImport(GoatClientCore)
+    cleaned = GoatClientCore.wireRedactDiagnosticsText(text: cleaned)
     #endif
     cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     if cleaned.isEmpty { return fallback }

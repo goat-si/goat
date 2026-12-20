@@ -66,9 +66,15 @@ public enum GoatDeepLink: Equatable, Sendable {
         case .thread(let envID, let threadID, _):
             return .detail(.thread(.existing(GoatThreadRef(environmentId: envID, threadId: threadID))))
         case .bot(let envID, let botID, _):
-            if botID == nil && envID == nil { return .tab(.bots) }
+            if botID == nil && envID == nil {
+                // When a URL is present, let GoatLinkMatcher distinguish `goat2://bots` (.tab(.bots))
+                // vs `goat2://bot` (.detail(.goatBot())) and preserve RN query params (botId/bot_id/rosterEnvironmentId).
+                return url == nil ? .tab(.bots) : nil
+            }
             return .detail(.goatBot(botId: botID, rosterEnvironmentId: envID))
-        case .inbox(_, _):
+        case .inbox(_, let filter):
+            // Defer filtered inbox aliases like `goat2://decisions` (filter: "approvals") to GoatLinkMatcher.
+            if url != nil, filter != nil { return nil }
             return .tab(.inbox)
         case .settings(let section):
             return section == nil ? .settingsTab : nil

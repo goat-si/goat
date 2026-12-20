@@ -30,14 +30,27 @@ public final class GoatMemoryRustStore: @unchecked Sendable {
         return lock.withLock { entryByPath.count }
     }
 
-    public func hydrate(files: [HostMemoryFileEntry], incomplete: Bool, incompleteReason: String?) {
+    public func hydrate(
+        files: [HostMemoryFileEntry],
+        revisions: [String: String] = [:],
+        incomplete: Bool,
+        incompleteReason: String?
+    ) {
         let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
-        lock.withLock {
+        let seededRevs: [String: String] = lock.withLock {
             entryByPath = Dictionary(uniqueKeysWithValues: files.map { ($0.path, $0) })
+            for file in files {
+                if let explicit = revisions[file.path], !explicit.isEmpty {
+                    revisionByPath[file.path] = explicit
+                } else if revisionByPath[file.path] == nil {
+                    revisionByPath[file.path] = "v1"
+                }
+            }
+            return revisionByPath
         }
         #if canImport(GoatClientCore)
         let ffiEntries = files.map { file in
-            let rev = lock.withLock { revisionByPath[file.path] } ?? "v1"
+            let rev = seededRevs[file.path] ?? "v1"
             return GoatClientCore.FfiMemoryEntry(
                 entryId: file.path,
                 environmentId: environmentID,
@@ -53,6 +66,8 @@ public final class GoatMemoryRustStore: @unchecked Sendable {
             )
         }
         try? handle.hydrateEntries(entries: ffiEntries, incomplete: incomplete, incompleteReason: incompleteReason)
+        #else
+        _ = (nowMs, seededRevs)
         #endif
     }
 
@@ -78,34 +93,57 @@ public final class GoatMemoryRustStore: @unchecked Sendable {
     public func recordWriteCommit(path: String, revision: String, content: String = "") {
         let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
         let prevRev = lock.withLock { () -> String in
-            let prev = revisionByPath[path] ?? revision
+            let prev = revisionByPath[path] ?? "v1"
             revisionByPath[path] = revision
             return prev
         }
         #if canImport(GoatClientCore)
+        let effectiveContent = content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? path : content
         if let pending = try? handle.queueEdit(
             entryId: path,
             expectedRevision: prevRev,
             newTitle: path,
-            newContent: content,
+            newContent: effectiveContent,
             newTags: [],
             nowMs: nowMs
         ) {
+            try? handle.markMutationInFlight(mutationId: pending.mutationId)
             try? handle.ackMutation(mutationId: pending.mutationId, newRevision: revision, committedAtMs: nowMs)
+        } else {
+            let entry = GoatClientCore.FfiMemoryEntry(
+                entryId: path,
+                environmentId: environmentID,
+                bucket: .shared,
+                scope: .all,
+                kind: .fact,
+                title: path,
+                content: effectiveContent,
+                tags: [],
+                revision: revision,
+                updatedAtMs: nowMs,
+                readOnly: false
+            )
+            try? handle.upsertRemoteEntry(entry: entry)
         }
+        #else
+        _ = (nowMs, prevRev)
         #endif
     }
 
     public func recordRemoveCommit(path: String, baseRevision: String) {
         let nowMs = UInt64(max(0, Int64(Date().timeIntervalSince1970 * 1000)))
-        lock.withLock {
+        let expectedRev: String = lock.withLock {
             entryByPath.removeValue(forKey: path)
-            revisionByPath.removeValue(forKey: path)
+            let tracked = revisionByPath.removeValue(forKey: path)
+            return baseRevision.isEmpty ? (tracked ?? "v1") : baseRevision
         }
         #if canImport(GoatClientCore)
-        if let pending = try? handle.queueDelete(entryId: path, expectedRevision: baseRevision, reason: nil, nowMs: nowMs) {
+        if let pending = try? handle.queueDelete(entryId: path, expectedRevision: expectedRev, reason: nil, nowMs: nowMs) {
+            try? handle.markMutationInFlight(mutationId: pending.mutationId)
             try? handle.ackMutation(mutationId: pending.mutationId, newRevision: nil, committedAtMs: nowMs)
         }
+        #else
+        _ = (nowMs, expectedRev)
         #endif
     }
 
@@ -195,6 +233,7 @@ extension LiveGoatCoreClient {
             environmentID, "memory_list_files", "memoryFiles", ["includeConflicts": includeConflicts]
         )
         let store = LiveMemoryStoreRegistry.shared.store(for: environmentID)
+        let revisions = Dictionary(uniqueKeysWithValues: entries.map { ($0.path, $0.revision) })
         store.hydrate(
             files: entries.map {
                 HostMemoryFileEntry(
@@ -202,6 +241,7 @@ extension LiveGoatCoreClient {
                     provenance: $0.provenance, title: $0.title, subtitle: $0.subtitle, summary: $0.summary
                 )
             },
+            revisions: revisions,
             incomplete: false,
             incompleteReason: nil
         )
