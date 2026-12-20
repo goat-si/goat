@@ -459,9 +459,10 @@ sealed interface SettingsConfirmation {
         val model: String,
         val provider: String,
         val fromProvider: String,
+        val modelLabel: String = model,
     ) : SettingsConfirmation {
         override val destructive: Boolean = false
-        override val title: String = "Let $bot use $model on $provider?"
+        override val title: String = "Let $bot use ${modelLabel.ifBlank { model }} on $provider?"
         override val confirmLabel: String = "Allow $provider"
         override val message: String =
             "When $bot's model can't run, this conversation would go to $provider instead of $fromProvider, and $provider's data terms would apply to it. This host doesn't run a reply on another provider yet, so until it does GOAT asks you instead of switching."

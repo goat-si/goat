@@ -30,7 +30,12 @@ data class SettingsModelChoice(
     val id: String,
     val label: String,
     val provider: String,
-)
+    val modelSlug: String = id.removePrefix("$provider:").ifBlank { id },
+) {
+    /** Canonical wire model slug sent to `update_bot` (never the human display [label]). */
+    val canonicalModelId: String
+        get() = modelSlug.ifBlank { id.removePrefix("$provider:").ifBlank { id } }
+}
 
 enum class SettingsChannelStatus(val label: String) {
     DISABLED("Off"),
@@ -111,17 +116,56 @@ object SettingsGoatBotLogic {
 
     fun currentProviderLabel(prefs: SettingsGoatBotPrefs): String {
         if (prefs.modelProvider.isNotBlank()) return prefs.modelProvider
-        return prefs.modelChoices.firstOrNull { it.label == prefs.model || it.id == prefs.model }?.provider
-            ?: "current provider"
+        return prefs.modelChoices.firstOrNull {
+            it.canonicalModelId == prefs.model || it.label == prefs.model || it.id == prefs.model
+        }?.provider ?: "current provider"
     }
+
+    fun displayModelLabel(prefs: SettingsGoatBotPrefs): String {
+        val raw = prefs.model.trim()
+        if (raw.isEmpty()) return "Not chosen yet"
+        return prefs.modelChoices.firstOrNull {
+            it.canonicalModelId == raw || it.id == raw || it.label == raw
+        }?.label ?: raw
+    }
+
+    fun displayBackupModelLabel(prefs: SettingsGoatBotPrefs, backup: SettingsBackupModel): String {
+        val raw = backup.model.trim()
+        return prefs.modelChoices.firstOrNull {
+            it.id == backup.id ||
+                (it.provider.equals(backup.provider, ignoreCase = true) && it.canonicalModelId == raw) ||
+                it.canonicalModelId == raw ||
+                it.label == raw
+        }?.label ?: raw
+    }
+
+    fun selectBotModelMutation(choice: SettingsModelChoice): SettingsMutation.SelectBotModel =
+        SettingsMutation.SelectBotModel(choice.canonicalModelId, choice.provider)
+
+    fun addBackupModelMutation(choice: SettingsModelChoice): SettingsMutation.AddBackupModel =
+        SettingsMutation.AddBackupModel(choice.id, choice.canonicalModelId, choice.provider)
+
+    fun allowBackupModelConfirmation(
+        botName: String,
+        choice: SettingsModelChoice,
+        fromProvider: String,
+    ): SettingsConfirmation.AllowBackupModel = SettingsConfirmation.AllowBackupModel(
+        bot = botName,
+        model = choice.canonicalModelId,
+        provider = choice.provider,
+        fromProvider = fromProvider,
+        modelLabel = choice.label,
+    )
 
     /** Choices eligible to be added as backup models (RN MobileBackupModelsSection.tsx:115-121). */
     fun availableBackupChoices(prefs: SettingsGoatBotPrefs): List<SettingsModelChoice> {
         val existingIds = prefs.backupModels.filter { it.allowed }.map { it.id }.toSet()
-        val existingLabels = prefs.backupModels.filter { it.allowed }.map { it.model }.toSet()
+        val existingModels = prefs.backupModels.filter { it.allowed }.map { it.model }.toSet()
         return prefs.modelChoices.filter { choice ->
-            choice.label != prefs.model && choice.id != prefs.model &&
-                choice.id !in existingIds && choice.label !in existingLabels
+            choice.canonicalModelId != prefs.model && choice.label != prefs.model && choice.id != prefs.model &&
+                choice.id !in existingIds &&
+                choice.canonicalModelId !in existingModels &&
+                choice.label !in existingModels
         }
     }
 
@@ -298,7 +342,7 @@ private fun handleAutomationChoose(
         val choice = snapshot.goatBot.modelChoices.getOrNull(index)
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Unknown model choice."))
         return M4CResult.Success(
-            snapshot.copy(goatBot = snapshot.goatBot.copy(model = choice.label, modelProvider = choice.provider)),
+            snapshot.copy(goatBot = snapshot.goatBot.copy(model = choice.canonicalModelId, modelProvider = choice.provider)),
         )
     }
     if (id.startsWith(SettingsControlIds.CONNECTOR_ACCESS_PREFIX)) {
@@ -331,7 +375,7 @@ private fun handleAutomationAct(snapshot: SettingsSuiteSnapshot, id: String): M4
         val choice = snapshot.goatBot.modelChoices.firstOrNull { it.id == modelId }
         when {
             existing != null -> addBackupModel(snapshot, existing.id, existing.model, existing.provider)
-            choice != null -> addBackupModel(snapshot, choice.id, choice.label, choice.provider)
+            choice != null -> addBackupModel(snapshot, choice.id, choice.canonicalModelId, choice.provider)
             else -> M4CResult.Failure(M4CServiceError.NotFound("Backup model"))
         }
     }
@@ -398,10 +442,10 @@ private fun handleAutomationConfirmed(
             M4CResult.Success(snapshot.copy(goatBot = snapshot.goatBot.copy(backupModels = updated)))
         } else {
             val choice = snapshot.goatBot.modelChoices.firstOrNull {
-                it.label == confirmation.model || it.id == confirmation.model
+                it.canonicalModelId == confirmation.model || it.label == confirmation.model || it.id == confirmation.model
             }
             if (choice != null) {
-                addBackupModel(snapshot, choice.id, choice.label, confirmation.provider)
+                addBackupModel(snapshot, choice.id, choice.canonicalModelId, confirmation.provider)
             } else {
                 M4CResult.Failure(M4CServiceError.NotFound("Backup model"))
             }

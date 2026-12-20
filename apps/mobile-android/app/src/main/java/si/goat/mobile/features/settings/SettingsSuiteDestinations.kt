@@ -169,7 +169,7 @@ fun settingsActions(navigator: GoatNavigator, openUrl: (String) -> Unit): Settin
     },
     open = { target ->
         if (target is SettingsTarget.Url) openUrl(target.url)
-        else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::push)
+        else SettingsSuiteRoutes.goatRoute(target)?.let(navigator::navigate)
     },
     back = { navigator.goBack() },
 )
