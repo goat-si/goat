@@ -217,6 +217,12 @@ description: Chain GOAT MCP tools in one sandboxed JavaScript cell via goat_run 
 - `await goat.delete(key)`: deletes `key` and returns `true` if it existed, else `false`.
 - `goat.notify(message)`: synchronous non-empty status/progress notice emitted to the host timeline while a longer cell runs (never put secrets in `message`).
 
+### Scoped Budgets (`await goat.withBudget(options, fn)`)
+- `await goat.withBudget({ maxCalls?, maxWallMs?, maxBytes? }, async (scoped) => { ... })` enforces strict lowering-only ceilings on call count, cooperative boundary/completion wall time (`maxWallMs`, also forwarded as clamped `deadlineMs`), and cumulative host response payload bytes (`maxBytes`, capped by cell `returnBytes`, default 512 KiB).
+- Ceilings may only stay equal or lower across nested scopes and can never exceed parent or outer host cell limits (`code: "invalid_argument"`, `reason: "budget_exceeds_parent"`).
+- Exceeding any ceiling throws a catchable `goat.BudgetExceeded` error (`err.code === "budget_exceeded"`, `err.resource` in `"calls" | "wall_ms" | "bytes"`, `err.limit`, `err.used`) so speculative work can gracefully degrade in `try / catch` without poisoning the cell.
+- Sequential nested scopes work with ambient `goat.*`; for concurrent `Promise.all` branches, call methods on the frozen `scoped` handle passed to `fn(scoped)`.
+
 ## Error Isolation (`try / catch`)
 
 Failed `goat.*` calls throw a `GoatError` with structured fields:
