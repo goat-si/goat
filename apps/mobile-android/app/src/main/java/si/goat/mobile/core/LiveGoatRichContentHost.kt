@@ -13,6 +13,11 @@ import org.json.JSONObject
 import si.goat.mobile.cutover.SecureSecretStore
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_MAX_PAGES
 import si.goat.mobile.features.artifacts.ARTIFACT_LIST_PAGE
+import si.goat.mobile.features.artifacts.ArtifactExportFormat
+import si.goat.mobile.features.artifacts.ArtifactInvalidationEpochStore
+import si.goat.mobile.features.artifacts.ArtifactInvalidationEvent
+import si.goat.mobile.features.artifacts.ArtifactParityHost
+import si.goat.mobile.features.artifacts.ArtifactSavedToWorkspace
 import si.goat.mobile.features.mcpapp.MCP_APP_MAX_DOWNLOAD_BYTES
 import si.goat.mobile.features.mcpapp.McpAppLoopbackServer
 import si.goat.mobile.features.mcpapp.isAllowedMcpAppExternalUrl
@@ -42,7 +47,7 @@ internal class LiveGoatRichContentHost(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val penHttp: LivePenHttp,
     private val secretStore: SecureSecretStore?,
-) : GoatRichContentHost, DirectDiskRichMediaHost {
+) : GoatRichContentHost, DirectDiskRichMediaHost, ArtifactParityHost {
 
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
@@ -311,6 +316,179 @@ internal class LiveGoatRichContentHost(
                         ArtifactWrite(artifact = artifact, version = ver, replayed = container.optBoolean("replayed", false)),
                     )
                 }
+            }
+        }
+    }
+
+    // ---- PAR-10: Live Artifacts subscription, invalidation epoch, create/update/promote/save ----
+
+    override fun subscribeArtifacts(environmentId: String): String? {
+        val envId = environmentId.trim()
+        if (envId.isEmpty()) return null
+        val route = runtime.resolveRouteTarget(envId) ?: return null
+        val transportEnv = route.transportEnvironmentId
+        if (runtime.resolveAttachedSocket(transportEnv) == null) return null
+        val params = route.remoteMachine?.let { (nodeId, name) ->
+            JSONObject().put("machine", JSONObject().put("nodeId", nodeId).put("name", name))
+        }
+        return runtime.subscribeOnHostWithId(
+            scopeId = "artifacts:$envId",
+            environmentId = transportEnv,
+            topic = "subscribe_artifacts",
+            params = params,
+        )
+    }
+
+    override fun unsubscribeArtifacts(environmentId: String, subId: String) {
+        val trimmedSub = subId.trim()
+        if (trimmedSub.isEmpty()) return
+        val envId = environmentId.trim()
+        val transportEnv = runtime.resolveRouteTarget(envId)?.transportEnvironmentId ?: envId
+        runtime.unsubscribeOnHost(transportEnv, trimmedSub)
+    }
+
+    /**
+     * Handles an incoming `artifact_updated` / `artifact_changed` host frame, bumping the
+     * per-environment live invalidation epoch without denying [ArtifactCacheEpochStore].
+     */
+    fun handleArtifactUpdatedFrame(environmentId: String, frame: JSONObject): ArtifactInvalidationEvent? =
+        ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(environmentId, frame)
+
+    override suspend fun createArtifact(
+        environmentId: String,
+        title: String,
+        kind: String,
+        text: String,
+        threadId: String?,
+        projectId: String?,
+    ): HostCallResult<ArtifactWrite> {
+        val cleanTitle = title.trim()
+        val cleanKind = kind.trim()
+        if (cleanTitle.isEmpty() || !ArtifactExportFormat.isCanonicalWireKind(cleanKind)) {
+            return HostCallResult.Failure(
+                HostCallError(code = "invalid_request", message = "Artifact title and valid kind are required."),
+            )
+        }
+        val params = JSONObject().apply {
+            put("title", cleanTitle)
+            put("kind", cleanKind)
+            put("text", text)
+            threadId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            projectId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("projectId", it) }
+        }
+        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_create", params))
+    }
+
+    override suspend fun updateArtifact(
+        environmentId: String,
+        artifactId: String,
+        expectedVersion: Int,
+        text: String,
+    ): HostCallResult<ArtifactWrite> {
+        val cleanId = artifactId.trim()
+        if (cleanId.isEmpty() || expectedVersion < 1) {
+            return HostCallResult.Failure(
+                HostCallError(code = "invalid_request", message = "Artifact id and expectedVersion >= 1 are required."),
+            )
+        }
+        val params = JSONObject()
+            .put("artifactId", cleanId)
+            .put("expectedVersion", expectedVersion)
+            .put("text", text)
+        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_update", params))
+    }
+
+    override suspend fun promoteArtifact(
+        environmentId: String,
+        threadId: String,
+        path: String,
+        title: String?,
+        kind: String?,
+    ): HostCallResult<ArtifactWrite> {
+        val cleanThread = threadId.trim()
+        val cleanPath = path.trim()
+        val cleanKind = kind?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanThread.isEmpty() || cleanPath.isEmpty()) {
+            return HostCallResult.Failure(
+                HostCallError(code = "invalid_request", message = "Thread id and path are required to promote an artifact."),
+            )
+        }
+        if (cleanKind != null && !ArtifactExportFormat.isCanonicalWireKind(cleanKind)) {
+            return HostCallResult.Failure(
+                HostCallError(code = "invalid_request", message = "Unsupported artifact kind '$cleanKind'."),
+            )
+        }
+        val params = JSONObject().apply {
+            put("threadId", cleanThread)
+            put("path", cleanPath)
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            cleanKind?.let { put("kind", it) }
+        }
+        return parseArtifactWriteResult(environmentId, artifactRpc(environmentId, "artifact_promote", params))
+    }
+
+    override suspend fun saveArtifactToWorkspace(
+        environmentId: String,
+        artifactId: String,
+        version: Int,
+        threadId: String,
+        path: String,
+        overwrite: Boolean,
+    ): HostCallResult<ArtifactSavedToWorkspace> {
+        val cleanId = artifactId.trim()
+        val cleanThread = threadId.trim()
+        val cleanPath = path.trim()
+        if (cleanId.isEmpty() || version < 1 || cleanThread.isEmpty() || cleanPath.isEmpty()) {
+            return HostCallResult.Failure(
+                HostCallError(code = "invalid_request", message = "Artifact id, version, threadId, and path are required."),
+            )
+        }
+        val params = JSONObject()
+            .put("artifactId", cleanId)
+            .put("version", version)
+            .put("threadId", cleanThread)
+            .put("path", cleanPath)
+            .put("overwrite", overwrite)
+        return when (val res = artifactRpc(environmentId, "artifact_save_to_workspace", params)) {
+            is HostCallResult.Failure -> res
+            is HostCallResult.Success -> {
+                val container = res.value.optJSONObject("artifactSaved")
+                    ?: res.value.optJSONObject("value")?.optJSONObject("artifactSaved")
+                    ?: res.value
+                HostCallResult.Success(
+                    ArtifactSavedToWorkspace(
+                        artifactId = container.optNonNullString("artifactId").ifBlank { cleanId },
+                        version = container.optInt("version", version).coerceAtLeast(1),
+                        path = container.optNonNullString("path").ifBlank { cleanPath },
+                        bytesWritten = container.optLong("bytesWritten", 0L).coerceAtLeast(0L),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun parseArtifactWriteResult(
+        environmentId: String,
+        res: HostCallResult<JSONObject>,
+    ): HostCallResult<ArtifactWrite> = when (res) {
+        is HostCallResult.Failure -> res
+        is HostCallResult.Success -> {
+            val container = res.value.optJSONObject("artifactWrite")
+                ?: res.value.optJSONObject("value")?.optJSONObject("artifactWrite")
+                ?: res.value
+            val artifact = container.optJSONObject("artifact")?.let(::parseArtifactRecord)
+            val ver = container.optJSONObject("version")?.let(::parseArtifactVersion)
+            if (artifact == null || ver == null) {
+                HostCallResult.Failure(HostCallError(code = HostCallError.BAD_ANSWER))
+            } else {
+                ArtifactInvalidationEpochStore.recordChange(environmentId, artifact, deleted = false)
+                HostCallResult.Success(
+                    ArtifactWrite(
+                        artifact = artifact,
+                        version = ver,
+                        replayed = container.optBoolean("replayed", false),
+                    ),
+                )
             }
         }
     }

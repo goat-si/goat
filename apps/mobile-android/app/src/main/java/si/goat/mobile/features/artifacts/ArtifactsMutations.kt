@@ -1,6 +1,7 @@
 package si.goat.mobile.features.artifacts
 
 import kotlinx.coroutines.flow.update
+import si.goat.mobile.core.ArtifactRecord
 import si.goat.mobile.core.HostCallResult
 
 /**
@@ -218,6 +219,139 @@ internal suspend fun ArtifactsController.runRestore(
                 result.error.displayMessage ?: strings.restoreFailed()
             }
             updateActionState(owner) { it.copy(actionError = message) }
+        }
+    }
+}
+
+internal suspend fun ArtifactsController.runCreate(
+    title: String,
+    kind: String,
+    text: String,
+    threadId: String?,
+    projectId: String?,
+    connected: Boolean,
+    onCreated: ((ArtifactRecord) -> Unit)?,
+) {
+    val parityHost = host as? ArtifactParityHost ?: return
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
+    val owner = currentOpenSeq()
+    val result = parityHost.createArtifact(environmentId, title, kind, text, threadId, projectId)
+    if (stopOnDenial(result)) return
+    updateActionState(owner) { it.copy(actionBusy = false) }
+    when (result) {
+        is HostCallResult.Success -> {
+            val record = result.value.artifact
+            val cached = cache.readList()
+            if (cached != null) {
+                cache.writeList(
+                    listOf(record) + cached.value.filterNot { it.artifactId == record.artifactId },
+                    now = nowMs(),
+                )
+            }
+            mutableState.update { prev ->
+                val nextList = when (val cur = prev.list) {
+                    is ArtifactListState.Ready -> cur.copy(
+                        records = listOf(record) + cur.records.filterNot { it.artifactId == record.artifactId },
+                        source = if (connected) ArtifactSource.Live else cur.source,
+                    )
+                    else -> ArtifactListState.Ready(
+                        records = listOf(record),
+                        source = if (connected) ArtifactSource.Live else ArtifactSource.Unavailable,
+                    )
+                }
+                prev.copy(list = nextList)
+            }
+            onCreated?.invoke(record)
+        }
+        is HostCallResult.Failure -> {
+            updateActionState(owner) {
+                it.copy(actionError = result.error.displayMessage ?: strings.restoreFailed())
+            }
+        }
+    }
+}
+
+internal suspend fun ArtifactsController.runUpdate(
+    state: ArtifactViewerState,
+    text: String,
+    connected: Boolean,
+) {
+    val parityHost = host as? ArtifactParityHost ?: return
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
+    val owner = currentOpenSeq()
+    val result = parityHost.updateArtifact(
+        environmentId = environmentId,
+        artifactId = state.artifact.artifactId,
+        expectedVersion = state.artifact.latestVersion,
+        text = text,
+    )
+    if (stopOnDenial(result)) return
+    updateActionState(owner) { it.copy(actionBusy = false) }
+    when (result) {
+        is HostCallResult.Success -> {
+            updateRecord(result.value.artifact)
+            val detailResult = host.getArtifact(environmentId, state.artifact.artifactId)
+            if (stopOnDenial(detailResult)) return
+            if (detailResult is HostCallResult.Success) {
+                cache.writeDetail(detailResult.value, now = nowMs())
+                if (owner != currentOpenSeq()) return
+                showVersionInternal(
+                    artifact = result.value.artifact,
+                    detail = detailResult.value,
+                    wanted = result.value.version.version,
+                    connected = connected,
+                )
+            }
+        }
+        is HostCallResult.Failure -> {
+            val message = if (result.error.isVersionConflict) {
+                strings.versionConflict()
+            } else {
+                result.error.displayMessage ?: strings.restoreFailed()
+            }
+            updateActionState(owner) { it.copy(actionError = message) }
+        }
+    }
+}
+
+internal suspend fun ArtifactsController.runPromote(
+    threadId: String,
+    path: String,
+    title: String?,
+    kind: String?,
+    onPromoted: ((ArtifactRecord) -> Unit)?,
+) {
+    val parityHost = host as? ArtifactParityHost ?: return
+    mutableState.update { it.copy(actionBusy = true, actionError = null) }
+    val owner = currentOpenSeq()
+    val result = parityHost.promoteArtifact(environmentId, threadId, path, title, kind)
+    if (stopOnDenial(result)) return
+    updateActionState(owner) { it.copy(actionBusy = false) }
+    when (result) {
+        is HostCallResult.Success -> {
+            val record = result.value.artifact
+            val cached = cache.readList()
+            if (cached != null) {
+                cache.writeList(
+                    listOf(record) + cached.value.filterNot { it.artifactId == record.artifactId },
+                    now = nowMs(),
+                )
+            }
+            mutableState.update { prev ->
+                val nextList = when (val cur = prev.list) {
+                    is ArtifactListState.Ready -> cur.copy(
+                        records = listOf(record) + cur.records.filterNot { it.artifactId == record.artifactId },
+                    )
+                    else -> ArtifactListState.Ready(records = listOf(record), source = ArtifactSource.Live)
+                }
+                prev.copy(list = nextList)
+            }
+            onPromoted?.invoke(record)
+        }
+        is HostCallResult.Failure -> {
+            updateActionState(owner) {
+                it.copy(actionError = result.error.displayMessage ?: strings.restoreFailed())
+            }
         }
     }
 }

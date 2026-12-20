@@ -99,6 +99,12 @@ interface PullRequestCoreCalls {
     suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> =
         pullRequestsNotAttached("pullRequests.diff")
 
+    /** Full old/new file contents for one changed file (`pull_request_diff_file_contents`, PAR-13). */
+    suspend fun loadPullRequestDiffFileContents(
+        input: PullRequestDiffFileContentsInput,
+    ): CoreValueResult<PullRequestDiffFileContentsResult> =
+        pullRequestsNotAttached("pull_request_diff_file_contents")
+
     suspend fun loadPullRequestFilesViewed(ref: PullRequestRef): CoreValueResult<PullRequestFilesViewedResult> =
         pullRequestsNotAttached("pullRequests.filesViewed")
 

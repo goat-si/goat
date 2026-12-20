@@ -65,7 +65,95 @@ interface GitHostCalls {
         baseBranch: String,
         newBranch: String,
     ): CoreValueResult<GitWorktreeMutationOutcome> = hostCallNotAttached()
+
+    /** Deletes a local branch (`git_delete_branch`, PAR-13). */
+    suspend fun deleteGitBranch(
+        environmentId: String,
+        threadId: String,
+        branchName: String,
+        force: Boolean = false,
+    ): CoreValueResult<GitDeleteBranchOutcome> = hostCallNotAttached()
+
+    /** Prepares a local checkout or worktree for a pull request reference (`git_prepare_pull_request_thread`, PAR-13). */
+    suspend fun preparePullRequestThread(
+        environmentId: String,
+        threadId: String,
+        reference: String,
+        mode: GitPreparePullRequestThreadMode = GitPreparePullRequestThreadMode.WORKTREE,
+    ): CoreValueResult<GitPreparePullRequestThreadOutcome> = hostCallNotAttached()
+
+    /** Refreshes upstream tracking status (`vcs_refresh_upstream`, PAR-13). */
+    suspend fun refreshVcsUpstream(
+        environmentId: String,
+        threadId: String,
+        includePr: Boolean = false,
+        includeBranchChanges: Boolean = true,
+    ): CoreValueResult<GitThreadStatusSnapshot> = hostCallNotAttached()
+
+    /** Lists modified/untracked files in workspace (`workspace_git_status`, PAR-13). */
+    suspend fun loadWorkspaceGitStatus(
+        environmentId: String,
+        threadId: String,
+    ): CoreValueResult<WorkspaceGitStatusResult> = hostCallNotAttached()
+
+    /** Searches file contents across a workspace (`workspace_search_contents`, PAR-13). */
+    suspend fun searchWorkspaceContents(
+        environmentId: String,
+        threadId: String,
+        query: String,
+        limit: Int = 100,
+        caseSensitive: Boolean = false,
+        wholeWord: Boolean = false,
+        useRegex: Boolean = false,
+    ): CoreValueResult<WorkspaceSearchContentsResult> = hostCallNotAttached()
 }
+
+/** Canonical mode for `git_prepare_pull_request_thread` (`client_frame/git_prepare_pull_request_thread.json`). */
+enum class GitPreparePullRequestThreadMode(val wireValue: String) {
+    LOCAL("local"),
+    WORKTREE("worktree"),
+}
+
+data class GitDeleteBranchOutcome(
+    val branch: String,
+    val deleted: Boolean = true,
+    val updatedStatus: GitThreadStatusSnapshot? = null,
+)
+
+data class GitPreparePullRequestThreadOutcome(
+    val branch: String,
+    val worktreePath: String?,
+    val mode: GitPreparePullRequestThreadMode,
+    val cwd: String? = null,
+)
+
+data class WorkspaceGitStatusEntry(
+    val path: String,
+    val status: String,
+)
+
+data class WorkspaceGitStatusResult(
+    val entries: List<WorkspaceGitStatusEntry>,
+    val truncated: Boolean = false,
+)
+
+data class WorkspaceSearchMatchRange(
+    val start: Int,
+    val end: Int,
+)
+
+data class WorkspaceSearchMatch(
+    val path: String,
+    val lineNumber: Int,
+    val lineContent: String,
+    val matchRanges: List<WorkspaceSearchMatchRange> = emptyList(),
+)
+
+data class WorkspaceSearchContentsResult(
+    val matches: List<WorkspaceSearchMatch>,
+    val truncated: Boolean = false,
+    val regexFallbackError: String? = null,
+)
 
 /** Deterministic in-memory demo data for the preview and demo launch only. */
 class PreviewGitHostCalls : GitHostCalls {
@@ -352,6 +440,110 @@ class PreviewGitHostCalls : GitHostCalls {
         )
         statuses[k] = updated
         return CoreValueResult.Success(GitWorktreeMutationOutcome(newBranch, path, updated))
+    }
+
+    override suspend fun deleteGitBranch(
+        environmentId: String,
+        threadId: String,
+        branchName: String,
+        force: Boolean,
+    ): CoreValueResult<GitDeleteBranchOutcome> {
+        if (threadId == PREVIEW_THREAD_FAILURE) {
+            return CoreValueResult.Failure("Could not delete branch '$branchName'.")
+        }
+        val current = statusFor(environmentId, threadId)
+        if (current.refName == branchName) {
+            return CoreValueResult.Failure("Cannot delete the currently checked out branch '$branchName'.")
+        }
+        val list = branchesFor(environmentId, threadId)
+        val removed = list.removeAll { !it.isRemote && it.name == branchName }
+        if (!removed) {
+            return CoreValueResult.Failure("Branch '$branchName' was not found.")
+        }
+        return CoreValueResult.Success(GitDeleteBranchOutcome(branch = branchName, deleted = true, updatedStatus = current))
+    }
+
+    override suspend fun preparePullRequestThread(
+        environmentId: String,
+        threadId: String,
+        reference: String,
+        mode: GitPreparePullRequestThreadMode,
+    ): CoreValueResult<GitPreparePullRequestThreadOutcome> {
+        if (threadId == PREVIEW_THREAD_FAILURE) {
+            return CoreValueResult.Failure("Could not prepare pull request '$reference'.")
+        }
+        val refClean = reference.trim().removePrefix("#").ifEmpty { "1" }
+        val branch = "pr/$refClean"
+        val current = statusFor(environmentId, threadId)
+        val worktreePath = if (mode == GitPreparePullRequestThreadMode.WORKTREE) {
+            "/Users/demo/.goat2/worktrees/goat/pr-$refClean"
+        } else {
+            null
+        }
+        return CoreValueResult.Success(
+            GitPreparePullRequestThreadOutcome(
+                branch = branch,
+                worktreePath = worktreePath,
+                mode = mode,
+                cwd = worktreePath ?: current.cwd,
+            ),
+        )
+    }
+
+    override suspend fun refreshVcsUpstream(
+        environmentId: String,
+        threadId: String,
+        includePr: Boolean,
+        includeBranchChanges: Boolean,
+    ): CoreValueResult<GitThreadStatusSnapshot> = loadGitStatus(environmentId, threadId, refresh = true)
+
+    override suspend fun loadWorkspaceGitStatus(
+        environmentId: String,
+        threadId: String,
+    ): CoreValueResult<WorkspaceGitStatusResult> {
+        if (threadId == PREVIEW_THREAD_FAILURE) {
+            return CoreValueResult.Failure("Could not load workspace git status.")
+        }
+        val status = statusFor(environmentId, threadId)
+        val entries = status.workingTreeFiles.map { file ->
+            WorkspaceGitStatusEntry(path = file.path, status = "modified")
+        }
+        return CoreValueResult.Success(WorkspaceGitStatusResult(entries = entries, truncated = false))
+    }
+
+    override suspend fun searchWorkspaceContents(
+        environmentId: String,
+        threadId: String,
+        query: String,
+        limit: Int,
+        caseSensitive: Boolean,
+        wholeWord: Boolean,
+        useRegex: Boolean,
+    ): CoreValueResult<WorkspaceSearchContentsResult> {
+        if (threadId == PREVIEW_THREAD_FAILURE) {
+            return CoreValueResult.Failure("Workspace content search failed.")
+        }
+        val needle = query.trim()
+        if (needle.isEmpty()) {
+            return CoreValueResult.Success(WorkspaceSearchContentsResult(matches = emptyList(), truncated = false))
+        }
+        val status = statusFor(environmentId, threadId)
+        val matches = status.workingTreeFiles
+            .mapIndexedNotNull { idx, file ->
+                val start = file.path.indexOf(needle, ignoreCase = !caseSensitive)
+                if (start >= 0) {
+                    WorkspaceSearchMatch(
+                        path = file.path,
+                        lineNumber = idx + 1,
+                        lineContent = file.path,
+                        matchRanges = listOf(WorkspaceSearchMatchRange(start, start + needle.length)),
+                    )
+                } else {
+                    null
+                }
+            }
+            .take(limit.coerceIn(1, 500))
+        return CoreValueResult.Success(WorkspaceSearchContentsResult(matches = matches, truncated = false))
     }
 
     companion object {

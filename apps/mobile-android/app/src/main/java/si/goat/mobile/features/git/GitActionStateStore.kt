@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import si.goat.mobile.R
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GitBranchMutationOutcome
+import si.goat.mobile.core.GitDeleteBranchOutcome
 import si.goat.mobile.core.GitHostCalls
 import si.goat.mobile.core.GitPullOutcome
 import si.goat.mobile.core.GitPullOutcomeStatus
@@ -439,6 +440,59 @@ class GitThreadActionRunner internal constructor(
         val refreshed = gitHostCalls.loadGitStatus(ref.environmentId, ref.threadId, refresh = true)
         if (refreshed is CoreValueResult.Success) {
             store.recordLatestStatus(ref, refreshed.value)
+        }
+    }
+
+    /** Deletes a local branch via `git_delete_branch` (PAR-13). */
+    fun deleteBranch(
+        gitHostCalls: GitHostCalls,
+        branchName: String,
+        force: Boolean = false,
+    ): Deferred<CoreValueResult<GitDeleteBranchOutcome>> = runTracked(
+        label = GitText.Raw("Deleting $branchName"),
+    ) {
+        when (val result = gitHostCalls.deleteGitBranch(ref.environmentId, ref.threadId, branchName, force)) {
+            is CoreValueResult.Success -> {
+                result.value.updatedStatus?.let { store.recordLatestStatus(ref, it) }
+                store.showResult(
+                    ref,
+                    GitActionNotification(isError = false, title = "Deleted branch ${result.value.branch}"),
+                )
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
+        }
+    }
+
+    /** Refreshes upstream tracking status via `vcs_refresh_upstream` (PAR-13). */
+    fun refreshUpstream(
+        gitHostCalls: GitHostCalls,
+        includePr: Boolean = false,
+        includeBranchChanges: Boolean = true,
+    ): Deferred<CoreValueResult<GitThreadStatusSnapshot>> = runTracked(
+        label = GitText.Res(R.string.a8_git_op_running_source_control),
+    ) {
+        when (
+            val result = gitHostCalls.refreshVcsUpstream(
+                environmentId = ref.environmentId,
+                threadId = ref.threadId,
+                includePr = includePr,
+                includeBranchChanges = includeBranchChanges,
+            )
+        ) {
+            is CoreValueResult.Success -> {
+                store.recordLatestStatus(ref, result.value)
+                store.bumpStatusRevision(ref)
+                result
+            }
+            is CoreValueResult.Failure -> {
+                store.showError(ref, result.message)
+                result
+            }
         }
     }
 

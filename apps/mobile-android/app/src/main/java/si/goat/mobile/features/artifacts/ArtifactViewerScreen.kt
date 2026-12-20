@@ -306,6 +306,27 @@ private fun ScopedArtifactViewer(
         onDispose { controller.dispose() }
     }
 
+    DisposableEffect(host, args.environmentId, connected) {
+        val parityHost = host as? ArtifactParityHost
+        val subId = if (connected && parityHost != null) parityHost.subscribeArtifacts(args.environmentId) else null
+        onDispose {
+            if (subId != null && parityHost != null) {
+                parityHost.unsubscribeArtifacts(args.environmentId, subId)
+            }
+        }
+    }
+
+    LaunchedEffect(controller, args.environmentId, connected) {
+        ArtifactInvalidationEpochStore.events.collect { event ->
+            if (event.environmentId == args.environmentId) {
+                controller.applyLiveInvalidation(event)
+                if (!event.deleted && event.artifact.artifactId == initialArtifact.artifactId && connected) {
+                    controller.openArtifact(event.artifact, connected = true, initialVersion = event.artifact.latestVersion)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(controller, initialArtifact, connected, args.version) {
         controller.openArtifact(
             artifact = initialArtifact,

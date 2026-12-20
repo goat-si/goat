@@ -160,6 +160,24 @@ private fun ScopedArtifactsList(
         onDispose { controller.dispose() }
     }
 
+    DisposableEffect(host, environmentId, connected) {
+        val parityHost = host as? ArtifactParityHost
+        val subId = if (connected && parityHost != null) parityHost.subscribeArtifacts(environmentId) else null
+        onDispose {
+            if (subId != null && parityHost != null) {
+                parityHost.unsubscribeArtifacts(environmentId, subId)
+            }
+        }
+    }
+
+    LaunchedEffect(controller, environmentId) {
+        ArtifactInvalidationEpochStore.events.collect { event ->
+            if (event.environmentId == environmentId) {
+                controller.applyLiveInvalidation(event)
+            }
+        }
+    }
+
     LaunchedEffect(controller, connected, refreshKey) {
         controller.refreshList(connected = connected)
     }

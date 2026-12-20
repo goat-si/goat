@@ -422,4 +422,28 @@ class PreviewPullRequestCalls(private val hosts: PreviewPullRequestHosts = Previ
         }
         ok(Unit)
     }
+
+    override suspend fun loadPullRequestDiffFileContents(
+        input: PullRequestDiffFileContentsInput,
+    ): CoreValueResult<PullRequestDiffFileContentsResult> = synchronized(lock) {
+        offline(input.ref.environmentId)?.let { return it }
+        val oldText = if (input.changeType == PullRequestChangeType.NEW) {
+            null
+        } else {
+            "// Previous contents of ${input.oldPath}\n"
+        }
+        val newText = if (input.changeType == PullRequestChangeType.DELETED) {
+            null
+        } else {
+            "// Updated contents of ${input.newPath}\n"
+        }
+        ok(
+            PullRequestDiffFileContentsResult(
+                oldContent = oldText,
+                newContent = newText,
+                truncated = false,
+                binary = false,
+            ),
+        )
+    }
 }
