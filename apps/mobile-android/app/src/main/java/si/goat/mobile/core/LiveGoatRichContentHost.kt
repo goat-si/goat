@@ -415,7 +415,7 @@ internal class LiveGoatRichContentHost(
         return when (val res = runtime.performCanonicalRpc(envId, method, params, UUID.randomUUID().toString())) {
             is CoreValueResult.Failure -> HostCallResult.Failure(
                 HostCallError(
-                    code = res.errorCode ?: if (res.isUnavailable) HostCallError.NOT_CONNECTED else null,
+                    code = translateRpcErrorCode(res.errorCode) ?: if (res.isUnavailable) HostCallError.NOT_CONNECTED else null,
                     message = res.message,
                 ),
             )
@@ -425,6 +425,17 @@ internal class LiveGoatRichContentHost(
                 HostCallResult.Success(json)
             }
         }
+    }
+
+    /** Translates `goat2-client-core` numeric JSON-RPC error codes into canonical string codes for `HostCallError`. */
+    private fun translateRpcErrorCode(code: String?): String? = when (code?.trim()) {
+        null, "" -> null
+        "-32001" -> "permission_denied"
+        "-32003" -> "not_available"
+        "-32004" -> "not_found"
+        "-32009" -> "version_conflict"
+        "-32602" -> "invalid_request"
+        else -> code.trim()
     }
 
     private fun extractRelativeAssetUrl(root: JSONObject): String? {
@@ -539,11 +550,13 @@ private class PrefixedArtifactKeyValueStore(
         updateKeyIndex { it - key }
     }
 
+    @Synchronized
     override fun keys(prefix: String): List<String> {
         val known = readKeyIndex() + memory.keys
         return known.filter { it.startsWith(prefix) }.sorted()
     }
 
+    @Synchronized
     private fun readKeyIndex(): Set<String> {
         val raw = secretStore?.getString(indexKey) ?: return emptySet()
         return runCatching {
@@ -554,6 +567,7 @@ private class PrefixedArtifactKeyValueStore(
         }.getOrDefault(emptySet())
     }
 
+    @Synchronized
     private fun updateKeyIndex(transform: (Set<String>) -> Set<String>) {
         val store = secretStore ?: return
         val next = transform(readKeyIndex())

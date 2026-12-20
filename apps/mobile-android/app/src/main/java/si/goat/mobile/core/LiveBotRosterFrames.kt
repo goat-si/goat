@@ -78,8 +78,21 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 
     @Synchronized
     fun disconnect(id: String, socket: String? = null) {
-        val previous = machines.value[id] ?: return
-        if (socket == null || socket == previous.socket) publish(id, null)
+        val current = machines.value
+        val previous = current[id]
+        val closedSocket = socket ?: previous?.socket
+        val toRemove = buildSet {
+            if (previous != null && (socket == null || socket == previous.socket)) add(id)
+            if (closedSocket != null) {
+                for ((envId, machine) in current) {
+                    if (machine.socket == closedSocket) add(envId)
+                }
+            }
+        }
+        if (toRemove.isEmpty()) return
+        val remaining = current - toRemove
+        machines.value = remaining
+        publishWorkspaceBots(remaining)
     }
 
     @Synchronized
@@ -129,6 +142,10 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     private fun publish(id: String, next: BotMachine?) {
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
+        publishWorkspaceBots(all)
+    }
+
+    private fun publishWorkspaceBots(all: Map<String, BotMachine>) {
         val summaries = all.entries.filter { it.value.ready }.flatMap { (envId, machine) ->
             machine.profiles.values.map { profile ->
                 val bot = profile.entry
@@ -160,9 +177,9 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         val tabs = if (tabsArr == null) emptyList() else buildList(tabsArr.length()) {
             for (i in 0 until tabsArr.length()) {
                 val t = tabsArr.optJSONObject(i) ?: continue
-                val tabId = t.string("tabId") ?: t.string("id") ?: continue
                 val threadId = t.string("threadId") ?: continue
-                val title = t.string("title") ?: "Chat ${i + 1}"
+                val tabId = t.string("tabId") ?: t.string("id") ?: threadId
+                val title = t.string("title") ?: "Chat ${i + 2}"
                 add(LiveBotChatTabRecord(tabId = tabId, title = title, threadId = threadId, closedAt = t.string("closedAt")))
             }
         }

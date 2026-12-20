@@ -131,7 +131,11 @@ private fun appendInline(
                 flush()
                 val threadId = parseThreadLinkHref(link.href)
                 if (threadId != null && rules.canOpenThreadLink(threadId)) {
-                    val label = link.label.ifBlank { threadId }
+                    val label = AnnotatedString.Builder()
+                        .apply { appendInline(this, link.label, colors, rules) }
+                        .toAnnotatedString()
+                        .text
+                        .ifBlank { threadId }
                     builder.pushStringAnnotation(LINK_TAG, link.href)
                     builder.pushStringAnnotation(THREAD_CHIP_TAG, label)
                     builder.appendInlineContent(THREAD_CHIP_ID_PREFIX + label, label)

@@ -521,11 +521,13 @@ private fun GoatBotTranscript(
 ) {
     val listState = rememberLazyListState()
     val hasMoreHistory = state.snapshot?.hasMoreHistory == true
-    var prevFirstKey by remember { mutableStateOf(state.rows.firstOrNull()?.key) }
-    var prevLastKey by remember { mutableStateOf(state.rows.lastOrNull()?.key) }
-    var prevRowCount by remember { mutableIntStateOf(state.rows.size) }
+    var prevFirstKey by remember { mutableStateOf<String?>(null) }
+    var prevLastKey by remember { mutableStateOf<String?>(null) }
+    var prevRowCount by remember { mutableIntStateOf(0) }
+    var initialScrollSettled by remember { mutableStateOf(false) }
 
-    // Preserve scroll anchor when older rows prepend at index 0; auto-scroll only when a new message appends at the bottom.
+    // Anchor to newest message on initial mount, preserve scroll anchor when older rows prepend at index 0,
+    // and auto-scroll when a new message appends at the bottom.
     LaunchedEffect(state.rows.firstOrNull()?.key, state.rows.lastOrNull()?.key, state.rows.size) {
         val firstKey = state.rows.firstOrNull()?.key
         val lastKey = state.rows.lastOrNull()?.key
@@ -540,13 +542,14 @@ private fun GoatBotTranscript(
         prevFirstKey = firstKey
         prevLastKey = lastKey
         prevRowCount = state.rows.size
+        if (state.rows.isNotEmpty()) initialScrollSettled = true
     }
 
     val nearTop by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && listState.firstVisibleItemIndex <= 1 }
     }
-    LaunchedEffect(nearTop, hasMoreHistory, state.isLoadingOlderHistory, state.rows.firstOrNull()?.key) {
-        if (nearTop && hasMoreHistory && !state.isLoadingOlderHistory) {
+    LaunchedEffect(initialScrollSettled, nearTop, hasMoreHistory, state.isLoadingOlderHistory, state.rows.firstOrNull()?.key) {
+        if (initialScrollSettled && nearTop && hasMoreHistory && !state.isLoadingOlderHistory) {
             onLoadOlderHistory()
         }
     }

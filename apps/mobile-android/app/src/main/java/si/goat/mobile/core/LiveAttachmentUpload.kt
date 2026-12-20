@@ -95,12 +95,11 @@ internal fun LiveGoatCoreClientRuntime.attachmentUploader(
         openContent,
         sign = { id, thread, attachment, remoteMachine ->
             check(resolveAttachedSocket(id)?.socketId == socket)
-            val params = JSONObject().put("threadId", thread).put("attachment", attachment)
-            if (remoteMachine != null) {
-                params.put(
-                    "machine",
-                    JSONObject().put("nodeId", remoteMachine.first).put("name", remoteMachine.second),
-                )
+            // Closed frame `closed_create_attachment_upload_url` accepts only (threadId?, attachment) —
+            // never `machine`. For fleet-relayed threads, upload as an unbound draft on the relaying hub
+            // (omit both `threadId` and `machine`); the hub forwards the blob when `send_input` arrives with `machine`.
+            val params = JSONObject().put("attachment", attachment).apply {
+                if (remoteMachine == null) put("threadId", thread)
             }
             val result = performCanonicalRpc(id, "create_attachment_upload_url", params, java.util.UUID.randomUUID().toString())
             check(result is CoreValueResult.Success)

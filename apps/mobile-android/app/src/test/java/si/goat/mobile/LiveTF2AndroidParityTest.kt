@@ -363,7 +363,10 @@ class LiveTF2AndroidParityTest {
         assertEquals(CoreActionResult.Accepted, result)
         val uploadRpc = bridge.sentRpcs.lastOrNull { it.method == "create_attachment_upload_url" }
         assertNotNull("Expected create_attachment_upload_url routed via hub env-mbp", uploadRpc)
-        assertEquals("node-lidge", JSONObject(uploadRpc!!.paramsJson).getJSONObject("machine").getString("nodeId"))
+        // Closed wire frame `closed_create_attachment_upload_url` forbids `machine` and omits remote `threadId` (unbound draft on hub).
+        val uploadParams = JSONObject(uploadRpc!!.paramsJson)
+        assertFalse("create_attachment_upload_url must not carry machine", uploadParams.has("machine"))
+        assertFalse("fleet create_attachment_upload_url must omit remote threadId", uploadParams.has("threadId"))
         val sendRpc = bridge.sentRpcs.lastOrNull { it.method == "send_input" }
         assertNotNull("Expected send_input RPC routed via hub env-mbp", sendRpc)
         assertEquals("env-mbp", sendRpc!!.environmentId)
@@ -374,6 +377,20 @@ class LiveTF2AndroidParityTest {
         assertEquals(1, atts.length())
         assertEquals("att_png_uploaded", atts.getJSONObject(0).getString("id"))
         assertEquals("image", atts.getJSONObject(0).getString("type"))
+
+        // P1 #4: loadThreadPage on a fleet-relayed thread must keep pending outbox items (logicalEnv == node-lidge).
+        bridge.enqueueOutboxMessage(
+            entryId = "outbox-fleet-keep",
+            clientRequestId = "crq-fleet-keep",
+            environmentId = "env-mbp",
+            threadId = "thr-remote-1",
+            payloadJson = """{"threadId":"thr-remote-1","text":"Queued on fleet","mode":"followup","machine":{"nodeId":"node-lidge","name":"lidge"}}""",
+            nowMs = 1_000L,
+            kind = si.goat.mobile.core.NativeOutboxKind.THREAD_MESSAGE,
+        )
+        val remoteFlow = live.observeThread("node-lidge::thr-remote-1")
+        runCurrent()
+        assertEquals(listOf("outbox-fleet-keep"), remoteFlow.value?.outbox?.map { it.id })
     }
 
     // ---- Bug 5 & Bug 6: Live Artifacts + Sent PNG Preview + Inline Markdown Workspace Media ----
@@ -879,7 +896,7 @@ class LiveTF2AndroidParityTest {
         assertEquals(WorkspaceTab.BOTS, fallbackTab)
     }
 
-    // ---- CEO-4 & Bug 10 (BotChat): >32 (64+) Bot Chat Tabs Without Cap + BotChat Older Pagination ----
+    // ---- CEO-4 & Bug 10 (BotChat): Real Rust chatTabs (64+ tabs), closed-frame bot_chat_tab, & chronological pagination ----
 
     @Test
     fun ceo4AndBug10_liveBotSupports64ChatTabsAndPaginatesOlderBotHistory() = runTest {
@@ -891,21 +908,17 @@ class LiveTF2AndroidParityTest {
         runCurrent()
 
         val sock = connectEnv(bridge, "env-mbp", 1L)
+        // Real Rust BotChatTab wire shape (`bot.rs:488-550`): ONLY `{ threadId, closedAt? }`, and sessionThreadId is NOT inside chatTabs!
         val tabsJson = JSONArray()
-        for (i in 1..64) {
-            tabsJson.put(
-                JSONObject()
-                    .put("tabId", "tab_$i")
-                    .put("title", "Chat $i")
-                    .put("threadId", "thr_bot_$i"),
-            )
+        for (i in 2..64) {
+            tabsJson.put(JSONObject().put("threadId", "thr_bot_$i"))
         }
         val botObj = JSONObject()
             .put("botId", "bot-main")
             .put("role", "main")
             .put("name", "GOAT Bot")
             .put("purpose", "Main assistant")
-            .put("sessionThreadId", "thr_bot_64")
+            .put("sessionThreadId", "thr_bot_1")
             .put("chatTabs", tabsJson)
         bridge.emitInboundFrame(
             "env-mbp",
@@ -927,11 +940,13 @@ class LiveTF2AndroidParityTest {
                           {"v":1,"seq":21,"at":"2026-12-20T06:10:05Z","type":"item.completed","item":{"id":"b21","type":"assistant_message","text":"Latest bot reply","streaming":false}}
                         ]}"""
                     } else {
+                        // Omit `at` timestamp on older item to prove chronological prepend does NOT misorder via clockMs() fallback.
                         true to """{"hasMore":false,"lines":[
-                          {"v":1,"seq":5,"at":"2026-12-20T05:00:00Z","type":"item.completed","item":{"id":"b5","type":"user_message","text":"Older bot prompt"}}
+                          {"v":1,"seq":5,"type":"item.completed","item":{"id":"b5","type":"user_message","text":"Older bot prompt"}}
                         ]}"""
                     }
                 }
+                "bot_chat_tab" -> true to """{"threadId":"thr_bot_65"}"""
                 else -> true to "{}"
             }
         }
@@ -940,8 +955,10 @@ class LiveTF2AndroidParityTest {
         val initial = botService.loadSnapshot()
         assertTrue("Expected live bot snapshot success, got $initial", initial is M4CResult.Success)
         val snap1 = (initial as M4CResult.Success).value
-        assertEquals("Zero client-side 32 cap on chatTabs", 64, snap1.chatTabs.size)
-        assertEquals("tab_64", snap1.activeChatTabId)
+        assertEquals("sessionThreadId prepended + 63 extra wire tabs = 64 tabs (zero 32 cap)", 64, snap1.chatTabs.size)
+        assertEquals("thr_bot_1", snap1.chatTabs.first().threadId)
+        assertEquals("thr_bot_1", snap1.activeChatTabId)
+        assertTrue(snap1.chatTabsSupported)
         assertTrue(snap1.hasMoreHistory)
         assertEquals(listOf("b20", "b21"), snap1.entries.map { it.id })
 
@@ -951,5 +968,65 @@ class LiveTF2AndroidParityTest {
         assertEquals(20L, readPageBefores[1])
         assertFalse(snap2.hasMoreHistory)
         assertEquals(listOf("b5", "b20", "b21"), snap2.entries.map { it.id })
+
+        // P0 #2: `bot_chat_tab` sends closed-frame `{ botId, action: { op: "open" } }` (no top-level op/tabId/machine).
+        val opened = botService.openNewChat()
+        assertTrue(opened is M4CResult.Success)
+        val tabRpc = bridge.sentRpcs.last { it.method == "bot_chat_tab" }
+        val tabParams = JSONObject(tabRpc.paramsJson)
+        assertEquals("bot-main", tabParams.getString("botId"))
+        assertEquals("open", tabParams.getJSONObject("action").getString("op"))
+        assertFalse(tabParams.has("op"))
+        assertFalse(tabParams.has("tabId"))
+        assertFalse(tabParams.has("machine"))
+    }
+
+    // ---- P1 #7 & P2: Artifact JSON-RPC Error Code Translation + Bold Inside Thread Link Label ----
+
+    @Test
+    fun p1AndP2_artifactJsonRpcErrorCodesTranslateAndFormattedThreadLinkLabelStripsBold() = runTest {
+        val store = InMemorySecretStore()
+        seedHosts(store, "env-mbp")
+        val bridge = FakeNativeClientBridge()
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val live = LiveGoatCoreClient(PenChannel.DEV, bridge, store, dispatcher)
+        runCurrent()
+        connectEnv(bridge, "env-mbp", 1L)
+        runCurrent()
+
+        suspend fun checkCode(numeric: Long, expectedPredicate: (si.goat.mobile.core.HostCallError) -> Boolean) {
+            bridge.rpcResponder = null
+            val rpcFuture = backgroundScope.launch {
+                val res = live.getArtifact("env-mbp", "art_1")
+                assertTrue(res is HostCallResult.Failure)
+                assertTrue("Expected translated error for $numeric, got $res", expectedPredicate((res as HostCallResult.Failure).error))
+            }
+            runCurrent()
+            val req = bridge.sentRpcs.last { it.method == "artifact_get" }
+            bridge.emitChange(
+                NativeClientChange(
+                    kind = NativeChangeKind.RPC_RESPONSE_RECEIVED,
+                    environmentId = "env-mbp",
+                    requestId = req.requestId,
+                    method = req.method,
+                    ok = false,
+                    errorCode = numeric,
+                ),
+            )
+            runCurrent()
+            rpcFuture.join()
+        }
+
+        checkCode(-32001L) { it.isDenied }
+        checkCode(-32004L) { it.isNotFound }
+        checkCode(-32009L) { it.isVersionConflict }
+
+        // P2: `[**Title**](goat-thread://v1/thr_1)` renders chip text without raw `**`.
+        val rendered = inlineMarkdown(
+            "[**Title**](goat-thread://v1/thr_1)",
+            InlineMarkdownColors(Color.Blue, Color.DarkGray, Color.LightGray),
+        )
+        assertFalse("Formatted thread link label must not keep raw **", rendered.text.contains("**"))
+        assertTrue(rendered.text.contains("Title"))
     }
 }

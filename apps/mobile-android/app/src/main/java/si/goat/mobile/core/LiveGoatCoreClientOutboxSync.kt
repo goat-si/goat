@@ -140,7 +140,7 @@ internal class LiveGoatCoreClientOutboxSync(
             hasMoreHistoryByThread[scoped.compositeId] = hasMore
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
                 bridge.listOutboxEntries(transportEnv),
-                transportEnv.orEmpty(),
+                scoped.environmentId,
                 scoped.threadId,
             )
             val cardRunning = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isRunning == true
@@ -276,7 +276,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             } else null
             if (sync is CoreValueResult.Success && config != null) {
-                frames.threadModels.apply(HostScopedThreadId.format(entry.environmentId, entry.threadId), config)
+                val logicalEnv = params.optJSONObject("machine")?.optString("nodeId")?.takeIf { it.isNotBlank() }
+                    ?: entry.environmentId
+                frames.threadModels.apply(HostScopedThreadId.format(logicalEnv, entry.threadId), config)
             }
             val result = if (sync is CoreValueResult.Failure) sync
                 else performCanonicalRpc(attached.environmentId, method, params, entry.clientRequestId)

@@ -436,11 +436,13 @@ internal class LiveGoatCoreClientRuntime(
         if (pendingId != null && (socketId.isBlank() || pendingId == socketId)) {
             pendingSockets.remove(envId, pendingId)
         }
-        subscribedThreads.removeAll { key ->
-            HostScopedThreadId.parse(key, activeEnvironmentId.orEmpty()).environmentId == envId
+        fun belongsToHub(scopedKey: String): Boolean {
+            val parsedEnv = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty()).environmentId
+            return parsedEnv == envId || resolveRouteTarget(parsedEnv)?.transportEnvironmentId == envId
         }
+        subscribedThreads.removeAll { key -> belongsToHub(key) }
         for ((scopedKey, flow) in threadFlows) {
-            if (HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty()).environmentId == envId) {
+            if (belongsToHub(scopedKey)) {
                 streamingDeltaFlows[scopedKey]?.value = ""
                 flow.update { current -> current?.copy(isStreaming = false, isOffline = true) }
             }
@@ -510,7 +512,9 @@ internal class LiveGoatCoreClientRuntime(
         subscribeOnHost("ws:status:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
         for (scopedKey in threadFlows.keys) {
             val parsed = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty())
-            if (parsed.environmentId == attached.environmentId && parsed.threadId.isNotEmpty()) {
+            val routesThroughHub = parsed.environmentId == attached.environmentId ||
+                resolveRouteTarget(parsed.environmentId)?.transportEnvironmentId == attached.environmentId
+            if (routesThroughHub && parsed.threadId.isNotEmpty()) {
                 ensureThreadSubscribed(parsed)
             }
         }
