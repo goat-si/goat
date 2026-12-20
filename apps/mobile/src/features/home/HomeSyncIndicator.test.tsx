@@ -54,6 +54,9 @@ vi.mock("../terminal/NewTerminalSheet", () => ({ NewTerminalSheet: () => null })
 vi.mock("../threads/ThreadListLiveHeads", () => ({
   ThreadListLiveHeads: () => <div data-testid="live-heads-probe">Other machines</div>,
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native", () => {
   class MockAnimatedValue {
     value: number;

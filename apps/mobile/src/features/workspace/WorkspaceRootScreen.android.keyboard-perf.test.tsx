@@ -42,6 +42,7 @@ vi.mock("react-native-safe-area-context", async () => {
 vi.mock("../layout/AdaptiveWorkspaceLayout", () => ({
   useAdaptiveWorkspaceLayout: () => ({ layout: { usesSplitView: false }, startNewTask: () => {} }),
 }));
+vi.mock("../layout/WorkspaceEmptyDetail", () => ({ WorkspaceEmptyDetail: () => null }));
 vi.mock("./useSelectWorkspaceTab", () => ({ useSelectWorkspaceTab: () => () => undefined }));
 const workspace = { state: initialWorkspaceTabsState(), dispatch: () => undefined };
 vi.mock("./WorkspaceTabsContext", async () => {
