@@ -98,6 +98,17 @@ internal class LiveDevicePreviewSource(
     private val _devices = MutableStateFlow<List<DevicePreview>?>(null)
     private val _loadError = MutableStateFlow<String?>(null)
     private val _hostState = MutableStateFlow(DevicePreviewHostState())
+    private class ActiveConnection(
+        val threadId: String,
+        val environmentId: String?,
+        val viewModel: DevicePreviewViewModel,
+        val connScope: CoroutineScope,
+        @Volatile var pollJob: Job? = null,
+        @Volatile var closed: Boolean = false,
+    )
+
+    private val connectionLock = Any()
+    private val activeConnections = ConcurrentHashMap<DevicePreviewViewModel, ActiveConnection>()
     private val activeViewModels = Collections.newSetFromMap(ConcurrentHashMap<DevicePreviewViewModel, Boolean>())
     private val environmentByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
     private val orientationByDeviceKey = ConcurrentHashMap<DevicePreviewKey, String>()
@@ -195,6 +206,17 @@ internal class LiveDevicePreviewSource(
 
     override fun retryLoad() {
         _loadError.value = null
+        val connections = synchronized(connectionLock) {
+            activeConnections.values.filterNot { it.closed }
+        }
+        if (connections.isNotEmpty()) {
+            for (conn in connections) {
+                conn.viewModel.setLoadError(null)
+                restartPollJob(conn)
+            }
+            return
+        }
+        for (vm in activeViewModels) vm.setLoadError(null)
         val envId = lastConnectedEnvironmentId
         val scope = CoroutineScope(SupervisorJob() + dispatcher())
         scope.launch {
@@ -206,57 +228,86 @@ internal class LiveDevicePreviewSource(
         }
     }
 
+    private fun restartPollJob(conn: ActiveConnection) {
+        synchronized(connectionLock) {
+            if (conn.closed) return
+            conn.pollJob?.cancel()
+            conn.pollJob = conn.connScope.launch {
+                val tunnelAvailable = refreshDevices(fallbackThreadId = conn.threadId, environmentId = conn.environmentId)
+                if (!tunnelAvailable) {
+                    // Mirror RN packages/client-runtime/src/goat2/deviceMethods.ts:378-396:
+                    // when the paired host's phone tunnel does not expose /api/device/* yet,
+                    // surface the unavailable status cleanly instead of spinning screenshot polls.
+                    return@launch
+                }
+                while (isActive) {
+                    val snap = conn.viewModel.uiState.value
+                    val selected = snap.selected
+                    if (snap.isStreamMounted && selected != null) {
+                        val gen = snap.streamGeneration
+                        val path = screenshotPathFor(selected)
+                        val targetEnvId = resolveEnvironmentIdFor(selected.key) ?: conn.environmentId
+                        val res = liveRpc?.fetchDeviceHttpBytes(targetEnvId, path)
+                            ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+                        val nextDelayMs = when (res) {
+                            is CoreValueResult.Failure -> {
+                                conn.viewModel.onStreamError(selected.key, gen, res.message)
+                                physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
+                            }
+                            is CoreValueResult.Success -> {
+                                val bytes = res.value.first
+                                if (bytes.isEmpty()) {
+                                    conn.viewModel.onStreamError(selected.key, gen, "No device preview frame available.")
+                                    physicalIosRetryDelayMs(conn.viewModel.uiState.value.consecutiveErrors)
+                                } else {
+                                    val dims = parsePreviewImageDimensions(bytes)
+                                    conn.viewModel.onFrame(selected.key, gen, bytes, dims?.first ?: 0, dims?.second ?: 0)
+                                    PHYSICAL_IOS_POLL_INTERVAL_MS
+                                }
+                            }
+                        }
+                        delay(nextDelayMs)
+                    } else {
+                        delay(PHYSICAL_IOS_POLL_INTERVAL_MS)
+                    }
+                }
+            }
+        }
+    }
+
     override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {
         val parsed = HostScopedThreadId.parse(threadId)
         val envId = parsed.environmentId.ifBlank { null }
         if (envId != null) {
             lastConnectedEnvironmentId = envId
         }
-        activeViewModels.add(viewModel)
         val connScope = CoroutineScope(SupervisorJob() + dispatcher())
-        val pollJob: Job = connScope.launch {
-            val tunnelAvailable = refreshDevices(fallbackThreadId = threadId, environmentId = envId)
-            if (!tunnelAvailable) {
-                // Mirror RN packages/client-runtime/src/goat2/deviceMethods.ts:378-396:
-                // when the paired host's phone tunnel does not expose /api/device/* yet,
-                // surface the unavailable status cleanly instead of spinning screenshot polls.
-                return@launch
+        val conn = ActiveConnection(
+            threadId = threadId,
+            environmentId = envId,
+            viewModel = viewModel,
+            connScope = connScope,
+        )
+        synchronized(connectionLock) {
+            activeConnections[viewModel]?.let { previous ->
+                previous.closed = true
+                previous.pollJob?.cancel()
+                previous.connScope.cancel()
             }
-            while (isActive) {
-                val snap = viewModel.uiState.value
-                val selected = snap.selected
-                if (snap.isStreamMounted && selected != null) {
-                    val gen = snap.streamGeneration
-                    val path = screenshotPathFor(selected)
-                    val targetEnvId = resolveEnvironmentIdFor(selected.key) ?: envId
-                    val res = liveRpc?.fetchDeviceHttpBytes(targetEnvId, path)
-                        ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
-                    val nextDelayMs = when (res) {
-                        is CoreValueResult.Failure -> {
-                            viewModel.onStreamError(selected.key, gen, res.message)
-                            physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
-                        }
-                        is CoreValueResult.Success -> {
-                            val bytes = res.value.first
-                            if (bytes.isEmpty()) {
-                                viewModel.onStreamError(selected.key, gen, "No device preview frame available.")
-                                physicalIosRetryDelayMs(viewModel.uiState.value.consecutiveErrors)
-                            } else {
-                                val dims = parsePreviewImageDimensions(bytes)
-                                viewModel.onFrame(selected.key, gen, bytes, dims?.first ?: 0, dims?.second ?: 0)
-                                PHYSICAL_IOS_POLL_INTERVAL_MS
-                            }
-                        }
-                    }
-                    delay(nextDelayMs)
-                } else {
-                    delay(PHYSICAL_IOS_POLL_INTERVAL_MS)
-                }
-            }
+            activeConnections[viewModel] = conn
+            activeViewModels.add(viewModel)
         }
+        restartPollJob(conn)
         return AutoCloseable {
-            activeViewModels.remove(viewModel)
-            pollJob.cancel()
+            synchronized(connectionLock) {
+                conn.closed = true
+                if (activeConnections[viewModel] === conn) {
+                    activeConnections.remove(viewModel)
+                    activeViewModels.remove(viewModel)
+                }
+                conn.pollJob?.cancel()
+                conn.pollJob = null
+            }
             connScope.cancel()
         }
     }
