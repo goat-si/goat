@@ -3,7 +3,7 @@ import Foundation
 /// Strictly typed async protocol seam decoupling SwiftUI views/ViewModels from `M1-INT` UniFFI bindings
 /// (`WorkspaceStoreHandle`, `ConnectionSupervisorHandle`, `ThreadSessionHandle`, `ComposerOutboxHandle`)
 /// and `M2-A` `GoatMobileKit`.
-public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCoreBotSettingsCalling, GoatCoreScheduledTasksCalling {
+public protocol GoatCoreClientProtocol: Sendable, GoatCoreNewTaskClient, GoatCoreBotSettingsCalling, GoatCoreScheduledTasksCalling, GoatCoreNotesCalling, GoatCoreProjectOverviewCalling {
     // Workspace & Connections
     func loadWorkspaceSnapshot() async throws -> WorkspaceSnapshot
     func selectMachine(id: String) async throws -> WorkspaceSnapshot

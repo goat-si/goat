@@ -65,6 +65,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
     let providerAccountsStore = LiveProviderAccountsStore()
+    let livePreview = LivePreviewRelayBroker()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -160,6 +161,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)
         providerAccountsStore.clear(environmentID)
+        livePreview.clearEnvironment(environmentID)
     }
 
     func handleInboundFrame(
@@ -173,6 +175,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             return
         }
         memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+        livePreview.handleFrame(frameType, root: root, environmentID: environmentID)
         if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
             onWorkspaceChanged?()
         }

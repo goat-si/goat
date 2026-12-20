@@ -342,6 +342,7 @@ extension LiveGoatCoreClient {
                 }
                 if wasActive {
                     frames.memory.clear(envID, socketID: socketID)
+                    frames.livePreview.handleDisconnected(environmentID: envID)
                     frames.botSettings.cancelHostStatusWaiters(for: envID)
                     frames.catalog.clearPoolOwner(for: envID)
                     pruneStaleRemotePoolBots()

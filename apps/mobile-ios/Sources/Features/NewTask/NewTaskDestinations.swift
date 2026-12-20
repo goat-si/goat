@@ -177,7 +177,8 @@ public enum NewTaskDestinations {
                     ThreadDetailView(
                         viewModel: workspace.detailViewModel(for: ref.threadId, machineID: machineID),
                         destinations: workspace.threadChromeDestinations(for: ref),
-                        boardService: workspace.threadBoardService
+                        boardService: workspace.threadBoardService,
+                        liveSurfaces: workspace.liveSurfaceClients
                     )
                     .onAppear {
                         rememberProject(of: ref, workspace: workspace, flow: flow, preferences: preferences)

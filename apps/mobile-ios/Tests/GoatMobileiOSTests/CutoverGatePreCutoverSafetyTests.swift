@@ -193,6 +193,8 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
             let deferredClient = try XCTUnwrap(gatedClient.underlying as? DeferredLiveGoatCoreClient)
 
             // 1. CutoverGatedGoatCoreClient synchronous capability getters & methods
+            XCTAssertFalse(gatedClient.canLoadProjectOverview, "[\(scenario.name)] gated.canLoadProjectOverview must be false")
+            XCTAssertFalse(gatedClient.canEditNotes, "[\(scenario.name)] gated.canEditNotes must be false")
             XCTAssertFalse(gatedClient.canLoadWorkspaceMedia, "[\(scenario.name)] gated.canLoadWorkspaceMedia must be false")
             XCTAssertFalse(gatedClient.canLoadMemory, "[\(scenario.name)] gated.canLoadMemory must be false")
             XCTAssertFalse(gatedClient.canLoadProviderAccounts, "[\(scenario.name)] gated.canLoadProviderAccounts must be false")
@@ -205,6 +207,8 @@ final class CutoverGatePreCutoverSafetyTests: XCTestCase {
             gatedClient.cancelActivePenPairing()
 
             // 2. DeferredLiveGoatCoreClient synchronous capability getters & methods directly
+            XCTAssertFalse(deferredClient.canLoadProjectOverview, "[\(scenario.name)] deferred.canLoadProjectOverview must be false")
+            XCTAssertFalse(deferredClient.canEditNotes, "[\(scenario.name)] deferred.canEditNotes must be false")
             XCTAssertFalse(deferredClient.canLoadWorkspaceMedia, "[\(scenario.name)] deferred.canLoadWorkspaceMedia must be false")
             XCTAssertFalse(deferredClient.canLoadMemory, "[\(scenario.name)] deferred.canLoadMemory must be false")
             XCTAssertFalse(deferredClient.canLoadProviderAccounts, "[\(scenario.name)] deferred.canLoadProviderAccounts must be false")

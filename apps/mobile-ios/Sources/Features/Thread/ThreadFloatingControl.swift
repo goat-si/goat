@@ -174,13 +174,14 @@ public final class ThreadFloatingControlModel {
 
     /// Reads every source until the task is cancelled (the thread leaves the screen).
     public func run(environmentID: String, threadID: String, client: any GoatCoreClientProtocol, live: LiveSurfaceClients) async {
+        let scopedLive = live.scoped(to: environmentID)
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.followAgents(environmentID: environmentID, threadID: threadID, client: client) }
             group.addTask { await self.followBackgroundWork(environmentID: environmentID, threadID: threadID, client: client) }
-            if let browser = live.browser {
+            if let browser = scopedLive.browser {
                 group.addTask { await self.followTabs(threadID: threadID, service: browser) }
             }
-            if let device = live.device {
+            if let device = scopedLive.device {
                 group.addTask { await self.pollDevices(threadID: threadID, client: device) }
             }
         }

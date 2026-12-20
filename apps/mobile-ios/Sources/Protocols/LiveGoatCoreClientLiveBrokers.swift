@@ -759,6 +759,12 @@ final class LiveThreadRuntimeStore: @unchecked Sendable {
 
     // MARK: - Queries
 
+    func projectScripts(environmentID: String, projectID: String) -> [LiveProjectScriptRecord] {
+        lock.withLock {
+            projectScriptsByEnvAndProject[environmentID]?[projectID] ?? []
+        }
+    }
+
     func projectScript(environmentID: String, projectID: String?, scriptID: String) -> LiveProjectScriptRecord? {
         lock.withLock {
             if let projectID,

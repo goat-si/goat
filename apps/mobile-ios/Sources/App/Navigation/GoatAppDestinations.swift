@@ -16,7 +16,11 @@ import SwiftUI
 @MainActor
 public enum GoatAppDestinations {
     public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
-        LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
+        LiveSurfaceDestinations.register(
+            into: registry,
+            navigator: workspace.navigator,
+            clients: workspace.liveSurfaceClients
+        )
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
         var accountService: (any SettingsAccountServing)? = LiveSettingsAccountService.make(workspace.client)
@@ -97,12 +101,37 @@ public enum GoatAppDestinations {
         }
         registerLiveMemory(into: registry, workspace: workspace)
         registerLiveProviderAccounts(into: registry, workspace: workspace)
+        registerLiveProjectOverview(into: registry, workspace: workspace)
         registerAddEnvironment(into: registry, workspace: workspace)
         registry.registerPartial(.artifactViewer) { [weak workspace] route in
             workspace.flatMap { ArtifactViewerDestination.view(for: route, workspace: $0) }
         }
         registry.register(.notes) { [weak workspace] _ in
             if let workspace { NotesRouteScreen(workspace: workspace) }
+        }
+        registry.register(.note) { [weak workspace] route in
+            if let workspace, case .note(let environmentId, let path) = route {
+                NoteDetailRouteScreen(environmentID: environmentId, path: path, workspace: workspace)
+            }
+        }
+        registry.register(.noteConflict) { [weak workspace] route in
+            if let workspace, case .noteConflict(let params) = route {
+                NoteConflictRouteScreen(params: params, workspace: workspace)
+            }
+        }
+        registry.register(.noteStartWork) { [weak workspace] route in
+            if let workspace, case .noteStartWork(let params) = route {
+                NoteStartWorkRouteScreen(params: params, workspace: workspace)
+            }
+        }
+        registry.register(.threadInspectorFullscreen) { [weak workspace] route in
+            if let workspace, case .threadInspectorFullscreen(let ref) = route {
+                ThreadInspectorFullscreenView(
+                    ref: ref,
+                    workspace: workspace,
+                    onClose: { workspace.navigator.dismissPresentation() }
+                )
+            }
         }
         registry.register(.goatBot) { [weak workspace] route in
             if let workspace { GoatBotRouteScreen(route: route, workspace: workspace) }

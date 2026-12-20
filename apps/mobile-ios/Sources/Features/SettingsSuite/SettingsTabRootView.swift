@@ -39,12 +39,21 @@ public struct SettingsTabRootView: View {
             scope: scopeStore
         ))
         let router = SettingsRouter(destinations: resolved, ownsStack: embedsNavigationStack, onRoute: onRoute)
+        var projectGroupsLoader: (@MainActor () async throws -> [SettingsProjectGroup])?
+        if client.canLoadProjectOverview {
+            projectGroupsLoader = {
+                try await client.loadProjectOverviewSnapshot().groups.map {
+                    SettingsProjectGroup(key: $0.key, label: $0.label, archived: $0.archived)
+                }
+            }
+        }
         let model = SettingsHubViewModel(
             loadMachines: SettingsHubViewModel.machinesLoader(client: client),
             preferences: preferences,
             capabilities: capabilities,
             permissionReader: SettingsTabRootView.permissionReader,
             probeBotHome: { try await client.loadBotSettingsHome().supported },
+            loadProjectGroups: projectGroupsLoader,
             probeMemoryReachability: { try await client.loadMemoryReachability() },
             canOpen: canOpenRoute ?? { resolved.canOpen($0) },
             scopeStore: scopeStore,

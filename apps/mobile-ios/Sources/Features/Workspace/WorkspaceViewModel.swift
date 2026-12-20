@@ -24,6 +24,8 @@ public final class WorkspaceViewModel {
     public let client: any GoatCoreClientProtocol
     /// The board service each thread screen gets, when the client reaches boards (`GoatThreadBoardProviding`).
     public let threadBoardService: (any ThreadBoardServiceProtocol)?
+    /// The live device & browser preview clients resolved for this workspace (zero pre-cutover I/O).
+    public let liveSurfaceClients: LiveSurfaceClients
     /// The GOAT account calls behind the pairing page's account card, when the client serves them (`GoatCloudAccountProviding`).
     public let cloudAccountClient: (any CloudAccountClient)?
     public let identity: GoatAppIdentity
@@ -138,6 +140,7 @@ public final class WorkspaceViewModel {
             self.client = client
         }
         self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        self.liveSurfaceClients = LiveSurfaceClients.resolve(for: self.client)
         self.cloudAccountClient = (client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
