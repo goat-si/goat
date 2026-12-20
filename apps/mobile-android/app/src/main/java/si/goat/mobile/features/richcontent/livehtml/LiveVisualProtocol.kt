@@ -1,9 +1,13 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import java.net.URI
 import java.security.SecureRandom
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlRenderMode
+import si.goat.mobile.features.richcontent.Wave2NavigationDecision
 
 const val LIVE_VISUAL_BASE_URL: String = "about:blank"
 val LIVE_VISUAL_ORIGIN_WHITELIST: List<String> = listOf("about:blank")
@@ -21,6 +25,11 @@ const val LIVE_VISUAL_ANDROID_BRIDGE_NAME: String = "GoatLiveVisualBridge"
 const val LIVE_VISUAL_CSP: String =
     "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
         "img-src data: blob:; font-src data:; connect-src blob: data:; " +
+        "worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
+
+const val LIVE_VISUAL_STATIC_SVG_CSP: String =
+    "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; " +
+        "img-src data: blob:; font-src data:; connect-src 'none'; " +
         "worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';"
 
 private const val BRIDGE_SECRET_HEX_LENGTH = 32
@@ -114,16 +123,55 @@ fun isRecentNativeTouch(lastTouchEndAtMs: Long, nowMs: Long = System.currentTime
     lastTouchEndAtMs > 0L && nowMs >= lastTouchEndAtMs && (nowMs - lastTouchEndAtMs) <= LIVE_VISUAL_TOUCH_RECENCY_MS
 
 /**
+ * Fail-closed WebView navigation policy routing through Rust Wave-2 `rich_navigation_decision_json`
+ * when bound, with a fail-closed pure-Kotlin fallback when unbound.
+ */
+fun evaluateLiveVisualNavigationDecision(
+    url: String,
+    isMainFrame: Boolean,
+    isUserLinkActivated: Boolean = false,
+    mode: Wave2LiveHtmlRenderMode = Wave2LiveHtmlRenderMode.LIVE_HTML,
+    sourceUrl: String? = null,
+    allowedFrameDomains: List<String> = emptyList(),
+): Wave2NavigationDecision {
+    RustWave2RichContentAdapter.navigationDecisionOrNull(
+        url = url,
+        isMainFrame = isMainFrame,
+        isUserLinkActivated = isUserLinkActivated,
+        mode = mode,
+        sourceUrl = sourceUrl,
+        allowedFrameDomains = allowedFrameDomains,
+    )?.let { return it }
+
+    if (url.isEmpty() || CONTROL_CHAR_REGEX.containsMatchIn(url)) return Wave2NavigationDecision.Block
+    if (!isBlockedSandboxEgressUrl(url) && url.substringBefore('#').equals(LIVE_VISUAL_BASE_URL, ignoreCase = true)) {
+        return Wave2NavigationDecision.Allow
+    }
+    if (isMainFrame && isUserLinkActivated && isSafeExternalHttpsUrl(url)) {
+        return Wave2NavigationDecision.OpenExternal(url)
+    }
+    return Wave2NavigationDecision.Block
+}
+
+/** Matches Rust `live_html::is_safe_external_https_url`: clean `https://`, non-empty host, no userinfo. */
+private fun isSafeExternalHttpsUrl(url: String): Boolean {
+    if (url.isEmpty() || CONTROL_CHAR_REGEX.containsMatchIn(url)) return false
+    val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+    return parsed.scheme.equals("https", ignoreCase = true) &&
+        !parsed.host.isNullOrEmpty() &&
+        parsed.rawUserInfo == null
+}
+
+/**
  * Blocks all top-level and subframe navigation away from `about:blank`.
  * Mirrors RN `shouldAllowLiveVisualNavigation`.
  */
-fun shouldAllowLiveVisualNavigation(url: String, isTopFrame: Boolean = true): Boolean {
-    @Suppress("UNUSED_VARIABLE")
-    val ignoredTopFrame = isTopFrame
-    if (isBlockedSandboxEgressUrl(url)) return false
-    val withoutFragment = url.substringBefore('#')
-    return withoutFragment == LIVE_VISUAL_BASE_URL
-}
+fun shouldAllowLiveVisualNavigation(url: String, isTopFrame: Boolean = true): Boolean =
+    evaluateLiveVisualNavigationDecision(
+        url = url,
+        isMainFrame = isTopFrame,
+        isUserLinkActivated = false,
+    ) == Wave2NavigationDecision.Allow
 
 /** Validates an external `http(s)://` link target before launching `Intent.ACTION_VIEW`. */
 fun isAllowedExternalHttpUrl(url: String): Boolean {

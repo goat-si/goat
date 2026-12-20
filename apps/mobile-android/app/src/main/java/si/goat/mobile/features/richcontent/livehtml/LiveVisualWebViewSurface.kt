@@ -52,6 +52,7 @@ import java.io.ByteArrayInputStream
 import kotlin.math.abs
 import si.goat.mobile.R
 import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.richcontent.Wave2NavigationDecision
 
 private const val CHART_RUNTIME_ASSET_PATH = "live_visual/chart_runtime.js"
 
@@ -466,17 +467,21 @@ internal fun LiveVisualWebViewSurface(
                             request: WebResourceRequest,
                         ): Boolean {
                             val targetUrl = request.url?.toString().orEmpty()
-                            if (shouldAllowLiveVisualNavigation(targetUrl, isTopFrame = request.isForMainFrame)) {
-                                return false
-                            }
-                            if (request.isForMainFrame &&
-                                request.hasGesture() &&
-                                isRecentNativeTouch(webView.lastTouchEndAtMs) &&
-                                isAllowedExternalHttpUrl(targetUrl)
+                            val userActivated = request.hasGesture() && isRecentNativeTouch(webView.lastTouchEndAtMs)
+                            return when (
+                                val decision = evaluateLiveVisualNavigationDecision(
+                                    url = targetUrl,
+                                    isMainFrame = request.isForMainFrame,
+                                    isUserLinkActivated = userActivated,
+                                )
                             ) {
-                                openExternalHttpLink(viewContext, targetUrl)
+                                Wave2NavigationDecision.Allow -> false
+                                is Wave2NavigationDecision.OpenExternal -> {
+                                    openExternalHttpLink(viewContext, decision.url)
+                                    true
+                                }
+                                Wave2NavigationDecision.Block -> true
                             }
-                            return true
                         }
 
                         override fun shouldInterceptRequest(
