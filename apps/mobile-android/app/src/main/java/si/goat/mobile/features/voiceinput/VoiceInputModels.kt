@@ -108,8 +108,8 @@ private val AUTO_RIGHT_EDGE = Regex("""^[A-Za-z0-9(\[{'"]""")
 private val OTHER_RIGHT_EDGE = Regex("""^[\p{L}\p{M}\p{N}(\[{'"]""")
 private val AUTO_TRANSCRIPT_START = Regex("""^[\p{IsLatin}\p{N}]""")
 private val AUTO_TRANSCRIPT_END = Regex("""(?:\p{IsLatin}|\p{N})$""")
-private val STARTS_WITH_WHITESPACE = Regex("""(?U)^\s""")
-private val ENDS_WITH_WHITESPACE = Regex("""(?U)\s$""")
+private fun startsWithWhitespace(value: String): Boolean = value.firstOrNull()?.isWhitespace() == true
+private fun endsWithWhitespace(value: String): Boolean = value.lastOrNull()?.isWhitespace() == true
 
 private fun edgeSpaces(
     text: String,
@@ -124,10 +124,10 @@ private fun edgeSpaces(
     val rightEdge = if (auto) AUTO_RIGHT_EDGE else OTHER_RIGHT_EDGE
     val leading = (!auto || AUTO_TRANSCRIPT_START.containsMatchIn(replacement)) &&
         leftEdge.containsMatchIn(left) &&
-        (right.isEmpty() || STARTS_WITH_WHITESPACE.containsMatchIn(right))
+        (right.isEmpty() || startsWithWhitespace(right))
     val trailing = (!auto || AUTO_TRANSCRIPT_END.containsMatchIn(replacement)) &&
         rightEdge.containsMatchIn(right) &&
-        (left.isEmpty() || ENDS_WITH_WHITESPACE.containsMatchIn(left))
+        (left.isEmpty() || endsWithWhitespace(left))
     return leading to trailing
 }
 
