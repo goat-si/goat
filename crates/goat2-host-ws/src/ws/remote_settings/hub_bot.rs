@@ -7,7 +7,7 @@ use goat2_host_core::mcp::remote_dispatch::FleetHubGrant;
 use goat2_host_mesh::caller_authority::{self, CallerAuthority};
 use std::sync::Arc;
 
-pub(super) fn denied() -> CommandError {
+pub(in crate::ws) fn denied() -> CommandError {
     CommandError {
         code: AgentSurfaceErrorCode::PermissionDenied,
         reason: "not_authorized".into(),
@@ -23,7 +23,7 @@ fn mapped(frame: &ClientFrame, owner: &PoolOwner) -> bool {
         if same_owner(owner, expected) && owner.roster.values().any(|id| id == bot_id.as_str()))
 }
 
-pub(super) async fn relay(
+pub(in crate::ws) async fn relay(
     host: Arc<dyn WsHost>,
     machine: MachineRef,
     frame: ClientFrame,
