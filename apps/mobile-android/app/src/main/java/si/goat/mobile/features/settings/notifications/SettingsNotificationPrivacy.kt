@@ -206,9 +206,10 @@ internal class SettingsNotificationPrivacyController(
                 is CoreActionResult.Rejected -> result.message
             }
             state.update { current ->
+                val actualHide = store.current != NotificationPrivacyMode.FULL
                 current.copy(
                     lockScreenPreview = store.current,
-                    loadState = current.loadState.withLockScreen(hide),
+                    loadState = current.loadState.withLockScreen(actualHide),
                     actionErrorMessage = error ?: current.actionErrorMessage,
                 )
             }

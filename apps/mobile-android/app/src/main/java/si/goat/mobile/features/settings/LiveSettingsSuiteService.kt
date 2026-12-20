@@ -209,15 +209,8 @@ internal class LiveSettingsSuiteService(
         return JSONObject(settingsStore.snapshotSectionJson(envId, RustSettingsSection.NOTIFICATIONS).payloadJson).optJSONObject("data") ?: JSONObject()
     }
 
-    private fun mergeNotificationsPatch(envId: String?, patch: JSONObject): JSONObject {
-        val current = currentHostNotificationsJson(envId)
-        val merged = if (!envId.isNullOrBlank()) {
-            runCatching { JSONObject(settingsStore.mergeNotificationPreferencesJson(envId, patch.toString()).payloadJson).optJSONObject("data") }.getOrNull()
-        } else null
-        return merged ?: JSONObject(current.toString()).apply {
-            val keys = patch.keys(); while (keys.hasNext()) { val k = keys.next(); put(k, patch.get(k)) }
-        }
-    }
+    private fun previewNotificationsPatch(envId: String?, patch: JSONObject): JSONObject =
+        RustWave2SettingsAdapter.previewMergedNotificationsJson(currentHostNotificationsJson(envId), patch)
 
     internal fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
@@ -367,9 +360,9 @@ internal class LiveSettingsSuiteService(
         }
         id == SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS -> PlannedHostRpc("update_settings", JSONObject().put("promptSuggestions", value)) { recordConfirmedHostToggle(envId, id, value) }
         id == SettingsControlIds.NOTIFICATIONS_BOT_ALERTS -> PlannedHostRpc("update_settings", JSONObject().put("goatBotAlerts", if (value) "needs_you" else "off")) { recordConfirmedHostToggle(envId, id, value) }
-        id == SettingsControlIds.NOTIFICATIONS_QUIET -> PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("enabled", value)))))
-        id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("muteExemptNeedsYou", value))))
-        id == SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("phoneOnlyWhenAway", value))))
+        id == SettingsControlIds.NOTIFICATIONS_QUIET -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("enabled", value)))))
+        id == SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("muteExemptNeedsYou", value))))
+        id == SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("phoneOnlyWhenAway", value))))
         id == SettingsControlIds.GOAT_BOT_SESSION_ROUTING -> {
             val botId = resolvedMainBotId(envId)
             PlannedHostRpc("update_bot", JSONObject().put("botId", botId).put("fastRouting", JSONObject().put("enabled", !value))) { cachedBotFastRoutingByKey[botCacheKey(envId, botId)] = value }
@@ -390,15 +383,15 @@ internal class LiveSettingsSuiteService(
             null
         }
         SettingsControlIds.NOTIFICATIONS_QUIET_PRESET -> SettingsNotificationsModel.QUIET_WINDOW_PRESETS.getOrNull(index)?.let { p ->
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("start", p.start).put("end", p.end)))))
+            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("quietHours", JSONObject().put("start", p.start).put("end", p.end)))))
         }
         SettingsControlIds.NOTIFICATIONS_FINISHED -> SettingsFinishedTurnAlerts.entries.getOrNull(index)?.let { mode ->
             val wire = when (mode) { SettingsFinishedTurnAlerts.OFF -> "off"; SettingsFinishedTurnAlerts.WHEN_UNFOCUSED -> "unfocused"; SettingsFinishedTurnAlerts.LONG_RUNS -> "long_only"; SettingsFinishedTurnAlerts.ALWAYS -> "always" }
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("turnCompleteMode", wire))))
+            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("turnCompleteMode", wire))))
         }
         SettingsControlIds.NOTIFICATIONS_GRACE -> SettingsDesktopGrace.entries.getOrNull(index)?.let { grace ->
             val secs = when (grace) { SettingsDesktopGrace.IMMEDIATE -> 0; SettingsDesktopGrace.SECONDS_15 -> 15; SettingsDesktopGrace.SECONDS_30 -> 30; SettingsDesktopGrace.SECONDS_60 -> 60 }
-            PlannedHostRpc("update_settings", JSONObject().put("notifications", mergeNotificationsPatch(envId, JSONObject().put("heldEscalationSecs", secs))))
+            PlannedHostRpc("update_settings", JSONObject().put("notifications", previewNotificationsPatch(envId, JSONObject().put("heldEscalationSecs", secs))))
         }
         SettingsControlIds.GOAT_BOT_MODEL_PICKER -> envId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty().getOrNull(index)?.let { picked ->
             PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", picked.providerInstanceId ?: picked.provider.lowercase(Locale.US)).put("model", picked.id)))
@@ -551,10 +544,13 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
         val envId = targetEnvironmentId()
-        val merged = mergeNotificationsPatch(envId, JSONObject().put("agentScope", scope.wire))
+        val merged = previewNotificationsPatch(envId, JSONObject().put("agentScope", scope.wire))
         val prefScope = if (scope == SettingsAgentAlertScope.OWNED_AGENTS_ONLY) RustAgentVisibilityScope.OWNED_AGENTS_ONLY else RustAgentVisibilityScope.ALL_WORKSPACE_AGENTS
-        preferencesStore.applyPatchJson(JSONObject().put("agentVisibility", prefScope.wire).toString())
-        return rpcOrFail(envId, "update_settings", JSONObject().put("notifications", merged)) { loadSnapshot() }
+        return rpcOrFail(envId, "update_settings", JSONObject().put("notifications", merged)) {
+            if (!envId.isNullOrBlank()) runCatching { settingsStore.mergeNotificationPreferencesJson(envId, merged.toString()) }
+            preferencesStore.applyPatchJson(JSONObject().put("agentVisibility", prefScope.wire).toString())
+            loadSnapshot()
+        }
     }
 
     override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> {
@@ -637,8 +633,8 @@ internal class LiveSettingsSuiteService(
     override suspend fun rotateScheduledTaskWebhookToken(environmentId: String, taskId: String) = desktopOnlyFailure("Rotating a webhook URL token is only available on GOAT Desktop. Rotate the signing secret from mobile instead.")
     override suspend fun rotateScheduledTaskWebhookSecret(environmentId: String, taskId: String) = rotateScheduledTaskWebhookSecretImpl(environmentId, taskId)
     override suspend fun listWebhookDeliveries(environmentId: String, scheduledTaskId: String, deliveryId: String?) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.WEBHOOKS, { settingsStore.buildListWebhookDeliveries(freshCid(), freshCid(), scheduledTaskId, deliveryId) }, LiveSettingsSuiteParsers::parseWebhookDeliveries)
-    override suspend fun replayWebhookDelivery(environmentId: String, scheduledTaskId: String, deliveryId: String) = dispatchValidatedSettingsFrame(environmentId, buildFrame = { settingsStore.buildReplayWebhookDelivery(freshCid(), freshCid(), scheduledTaskId, deliveryId) }, parse = { raw -> runCatching { JSONObject(raw) }.getOrNull()?.optNonBlank("deliveryId", "status").orEmpty().ifBlank { deliveryId } })
-    override suspend fun testWebhookTask(environmentId: String, scheduledTaskId: String, body: String?) = dispatchValidatedSettingsFrame(environmentId, buildFrame = { settingsStore.buildTestWebhookTask(freshCid(), freshCid(), scheduledTaskId, body) }, parse = { raw -> runCatching { JSONObject(raw) }.getOrNull()?.optNonBlank("deliveryId", "status").orEmpty().ifBlank { "ok" } })
+    override suspend fun replayWebhookDelivery(environmentId: String, scheduledTaskId: String, deliveryId: String) = dispatchValidatedSettingsFrame(environmentId, buildFrame = { settingsStore.buildReplayWebhookDelivery(freshCid(), freshCid(), scheduledTaskId, deliveryId) }, parse = { raw -> runCatching { JSONObject(raw) }.getOrNull()?.optNonBlank("webhookDeliveryId", "deliveryId", "status").orEmpty().ifBlank { deliveryId } })
+    override suspend fun testWebhookTask(environmentId: String, scheduledTaskId: String, body: String?) = dispatchValidatedSettingsFrame(environmentId, buildFrame = { settingsStore.buildTestWebhookTask(freshCid(), freshCid(), scheduledTaskId, body) }, parse = { raw -> runCatching { JSONObject(raw) }.getOrNull()?.let { r -> r.optNonBlank("webhookDeliveryId", "deliveryId", "status").ifBlank { r.optJSONObject("scheduledTaskRun")?.optNonBlank("runId").orEmpty() } }.orEmpty().ifBlank { scheduledTaskId } })
     override suspend fun listAppEventCatalog(environmentId: String) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.APP_EVENTS, { settingsStore.buildListAppEventCatalog(freshCid(), freshCid()) }, LiveSettingsSuiteParsers::parseAppEventCatalog)
     override suspend fun listAppEventAttempts(environmentId: String, scheduledTaskId: String) = dispatchValidatedSettingsFrame(environmentId, RustSettingsSection.APP_EVENTS, { settingsStore.buildListAppEventAttempts(freshCid(), freshCid(), scheduledTaskId) }, LiveSettingsSuiteParsers::parseAppEventAttempts)
     override suspend fun testAppEventTask(environmentId: String, scheduledTaskId: String, text: String?) = dispatchValidatedSettingsFrame(environmentId, buildFrame = { settingsStore.buildTestAppEventTask(freshCid(), freshCid(), scheduledTaskId, text) }, parse = { raw -> LiveSettingsSuiteParsers.parseAppEventAttempt(runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()) })

@@ -411,6 +411,170 @@ class WaveArchAndroidMig05Test {
         }
     }
 
+    @Test
+    fun cGateRound1P1AndP2RegressionsAllEnforced() = runTest {
+        // P1-6 & P2-3: duplicate keys & trailing garbage fail closed; open(nonDefault) has revision 1; en_US valid.
+        val store = RustPreferencesStoreAdapter.open("""{"theme":"dark","locale":"en_US"}""")
+        assertEquals(1L, store.revision())
+        assertEquals("en_US", store.snapshot().locale)
+        for (bad in listOf("""{"theme":"light","theme":"dark"}""", """{"theme":"dark"} junk }""", """{"theme":"dark"} trailing""")) {
+            try {
+                RustPreferencesStoreAdapter.open(bad)
+                fail("Expected strict JSON rejection for $bad")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+
+        // P1-2: buildProactiveActionJson nests under `action` and enforces closed schema.
+        val suiteStore = RustWave2SettingsAdapter.openSettingsStore()
+        val proactive = suiteStore.buildProactiveActionJson("r1", "c1", """{"action":"get_status"}""")
+        val proactiveWire = JSONObject(proactive.frameJson)
+        assertEquals("proactive_action", proactiveWire.getString("type"))
+        assertEquals("get_status", proactiveWire.getJSONObject("action").getString("action"))
+        for (bad in listOf(
+            """{"action":"get_status","type":"evil"}""",
+            """{"action":"get_status","extraField":true}""",
+            """{"action":"snooze_item","causeKey":"k1","untilMs":-1}""",
+            """{"action":"update_discord_token","token":"line1\nsecret-val"}""",
+        )) {
+            try {
+                suiteStore.buildProactiveActionJson("r1", "c1", bad)
+                fail("Expected closed-schema rejection for $bad")
+            } catch (e: IllegalArgumentException) {
+                assertFalse("Error must never echo secret token", e.message.orEmpty().contains("secret-val"))
+            }
+        }
+
+        // P1-4: WEBHOOKS hydration recursively strips one-time secrets & sets flags.
+        val wh = suiteStore.hydrateSectionJson(
+            "env-sec",
+            RustSettingsSection.WEBHOOKS,
+            """{"task":{"webhookSecretOnce":"whsec_super_secret","nested":{"token":"tok_nested"}},"other":"keep"}""",
+        )
+        val whData = JSONObject(wh.payloadJson).getJSONObject("data")
+        assertFalse(wh.payloadJson.contains("whsec_super_secret"))
+        assertFalse(wh.payloadJson.contains("tok_nested"))
+        assertTrue(whData.getJSONObject("task").getBoolean("hasRotatedSecret"))
+        assertTrue(whData.getJSONObject("task").getBoolean("secretAlreadyRevealed"))
+        assertTrue(whData.getJSONObject("task").getJSONObject("nested").getBoolean("hasRotatedSecret"))
+
+        // P1-5 & P2-2: strict integral bounds, quietHours validation & null clear, camelCase env snapshot keys.
+        for (bad in listOf(
+            """{"awayAfterSecs":5.9}""",
+            """{"awayAfterSecs":4294967356}""",
+            """{"quietHours":{"start":"25:00"}}""",
+            """{"notifications":"not-an-object"}""",
+        )) {
+            try {
+                suiteStore.mergeNotificationPreferencesJson("env-sec", bad)
+                fail("Expected fail-closed notification validation for $bad")
+            } catch (_: IllegalArgumentException) {
+                // expected
+            }
+        }
+        suiteStore.mergeNotificationPreferencesJson("env-sec", """{"quietHours":{"enabled":true,"start":"23:00","end":"07:00"}}""")
+        val clearedQh = suiteStore.mergeNotificationPreferencesJson("env-sec", """{"quietHours":null}""")
+        assertFalse(JSONObject(clearedQh.payloadJson).getJSONObject("data").has("quietHours"))
+        suiteStore.hydrateSectionJson("env-sec", RustSettingsSection.BOT_NOTES, """{"notes":["a"]}""")
+        val envSnap = JSONObject(suiteStore.snapshotEnvironmentJson("env-sec").payloadJson)
+        assertTrue(envSnap.has("botNotes"))
+        assertFalse(envSnap.has("bot_notes"))
+
+        // P1-7: rules.json secretName keys + headers/userinfo/PEM/AKIA/hex redaction.
+        val complexText = "Cookie: sid=abc\nX-API-Key: k1234567890\nhttps://alice:hunter2@host.test\nAKIAIOSFODNN7EXAMPLE\n" +
+            "deadbeefdeadbeefdeadbeefdeadbeef\n-----BEGIN PRIVATE KEY-----\nSECRET\n-----END PRIVATE KEY-----"
+        val scrubbed = RustWave2SettingsAdapter.redactDiagnosticsText(complexText)
+        for (leaked in listOf("sid=abc", "k1234567890", "hunter2", "AKIAIOSFODNN7EXAMPLE", "deadbeefdeadbeef", "SECRET")) {
+            assertFalse("Leaked $leaked in: $scrubbed", scrubbed.contains(leaked))
+        }
+        val scrubbedObj = JSONObject(
+            RustWave2SettingsAdapter.redactDiagnosticsJson(
+                """{"privateKey":"pk","x-api-key":"ak","sessionId":"s1","auth":"a1","csrf":"c1","nullToken":null,"safe":"ok"}""",
+            ),
+        )
+        assertEquals("[REDACTED]", scrubbedObj.getString("privateKey"))
+        assertEquals("[REDACTED]", scrubbedObj.getString("x-api-key"))
+        assertEquals("[REDACTED]", scrubbedObj.getString("sessionId"))
+        assertEquals("[REDACTED]", scrubbedObj.getString("auth"))
+        assertEquals("[REDACTED]", scrubbedObj.getString("csrf"))
+        assertTrue(scrubbedObj.isNull("nullToken"))
+        assertEquals("ok", scrubbedObj.getString("safe"))
+
+        // P1-1 & P1-3: failed update_settings leaves store untouched; success bumps revision once; CommandValue envelopes unwrap.
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val (client, _) = attachLiveClient(bridge, dispatcher)
+        val service = client.settingsSuite as LiveSettingsSuiteService
+        var failUpdate = true
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "update_settings" -> if (failUpdate) (false to "host rejected") else (true to "{}")
+                "list_webhook_deliveries" -> true to JSONObject().put(
+                    "webhookDeliveries",
+                    JSONArray().put(JSONObject().put("id", "wh-cv-1").put("outcome", "delivered").put("body", "{}")),
+                ).toString()
+                "replay_webhook_delivery" -> true to JSONObject().put("webhookDeliveryId", "wh-replayed-9").toString()
+                "list_app_event_catalog" -> true to JSONObject().put(
+                    "appEventCatalog",
+                    JSONArray().put(JSONObject().put("connectionId", "conn-slack").put("label", "Slack").put("provider", "slack")),
+                ).toString()
+                "list_app_event_attempts" -> true to JSONObject().put(
+                    "appEventAttempts",
+                    JSONArray().put(JSONObject().put("id", "att-cv-1").put("outcome", "started").put("receivedAt", "2026-12-20T00:00:00Z")),
+                ).toString()
+                "list_computer_use_apps" -> true to JSONObject().put(
+                    "computerUseApps",
+                    JSONObject().put("threadId", "t1").put("apps", JSONArray().put(JSONObject().put("app", "Safari"))),
+                ).toString()
+                "computer_use_permissions" -> true to JSONObject().put(
+                    "computerUsePermissions",
+                    JSONObject().put("platform", "macos").put("state", "granted"),
+                ).toString()
+                "stop_computer_use" -> true to JSONObject().put(
+                    "computerUseState",
+                    JSONObject().put("emergencyStopped", true).put("reason", "user"),
+                ).toString()
+                "write_bot_notes" -> true to JSONObject().put(
+                    "notes",
+                    JSONObject().put("revision", "rev-7").put("notes", JSONArray().put("n1").put("n2")),
+                ).toString()
+                "read_appearance" -> true to JSONObject().put(
+                    "appearance",
+                    JSONObject().put("themeId", "grove").put("themeMode", "light"),
+                ).toString()
+                else -> true to "{}"
+            }
+        }
+        val revBefore = service.settingsStoreRevision("env-hub-1")
+        val prefBefore = service.preferencesStoreSnapshot().agentVisibility
+        val failedScope = service.setAgentAlertScope(SettingsAgentAlertScope.ALL_AGENTS)
+        assertTrue(failedScope is M4CResult.Failure)
+        assertEquals("Failed RPC must not mutate settingsStore revision", revBefore, service.settingsStoreRevision("env-hub-1"))
+        assertEquals("Failed RPC must not mutate preferencesStore", prefBefore, service.preferencesStoreSnapshot().agentVisibility)
+
+        failUpdate = false
+        val okToggle = service.apply(SettingsMutation.Toggle(SettingsControlIds.NOTIFICATIONS_ONLY_AWAY, false))
+        assertTrue(okToggle is M4CResult.Success)
+        assertEquals("Successful update_settings must increment revision exactly once", revBefore + 1L, service.settingsStoreRevision("env-hub-1"))
+
+        assertEquals("wh-cv-1", (service.listWebhookDeliveries("env-hub-1", "s1") as M4CResult.Success).value.single().deliveryId)
+        assertEquals("wh-replayed-9", (service.replayWebhookDelivery("env-hub-1", "s1", "wh-cv-1") as M4CResult.Success).value)
+        assertEquals("conn-slack", (service.listAppEventCatalog("env-hub-1") as M4CResult.Success).value.single().id)
+        val attempt = (service.listAppEventAttempts("env-hub-1", "s1") as M4CResult.Success).value.single()
+        assertEquals("att-cv-1", attempt.attemptId)
+        assertTrue(attempt.matched)
+        assertEquals("Safari", (service.listComputerUseApps("env-hub-1", "t1") as M4CResult.Success).value.apps.single().app)
+        assertEquals("granted", (service.computerUsePermissions("env-hub-1") as M4CResult.Success).value.state)
+        assertTrue((service.stopComputerUse("env-hub-1", "user") as M4CResult.Success).value.emergencyStopped)
+        val notesRes = (service.writeBotNotes("env-hub-1", "goat", "n1\nn2") as M4CResult.Success).value
+        assertEquals("rev-7", notesRes.revision)
+        assertEquals(2, notesRes.noteCount)
+        val appRes = (service.readAppearance("env-hub-1") as M4CResult.Success).value
+        assertEquals("grove", appRes.theme)
+        assertEquals("light", appRes.colorScheme)
+    }
+
     private class InMemorySecretStore : SecureSecretStore {
         private val map = ConcurrentHashMap<String, String>()
         override fun getString(key: String): String? = map[key]

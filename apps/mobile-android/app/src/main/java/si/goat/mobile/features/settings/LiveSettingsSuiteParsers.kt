@@ -401,53 +401,67 @@ internal object LiveSettingsSuiteParsers {
 
     fun parseWebhookDeliveries(raw: String): List<WebhookDeliveryRecord> {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("deliveries") ?: root.optJSONObject("webhookDeliveries")?.optJSONArray("deliveries")
+        val arr = root.optJSONArray("webhookDeliveries")
+            ?: root.optJSONArray("deliveries")
+            ?: root.optJSONObject("webhookDeliveries")?.optJSONArray("deliveries")
         return arr.mapObjects { d ->
-            val id = d.optNonBlank("deliveryId", "id").ifBlank { return@mapObjects null }
+            val id = d.optNonBlank("id", "deliveryId").ifBlank { return@mapObjects null }
             WebhookDeliveryRecord(
                 deliveryId = id,
-                status = d.optString("status").ifBlank { "unknown" },
+                status = d.optNonBlank("outcome", "status").ifBlank { "unknown" },
                 receivedAt = d.optNullableString("receivedAt"),
                 error = d.optNullableString("error"),
-                payloadPreview = d.optNullableString("payloadPreview"),
+                payloadPreview = d.optNullableString("body") ?: d.optNullableString("payloadPreview"),
             )
         }
     }
 
     fun parseAppEventCatalog(raw: String): List<AppEventCatalogEntry> {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("events") ?: root.optJSONArray("catalog")
+        val arr = root.optJSONArray("appEventCatalog") ?: root.optJSONArray("events") ?: root.optJSONArray("catalog")
         return arr.mapObjects { e ->
-            val id = e.optNonBlank("id", "eventId").ifBlank { return@mapObjects null }
-            AppEventCatalogEntry(id, e.optNonBlank("label", "name").ifBlank { id }, e.optNullableString("description"))
+            val id = e.optNonBlank("connectionId", "id", "eventId").ifBlank { return@mapObjects null }
+            AppEventCatalogEntry(
+                id = id,
+                label = e.optNonBlank("label", "name").ifBlank { id },
+                description = e.optNullableString("unavailableReason") ?: e.optNullableString("description") ?: e.optNullableString("provider"),
+            )
         }
     }
 
     fun parseAppEventAttempts(raw: String): List<AppEventAttemptRecord> {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("attempts")
+        val arr = root.optJSONArray("appEventAttempts") ?: root.optJSONArray("attempts")
         return arr.mapObjects { parseAppEventAttempt(it) }
     }
 
-    fun parseAppEventAttempt(obj: JSONObject): AppEventAttemptRecord = AppEventAttemptRecord(
-        attemptId = obj.optNonBlank("attemptId", "id").ifBlank { "attempt" },
-        matched = obj.optBoolean("matched", false),
-        status = obj.optNullableString("status"),
-        createdAt = obj.optNullableString("createdAt"),
-    )
+    fun parseAppEventAttempt(root: JSONObject): AppEventAttemptRecord {
+        val obj = root.optJSONObject("appEventAttempt") ?: root
+        val outcome = obj.optNullableString("outcome") ?: obj.optNullableString("status")
+        val matched = if (outcome != null) {
+            outcome.equals("started", ignoreCase = true) || outcome.equals("joined", ignoreCase = true)
+        } else obj.optBoolean("matched", false)
+        return AppEventAttemptRecord(
+            attemptId = obj.optNonBlank("id", "attemptId").ifBlank { "attempt" },
+            matched = matched,
+            status = outcome,
+            createdAt = obj.optNullableString("receivedAt") ?: obj.optNullableString("createdAt"),
+        )
+    }
 
     fun parseComputerUseApps(threadId: String, raw: String): ComputerUseAppsResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val apps = root.optJSONArray("apps").mapObjects { a ->
+        val payload = root.optJSONObject("computerUseApps") ?: root
+        val apps = payload.optJSONArray("apps").mapObjects { a ->
             val name = a.optNonBlank("app", "name").ifBlank { return@mapObjects null }
             ComputerUseAppRecord(name, a.optNullableString("bundleId"))
         }
-        return ComputerUseAppsResult(root.optString("threadId").ifBlank { threadId }, apps)
+        return ComputerUseAppsResult(payload.optString("threadId").ifBlank { threadId }, apps)
     }
 
     fun parseComputerUsePermissions(raw: String): ComputerUsePermissionsResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
-        val p = root.optJSONObject("permissions") ?: root
+        val p = root.optJSONObject("computerUsePermissions") ?: root.optJSONObject("permissions") ?: root
         return ComputerUsePermissionsResult(
             platform = p.optString("platform").ifBlank { "unknown" },
             state = p.optString("state").ifBlank { "unknown" },
@@ -460,10 +474,11 @@ internal object LiveSettingsSuiteParsers {
 
     fun parseComputerUseControlState(raw: String, defaultStopped: Boolean): ComputerUseControlStateResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val obj = root.optJSONObject("computerUseState") ?: root
         return ComputerUseControlStateResult(
-            emergencyStopped = root.optBoolean("emergencyStopped", defaultStopped),
-            reason = root.optNullableString("reason"),
-            stoppedAt = if (root.has("stoppedAt") && !root.isNull("stoppedAt")) root.optLong("stoppedAt") else null,
+            emergencyStopped = obj.optBoolean("emergencyStopped", defaultStopped),
+            reason = obj.optNullableString("reason"),
+            stoppedAt = if (obj.has("stoppedAt") && !obj.isNull("stoppedAt")) obj.optLong("stoppedAt") else null,
         )
     }
 
@@ -472,17 +487,19 @@ internal object LiveSettingsSuiteParsers {
         val payload = root.optJSONObject("globalSkills") ?: root
         val skills = payload.optJSONArray("skills").mapObjects { s ->
             val name = s.optString("name").ifBlank { return@mapObjects null }
-            GlobalSkillEntry(name, s.optNullableString("description"), s.optNullableString("path"), s.optBoolean("builtIn", false))
+            val builtIn = s.optString("scope").equals("builtin", ignoreCase = true) || s.optBoolean("builtIn", false)
+            GlobalSkillEntry(name, s.optNullableString("description"), s.optNullableString("path"), builtIn)
         }
         return GlobalSkillsInventoryResult(skills)
     }
 
     fun parseBotNotesWrite(raw: String): BotNotesWriteResult {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val obj = root.optJSONObject("notes") ?: root
         return BotNotesWriteResult(
-            revision = root.optNullableString("revision"),
-            noteCount = root.optInt("noteCount", 0),
-            truncated = root.optBoolean("truncated", false),
+            revision = obj.optNullableString("revision"),
+            noteCount = obj.optJSONArray("notes")?.length() ?: obj.optInt("noteCount", 0),
+            truncated = obj.optBoolean("truncated", false),
         )
     }
 
@@ -490,8 +507,8 @@ internal object LiveSettingsSuiteParsers {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
         val payload = root.optJSONObject("appearance") ?: root
         return AppearanceSettingsResult(
-            theme = payload.optNullableString("theme"),
-            colorScheme = payload.optNullableString("colorScheme"),
+            theme = payload.optNullableString("themeId") ?: payload.optNullableString("theme"),
+            colorScheme = payload.optNullableString("themeMode") ?: payload.optNullableString("colorScheme"),
             raw = payload,
         )
     }
