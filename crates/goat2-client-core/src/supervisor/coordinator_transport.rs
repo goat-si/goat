@@ -567,6 +567,7 @@ impl ConnectionSupervisor {
                         | SocketEvictionReason::Idle
                         | SocketEvictionReason::SwitchGrace
                         | SocketEvictionReason::Background
+                        | SocketEvictionReason::KeepaliveTimeout
                 ) && !self.governor.slots.holds_slot(&environment_id)
                 {
                     for extra in self.router.clear_sockets(&environment_id) {

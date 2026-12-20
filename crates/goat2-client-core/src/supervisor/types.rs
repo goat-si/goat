@@ -45,6 +45,8 @@ pub const QUIET_RESUME_MS: u64 = 5_000;
 pub const KEEPALIVE_ACTIVE_INTERVAL_MS: u64 = 5_000;
 /// OPT-4 mobile quiet keepalive silence interval (45 s, skipped whenever traffic arrived).
 pub const KEEPALIVE_MOBILE_QUIET_INTERVAL_MS: u64 = 45_000;
+/// Maximum wait for inbound activity/pong after emitting `SendKeepalivePing` or `ProbeSocket` (10 s).
+pub const KEEPALIVE_PONG_TIMEOUT_MS: u64 = 10_000;
 
 /// Direct-path head start window before launching parallel Pen relay fallback (150 ms).
 pub const DIRECT_HEAD_START_MS: u64 = 150;
