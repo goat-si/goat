@@ -98,19 +98,25 @@ impl ActivityLeaseRegistry {
         })
     }
 
-    /// Extends an active lease by `min(ttl, max_ttl)` from now. Returns `false` if already
-    /// released or zero TTL.
+    /// Extends (or re-activates after TTL expiry) a live lease handle by `min(ttl, max_ttl)` from
+    /// now. Returns `false` if `ttl` is zero or the registry is at capacity after pruning expired
+    /// entries.
     fn refresh(&self, id: u64, ttl: Duration) -> bool {
-        if ttl.is_zero() {
+        if ttl.is_zero() || self.max_leases == 0 {
             return false;
         }
         let now = Instant::now();
         let deadline = now + ttl.min(self.max_ttl);
         let mut leases = self.leases.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = leases.get_mut(&id) else {
-            return false;
-        };
-        *entry = deadline;
+        if let Some(entry) = leases.get_mut(&id) {
+            *entry = deadline;
+        } else {
+            leases.retain(|_, exp| *exp > now);
+            if leases.len() >= self.max_leases {
+                return false;
+            }
+            leases.insert(id, deadline);
+        }
         drop(leases);
         self.bump();
         true

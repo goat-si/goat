@@ -368,6 +368,55 @@ async fn stop_callback_authorizes_same_user_and_fails_closed_on_foreign_or_unaut
     assert_eq!(wrong_chat, StopCallbackOutcome::Unauthorized);
     assert!(interrupted_threads.lock().unwrap().is_empty());
 
+    // 4b. Missing callback_message_id when status message was sent -> fail-closed (Unauthorized).
+    let missing_msg_id = tracker
+        .handle_stop_callback(
+            StopCallbackRequest {
+                connection_id: "tg-conn-1".into(),
+                chat_id: "-100999".into(),
+                normalized_message_thread_id: Some(7),
+                user_id: "u-owner".into(),
+                callback_query_id: "cbq-no-mid".into(),
+                callback_data: format!("goat:stop:{token}"),
+                callback_message_id: None,
+                stop_ceiling: RuntimeMode::FullAccess,
+            },
+            &dyn_transport,
+            |_, _, _| async { Ok(true) },
+        )
+        .await;
+    assert_eq!(missing_msg_id, StopCallbackOutcome::Unauthorized);
+    assert_eq!(tracker.active_count(), 1);
+
+    // 4c. Host refusal (e.g., RuntimeModeEscalationDenied) -> restores active turn, keeps typing
+    // alive, does not clear the Stop button, and returns Unauthorized with an alert.
+    let refused = tracker
+        .handle_stop_callback(
+            StopCallbackRequest {
+                connection_id: "tg-conn-1".into(),
+                chat_id: "-100999".into(),
+                normalized_message_thread_id: Some(7),
+                user_id: "u-owner".into(),
+                callback_query_id: "cbq-refused".into(),
+                callback_data: format!("goat:stop:{token}"),
+                callback_message_id: Some(500),
+                stop_ceiling: RuntimeMode::Auto,
+            },
+            &dyn_transport,
+            |_, _, _| async { Err("runtime_mode_escalation_denied".to_owned()) },
+        )
+        .await;
+    assert_eq!(refused, StopCallbackOutcome::Unauthorized);
+    assert_eq!(tracker.active_count(), 1);
+    assert!(transport.status_edits.lock().unwrap().is_empty());
+    let typing_before = transport.typing_calls.lock().unwrap().len();
+    tokio::time::advance(Duration::from_secs(4)).await;
+    tokio::task::yield_now().await;
+    assert_eq!(
+        transport.typing_calls.lock().unwrap().len(),
+        typing_before + 1
+    );
+
     // 5. Authorized same-user / same-chat / same-topic Stop -> interrupts & clears inline keyboard.
     let authorized = tracker
         .handle_stop_callback(

@@ -355,8 +355,7 @@ async fn run_with_power<F>(
         } else {
             None
         };
-        let needs_power_check =
-            is_enabled && (wanted.is_some() || level.is_some() || low_battery_blocked);
+        let needs_power_check = is_enabled && (wanted.is_some() || level.is_some());
         let low_battery = if needs_power_check {
             let state = power.power_state();
             if state.is_low_battery() {
@@ -436,10 +435,9 @@ async fn run_with_power<F>(
                 }
             }
         }
-        let power_check_at = (is_enabled
-            && (level.is_some() || low_battery_blocked)
-            && !power_poll_interval.is_zero())
-        .then(|| Instant::now() + power_poll_interval);
+        let power_check_at =
+            (is_enabled && (wanted.is_some() || level.is_some()) && !power_poll_interval.is_zero())
+                .then(|| Instant::now() + power_poll_interval);
         tokio::select! {
             changed = enabled.changed() => if changed.is_err() { break; },
             changed = active.changed() => if changed.is_err() { break; },

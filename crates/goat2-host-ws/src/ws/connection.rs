@@ -362,11 +362,6 @@ pub(super) async fn connection(
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
                         }
-                        if let Some(ref lease) = remote_activity_lease
-                            && refreshes_keep_awake_lease(&frame)
-                        {
-                            lease.refresh_default();
-                        }
                         // Lane W2-B12: a chat approval from a phone needs a listed owner-trust pairing.
                         if let Some(ref p) = phone
                             && matches!(frame, ClientFrame::SendChatApproval { .. })
@@ -375,6 +370,11 @@ pub(super) async fn connection(
                             let sub_id = value.get("subId").and_then(Value::as_str).map(str::to_owned);
                             phone::deny_frame(&tx, &frame, req_id, sub_id);
                             continue;
+                        }
+                        if let Some(ref lease) = remote_activity_lease
+                            && refreshes_keep_awake_lease(&frame)
+                        {
+                            lease.refresh_default();
                         }
                         // Consume every phone list here, before generic settings or local dispatch.
                         if let Some(ref p) = phone

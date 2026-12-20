@@ -284,6 +284,8 @@ mod macos {
         fn CFArrayGetCount(array: CF) -> isize;
         fn CFArrayGetValueAtIndex(array: CF, idx: isize) -> CF;
         fn CFDictionaryGetValue(dict: CF, key: CF) -> CF;
+        fn CFGetTypeID(value: CF) -> usize;
+        fn CFNumberGetTypeID() -> usize;
         fn CFNumberGetValue(number: CF, number_type: isize, value_ptr: *mut c_void) -> u8;
     }
     #[link(name = "IOKit", kind = "framework")]
@@ -311,7 +313,7 @@ mod macos {
     }
     fn dict_i64(dict: CF, key: &Owned) -> Option<i64> {
         let raw = unsafe { CFDictionaryGetValue(dict, key.0) };
-        if raw.is_null() {
+        if raw.is_null() || unsafe { CFGetTypeID(raw) != CFNumberGetTypeID() } {
             return None;
         }
         let mut out: i64 = 0;

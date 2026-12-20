@@ -98,12 +98,21 @@ async fn activity_lease_releases_immediately_on_drop_and_expires_on_ttl() {
     active_rx.changed().await.unwrap();
     assert!(!*active_rx.borrow_and_update());
 
+    // Resuming active interaction on the same persistent connection re-activates the lease.
+    assert!(lease_c.refresh(Duration::from_secs(15)));
+    active_rx.changed().await.unwrap();
+    assert!(*active_rx.borrow_and_update());
+
+    // Dropping the re-activated lease releases immediately.
+    drop(lease_c);
+    active_rx.changed().await.unwrap();
+    assert!(!*active_rx.borrow_and_update());
+
     // Local active runs still drive activity independently of expired leases.
     runs_tx.send_replace(1);
     active_rx.changed().await.unwrap();
     assert!(*active_rx.borrow_and_update());
 
-    drop(lease_c);
     drop(runs_tx);
     bridge.abort();
     let _ = bridge.await;

@@ -676,9 +676,9 @@ impl TelegramTurnTracker {
                             && turn.chat_id == req.chat_id
                             && turn.message_thread_id == req.normalized_message_thread_id
                             && turn.initiator_user_id == req.user_id
-                            && match (turn.status_message, req.callback_message_id) {
-                                (StatusMessageState::Sent(expected), Some(actual)) => {
-                                    expected == actual
+                            && match turn.status_message {
+                                StatusMessageState::Sent(expected) => {
+                                    req.callback_message_id == Some(expected)
                                 }
                                 _ => true,
                             };
@@ -725,46 +725,78 @@ impl TelegramTurnTracker {
                 StopCallbackOutcome::Unauthorized
             }
             Lookup::Matched(turn) => {
-                let _ = turn.cancel_tx.send(true);
-                let interrupted = interrupt_fn(
+                match interrupt_fn(
                     turn.thread_id.clone(),
                     req.stop_ceiling,
                     "Stopped in Telegram".to_owned(),
                 )
                 .await
-                .unwrap_or(false);
-                let answer_text = if interrupted {
-                    "Stopped."
-                } else {
-                    "Nothing to stop."
-                };
-                transport
-                    .answer_callback_query(
-                        &turn.connection_id,
-                        &turn.chat_id,
-                        &req.callback_query_id,
-                        Some(answer_text),
-                        false,
-                    )
-                    .await;
-                if let StatusMessageState::Sent(msg_id) = turn.status_message {
-                    transport
-                        .edit_status_message(
-                            &turn.connection_id,
-                            &turn.chat_id,
-                            msg_id,
-                            if interrupted {
-                                "Stopped."
+                {
+                    Ok(interrupted) => {
+                        let _ = turn.cancel_tx.send(true);
+                        let answer_text = if interrupted {
+                            "Stopped."
+                        } else {
+                            "Nothing to stop."
+                        };
+                        transport
+                            .answer_callback_query(
+                                &turn.connection_id,
+                                &turn.chat_id,
+                                &req.callback_query_id,
+                                Some(answer_text),
+                                false,
+                            )
+                            .await;
+                        if let StatusMessageState::Sent(msg_id) = turn.status_message {
+                            transport
+                                .edit_status_message(
+                                    &turn.connection_id,
+                                    &turn.chat_id,
+                                    msg_id,
+                                    if interrupted {
+                                        "Stopped."
+                                    } else {
+                                        "Run already finished."
+                                    },
+                                    empty_reply_markup(),
+                                )
+                                .await;
+                        }
+                        StopCallbackOutcome::Stopped {
+                            thread_id: turn.thread_id,
+                            interrupted,
+                        }
+                    }
+                    Err(_) => {
+                        let connection_id = turn.connection_id.clone();
+                        let chat_id = turn.chat_id.clone();
+                        {
+                            let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                            let tid_key = turn.thread_id.as_str().to_owned();
+                            let still_alive = turn.task.as_ref().is_none_or(|h| !h.is_finished());
+                            if still_alive && !st.by_thread.contains_key(&tid_key) {
+                                st.token_to_thread
+                                    .insert(turn.stop_token.clone(), tid_key.clone());
+                                st.by_thread.insert(tid_key, turn);
                             } else {
-                                "Run already finished."
-                            },
-                            empty_reply_markup(),
-                        )
-                        .await;
-                }
-                StopCallbackOutcome::Stopped {
-                    thread_id: turn.thread_id,
-                    interrupted,
+                                let _ = turn.cancel_tx.send(true);
+                                if let Some(h) = turn.task {
+                                    h.abort();
+                                }
+                            }
+                        }
+                        transport
+                            .answer_callback_query(
+                                &connection_id,
+                                &chat_id,
+                                &req.callback_query_id,
+                                Some("Not authorized to stop this run."),
+                                true,
+                            )
+                            .await;
+                        StopCallbackOutcome::Unauthorized
+                    }
                 }
             }
         }
