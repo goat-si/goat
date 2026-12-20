@@ -18,8 +18,13 @@ extension LiveGoatCoreClientProjections {
         var maxSeq: UInt64 = 0
         var hostRequestIDByScopedItem: [String: String] = [:]
         var hostRequestIDByRunlessItem: [String: String] = [:]
+        var finishedRunIDs: Set<String> = []
         for entry in rawEntries {
             let tag = (entry["type"] as? String ?? "").lowercased()
+            if tag == "run.finished",
+               let rid = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty {
+                finishedRunIDs.insert(rid)
+            }
             if tag == "request.opened" || tag == "request_opened",
                let reqID = (entry["requestId"] as? String), !reqID.isEmpty,
                let itemID = (entry["itemId"] as? String), !itemID.isEmpty {
@@ -63,12 +68,15 @@ extension LiveGoatCoreClientProjections {
 
             let (entryCreatedAt, entryUpdatedAt) = parseDates(entry)
             if typeTag == "item.completed", let nested = entry["item"] as? [String: Any] {
-                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? activeRunID
+                let runID = (entry["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? (nested["runId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                    ?? activeRunID
                 projectCompletedTurnItem(
                     nested,
                     seq: uint64Value(entry["seq"]),
                     index: index,
                     runID: runID,
+                    finishedRunIDs: finishedRunIDs,
                     createdAt: parseDates(nested).createdAt ?? entryCreatedAt,
                     updatedAt: parseDates(nested).updatedAt ?? entryUpdatedAt,
                     hostRequestIDByScopedItem: hostRequestIDByScopedItem,
@@ -182,6 +190,7 @@ extension LiveGoatCoreClientProjections {
 
     private static func projectCompletedTurnItem(
         _ item: [String: Any], seq: UInt64?, index: Int, runID: String?,
+        finishedRunIDs: Set<String>,
         createdAt: Date?, updatedAt: Date?,
         hostRequestIDByScopedItem: [String: String], hostRequestIDByRunlessItem: [String: String],
         includeWorkItemsAsMessages: Bool, into messages: inout [ThreadMessageItem]
@@ -209,9 +218,11 @@ extension LiveGoatCoreClientProjections {
             let text = (item["text"] as? String) ?? ""
             let attachments = decodeMessageAttachments(item["attachments"])
             guard !text.isEmpty || !attachments.isEmpty else { return }
+            let isRunFinished = runID.map { finishedRunIDs.contains($0) } ?? false
+            let effectiveStreaming = isRunFinished ? false : ((item["streaming"] as? Bool) ?? false)
             messages.append(ThreadMessageItem(
                 id: id, role: .assistant, authorLabel: "GOAT", body: text, timestampLabel: "",
-                isStreaming: (item["streaming"] as? Bool) ?? false,
+                isStreaming: effectiveStreaming,
                 createdAt: createdAt, updatedAt: updatedAt ?? createdAt,
                 attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs(text: text, context: item["context"])
             ))

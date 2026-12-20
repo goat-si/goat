@@ -442,10 +442,19 @@ enum LiveGoatCoreClientFeedProjection {
             guard seenEntryIDs.insert(id).inserted else { return }
             let toModel = (item["toModel"] as? String)?.feedTrimmedNonEmpty
             let label = hostTitle.isEmpty ? (toModel.map { "Handed off to \($0)" } ?? "Context handoff") : hostTitle
+            let handoffStatus = ((item["handoffStatus"] as? String) ?? (item["status"] as? String) ?? "ready").lowercased()
+            let lifecycle: ThreadFeedLifecycle = switch handoffStatus {
+            case "pending", "in_progress", "running": .inProgress
+            case "failed", "error": .failed
+            default: .completed
+            }
+            let summary = (item["summary"] as? String)?.feedTrimmedNonEmpty
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
-                kind: .handoff, lifecycle: .completed, action: .other,
-                label: label
+                kind: .handoff, lifecycle: lifecycle, action: .other,
+                label: label,
+                detail: summary,
+                indicatesFailure: lifecycle == .failed
             )))
 
         default:
@@ -463,7 +472,7 @@ enum LiveGoatCoreClientFeedProjection {
 
     private static func projectedUserIntent(_ raw: String?) -> ThreadFeedInputIntent {
         switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "steer": return .steer
+        case "steer", "promoted_queued_to_steer": return .steer
         default: return .normal
         }
     }
@@ -497,7 +506,7 @@ enum LiveGoatCoreClientFeedProjection {
             {
                 let files = (item["files"] as? [[String: Any]]) ?? []
                 let totals = item["filesTotal"] as? [String: Any]
-                let fileCount = (totals?["fileCount"] as? Int) ?? files.count
+                let fileCount = (totals?["count"] as? Int) ?? (totals?["fileCount"] as? Int) ?? files.count
                 let additions = (totals?["additions"] as? Int) ?? files.reduce(0) { $0 + (($1["additions"] as? Int) ?? 0) }
                 let deletions = (totals?["deletions"] as? Int) ?? files.reduce(0) { $0 + (($1["deletions"] as? Int) ?? 0) }
                 guard fileCount > 0 || additions > 0 || deletions > 0 else { continue }

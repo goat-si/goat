@@ -89,59 +89,87 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
 
         let trailingTripleStar = InlineMarkdownParser.parse("**bold *italic***")
         XCTAssertEqual(trailingTripleStar, [.bold("bold "), .boldItalic("italic")])
+
+        // P3 #11: Adjacent bold/italic without unmatched single `*` must not over-consume stars
+        let adjacentBold = InlineMarkdownParser.parse("**a****b**")
+        XCTAssertEqual(adjacentBold, [.bold("ab")])
+        let boldThenItalic = InlineMarkdownParser.parse("**a***b*")
+        XCTAssertEqual(boldThenItalic, [.bold("a"), .italic("b")])
     }
 
     // MARK: - Bug 5: Cross-Machine `goat-thread://v1/<id>` Resolution
 
     @MainActor
-    func testCrossMachineThreadLinkResolvesPairedAndFleetPeerOwners() {
+    func testCrossMachineThreadLinkResolvesPairedAndFleetPeerOwnersAndFailsClosedOnAmbiguity() {
         let mbp = MachineSummary(id: "env-mbp", name: "jun's MacBook Pro", transportLabel: "Pen", status: .online, activeThreadCount: 1)
         let studio = MachineSummary(id: "env-studio", name: "mac-studio", transportLabel: "Pen", status: .online, activeThreadCount: 1)
+        let mini = MachineSummary(id: "env-mini", name: "macmini", transportLabel: "Pen", status: .online, activeThreadCount: 1)
         let threads = [
             Self.makeThread(id: "env-mbp::thr_local", title: "Local", machineID: "env-mbp", machineName: mbp.name, runState: .idle),
             Self.makeThread(id: "env-studio::thr_5a2eefc3d3511a7d024aee8f850fa2d0", title: "android-keeper", machineID: "env-studio", machineName: studio.name, runState: .running),
             Self.makeThread(id: "env-mbp::goat2-remote:node-lidge:thr_4f17efce07ce73cf1a56eebed69ad527", title: "lidge", machineID: "env-mbp", machineName: "lidge", runState: .running),
+            Self.makeThread(id: "env-studio::thr_dup", title: "Dup A", machineID: "env-studio", machineName: studio.name, runState: .idle),
+            Self.makeThread(id: "env-mini::thr_dup", title: "Dup B", machineID: "env-mini", machineName: mini.name, runState: .idle),
         ]
 
         // 1. Thread on another directly paired machine (`mac-studio`)
-        let studioRef = WorkspaceViewModel.resolveLinkedThreadRef(
+        let studioRes = WorkspaceViewModel.resolveLinkedThread(
             threadID: "thr_5a2eefc3d3511a7d024aee8f850fa2d0",
             currentEnvironmentID: "env-mbp",
             currentThreadID: "env-mbp::thr_local",
             threads: threads,
-            machines: [mbp, studio]
+            machines: [mbp, studio, mini]
         )
-        XCTAssertEqual(studioRef.environmentId, "env-studio")
-        XCTAssertEqual(studioRef.threadId, "env-studio::thr_5a2eefc3d3511a7d024aee8f850fa2d0")
+        XCTAssertEqual(studioRes, .resolved(GoatThreadRef(environmentId: "env-studio", threadId: "env-studio::thr_5a2eefc3d3511a7d024aee8f850fa2d0")))
 
         // 2. Thread relayed over fleet peer (`goat2-remote:node-lidge:...`)
-        let lidgeRef = WorkspaceViewModel.resolveLinkedThreadRef(
+        let lidgeRes = WorkspaceViewModel.resolveLinkedThread(
             threadID: "thr_4f17efce07ce73cf1a56eebed69ad527",
             currentEnvironmentID: "env-mbp",
             currentThreadID: "env-mbp::thr_local",
             threads: threads,
-            machines: [mbp, studio]
+            machines: [mbp, studio, mini]
         )
-        XCTAssertEqual(lidgeRef.environmentId, "env-mbp")
-        XCTAssertEqual(lidgeRef.threadId, "env-mbp::goat2-remote:node-lidge:thr_4f17efce07ce73cf1a56eebed69ad527")
+        XCTAssertEqual(lidgeRes, .resolved(GoatThreadRef(environmentId: "env-mbp", threadId: "env-mbp::goat2-remote:node-lidge:thr_4f17efce07ce73cf1a56eebed69ad527")))
 
-        // 3. Unknown thread falls back to current environment
-        let fallbackRef = WorkspaceViewModel.resolveLinkedThreadRef(
+        // 3. P1 #4: Ambiguous raw thread ID across two distinct machines MUST fail closed (.ambiguous)
+        let ambiguousRes = WorkspaceViewModel.resolveLinkedThread(
+            threadID: "thr_dup",
+            currentEnvironmentID: "env-mbp",
+            currentThreadID: "env-mbp::thr_local",
+            threads: threads,
+            machines: [mbp, studio, mini]
+        )
+        XCTAssertEqual(ambiguousRes, .ambiguous)
+
+        // 4. P1 #4: Uncached child linked from inside a relayed remote thread keeps `goat2-remote:<contextNode>:<id>`
+        let remoteChildFallback = WorkspaceViewModel.resolveLinkedThread(
+            threadID: "thr_uncached_child",
+            currentEnvironmentID: "env-mbp",
+            currentThreadID: "env-mbp::goat2-remote:node-lidge:thr_parent",
+            threads: threads,
+            machines: [mbp, studio, mini]
+        )
+        XCTAssertEqual(remoteChildFallback, .resolved(GoatThreadRef(environmentId: "env-mbp", threadId: "goat2-remote:node-lidge:thr_uncached_child")))
+
+        // 5. Unknown thread from a local thread falls back to current environment
+        let fallbackRes = WorkspaceViewModel.resolveLinkedThread(
             threadID: "thr_unknown_xyz",
             currentEnvironmentID: "env-mbp",
             currentThreadID: "env-mbp::thr_local",
             threads: threads,
-            machines: [mbp, studio]
+            machines: [mbp, studio, mini]
         )
-        XCTAssertEqual(fallbackRef, GoatThreadRef(environmentId: "env-mbp", threadId: "thr_unknown_xyz"))
+        XCTAssertEqual(fallbackRes, .resolved(GoatThreadRef(environmentId: "env-mbp", threadId: "thr_unknown_xyz")))
     }
 
     @MainActor
-    func testThreadFeedNavigationOpenThreadUsesCrossMachineResolver() {
+    func testThreadFeedNavigationOpenThreadUsesCrossMachineResolverAndFailsClosedOnAmbiguity() {
         let registry = GoatDestinationRegistry()
         registry.register(.thread) { _ in AnyView(EmptyView()) }
         let navigator = GoatNavigator(registry: registry)
         let resolvedStudio = GoatThreadRef(environmentId: "env-studio", threadId: "env-studio::thr_5a2eefc3d3511a7d024aee8f850fa2d0")
+        var ambiguousCount = 0
 
         let open = ThreadFeedNavigation.openThread(
             caller: nil,
@@ -149,12 +177,17 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
             environmentID: "env-mbp",
             currentThreadID: "env-mbp::thr_local",
             resolveLinkedThread: { targetID, currentEnv, _ in
-                XCTAssertEqual(targetID, "thr_5a2eefc3d3511a7d024aee8f850fa2d0")
                 XCTAssertEqual(currentEnv, "env-mbp")
-                return resolvedStudio
-            }
+                if targetID == "thr_dup" { return .ambiguous }
+                return .resolved(resolvedStudio)
+            },
+            onAmbiguous: { ambiguousCount += 1 }
         )
         XCTAssertNotNil(open)
+        open?("thr_dup")
+        XCTAssertEqual(ambiguousCount, 1)
+        XCTAssertTrue(navigator.path.isEmpty, "Ambiguous link must not navigate")
+
         open?("thr_5a2eefc3d3511a7d024aee8f850fa2d0")
         XCTAssertEqual(navigator.path.last, .thread(.existing(resolvedStudio)))
     }
@@ -186,6 +219,8 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
             "point.topleft.down.curvedto.point.bottomright.up",
         ])
         XCTAssertEqual(symbols.filter { $0 == "ellipsis" }.count, 1, "Thread header must never emit duplicate ellipsis icons")
+        // P2 #9: Split view (including drafts) never enters the compact phone capsule path
+        XCTAssertFalse(ThreadHeaderToolbar.usesUnifiedCompactTrailingItem(usesSplitView: true, itemCount: 4))
     }
 
     @MainActor
@@ -239,7 +274,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
               "id": "a-final", "type": "assistant_message", "phase": "final_answer", "text": "All fixed!", "streaming": false
             }},
             {"v": 1, "seq": 7, "at": "2026-12-20T06:00:12Z", "type": "item.completed", "runId": "run-1", "item": {
-              "id": "cp-1", "type": "checkpoint", "filesTotal": {"fileCount": 3, "additions": 42, "deletions": 7}
+              "id": "cp-1", "type": "checkpoint", "filesTotal": {"count": 3, "additions": 42, "deletions": 7}
             }},
             {"v": 1, "seq": 8, "at": "2026-12-20T06:00:12Z", "type": "run.finished", "runId": "run-1", "outcome": "completed"}
           ]
@@ -260,6 +295,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         }.first
         XCTAssertEqual(commentaryMsg?.phase, .commentary)
         XCTAssertEqual(finalMsg?.phase, .finalAnswer)
+        XCTAssertEqual(finalMsg?.checkpoint?.fileCount, 3)
         XCTAssertEqual(finalMsg?.checkpoint?.additions, 42)
         XCTAssertEqual(finalMsg?.checkpoint?.deletions, 7)
 
@@ -303,14 +339,54 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         }
         """
 
+        // P0 #1: End-to-end through projectThreadPage + projectFeedSource + ThreadFeedSourceResolver.resolve
+        let page = LiveGoatCoreClientProjections.projectThreadPage(json: pageJSON, activeMarkdownOverride: nil)
+        XCTAssertEqual(page.messages.last?.isStreaming, false, "projectThreadPage must clear stale streaming:true on finished runs")
+
         let projected = try XCTUnwrap(
-            LiveGoatCoreClientFeedProjection.projectFeedSource(json: pageJSON, messages: [], isStreamingActive: true)
+            LiveGoatCoreClientFeedProjection.projectFeedSource(json: pageJSON, messages: page.messages, isStreamingActive: false)
         )
-        let rows = ThreadFeedPresenter.rows(for: projected, disclosure: ThreadFeedDisclosure(), timingKnown: true)
+        let resolved = ThreadFeedSourceResolver.resolve(feed: projected, messages: page.messages, isStreamingActive: false)
+        let rows = ThreadFeedPresenter.rows(for: resolved.source, disclosure: ThreadFeedDisclosure(), timingKnown: resolved.timingKnown)
         XCTAssertTrue(rows.contains { row in
             if case .runFold(let fold) = row { return fold.runID == "run-done" && !fold.isWorking }
             return false
-        }, "Finished run must still fold even if a historical line had streaming: true or stale isStreamingActive")
+        }, "Finished run must still fold end-to-end even if a historical line had streaming: true")
+    }
+
+    func testPromotedSteerAndHandoffStatusProjectCleanly() throws {
+        let pageJSON = """
+        {
+          "type": "page",
+          "threadId": "thr_steer_handoff",
+          "hasMore": false,
+          "lines": [
+            {"v": 1, "seq": 1, "at": "2026-12-20T06:00:00Z", "type": "run.started", "runId": "r1"},
+            {"v": 1, "seq": 2, "at": "2026-12-20T06:00:01Z", "type": "item.completed", "runId": "r1", "item": {
+              "id": "u-steer", "type": "user_message", "messageId": "u-steer", "inputIntent": "promoted_queued_to_steer", "text": "Steer now"
+            }},
+            {"v": 1, "seq": 3, "at": "2026-12-20T06:00:02Z", "type": "item.completed", "runId": "r1", "item": {
+              "id": "h-1", "type": "handoff", "toModel": "gemini-4-neon", "handoffStatus": "failed", "summary": "context dropped"
+            }}
+          ]
+        }
+        """
+        let projected = try XCTUnwrap(
+            LiveGoatCoreClientFeedProjection.projectFeedSource(json: pageJSON, messages: [], isStreamingActive: false)
+        )
+        let steerMsg = projected.entries.compactMap { entry -> ThreadFeedMessage? in
+            if case .message(let m) = entry, m.id == "u-steer" { return m }
+            return nil
+        }.first
+        XCTAssertEqual(steerMsg?.intent, .steer)
+
+        let handoffAct = projected.entries.compactMap { entry -> ThreadFeedActivity? in
+            if case .activity(let a) = entry, a.id == "h-1" { return a }
+            return nil
+        }.first
+        XCTAssertEqual(handoffAct?.lifecycle, .failed)
+        XCTAssertEqual(handoffAct?.detail, "context dropped")
+        XCTAssertEqual(handoffAct?.indicatesFailure, true)
     }
 
     @MainActor
@@ -365,8 +441,6 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
 
     func testHistoryPageStoreMergesOlderPagesBySeqAndPreservesAcrossLiveRefreshes() throws {
         let store = ThreadHistoryPageStore()
-        let owner = NSObject()
-        let clientID = ObjectIdentifier(owner)
 
         let initialTailJSON = """
         {
@@ -379,7 +453,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
           ]
         }
         """
-        let first = store.mergeLatestPage(clientID: clientID, scopedThreadID: "env::thr_long", rawThreadID: "thr_long", pageJSON: initialTailJSON)
+        let first = store.mergeLatestPage(scopedThreadID: "env::thr_long", rawThreadID: "thr_long", pageJSON: initialTailJSON)
         XCTAssertTrue(first.hasMoreHistory)
         XCTAssertEqual(first.oldestSeq, 101)
 
@@ -396,7 +470,6 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         }
         """
         let prepended = store.prependOlderPage(
-            clientID: clientID,
             scopedThreadID: "env::thr_long",
             rawThreadID: "thr_long",
             requestedBeforeSeq: 101,
@@ -409,7 +482,7 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         let projectedAfterPrepend = LiveGoatCoreClientProjections.projectThreadPage(json: prepended.mergedPageJSON, activeMarkdownOverride: nil)
         XCTAssertEqual(projectedAfterPrepend.messages.map(\.id), ["u-1", "a-1", "u-2", "a-2"])
 
-        // Live refresh arrives with only latest tail (seq 101..103): older seq 1..2 MUST be preserved!
+        // Live refresh arrives with overlapping latest tail (seq 101..103): older seq 1..2 MUST be preserved!
         let liveTailJSON = """
         {
           "type": "page",
@@ -422,34 +495,117 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
           ]
         }
         """
-        let afterLive = store.mergeLatestPage(clientID: clientID, scopedThreadID: "env::thr_long", rawThreadID: "thr_long", pageJSON: liveTailJSON)
+        let afterLive = store.mergeLatestPage(scopedThreadID: "env::thr_long", rawThreadID: "thr_long", pageJSON: liveTailJSON)
         XCTAssertFalse(afterLive.hasMoreHistory, "Once seq 1 was loaded, a live tail refresh with hasMore:true must not claim earlier history")
         XCTAssertEqual(afterLive.oldestSeq, 1)
         let projectedAfterLive = LiveGoatCoreClientProjections.projectThreadPage(json: afterLive.mergedPageJSON, activeMarkdownOverride: nil)
         XCTAssertEqual(projectedAfterLive.messages.map(\.id), ["u-1", "a-1", "u-2", "a-2", "u-3"])
+
+        // P1 #5: Disconnected tail (seq 401..402 after cached maxSeq 103) MUST discard stale cache to prevent a permanent middle gap
+        let gappedTailJSON = """
+        {
+          "type": "page",
+          "threadId": "thr_long",
+          "hasMore": true,
+          "lines": [
+            {"v": 1, "seq": 401, "at": "2026-12-20T06:20:00Z", "type": "user_message", "id": "u-401", "text": "After gap"},
+            {"v": 1, "seq": 402, "at": "2026-12-20T06:20:05Z", "type": "assistant_message", "id": "a-402", "text": "Reply after gap"}
+          ]
+        }
+        """
+        let afterGap = store.mergeLatestPage(scopedThreadID: "env::thr_long", rawThreadID: "thr_long", pageJSON: gappedTailJSON)
+        XCTAssertTrue(afterGap.hasMoreHistory, "Disconnected refresh must restore hasMoreHistory so scroll-up recovers missing middle seqs")
+        XCTAssertEqual(afterGap.oldestSeq, 401)
     }
 
-    func testHistoryPageStoreGuardsAgainstNonAdvancingReadPage() {
-        let store = ThreadHistoryPageStore()
-        let owner = NSObject()
-        let clientID = ObjectIdentifier(owner)
+    func testHistoryPageStoreGuardsAgainstNonAdvancingReadPageAndCapLoop() {
+        let store = ThreadHistoryPageStore(maxLinesPerThread: 3)
 
         let tailJSON = """
         {"type":"page","threadId":"thr_loop","hasMore":true,"lines":[
-          {"v":1,"seq":50,"at":"2026-12-20T06:00:00Z","type":"user_message","id":"u-50","text":"Latest"}
+          {"v":1,"seq":50,"at":"2026-12-20T06:00:00Z","type":"user_message","id":"u-50","text":"L1"},
+          {"v":1,"seq":51,"at":"2026-12-20T06:00:01Z","type":"user_message","id":"u-51","text":"L2"}
         ]}
         """
-        _ = store.mergeLatestPage(clientID: clientID, scopedThreadID: "env::thr_loop", rawThreadID: "thr_loop", pageJSON: tailJSON)
+        _ = store.mergeLatestPage(scopedThreadID: "env::thr_loop", rawThreadID: "thr_loop", pageJSON: tailJSON)
 
-        // Malbehaved host returns same seq 50 with hasMore: true -> must stop paging (hasMoreHistory == false)
+        // Malbehaved host returns same seq 50 with hasMore: true -> must stop paging
         let stalled = store.prependOlderPage(
-            clientID: clientID,
             scopedThreadID: "env::thr_loop",
             rawThreadID: "thr_loop",
             requestedBeforeSeq: 50,
             olderPageJSON: tailJSON
         )
         XCTAssertFalse(stalled.hasMoreHistory, "Non-advancing read_page response must fail closed to hasMoreHistory == false")
+        XCTAssertEqual(stalled.loadedLineCount, 0)
+
+        // P0 #2: Hitting maxLinesPerThread cap must NOT loop infinitely when suffix slicing drops older lines
+        let capStore = ThreadHistoryPageStore(maxLinesPerThread: 2)
+        _ = capStore.mergeLatestPage(scopedThreadID: "env::thr_cap", rawThreadID: "thr_cap", pageJSON: tailJSON)
+        let olderJSON = """
+        {"type":"page","threadId":"thr_cap","hasMore":true,"lines":[
+          {"v":1,"seq":48,"at":"2026-12-20T05:59:00Z","type":"user_message","id":"u-48","text":"Older"}
+        ]}
+        """
+        let capped = capStore.prependOlderPage(
+            scopedThreadID: "env::thr_cap",
+            rawThreadID: "thr_cap",
+            requestedBeforeSeq: 50,
+            olderPageJSON: olderJSON
+        )
+        XCTAssertFalse(capped.hasMoreHistory, "Cap-truncated prepend must set hasMoreHistory == false to prevent infinite read_page loop")
+        XCTAssertEqual(capped.loadedLineCount, 0)
+        XCTAssertEqual(capped.oldestSeq, 50)
+    }
+
+    @MainActor
+    func testRemoteFleetThreadReadPageForwardsMachineAndUnwrapsPrefix() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: "env-hub", nodeID: "node-hub", displayName: "Hub",
+            remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
+            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
+        )])
+        let client = LiveGoatCoreClient(bridge: bridge, identity: .preview, machineStore: store, enableNetworkMonitor: false)
+        let pageJSON = """
+        {"type":"page","threadId":"thr_remote_4f17","hasMore":true,"lines":[
+          {"v":1,"seq":20,"at":"2026-12-20T06:00:00Z","type":"user_message","id":"u-20","text":"Remote hello"}
+        ]}
+        """
+        let olderJSON = """
+        {"type":"page","threadId":"thr_remote_4f17","hasMore":false,"lines":[
+          {"v":1,"seq":1,"at":"2026-12-20T05:50:00Z","type":"user_message","id":"u-1","text":"Remote older"}
+        ]}
+        """
+        bridge.rpcResponder = { method, paramsJSON in
+            guard method == "read_page" else { return (true, "{\"ok\":true}", nil) }
+            let parsed = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
+            let before = LiveGoatCoreClientProjections.uint64Value(parsed?["before"]) ?? 0
+            return (true, before <= 20 ? olderJSON : pageJSON, nil)
+        }
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(environmentID: "env-hub", socketID: socket, rawJSON: "{\"type\":\"phone_hello\",\"scopes\":[\"orchestration:operate\"]}")
+
+        let remoteScopedID = "env-hub::goat2-remote:node-lidge:thr_remote_4f17"
+        let detail = try await client.loadThreadDetail(threadID: remoteScopedID, machineID: "env-hub")
+        XCTAssertTrue(detail.hasMoreHistory)
+        XCTAssertEqual(detail.oldestHistorySeq, 20)
+
+        let older = try await client.loadOlderThreadHistory(threadID: remoteScopedID, machineID: "env-hub", beforeSeq: 20, limit: 100)
+        XCTAssertFalse(older.hasMoreHistory)
+        XCTAssertEqual(older.oldestHistorySeq, 1)
+
+        // P0 #3: Both initial and older `read_page` RPCs must unwrap `goat2-remote:node-lidge:` and pass `machine`
+        let readRPCs = bridge.recordedRPCs.filter { $0.method == "read_page" }
+        XCTAssertEqual(readRPCs.count, 2)
+        for rpc in readRPCs {
+            let obj = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(rpc.paramsJSON))
+            XCTAssertEqual(obj["threadId"] as? String, "thr_remote_4f17")
+            let machine = try XCTUnwrap(obj["machine"] as? [String: Any])
+            XCTAssertEqual(machine["nodeId"] as? String, "node-lidge")
+        }
     }
 
     @MainActor
@@ -541,6 +697,99 @@ final class LiveTF2LinksFoldingHeaderTests: XCTestCase {
         XCTAssertEqual(vm.messages.map { $0.id }, ["u-1", "a-1", "u-2", "a-2"])
         XCTAssertFalse(vm.hasMoreHistory)
         XCTAssertTrue(vm.feedState.disclosure.expandedRunIDs.contains("run-2"))
+    }
+
+    @MainActor
+    func testDeferredTurnWorkLoadsExactDigestRangeAndRemovesFoldedTurn() async throws {
+        let bridge = FakeNativeClientBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        store.savePairedMachines([PersistedPairedMachineRecord(
+            environmentID: "env-1", nodeID: "node-1", displayName: "Host",
+            remoteNoisePubB64: Data(repeating: 0x35, count: 32).base64EncodedString(),
+            relays: [], direct: [], hostAddress: "", routeKindRaw: "tailscale_direct"
+        )])
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
+
+        let initialPageJSON = """
+        {
+          "type": "page",
+          "threadId": "thr_folded",
+          "hasMore": false,
+          "foldedTurns": [
+            {
+              "runId": "run-folded",
+              "fromSeq": 11,
+              "toSeq": 14,
+              "startedAt": "2026-12-20T06:00:00Z",
+              "finishedAt": "2026-12-20T06:00:12Z",
+              "durationMs": 12000,
+              "omittedItems": 2,
+              "omittedBytes": 256
+            }
+          ],
+          "lines": [
+            {"v": 1, "seq": 10, "at": "2026-12-20T06:00:00Z", "type": "item.completed", "runId": "run-folded", "item": {"id": "u-1", "type": "user_message", "messageId": "u-1", "text": "Run tests"}},
+            {"v": 1, "seq": 15, "at": "2026-12-20T06:00:12Z", "type": "item.completed", "runId": "run-folded", "item": {"id": "a-1", "type": "assistant_message", "phase": "final_answer", "text": "All green", "streaming": false}},
+            {"v": 1, "seq": 16, "at": "2026-12-20T06:00:12Z", "type": "run.finished", "runId": "run-folded", "outcome": "completed"}
+          ]
+        }
+        """
+        let deferredRangeJSON = """
+        {
+          "type": "page",
+          "threadId": "thr_folded",
+          "hasMore": false,
+          "lines": [
+            {"v": 1, "seq": 11, "at": "2026-12-20T06:00:01Z", "type": "run.started", "runId": "run-folded"},
+            {"v": 1, "seq": 12, "at": "2026-12-20T06:00:02Z", "type": "item.completed", "runId": "run-folded", "item": {"id": "cmd-1", "type": "command_execution", "input": "swift test", "output": "ok", "exitCode": 0}}
+          ]
+        }
+        """
+
+        bridge.rpcResponder = { method, paramsJSON in
+            guard method == "read_page" else { return (true, "{\"ok\":true}", nil) }
+            let parsed = LiveGoatCoreClientProjections.parseJSONObject(paramsJSON)
+            let before = LiveGoatCoreClientProjections.uint64Value(parsed?["before"]) ?? 0
+            return (true, before == 15 ? deferredRangeJSON : initialPageJSON, nil)
+        }
+
+        _ = try await client.loadWorkspaceSnapshot()
+        let socket = try XCTUnwrap(bridge.openedSockets.first?.socketID)
+        bridge.emitInboundFrame(environmentID: "env-1", socketID: socket, rawJSON: "{\"type\":\"phone_hello\",\"scopes\":[\"orchestration:operate\"]}")
+
+        let vm = ThreadDetailViewModel(threadID: "env-1::thr_folded", machineID: "env-1", client: client)
+        await vm.load()
+        let hasDeferredBefore = vm.feedDetail?.feed?.entries.contains(where: { entry in
+            if case .activity(let a) = entry { return a.runID == "run-folded" && a.deferredWork }
+            return false
+        }) ?? false
+        XCTAssertTrue(hasDeferredBefore, "Initial foldedTurns digest must emit a deferred-work marker")
+
+        let didLoad = await vm.loadDeferredTurnWork(runID: "run-folded")
+        XCTAssertTrue(didLoad)
+        let hasDeferredAfter = vm.feedDetail?.feed?.entries.contains(where: { entry in
+            if case .activity(let a) = entry { return a.runID == "run-folded" && a.deferredWork }
+            return false
+        }) ?? false
+        XCTAssertFalse(hasDeferredAfter, "Resolved folded turn digest should be cleared")
+
+        // Verify the targeted read_page requested `before: toSeq + 1` (15) with tight limit (4)
+        let readRPCs = bridge.recordedRPCs.filter { $0.method == "read_page" }
+        XCTAssertEqual(readRPCs.count, 2)
+        let targeted = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(readRPCs[1].paramsJSON))
+        XCTAssertEqual(LiveGoatCoreClientProjections.uint64Value(targeted["before"]), 15)
+        XCTAssertEqual(LiveGoatCoreClientProjections.uint64Value(targeted["limit"]), 4)
+        // Verify merged entries now contain the loaded command execution item
+        let hasCommand = vm.feedDetail?.feed?.entries.contains(where: { entry in
+            if case .activity(let a) = entry { return a.id == "cmd-1" }
+            return false
+        }) ?? false
+        XCTAssertTrue(hasCommand)
     }
 
     private static func makeThread(

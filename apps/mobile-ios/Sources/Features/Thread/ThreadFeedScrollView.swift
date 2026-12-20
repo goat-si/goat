@@ -18,6 +18,10 @@ public struct ThreadFeedScrollView: View {
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
     @State private var disclosureSettling = false
     @State private var settleTask: Task<Void, Never>?
+    /// Synchronous re-entrancy guard preventing duplicate `loadOlderHistory` tasks within the same scroll frame.
+    @State private var olderHistoryRequestInFlight = false
+    /// Ambiguous cross-machine `goat-thread://v1/<id>` alert (RN `THREAD_LINK_AMBIGUOUS`, fail-closed).
+    @State private var ambiguousThreadLinkAlert = false
     /// Landing at the newest row and following it (RN `ThreadFeed.tsx:381,407,808-825,855-856`).
     @State private var endFollow = ThreadFeedEndFollow()
     @State private var landingTask: Task<Void, Never>?
@@ -50,14 +54,15 @@ public struct ThreadFeedScrollView: View {
     private var environmentID: String { viewModel.machineID ?? detail.summary.machineID }
 
     /// A tapped thread link or child agent opens that thread on its owning machine across the fleet
-    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, U3-19).
+    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, U3-19). Fails closed on ambiguity.
     private var openThread: (@MainActor @Sendable (String) -> Void)? {
         ThreadFeedNavigation.openThread(
             caller: onOpenThread,
             navigator: navigator,
             environmentID: environmentID,
             currentThreadID: viewModel.threadID,
-            resolveLinkedThread: viewModel.resolveLinkedThread
+            resolveLinkedThread: viewModel.resolveLinkedThread,
+            onAmbiguous: { ambiguousThreadLinkAlert = true }
         )
     }
 
@@ -109,8 +114,8 @@ public struct ThreadFeedScrollView: View {
                             onOpenThread: rowOpenThread,
                             onOpenTurnDiff: openTurnDiff,
                             onOpenArtifact: openArtifact,
-                            onLoadDeferredWork: {
-                                loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: row.id)
+                            onLoadDeferredWork: { runID in
+                                loadDeferredWorkPreservingAnchor(runID: runID, proxy: proxy, anchorRowID: row.id)
                             }
                         )
                         .id(row.id)
@@ -157,6 +162,7 @@ public struct ThreadFeedScrollView: View {
                    !new.contentFits,
                    viewModel.hasMoreHistory,
                    !viewModel.isLoadingOlderHistory,
+                   !olderHistoryRequestInFlight,
                    viewModel.olderHistoryError == nil
                 {
                     loadOlderHistoryPreservingAnchor(proxy: proxy, anchorRowID: rows.first?.id)
@@ -238,20 +244,61 @@ public struct ThreadFeedScrollView: View {
         .webViewPoolLifecycle()
         // Use template (RN ThreadDetailScreen.tsx:1372-1381).
         .environment(\.threadUseArtifactTemplate, Self.useTemplateAction(for: viewModel))
+        .alert("Thread unavailable", isPresented: $ambiguousThreadLinkAlert) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("More than one machine has a thread with this id.")
+        }
     }
 
     /// Loads older log lines and keeps the reader's current top anchor row pinned so prepended rows
     /// appear smoothly above without jumping to the top or bottom of the feed.
     private func loadOlderHistoryPreservingAnchor(proxy: ScrollViewProxy, anchorRowID: String?) {
-        guard viewModel.hasMoreHistory, !viewModel.isLoadingOlderHistory else { return }
+        guard !olderHistoryRequestInFlight, viewModel.hasMoreHistory, !viewModel.isLoadingOlderHistory else { return }
+        olderHistoryRequestInFlight = true
         disclosureSettling = true
+        settleTask?.cancel()
         endFollow.disclosed()
         syncFeedEnd()
         Task { @MainActor in
+            defer { olderHistoryRequestInFlight = false }
             let loaded = await viewModel.loadOlderHistory()
             if loaded, let anchorRowID {
-                await Task.yield()
-                proxy.scrollTo(anchorRowID, anchor: .top)
+                // Allow SwiftUI's LazyVStack a frame to commit the prepended rows before pinning the anchor.
+                try? await Task.sleep(for: .milliseconds(16))
+                if !Task.isCancelled {
+                    proxy.scrollTo(anchorRowID, anchor: .top)
+                }
+            }
+            settleTask?.cancel()
+            settleTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(360))
+                guard !Task.isCancelled else { return }
+                disclosureSettling = false
+            }
+        }
+    }
+
+    /// Loads omitted intermediate lines for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`),
+    /// falling back to older-history pagination only when no targeted digest range exists.
+    private func loadDeferredWorkPreservingAnchor(runID: String, proxy: ScrollViewProxy, anchorRowID: String?) {
+        guard !olderHistoryRequestInFlight, !viewModel.isLoadingOlderHistory else { return }
+        olderHistoryRequestInFlight = true
+        disclosureSettling = true
+        settleTask?.cancel()
+        endFollow.disclosed()
+        syncFeedEnd()
+        Task { @MainActor in
+            defer { olderHistoryRequestInFlight = false }
+            var loaded = await viewModel.loadDeferredTurnWork(runID: runID)
+            if !loaded, viewModel.hasMoreHistory {
+                loaded = await viewModel.loadOlderHistory()
+            }
+            if loaded, let anchorRowID {
+                try? await Task.sleep(for: .milliseconds(16))
+                if !Task.isCancelled {
+                    proxy.scrollTo(anchorRowID, anchor: .top)
+                }
             }
             settleTask?.cancel()
             settleTask = Task { @MainActor in
@@ -432,22 +479,30 @@ enum ThreadFeedNavigation {
         return { path, line in _ = navigator.navigate(.threadFile(GoatFilesContext(thread), path: path, line: line)) }
     }
     /// A child agent's row or `goat-thread://v1/<id>` link opens its thread on its owning machine across the fleet
-    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, `thread-work-log.tsx:1297-1309`).
+    /// (RN `useOpenLinkedThread` + `resolveMobileThreadLink`, `thread-work-log.tsx:1297-1309`). Fails closed on ambiguity.
     @MainActor
     static func openThread(
         caller: (@MainActor @Sendable (String) -> Void)?,
         navigator: GoatNavigator?,
         environmentID: String,
         currentThreadID: String = "",
-        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)? = nil
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil,
+        onAmbiguous: (@MainActor @Sendable () -> Void)? = nil
     ) -> (@MainActor @Sendable (String) -> Void)? {
         if let caller { return caller }
         guard let navigator, navigator.canOpen(.thread) else { return nil }
         return { threadID in
-            let ref = resolveLinkedThread?(threadID, environmentID, currentThreadID)
-                ?? GoatThreadRef(environmentId: environmentID, threadId: threadID)
-            // Shell hook (S1, P15B-01): back to the thread below instead of a duplicate card (RN `useOpenLinkedThread`).
-            navigator.openLinkedThread(ref)
+            if let resolveLinkedThread {
+                switch resolveLinkedThread(threadID, environmentID, currentThreadID) {
+                case .resolved(let ref):
+                    navigator.openLinkedThread(ref)
+                case .ambiguous:
+                    onAmbiguous?()
+                }
+            } else {
+                // Shell hook (S1, P15B-01): back to the thread below instead of a duplicate card (RN `useOpenLinkedThread`).
+                navigator.openLinkedThread(GoatThreadRef(environmentId: environmentID, threadId: threadID))
+            }
         }
     }
 
@@ -498,7 +553,7 @@ public struct ThreadFeedRowView: View {
     public let onOpenThread: ((String) -> Void)?
     public let onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?
     public let onOpenArtifact: ((GoatTurnArtifactItem) -> Void)?
-    public let onLoadDeferredWork: (() -> Void)?
+    public let onLoadDeferredWork: ((String) -> Void)?
 
     public init(
         row: ThreadFeedRow,
@@ -507,7 +562,7 @@ public struct ThreadFeedRowView: View {
         onOpenThread: ((String) -> Void)?,
         onOpenTurnDiff: ((ThreadFeedCheckpoint) -> Void)?,
         onOpenArtifact: ((GoatTurnArtifactItem) -> Void)? = nil,
-        onLoadDeferredWork: (() -> Void)? = nil
+        onLoadDeferredWork: ((String) -> Void)? = nil
     ) {
         self.row = row
         self.viewModel = viewModel
@@ -531,7 +586,7 @@ public struct ThreadFeedRowView: View {
                     let willExpand = !model.isExpanded
                     disclose { feedState.toggleRunFold(model.runID) }
                     if willExpand, model.loadsDeferredWork {
-                        onLoadDeferredWork?()
+                        onLoadDeferredWork?(model.runID)
                     }
                 },
                 onOpenTurnDiff: onOpenTurnDiff

@@ -13,7 +13,7 @@ public final class ThreadDetailViewModel {
     public let renderContract: ThreadFeedRenderContract
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
     /// Cross-machine resolver for `goat-thread://v1/<id>` links across paired & fleet peer machines.
-    @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)?
+    @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
     public let streamingTail = ThreadStreamingTailStore()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
@@ -116,7 +116,7 @@ public final class ThreadDetailViewModel {
         settingsPreferences: SettingsPreferences = .app,
         draftStore: ComposerDraftStore? = nil,
         draftNotificationCenter: NotificationCenter = .default,
-        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> GoatThreadRef)? = nil
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil
     ) {
         self.fixedPreferences = preferences
         self.settingsPreferences = settingsPreferences
@@ -198,6 +198,39 @@ public final class ThreadDetailViewModel {
     public var oldestHistorySeq: UInt64? {
         if case .loaded(let detail) = loadState { return detail.oldestHistorySeq }
         return nil
+    }
+
+    /// Loads omitted intermediate items for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`) via `read_page`.
+    @discardableResult
+    public func loadDeferredTurnWork(runID: String) async -> Bool {
+        guard !isLoadingOlderHistory,
+              case .loaded(let current) = loadState,
+              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
+            return false
+        }
+        isLoadingOlderHistory = true
+        olderHistoryError = nil
+        let explicitGen = explicitLoadGeneration
+        let requested = beginSnapshotRequest()
+        defer { isLoadingOlderHistory = false }
+        do {
+            guard let page = try await paginator.loadDeferredTurnWork(
+                threadID: threadID,
+                machineID: machineID ?? current.summary.machineID,
+                runID: runID
+            ) else {
+                return false
+            }
+            guard explicitGen == explicitLoadGeneration else { return false }
+            silentRefreshGeneration &+= 1
+            applyLoadedDetail(page.detail, requestedAt: requested)
+            return page.loadedLineCount > 0
+        } catch {
+            guard explicitGen == explicitLoadGeneration else { return false }
+            if Self.isCancellation(error) { return false }
+            olderHistoryError = error.localizedDescription
+            return false
+        }
     }
 
     /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends

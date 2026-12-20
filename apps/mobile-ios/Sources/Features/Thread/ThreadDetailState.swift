@@ -874,10 +874,26 @@ public enum InlineMarkdownParser {
             }
             if matched {
                 if delimCount == 2, delimiter[0] == "*", i + 2 < chars.count, chars[i + 2] == "*" {
-                    // Close nested `*italic*` inside `**bold *italic***` before closing the outer `**`.
-                    var runEnd = i + 2
-                    while runEnd < chars.count, chars[runEnd] == "*" { runEnd += 1 }
-                    return runEnd - 2
+                    // Only defer closing `**` past a single `*` when `start..<i` contains an unmatched single `*`
+                    // (e.g. `**bold *italic***`), leaving `**a****b**` and `**a***b*` untouched.
+                    var singleStarCount = 0
+                    var scan = start
+                    while scan < i {
+                        if chars[scan] == "\\" { scan += 2; continue }
+                        if chars[scan] == "*" {
+                            var run = 0
+                            while scan + run < i, chars[scan + run] == "*" { run += 1 }
+                            if run == 1 { singleStarCount += 1 }
+                            scan += run
+                            continue
+                        }
+                        scan += 1
+                    }
+                    if singleStarCount % 2 == 1 {
+                        var runEnd = i + 2
+                        while runEnd < chars.count, chars[runEnd] == "*" { runEnd += 1 }
+                        return runEnd - 2
+                    }
                 }
                 return i
             }

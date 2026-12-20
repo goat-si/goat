@@ -27,7 +27,29 @@ struct ThreadHeaderToolbar: ToolbarContent {
     let tint: Color
     /// Split view's leading New task (`useThreadHeaderOptions.tsx:89-98`).
     let showsNewTask: Bool
+    /// Explicit split-view flag (`layout.usesSplitView`) so iPad split-view drafts never fall into the phone capsule.
+    let usesSplitView: Bool
     let onAction: (ThreadChromeAction) -> Void
+
+    init(
+        items: [ThreadHeaderItem],
+        gitEntries: [ThreadMenuEntry],
+        terminalEntries: [ThreadMenuEntry],
+        threadActionEntries: [ThreadMenuEntry],
+        tint: Color,
+        showsNewTask: Bool,
+        usesSplitView: Bool = false,
+        onAction: @escaping (ThreadChromeAction) -> Void
+    ) {
+        self.items = items
+        self.gitEntries = gitEntries
+        self.terminalEntries = terminalEntries
+        self.threadActionEntries = threadActionEntries
+        self.tint = tint
+        self.showsNewTask = showsNewTask
+        self.usesSplitView = usesSplitView
+        self.onAction = onAction
+    }
 
     /// Leading-to-trailing visual order matching RN's UIKit `rightBarButtonItems`:
     /// phone `[.threadActions, .terminalButton, .files, .git]` (`[ •••  >_  folder  branch ]`),
@@ -46,9 +68,9 @@ struct ThreadHeaderToolbar: ToolbarContent {
     /// `UIBarButtonItemGroup` to overflow items 3 & 4 (`.files` and `.git`) into a duplicate system `•••`
     /// button (`[ •••  >_  ••• ]`). Bundling the compact trailing actions inside a single non-overflowing
     /// `ToolbarItem` keeps all 4 controls visible inside one unified glass capsule with zero duplicate `•••`.
-    static func usesUnifiedCompactTrailingItem(showsNewTask: Bool, itemCount: Int) -> Bool {
+    static func usesUnifiedCompactTrailingItem(usesSplitView: Bool, itemCount: Int) -> Bool {
         #if os(iOS)
-        return !showsNewTask && itemCount > 0
+        return !usesSplitView && itemCount > 0
         #else
         return false
         #endif
@@ -100,7 +122,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
             }
         }
         let trailingItems = Self.visualTrailingItems(from: items)
-        if Self.usesUnifiedCompactTrailingItem(showsNewTask: showsNewTask, itemCount: trailingItems.count) {
+        if Self.usesUnifiedCompactTrailingItem(usesSplitView: usesSplitView, itemCount: trailingItems.count) {
             ToolbarItem(placement: Self.placement) {
                 HStack(spacing: 2) {
                     ForEach(trailingItems) { item in
@@ -178,7 +200,7 @@ struct ThreadHeaderToolbar: ToolbarContent {
         Image(systemName: symbolName)
             .font(.system(size: 15.5, weight: .medium))
             .foregroundStyle(disabled ? tint.opacity(0.35) : tint)
-            .frame(width: 34, height: 34)
+            .frame(width: 34, height: GoatTokens.Layout.minTouchTarget)
             .contentShape(Rectangle())
     }
 

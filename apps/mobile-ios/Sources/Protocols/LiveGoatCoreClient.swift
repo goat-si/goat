@@ -14,6 +14,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let machineStore: NativePairedMachineStore
     let identity: GoatAppIdentity
     let frames = LiveGoatCoreClientFrames()
+    let historyPages = ThreadHistoryPageStore()
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
@@ -261,6 +262,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             bridge.closeManagedSocket(socketID: oldSocket, reason: "removed")
         }
         frames.clearEnvironment(id)
+        historyPages.clearEnvironment(id)
         failPendingRPCs(for: id, error: GoatCoreError.environmentOffline(environmentID: id))
         persistMachinesSnapshot()
         machineStore.saveActiveMachineID(lock.withLock { activeMachineID })

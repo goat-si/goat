@@ -221,9 +221,10 @@ extension LiveGoatCoreClient {
     // MARK: - Path 3 & 4: Thread Detail, Streaming Feed & Send-First Outbox
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
-        let envID = try resolveEnvironmentID(explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID))
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        let envID = target.transportEnvironmentID
         let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
-        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        let scoped = target.cacheScopedID
 
         // A focused thread screen owns the active surface (RN `penActiveScope.ts`); a load, also of a covered thread,
         // sets its own surface only while no screen claimed one. Read and published under the lock a claim takes.
@@ -236,12 +237,12 @@ extension LiveGoatCoreClient {
         let isOffline = lock.withLock { socketIDByEnv[envID] == nil }
         var pageJSON: String?
         if !isOffline {
-            ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "threadId": rawThreadID,
-                "before": LiveGoatCoreClientProjections.maxSafeWireInteger,
-                "limit": 100,
-            ])
+            ensureThreadSubscribed(environmentID: envID, rawThreadID: target.wireThreadID)
+            let params = buildReadPageParamsJSON(
+                target: target,
+                before: UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
+                limit: ThreadHistoryPageMerger.defaultPageLimit
+            )
             pageJSON = try await performCanonicalRPC(environmentID: envID, method: "read_page", paramsJSON: params)
         }
 
