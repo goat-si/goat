@@ -164,7 +164,7 @@ internal class LiveGoatCoreClientFleetState(
             val map = machinesByHubEnv.getOrPut(environmentId) { LinkedHashMap() }
             if (removed != null) {
                 for (i in 0 until removed.length()) {
-                    val nodeId = removed.optString(i, "").trim()
+                    val nodeId = if (removed.isNull(i)) "" else removed.optString(i, "").trim()
                     if (nodeId.isNotEmpty()) map.remove(nodeId)
                 }
             }

@@ -184,8 +184,8 @@ struct SettingsInterfacePagesTests {
         #expect(model.footer == nil)
         #expect(model.choices.first?.id == "system")
         #expect(model.choices.first?.label == "System default")
-        #expect(model.choices.first?.isSelected == false)
-        #expect(model.choices.first { $0.id == "en" }?.isSelected == true)
+        #expect(model.choices.first?.isSelected == true)
+        #expect(model.choices.first { $0.id == "en" }?.isSelected == false)
         #expect(model.choices.map { $0.label } == [
             "System default", "English", "Español", "中文（简体）", "Português (Brasil)", "Français", "Deutsch", "日本語", "한국어", "Русский",
         ])

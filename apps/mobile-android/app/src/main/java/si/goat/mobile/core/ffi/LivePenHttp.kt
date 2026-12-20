@@ -10,8 +10,11 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -57,7 +60,7 @@ internal class LivePenHttp private constructor(
         execute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
     ) : this(channel, hostFor, identityFor, socketFor, ioDispatcher, execute, null, null)
 
-    private val defaultService by lazy { PenMediaService(channel) }
+    private val defaultService by lazy { PenMediaService(channel, ioDispatcher) }
     private val proxyRegistry = PenMediaProxyRouteRegistry()
 
     init {
@@ -605,8 +608,12 @@ private class PenMediaProxyRouteRegistry {
     }
 }
 
-private class PenMediaService(private val channel: PenChannel) {
+private class PenMediaService(
+    private val channel: PenChannel,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
     private val pkg = UniFFINativeClientBridge.PKG
+    private val asyncScope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val service by lazy {
         val config = invokeStatic(
             Class.forName("$pkg.Goat_client_coreKt"),
@@ -661,22 +668,20 @@ private class PenMediaService(private val channel: PenChannel) {
                     "equals" -> proxy === args?.firstOrNull()
                     "toString" -> "PenHttpProxyRouteCompletion"
                     "onSuccess" -> {
-                        val rawUrl = runCatching {
-                            JSONObject(args!![0] as String).optString("url")
-                        }.getOrDefault("")
-                        if (finished.compareAndSet(false, true)) {
-                            if (rawUrl.isNotBlank()) {
-                                continuation.resume(rawUrl) { _, _, _ ->
-                                    runCatching { onCanceledLateUrl(rawUrl) }
-                                }
-                            } else {
+                        handlePenProxyCompletionSuccess(
+                            rawResultJson = args!![0] as String,
+                            finished = finished,
+                            asyncScope = asyncScope,
+                            onResume = { rawUrl, onCancel ->
+                                continuation.resume(rawUrl) { _, _, _ -> onCancel() }
+                            },
+                            onMalformed = {
                                 continuation.resumeWithException(
                                     IllegalStateException("Malformed Pen media proxy route response."),
                                 )
-                            }
-                        } else if (rawUrl.isNotBlank()) {
-                            runCatching { onCanceledLateUrl(rawUrl) }
-                        }
+                            },
+                            onCanceledLateUrl = onCanceledLateUrl,
+                        )
                     }
                     "onFailure" -> if (finished.compareAndSet(false, true)) {
                         continuation.resumeWithException(IllegalStateException("Pen media proxy route failed."))
@@ -690,6 +695,46 @@ private class PenMediaService(private val channel: PenChannel) {
     }
 
     fun unregisterMediaProxyRoute(routeUrl: String) {
-        invokeInstance(service, "unregisterMediaProxyRoute", routeUrl)
+        dispatchPenProxyUnregisterAsync(asyncScope) {
+            invokeInstance(service, "unregisterMediaProxyRoute", routeUrl)
+        }
+    }
+}
+
+/**
+ * Offloads late-cancel proxy route cleanup off the JNA `PenHttpCompletion.onSuccess` callback thread
+ * so Rust FFI `unregisterMediaProxyRoute` is never re-entered synchronously on a JNA callback thread.
+ */
+internal fun handlePenProxyCompletionSuccess(
+    rawResultJson: String,
+    finished: AtomicBoolean,
+    asyncScope: CoroutineScope,
+    onResume: (url: String, onCancel: () -> Unit) -> Unit,
+    onMalformed: () -> Unit,
+    onCanceledLateUrl: (String) -> Unit,
+) {
+    val rawUrl = runCatching {
+        val obj = JSONObject(rawResultJson)
+        if (obj.isNull("url")) "" else obj.optString("url", "")
+    }.getOrDefault("")
+    if (finished.compareAndSet(false, true)) {
+        if (rawUrl.isNotBlank()) {
+            onResume(rawUrl) {
+                dispatchPenProxyUnregisterAsync(asyncScope) { onCanceledLateUrl(rawUrl) }
+            }
+        } else {
+            onMalformed()
+        }
+    } else if (rawUrl.isNotBlank()) {
+        dispatchPenProxyUnregisterAsync(asyncScope) { onCanceledLateUrl(rawUrl) }
+    }
+}
+
+internal fun dispatchPenProxyUnregisterAsync(
+    asyncScope: CoroutineScope,
+    unregister: () -> Unit,
+) {
+    asyncScope.launch {
+        runCatching { unregister() }
     }
 }

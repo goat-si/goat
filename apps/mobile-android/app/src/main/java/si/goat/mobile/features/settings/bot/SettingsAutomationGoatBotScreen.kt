@@ -279,21 +279,23 @@ internal fun SettingsGoatBotScreen(
                     ) {
                         AutomationValueRow(
                             label = "GOAT Bot model",
-                            value = if (state.isMutating) "Saving\u2026" else prefs.model.ifBlank { "Not chosen yet" },
+                            value = if (state.isMutating) "Saving\u2026" else SettingsGoatBotLogic.displayModelLabel(prefs),
                             enabled = modelAllowed && prefs.modelChoices.isNotEmpty(),
                             onClick = { modelPickerOpen = !modelPickerOpen },
                         )
                         if (modelPickerOpen && modelAllowed) {
                             prefs.modelChoices.forEach { choice ->
                                 HorizontalDivider(color = colors.divider)
-                                val isSelected = choice.label == prefs.model || choice.id == prefs.model
+                                val isSelected = choice.canonicalModelId == prefs.model ||
+                                    choice.label == prefs.model ||
+                                    choice.id == prefs.model
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = GoatTokens.MinTouchTarget)
                                         .clickable {
                                             modelPickerOpen = false
-                                            viewModel.apply(SettingsMutation.SelectBotModel(choice.label, choice.provider))
+                                            viewModel.apply(SettingsGoatBotLogic.selectBotModelMutation(choice))
                                         }
                                         .padding(horizontal = 16.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -331,7 +333,7 @@ internal fun SettingsGoatBotScreen(
                                 if (index > 0) HorizontalDivider(color = colors.divider)
                                 val cross = backup.provider != fromProvider
                                 AutomationValueRow(
-                                    label = "${index + 1}. ${backup.model}",
+                                    label = "${index + 1}. ${SettingsGoatBotLogic.displayBackupModelLabel(prefs, backup)}",
                                     subtitle = if (cross) "${backup.provider} \u00b7 another provider \u00b7 Remove" else "${backup.provider} \u00b7 Remove",
                                     value = null,
                                     enabled = backupAllowed,
@@ -355,8 +357,9 @@ internal fun SettingsGoatBotScreen(
                             if (backupPickerOpen && !full) {
                                 pendingBackups.forEach { backup ->
                                     HorizontalDivider(color = colors.divider)
+                                    val backupLabel = SettingsGoatBotLogic.displayBackupModelLabel(prefs, backup)
                                     AutomationValueRow(
-                                        label = backup.model,
+                                        label = backupLabel,
                                         subtitle = "${backup.provider} (another provider)",
                                         value = "Allow",
                                         enabled = backupAllowed,
@@ -368,13 +371,14 @@ internal fun SettingsGoatBotScreen(
                                                     model = backup.model,
                                                     provider = backup.provider,
                                                     fromProvider = fromProvider,
+                                                    modelLabel = backupLabel,
                                                 ),
                                             )
                                         },
                                     )
                                 }
                                 openChoices
-                                    .filter { c -> pendingBackups.none { it.id == c.id || it.model == c.label } }
+                                    .filter { c -> pendingBackups.none { it.id == c.id || it.model == c.canonicalModelId || it.model == c.label } }
                                     .forEach { choice ->
                                         HorizontalDivider(color = colors.divider)
                                         val cross = choice.provider != fromProvider
@@ -387,16 +391,15 @@ internal fun SettingsGoatBotScreen(
                                                 backupPickerOpen = false
                                                 if (cross) {
                                                     viewModel.request(
-                                                        SettingsConfirmation.AllowBackupModel(
-                                                            bot = botName,
-                                                            model = choice.label,
-                                                            provider = choice.provider,
+                                                        SettingsGoatBotLogic.allowBackupModelConfirmation(
+                                                            botName = botName,
+                                                            choice = choice,
                                                             fromProvider = fromProvider,
                                                         ),
                                                     )
                                                 } else {
                                                     viewModel.apply(
-                                                        SettingsMutation.AddBackupModel(choice.id, choice.label, choice.provider),
+                                                        SettingsGoatBotLogic.addBackupModelMutation(choice),
                                                     )
                                                 }
                                             },

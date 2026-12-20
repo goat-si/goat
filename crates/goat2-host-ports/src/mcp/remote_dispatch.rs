@@ -292,21 +292,6 @@ pub fn validate_and_resolve_peer_launch_repo_root(
     resolve_managed_repo_root(data_dir, workspace_strategy)
 }
 
-/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
-/// is inside a Git repository.
-pub async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    crate::core::worktree_folder::worktree_folder_refusal(
-        default_cwd,
-        "A worktree launch without cwd or projectId uses this host's default folder.",
-        "target_required",
-        || format!(
-            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-            default_cwd.display()
-        ),
-    )
-    .await
-}
-
 /// Validates and normalizes `workspace_strategy` for a remote `UiStartThread` RPC before sending.
 pub fn prepare_ui_remote_repo_strategy(
     workspace_strategy: Option<WorkspaceStrategy>,

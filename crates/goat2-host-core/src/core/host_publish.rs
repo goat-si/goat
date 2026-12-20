@@ -610,6 +610,10 @@ impl Host {
         }
         // A finished run's html.render pages can no longer be recovered by its rows (pool P3).
         for line in &appended.lines {
+            if matches!(&line.event, LogEvent::ThreadChanged(c) if matches!(c.archived_at, Some(None)))
+            {
+                self.inner.files.archive_teardown().cancel(id.as_str());
+            }
             if let LogEvent::RunFinished(done) = &line.event {
                 self.inner.files.html_renders().end_run(id, &done.run_id);
                 self.inner.mcp.cell_recovery().end_run(id, &done.run_id);

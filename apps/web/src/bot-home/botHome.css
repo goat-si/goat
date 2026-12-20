@@ -1586,3 +1586,9 @@ button.bh-group-row:focus-visible,
   white-space: nowrap;
   width: 1px;
 }
+
+.bh-task-action-row { display: flex; align-items: center; position: relative; }
+.bh-task-action-row[data-divider="true"] { border-top: 1px solid var(--border-subtle); }
+.bh-task-action-row > button.bh-group-row { flex: 1 1 0%; min-width: 0; width: auto; }
+.bh-task-actions { flex: 0 0 auto; color: var(--fg-muted); background: transparent; border: 0; cursor: pointer; padding: 0.75rem; }
+.bh-task-actions svg { display: block; width: 1rem; height: 1rem; }

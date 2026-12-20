@@ -68,6 +68,7 @@ impl Host {
         self.spawn_memory_sampler();
         goat2_fleet::availability::start(&self.inner.opts.data_dir);
         crate::thread_actions::timers::start(self);
+        commands::start_archive_teardown(self);
         crate::artifacts::start_maintenance(self);
         self.spawn_pressure_monitor();
         self.spawn_route_monitor();
@@ -511,6 +512,7 @@ impl Host {
             kill_engine_group(group);
         }
         self.engine_groups_changed();
+        self.inner.files.archive_teardown().shutdown();
         let tasks = self.inner.tasks.lock().expect("tasks").drain();
         for task in &tasks {
             task.abort();

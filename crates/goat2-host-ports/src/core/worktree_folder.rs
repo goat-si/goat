@@ -1,89 +1,73 @@
-//! The refusal of a worktree launch whose folder cannot hold a worktree, answered before anything
-//! is made: a folder GOAT cannot read is named as such with its retryable reason, never as "not a
-//! Git repository" (#4106), and a folder inside no Git repository is refused outright. Without
-//! it a bot's `task.create` made a child whose preparation then failed for good and stayed in its
-//! Tasks list (#5893).
-
-use std::path::Path;
-
-use goat2_host_worktree::folder_access::{FolderProblem, probe_folder};
+//! Translate a bounded Git repository check into an actionable worktree launch refusal.
 
 use crate::api::{ErrorCode, SurfaceResult};
 
-/// None when `folder` is inside a Git repository (preparation checks the rest). `intro` says
-/// what the folder is to this launch before a folder problem; a folder inside no repository is
-/// refused with `reason` and the text `not_repository` makes.
-pub async fn worktree_folder_refusal(
-    folder: &Path,
-    intro: &str,
-    reason: &str,
-    not_repository: impl FnOnce() -> String,
-) -> Option<SurfaceResult> {
-    if let Err(problem) = probe_folder(folder).await {
-        let code = match problem.problem {
-            FolderProblem::Missing => ErrorCode::FailedPrecondition,
-            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
-            FolderProblem::Io => ErrorCode::Unavailable,
-        };
-        let subject = format!("That folder ({})", folder.display());
-        return Some(SurfaceResult::err(
-            code,
-            problem.problem.reason_code(),
-            format!("{intro} {}", problem.describe(&subject)),
+/// Translate the bounded repository check into an actionable launch refusal.
+pub fn worktree_repository_refusal(
+    error: goat2_host_worktree::preflight::PreflightError,
+) -> SurfaceResult {
+    use goat2_host_worktree::preflight::PreflightError;
+    match &error {
+        PreflightError::FolderUnavailable { problem, .. } => {
+            use goat2_host_worktree::folder_access::FolderProblem;
+            let code = match problem.problem {
+                FolderProblem::Missing => ErrorCode::FailedPrecondition,
+                FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
+                FolderProblem::Io => ErrorCode::Unavailable,
+            };
+            SurfaceResult::err(code, problem.problem.reason_code(), error.to_string(), true)
+        }
+        PreflightError::NotRepository {
+            check_failed: Some(_),
+            ..
+        } => SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "repository_check_failed",
+            error.to_string(),
             true,
-        ));
+        ),
+        _ => SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            error.to_string(),
+            false,
+        ),
     }
-    // Git follows a symlink to the folder it points at, so a link into a repository is inside it.
-    let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    let in_repository = |p: &Path| p.ancestors().any(|d| d.join(".git").exists());
-    if in_repository(folder) || in_repository(&real) {
-        return None;
-    }
-    Some(SurfaceResult::err(
-        ErrorCode::InvalidRequest,
-        reason,
-        not_repository(),
-        false,
-    ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Run the bounded repository check on `folder` and translate any failure to a launch refusal.
+pub async fn check_worktree_repository_refusal(folder: &std::path::Path) -> Option<SurfaceResult> {
+    goat2_host_worktree::preflight::check_repository(
+        &goat2_host_worktree::git::Git::default(),
+        folder,
+        "workspace",
+    )
+    .await
+    .err()
+    .map(worktree_repository_refusal)
+}
 
-    async fn reason(folder: &Path) -> Option<String> {
-        match worktree_folder_refusal(folder, "Intro.", "not_a_git_repository", || "no".into())
-            .await
-        {
-            Some(SurfaceResult::Error { error }) => Some(error.reason),
-            Some(other) => panic!("{other:?}"),
-            None => None,
+/// Give task callers the actionable isolation error while preserving retryable folder errors.
+pub fn worktree_task_repository_refusal(
+    error: goat2_host_worktree::preflight::PreflightError,
+    folder: &std::path::Path,
+) -> SurfaceResult {
+    if matches!(
+        &error,
+        goat2_host_worktree::preflight::PreflightError::NotRepository {
+            check_failed: None,
+            ..
         }
-    }
-
-    #[tokio::test]
-    async fn a_folder_inside_a_repository_passes_and_any_other_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let repo = dir.path().join("repo");
-        std::fs::create_dir_all(repo.join(".git")).unwrap();
-        std::fs::create_dir_all(repo.join("sub")).unwrap();
-        let plain = dir.path().join("plain");
-        std::fs::create_dir(&plain).unwrap();
-        assert_eq!(reason(&repo.join("sub")).await, None);
-        assert_eq!(
-            reason(&plain).await.as_deref(),
-            Some("not_a_git_repository")
+    ) {
+        return SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "not_a_git_repository",
+            format!(
+                "isolation \"worktree\" needs a folder inside a Git repository, and the folder ({}), is not one. Nothing was started. Pass a cwd inside a repository, or leave out isolation to work in the folder itself.",
+                folder.display()
+            ),
+            false,
         );
-        assert_eq!(
-            reason(&dir.path().join("gone")).await.as_deref(),
-            Some("folder_missing")
-        );
-        // A link into a repository is inside it, as git sees it.
-        #[cfg(unix)]
-        {
-            let link = plain.join("link");
-            std::os::unix::fs::symlink(repo.join("sub"), &link).unwrap();
-            assert_eq!(reason(&link).await, None);
-        }
     }
+    worktree_repository_refusal(error)
 }

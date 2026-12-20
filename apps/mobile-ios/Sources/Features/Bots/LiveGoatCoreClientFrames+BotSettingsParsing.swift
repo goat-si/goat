@@ -11,8 +11,8 @@ extension LiveGoatCoreClientBotSettingsStore {
     }
 
     static func parseHelloCapabilities(_ raw: Any?) -> ParsedHelloCapabilities {
-        if let arr = raw as? [String] {
-            let caps = Set(arr)
+        if let arr = raw as? [Any] {
+            let caps = Set(arr.compactMap { $0 as? String })
             return ParsedHelloCapabilities(
                 hostMemory: caps.contains("host_memory"),
                 botModelPolicy: caps.contains("bot_model_policy/1"),
@@ -151,7 +151,7 @@ extension LiveGoatCoreClientBotSettingsStore {
             let driver = nonEmpty(provider["driver"]) ?? instanceID
             let providerLabel = nonEmpty(provider["displayName"]) ?? nonEmpty(provider["label"]) ?? driver.capitalized
             let probe = provider["probe"] as? [String: Any]
-            let rawModels = (probe?["models"] as? [[String: Any]]) ?? (provider["models"] as? [[String: Any]]) ?? []
+            let rawModels = dictionaryArray(probe?["models"]) ?? dictionaryArray(provider["models"]) ?? []
             for rawModel in rawModels {
                 guard let slug = nonEmpty(rawModel["slug"]) ?? nonEmpty(rawModel["id"]) else { continue }
                 let label = nonEmpty(rawModel["label"]) ?? nonEmpty(rawModel["name"]) ?? nonEmpty(rawModel["displayName"]) ?? slug
@@ -172,6 +172,15 @@ extension LiveGoatCoreClientBotSettingsStore {
         guard let str = raw as? String else { return nil }
         let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func isAbsentOrNull(_ raw: Any?) -> Bool {
+        raw == nil || raw is NSNull
+    }
+
+    static func dictionaryArray(_ raw: Any?) -> [[String: Any]]? {
+        guard let arr = raw as? [Any] else { return nil }
+        return arr.compactMap { $0 as? [String: Any] }
     }
 
     static func stringArray(_ raw: Any?) -> [String] {
@@ -216,20 +225,25 @@ extension LiveGoatCoreClientBotSettingsStore {
         let name = nonEmpty(machineObj?["name"]) ?? nonEmpty(row["name"]) ?? nonEmpty(row["label"]) ?? id
         let state = (nonEmpty(statusObj?["state"]) ?? nonEmpty(row["state"]) ?? nonEmpty(row["status"]) ?? "").lowercased()
         let online = (row["online"] as? Bool) ?? (row["connected"] as? Bool) ?? (state == "online" || state == "connected")
-        let isLocalHostEntry = statusObj != nil && nonEmpty(row["penNodeId"]) == nil && statusObj?["link"] == nil
+        let isLocalHostEntry = statusObj != nil && nonEmpty(row["penNodeId"]) == nil && isAbsentOrNull(statusObj?["link"])
         let isHub = (row["isHub"] as? Bool) ?? (id == homeID) || isLocalHostEntry
         let linkObj = statusObj?["link"] as? [String: Any]
         let pathObj = row["path"] as? [String: Any]
         let transport = nonEmpty(linkObj?["kind"]) ?? nonEmpty(pathObj?["kind"]) ?? nonEmpty(row["transport"]) ?? nonEmpty(row["routeKind"])
-        let routes = (row["routes"] as? [String]).flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") } ?? nonEmpty(pathObj?["detail"])
+        let routeItems = stringArray(row["routes"])
+        let routes = (routeItems.isEmpty ? nil : routeItems.joined(separator: ", ")) ?? nonEmpty(pathObj?["detail"])
         let lastSeen = nonEmpty(statusObj?["lastSeenAt"]) ?? nonEmpty(row["lastSeenAt"]) ?? nonEmpty(row["lastSeenText"])
         let enabledFlag = (statusObj?["enabled"] as? Bool) ?? (row["enabled"] as? Bool)
+        let classes = stringArray(row["classes"])
+        let classBadges = classes.isEmpty ? stringArray(row["classBadges"]) : classes
+        let missingClis = stringArray(row["missingClis"])
+        let missingCLIs = missingClis.isEmpty ? stringArray(row["missingCLIs"]) : missingClis
         return LiveHubFleetNodeRecord(
             nodeID: id, name: name, isOnline: online, isHub: isHub,
             transportSummary: transport, routesSummary: routes, lastSeenText: lastSeen,
-            classBadges: (row["classes"] as? [String]) ?? (row["classBadges"] as? [String]) ?? [],
-            facts: (row["facts"] as? [String]) ?? [],
-            missingCLIs: (row["missingClis"] as? [String]) ?? (row["missingCLIs"] as? [String]) ?? [],
+            classBadges: classBadges,
+            facts: stringArray(row["facts"]),
+            missingCLIs: missingCLIs,
             childOptIn: (row["childOptIn"] as? Bool) ?? enabledFlag,
             removable: (row["removable"] as? Bool) ?? !isHub
         )
@@ -238,15 +252,15 @@ extension LiveGoatCoreClientBotSettingsStore {
     static func parseFleetPeers(from root: [String: Any], existing: [LiveHubFleetNodeRecord]) -> [LiveHubFleetNodeRecord]? {
         let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
         let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
-        if (root["type"] as? String) == "fleet_delta" || root["updated"] != nil || root["removed"] != nil {
+        if (root["type"] as? String) == "fleet_delta" || !isAbsentOrNull(root["updated"]) || !isAbsentOrNull(root["removed"]) {
             var map = Dictionary(uniqueKeysWithValues: existing.map { ($0.nodeID, $0) })
-            for id in (root["removed"] as? [String]) ?? [] { map.removeValue(forKey: id) }
-            for row in (root["updated"] as? [[String: Any]]) ?? [] {
+            for id in stringArray(root["removed"]) { map.removeValue(forKey: id) }
+            for row in dictionaryArray(root["updated"]) ?? [] {
                 if let parsed = parseFleetMachineRow(row, homeID: homeID) { map[parsed.nodeID] = parsed }
             }
             return map.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         }
-        guard let rawMachines = (snapshotObj["machines"] as? [[String: Any]]) ?? (snapshotObj["nodes"] as? [[String: Any]]) ?? (snapshotObj["peers"] as? [[String: Any]]) else { return nil }
+        guard let rawMachines = dictionaryArray(snapshotObj["machines"]) ?? dictionaryArray(snapshotObj["nodes"]) ?? dictionaryArray(snapshotObj["peers"]) else { return nil }
         return rawMachines.compactMap { parseFleetMachineRow($0, homeID: homeID) }
     }
 }
@@ -280,7 +294,7 @@ struct LiveBotPoolOwner: Equatable, Sendable {
         if let poolMainNodeID, poolMainNodeID != nodeID { return nil }
         return LiveBotPoolOwner(
             clusterID: clusterID, nodeID: nodeID, generation: generation, rosterRevision: rosterRevision,
-            roster: (ownerObj["roster"] as? [String: String]) ?? [:],
+            roster: (ownerObj["roster"] as? [String: Any])?.compactMapValues { LiveGoatCoreClientBotSettingsStore.nonEmpty($0) } ?? [:],
             poolMainNodeID: poolMainNodeID,
             poolMainBotID: LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["botId"])
         )

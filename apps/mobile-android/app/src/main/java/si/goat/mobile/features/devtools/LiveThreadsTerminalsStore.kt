@@ -110,21 +110,20 @@ internal class LiveThreadsTerminalsStore(
     }
 
     fun handleInboundTerminalFrame(environmentId: String, root: JSONObject) {
-        when (root.optString("type")) {
+        when (root.optNonNullString("type")) {
             "terminal_status" -> {
-                val tid = root.optString("terminalId", "").trim()
-                if (tid.isEmpty()) return
+                val tid = root.optNonNullString("terminalId") ?: return
                 val wireStatus = parseTerminalStatus(root)
                 val programObj = root.optJSONObject("programState")
-                val programState = programObj?.optString("state")?.trim()?.lowercase()?.ifEmpty { null }
-                val blockedKind = programObj?.optString("blockedKind")?.trim()?.lowercase()?.ifEmpty { null }
+                val programState = programObj?.optNonNullString("state")?.lowercase()
+                val blockedKind = programObj?.optNonNullString("blockedKind")?.lowercase()
                 val needsYou = wireStatus == TerminalStatus.RUNNING && (programState == "blocked" || blockedKind != null)
-                val progTitle = programObj?.optString("title")?.trim()?.ifEmpty { null }
-                val progMsg = programObj?.optString("message")?.trim()?.ifEmpty { null }
+                val progTitle = programObj?.optNonNullString("title")
+                val progMsg = programObj?.optNonNullString("message")
                 synchronized(lock) {
                     val k = key(environmentId, tid)
                     val existing = terminalsByKey[k]
-                    val threadId = root.optString("threadId", "").trim().ifEmpty { existing?.threadId.orEmpty() }
+                    val threadId = root.optNonNullString("threadId") ?: existing?.threadId.orEmpty()
                     terminalsByKey[k] = ThreadsTerminalSummary(
                         sessionId = tid,
                         environmentId = environmentId,
@@ -143,8 +142,7 @@ internal class LiveThreadsTerminalsStore(
             }
 
             "terminal_exited" -> {
-                val tid = root.optString("terminalId", "").trim()
-                if (tid.isEmpty()) return
+                val tid = root.optNonNullString("terminalId") ?: return
                 synchronized(lock) {
                     val k = key(environmentId, tid)
                     val existing = terminalsByKey[k]
@@ -161,8 +159,8 @@ internal class LiveThreadsTerminalsStore(
             }
 
             "terminal_closed", "terminal_removed" -> {
-                val tid = root.optString("terminalId", "").trim()
-                if (tid.isNotEmpty()) recordClosed(environmentId, tid)
+                val tid = root.optNonNullString("terminalId")
+                if (tid != null) recordClosed(environmentId, tid)
             }
 
             "terminal_opened", "terminal_changed" -> {
@@ -313,40 +311,47 @@ internal class LiveThreadsTerminalsStore(
     }
 
     private fun parseTerminalStatus(obj: JSONObject): TerminalStatus {
-        val explicit = obj.optString("status", "").trim().lowercase()
+        val explicit = obj.optNonNullString("status")?.lowercase().orEmpty()
         return when (explicit) {
             "starting", "running" -> TerminalStatus.RUNNING
             "exited" -> TerminalStatus.EXITED
             "closed" -> TerminalStatus.CLOSED
             "error" -> TerminalStatus.ERROR
-            else -> if (obj.has("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
+            else -> if (obj.has("live") && !obj.isNull("live") && !obj.optBoolean("live", true)) TerminalStatus.EXITED else TerminalStatus.RUNNING
         }
     }
 
     private fun parseSummaryObject(environmentId: String, obj: JSONObject): ThreadsTerminalSummary? {
-        val tid = obj.optString("terminalId", obj.optString("id", "")).trim()
-        if (tid.isEmpty()) return null
+        val tid = obj.optNonNullString("terminalId") ?: obj.optNonNullString("id") ?: return null
         val status = parseTerminalStatus(obj)
         val programObj = obj.optJSONObject("programState")
-        val programState = programObj?.optString("state")?.trim()?.lowercase()?.ifEmpty { null }
-            ?: if (programObj == null) obj.optString("programState", "").trim().lowercase().ifEmpty { null } else null
+        val programState = programObj?.optNonNullString("state")?.lowercase()
+            ?: if (programObj == null) obj.optNonNullString("programState")?.lowercase() else null
+        val blockedKind = programObj?.optNonNullString("blockedKind")?.lowercase()
         val needsYou = status == TerminalStatus.RUNNING &&
-            (obj.optBoolean("needsYou", false) || programState == "blocked" || !programObj?.optString("blockedKind").isNullOrBlank())
+            (obj.optBoolean("needsYou", false) || programState == "blocked" || blockedKind != null)
         return ThreadsTerminalSummary(
             sessionId = tid,
-            environmentId = obj.optString("environmentId", "").ifBlank { environmentId },
-            threadId = obj.optString("threadId", ""),
-            title = obj.optString("title", "").ifBlank { "Shell" },
-            cwd = obj.optString("cwd", "").ifBlank { "~" },
+            environmentId = obj.optNonNullString("environmentId") ?: environmentId,
+            threadId = obj.optNonNullString("threadId").orEmpty(),
+            title = obj.optNonNullString("title") ?: "Shell",
+            cwd = obj.optNonNullString("cwd") ?: "~",
             status = status,
             needsYou = needsYou,
             programState = programState,
             hasRunningSubprocess = status == TerminalStatus.RUNNING && (programState == "working" || obj.optBoolean("hasRunningSubprocess", true)),
-            programStateTitle = programObj?.optString("title")?.trim()?.ifEmpty { null }
-                ?: obj.optString("programStateTitle", "").trim().ifEmpty { null },
-            programStateMessage = programObj?.optString("message")?.trim()?.ifEmpty { null }
-                ?: obj.optString("programStateMessage", "").trim().ifEmpty { null },
+            programStateTitle = programObj?.optNonNullString("title")
+                ?: obj.optNonNullString("programStateTitle"),
+            programStateMessage = programObj?.optNonNullString("message")
+                ?: obj.optNonNullString("programStateMessage"),
         )
+    }
+
+    /** Android's [JSONObject.optString] turns [JSONObject.NULL] into literal `"null"`; avoid that trap. */
+    private fun JSONObject.optNonNullString(key: String): String? {
+        if (!has(key) || isNull(key)) return null
+        val raw = opt(key) as? String ?: return null
+        return raw.trim().takeIf { it.isNotEmpty() }
     }
 
     private companion object {

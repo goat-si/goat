@@ -13,6 +13,7 @@ import si.goat.mobile.core.models.HostScopedThreadId
 import si.goat.mobile.core.models.InboxItem
 import si.goat.mobile.core.models.NewTaskProject
 import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.features.artifacts.ArtifactInvalidationEpochStore
 import si.goat.mobile.features.bots.LiveBotRosterFrames
 import si.goat.mobile.features.bots.string
 import si.goat.mobile.features.devtools.LiveTerminalFrameState
@@ -76,6 +77,9 @@ internal data class PhonePushTargetRecord(
 internal fun JSONObject.optNonNullString(key: String): String =
     if (isNull(key)) "" else optString(key, "")
 
+internal fun JSONObject.optNullableString(key: String): String? =
+    if (isNull(key)) null else optString(key, "").takeIf { it.isNotBlank() }
+
 internal fun collectJsonObjects(arr: JSONArray): List<JSONObject> = buildList(arr.length()) {
     for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(::add)
 }
@@ -104,6 +108,7 @@ internal class LiveGoatCoreClientFrames(
     private val coalesceYieldOnly: Boolean = false,
 ) {
     @Volatile var onTerminalFrame: ((String, JSONObject) -> Unit)? = null
+    @Volatile var onArtifactFrame: ((String, JSONObject) -> Unit)? = null
     @Volatile var onRecordAttachmentThread: ((String, String, String) -> Unit)? = null
     @Volatile var onCardsCaughtUp: ((String) -> Unit)? = null
     @Volatile var onPushTargetAvailable: ((String) -> Unit)? = null
@@ -369,7 +374,7 @@ internal class LiveGoatCoreClientFrames(
             }
             "card_page" -> cardsStore.handleCardPageFrame(environmentId, root)
             "card_removed" -> {
-                val threadId = root.optString("threadId", "").trim()
+                val threadId = root.optNullableString("threadId")?.trim().orEmpty()
                 val scopedEnv = resolveFrameScopeEnv(environmentId, root)
                 if (threadId.isNotEmpty()) cardsStore.removeCard(environmentId, scopedEnv, threadId)
             }
@@ -386,7 +391,7 @@ internal class LiveGoatCoreClientFrames(
             "thread_reset" -> threadFrames.handleThreadReset(resolveFrameScopeEnv(environmentId, root), root)
             "thread_caught_up" -> threadFrames.handleThreadCaughtUp(environmentId, rawJson, root)
             "thread_event", "thread_event_batch" -> {
-                val rawThreadId = root.optString("threadId", "").trim()
+                val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
                 if (rawThreadId.isEmpty()) return type
                 val lines = if (type == "thread_event") {
                     listOfNotNull(root.optJSONObject("line"))
@@ -413,6 +418,15 @@ internal class LiveGoatCoreClientFrames(
             "board_update" -> boardUpdateListeners.forEach { listener -> runCatching { listener(root) } }
             "browser_tab_owner" -> browserTabOwnerListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
             "computer_use_state" -> computerUseStateListeners.forEach { listener -> runCatching { listener(environmentId, root) } }
+            "artifact_updated", "artifact_changed" -> {
+                val targetEnv = resolveFrameScopeEnv(environmentId, root)
+                val handler = onArtifactFrame
+                if (handler != null) {
+                    runCatching { handler(targetEnv, root) }
+                } else {
+                    runCatching { ArtifactInvalidationEpochStore.handleArtifactUpdatedFrame(targetEnv, root) }
+                }
+            }
             "notification_dismissed" -> handleNotificationDismissed(environmentId, root)
             "error" -> GoatCoreLog.w(
                 "Host error frame env=$environmentId code=${root.optString("code", "unknown")} " +
@@ -424,14 +438,14 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun handlePhoneHello(environmentId: String, socketId: String, root: JSONObject) {
-        val reportedEnv = root.optString("environmentId", "").trim()
-        val label = root.optString("label", "").trim()
-        val phoneId = root.optString("phoneId", "").trim()
+        val reportedEnv = root.optNullableString("environmentId")?.trim().orEmpty()
+        val label = root.optNullableString("label")?.trim().orEmpty()
+        val phoneId = root.optNullableString("phoneId")?.trim().orEmpty()
         if (phoneId.isNotEmpty()) phoneIdsByEnv[environmentId] = phoneId
         root.optJSONObject("push")?.let { pushObj ->
-            val baseUrl = pushObj.optString("baseUrl", "").trim()
-            val accountId = pushObj.optString("accountId", "").trim()
-            val entitlement = pushObj.optNonNullString("entitlement").trim().ifEmpty { null }
+            val baseUrl = pushObj.optNullableString("baseUrl")?.trim().orEmpty()
+            val accountId = pushObj.optNullableString("accountId")?.trim().orEmpty()
+            val entitlement = pushObj.optNullableString("entitlement")?.trim()
             if (baseUrl.isNotEmpty() && accountId.isNotEmpty()) {
                 pushTargetsByEnv[environmentId] = PhonePushTargetRecord(baseUrl, accountId, entitlement)
                 onPushTargetAvailable?.invoke(environmentId)
@@ -444,7 +458,9 @@ internal class LiveGoatCoreClientFrames(
         val caps = if (capsArr != null) {
             buildSet(capsArr.length()) {
                 for (i in 0 until capsArr.length()) {
-                    capsArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    if (!capsArr.isNull(i)) {
+                        capsArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                    }
                 }
             }
         } else {
@@ -564,20 +580,20 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun handlePreviewFrame(root: JSONObject) {
-        val subId = root.optString("subId", "").trim()
+        val subId = root.optNullableString("subId")?.trim().orEmpty()
         if (subId.isNotEmpty()) previewFrameListeners[subId]?.second?.let { cb -> runCatching { cb(root) } }
     }
 
     private fun handleLiveViewControlChanged(root: JSONObject) {
         val control = root.optJSONObject("control") ?: return
-        val rawTid = control.optString("threadId", root.optString("threadId", "")).trim()
+        val rawTid = (control.optNullableString("threadId") ?: root.optNullableString("threadId"))?.trim().orEmpty()
         if (rawTid.isEmpty()) return
         liveViewControlListeners[rawTid]?.forEach { cb -> runCatching { cb(control) } }
     }
 
     private fun handleNotificationDismissed(environmentId: String, root: JSONObject) {
-        val rawThreadId = root.optString("threadId", "").trim()
-        val reason = root.optString("reason", "").trim()
+        val rawThreadId = root.optNullableString("threadId")?.trim().orEmpty()
+        val reason = root.optNullableString("reason")?.trim().orEmpty()
         val openAsks = root.optInt("threadOpenAsks", -1)
         val badgeCount = if (root.has("badgeCount") && !root.isNull("badgeCount")) root.optInt("badgeCount", -1) else -1
         if (badgeCount >= 0) workspaceFlow.update { current -> current.copy(needsYouCount = badgeCount) }
@@ -604,7 +620,8 @@ internal class LiveGoatCoreClientFrames(
             "terminals_snapshot", "terminal_output", "terminal_resized", "inbox", "thread_reset",
             "thread_caught_up", "thread_event", "thread_event_batch", "item_started", "text_append",
             "attention", "preview_frame", "live_view_control_changed", "board_update",
-            "browser_tab_owner", "computer_use_state", "notification_dismissed",
+            "browser_tab_owner", "computer_use_state", "artifact_updated", "artifact_changed",
+            "notification_dismissed",
         )
     }
 }

@@ -29,6 +29,7 @@ class GoatBotFullViewModel(
 ) : ViewModel() {
     private val writeMutex = Mutex()
     private val loadGeneration = AtomicLong(0L)
+    private val snapshotEpoch = AtomicLong(0L)
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
     private var updatesJob: Job? = null
@@ -76,6 +77,7 @@ class GoatBotFullViewModel(
                 }
                 is M4CResult.Success -> {
                     if (generation != loadGeneration.get()) return@launch
+                    snapshotEpoch.incrementAndGet()
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
                     ensureLiveUpdatesStarted()
                 }
@@ -90,9 +92,16 @@ class GoatBotFullViewModel(
         updatesJob = viewModelScope.launch {
             service.observeUpdates().collect {
                 if (writeMutex.isLocked) return@collect
-                val generation = loadGeneration.incrementAndGet()
+                // Observe without bumping loadGeneration so passive live ticks never discard
+                // in-flight load() or loadOlderHistory() RPCs.
+                val observedLoadGen = loadGeneration.get()
+                val observedEpoch = snapshotEpoch.get()
                 val refreshed = service.refreshFromLocalState()
-                if (refreshed is M4CResult.Success && generation == loadGeneration.get()) {
+                if (refreshed is M4CResult.Success &&
+                    !writeMutex.isLocked &&
+                    observedLoadGen == loadGeneration.get() &&
+                    observedEpoch == snapshotEpoch.get()
+                ) {
                     edit { it.copy(loadState = GoatBotLoadState.Loaded(refreshed.value)) }
                 }
             }
@@ -190,6 +199,7 @@ class GoatBotFullViewModel(
                         is M4CResult.Success -> {
                             val status = if (accept) GoatBotProposalStatus.ACCEPTED else GoatBotProposalStatus.DISMISSED
                             loadGeneration.incrementAndGet()
+                            snapshotEpoch.incrementAndGet()
                             edit {
                                 it.copy(
                                     loadState = GoatBotLoadState.Loaded(result.value),
@@ -514,6 +524,7 @@ class GoatBotFullViewModel(
                     }
                     is M4CResult.Success -> {
                         if (generation == loadGeneration.get()) {
+                            snapshotEpoch.incrementAndGet()
                             edit { it.copy(loadState = GoatBotLoadState.Loaded(result.value)) }
                         }
                     }
@@ -652,6 +663,7 @@ class GoatBotFullViewModel(
         submittedAttachmentIds: Set<String> = emptySet(),
     ) {
         loadGeneration.incrementAndGet()
+        snapshotEpoch.incrementAndGet()
         edit { applyGoatBotLoadedSnapshot(it, snapshot, submittedText, submittedAttachmentIds) }
     }
 

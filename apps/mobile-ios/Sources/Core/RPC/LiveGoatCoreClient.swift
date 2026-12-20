@@ -206,7 +206,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             self?.scheduleOutboxDrainOnReconnect(environmentID: envID, socketID: socketID)
         }
         frames.onWorkspaceChanged = { [weak self] in
-            self?.notifyWorkspaceChanged()
+            self?.notifyWorkspaceChangedCoalesced()
         }
         frames.onWorkspaceChangedBurst = { [weak self] in
             self?.notifyWorkspaceChangedCoalesced()
@@ -234,34 +234,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         frames.onPhoneAlert = { [weak self] envID, socketID, event in
             self?.handlePhoneAlertFrame(environmentID: envID, socketID: socketID, event: event)
         }
-        if let uniFFI = bridge as? UniFFINativeClientBridge {
-            uniFFI.setParsedInboundFrameHandler { [weak self] envID, socketID, rawJSON, preParsed in
-                guard let self else { return }
-                guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: preParsed?.dict)
-                self.frames.handleInboundFrame(
-                    environmentID: envID,
-                    socketID: socketID,
-                    rawJSON: rawJSON,
-                    preParsedRoot: preParsed?.dict,
-                    machineNameLookup: { self.machineDisplayName(for: $0) }
-                )
-            }
-        } else {
-            bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
-                guard let self else { return }
-                guard self.isCurrentSocket(environmentID: envID, socketID: socketID) else { return }
-                let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
-                self.forwardExtendedRuntimeFrames(environmentID: envID, rawJSON: rawJSON, preParsedRoot: parsedRoot)
-                self.frames.handleInboundFrame(
-                    environmentID: envID,
-                    socketID: socketID,
-                    rawJSON: rawJSON,
-                    preParsedRoot: parsedRoot,
-                    machineNameLookup: { self.machineDisplayName(for: $0) }
-                )
-            }
-        }
+        // Install LiveSubscriptionHub from startup so RustFleetProjectorBridge (`fleet_delta` dedup),
+        // extended runtime frame forwarding, and `artifact_updated` epoch tracking are active immediately.
+        LiveSubscriptionHub.shared.ensureHookInstalled(for: self)
         if enableNetworkMonitor {
             startNetworkPathMonitoring()
         }
@@ -327,7 +302,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         // returns promptly (<=250ms grace window for LAN/tests, <1ms once cached) instead of stalling across 19+ machines.
         await scheduleBackgroundBotHydrationIfNeeded()
 
-        return buildWorkspaceSnapshot(shellCards: nil)
+        return await buildWorkspaceSnapshotAsync(shellCards: nil)
     }
 
 

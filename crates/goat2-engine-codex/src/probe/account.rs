@@ -111,9 +111,13 @@ pub(super) fn plan_label(plan: Option<&str>) -> Option<&'static str> {
         "promax" => "ChatGPT Pro 500 Subscription",
         "self_serve_business_prolite" => "ChatGPT Business Premium Subscription",
         "team" | "self_serve_business_usage_based" | "business" => "ChatGPT Business Subscription",
-        "ent26" | "enterprise_cbp_automation" | "enterprise_cbp_usage_based" | "enterprise" => {
-            "ChatGPT Enterprise Subscription"
-        }
+        "ent26"
+        | "hc_consumption"
+        | "law"
+        | "finserv"
+        | "enterprise_cbp_automation"
+        | "enterprise_cbp_usage_based"
+        | "enterprise" => "ChatGPT Enterprise Subscription",
         "edu" | "edu_plus" | "edu_pro" => "ChatGPT Edu Subscription",
         "sci" => "ChatGPT Science Subscription",
         "sci_plus" => "ChatGPT Science Plus Subscription",

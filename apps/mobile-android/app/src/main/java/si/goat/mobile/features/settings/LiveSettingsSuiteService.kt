@@ -1,6 +1,9 @@
 package si.goat.mobile.features.settings
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.auth.CoreActionResult
@@ -64,6 +67,7 @@ internal class LiveSettingsSuiteService(
     internal val versionLabelProvider: () -> String = { defaultVersionLabel() },
     internal val preferencesStore: RustPreferencesStoreBinding = RustPreferencesStoreAdapter.open(),
     internal val settingsStore: RustSettingsSuiteStoreBinding = RustWave2SettingsAdapter.openSettingsStore(),
+    internal val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : SettingsSuiteService {
 
     internal data class CachedServerMeta(val serverVersion: String? = null, val platform: String? = null, val availableVersion: String? = null)
@@ -325,8 +329,14 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.SubmitText -> { synchronized(localPreferencesLock) { localTexts[mutation.id] = mutation.text }; null }
             is SettingsMutation.Act -> handleActMutation(envId, mutation.id)
             is SettingsMutation.UpdateBotProfile -> PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("name", mutation.name).put("purpose", mutation.purpose))
-            is SettingsMutation.SelectBotModel -> PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", mutation.model)))
-            is SettingsMutation.AddBackupModel -> buildAddBackupModelCallImpl(envId, mutation.id, mutation.model, mutation.provider)
+            is SettingsMutation.SelectBotModel -> {
+                val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
+                PlannedHostRpc("update_bot", JSONObject().put("botId", resolvedMainBotId(envId)).put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", slug)))
+            }
+            is SettingsMutation.AddBackupModel -> {
+                val slug = resolveCanonicalModelSlug(envId, mutation.provider, mutation.model)
+                buildAddBackupModelCallImpl(envId, mutation.id, slug, mutation.provider)
+            }
             is SettingsMutation.RemoveBackupModel -> buildRemoveBackupModelCallImpl(envId, mutation.id)
             is SettingsMutation.RenameProject -> PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("title", mutation.name))
             is SettingsMutation.SetProjectPinned -> PlannedHostRpc("update_project", JSONObject().put("projectId", mutation.projectKey).put("pinned", mutation.pinned))
@@ -440,7 +450,8 @@ internal class LiveSettingsSuiteService(
         SettingsConfirmation.ClearAllCaches -> { runtime.workspaceFlow.value.hosts.forEach { clearedCacheEnvs.add(it.id) }; clearLocalCacheDir(null); loadSnapshot() }
         is SettingsConfirmation.ForgetMemory -> rpcOrFail(envId, "memory_forget", JSONObject().put("path", confirmation.memoryId)) { loadSnapshot() }
         is SettingsConfirmation.AllowBackupModel -> {
-            val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:${confirmation.model}", confirmation.model, confirmation.provider, confirmation.fromProvider)
+            val slug = resolveCanonicalModelSlug(envId, confirmation.provider, confirmation.model)
+            val planned = buildAddBackupModelCallImpl(envId, "${confirmation.provider}:$slug", slug, confirmation.provider, confirmation.fromProvider)
             rpcOrFail(envId, planned.method, planned.params) { raw -> planned.onSuccess?.invoke(raw); loadSnapshot() }
         }
         is SettingsConfirmation.ArchiveBot -> rpcOrFail(envId, "archive_bot", JSONObject().put("botId", confirmation.botId)) { loadSnapshot() }
@@ -460,7 +471,23 @@ internal class LiveSettingsSuiteService(
         is SettingsConfirmation.DeleteArchivedThread -> deleteArchivedThread(confirmation.environmentId.ifBlank { envId.orEmpty() }, confirmation.threadId)
     }
 
-    private fun clearLocalCacheDir(environmentId: String?) {
+    internal fun resolveCanonicalModelSlug(envId: String?, provider: String, rawModel: String): String {
+        val trimmed = rawModel.trim()
+        if (trimmed.isEmpty()) return trimmed
+        val unprefixed = trimmed.removePrefix("$provider:").ifBlank { trimmed }
+        val models = envId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty()
+        val sameProvider = models.filter {
+            val inst = it.providerInstanceId ?: it.provider.lowercase(Locale.US)
+            inst.equals(provider, ignoreCase = true) || it.provider.equals(provider, ignoreCase = true)
+        }
+        sameProvider.firstOrNull { it.id == unprefixed || it.id == trimmed }?.let { return it.id }
+        sameProvider.firstOrNull { it.label.equals(trimmed, ignoreCase = true) }?.let { return it.id }
+        models.firstOrNull { it.id == unprefixed || it.id == trimmed }?.let { return it.id }
+        models.firstOrNull { it.label.equals(trimmed, ignoreCase = true) }?.let { return it.id }
+        return unprefixed
+    }
+
+    internal suspend fun clearLocalCacheDir(environmentId: String?) = withContext(ioDispatcher) {
         runCatching {
             contextProvider()?.cacheDir?.listFiles()?.forEach { child ->
                 val matches = if (environmentId.isNullOrBlank()) child.name.startsWith("goat-") || child.name.startsWith("pen-") else child.name.contains(environmentId)

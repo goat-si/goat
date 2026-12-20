@@ -171,11 +171,23 @@ class CutoverGatedGoatCoreClient private constructor(
     )
 
     private val preferencesLock = Any()
-    private val gatedPreferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
+    private var preferencesHydrated = preferencesStore == null
+    private val gatedPreferences = MutableStateFlow(AppPreferences())
     private val observedThreadFlows = ConcurrentHashMap<String, StateFlow<ThreadDetailSnapshot?>>()
     private val observedDeltaFlows = ConcurrentHashMap<String, StateFlow<String>>()
 
     init {
+        preferencesStore?.let { store ->
+            scope.launch(ioDispatcher) {
+                val loaded = runCatching { store.load() }.getOrNull() ?: return@launch
+                synchronized(preferencesLock) {
+                    if (!preferencesHydrated) {
+                        gatedPreferences.value = loaded
+                        preferencesHydrated = true
+                    }
+                }
+            }
+        }
         scope.launch(ioDispatcher) {
             cutoverState.collect { state ->
                 if (isCutoverAllowed(state) && resolvedClientFlow.value == null) {
@@ -267,10 +279,26 @@ class CutoverGatedGoatCoreClient private constructor(
         resolver()?.let(block) ?: CoreValueResult.Failure(gateReason(), isUnavailable = true)
 
     private suspend inline fun updatePref(transform: (AppPreferences) -> AppPreferences, forward: (GoatCoreClient) -> CoreActionResult): CoreActionResult {
-        synchronized(preferencesLock) {
-            val next = transform(gatedPreferences.value)
-            gatedPreferences.value = next
-            preferencesStore?.save(next)
+        val store = preferencesStore
+        val needsHydrate = store != null && synchronized(preferencesLock) { !preferencesHydrated }
+        val loadedBeforeWrite = if (needsHydrate) {
+            withContext(ioDispatcher) { runCatching { store!!.load() }.getOrNull() }
+        } else {
+            null
+        }
+        val next = synchronized(preferencesLock) {
+            val base = if (!preferencesHydrated && loadedBeforeWrite != null) {
+                loadedBeforeWrite
+            } else {
+                gatedPreferences.value
+            }
+            val updated = transform(base)
+            gatedPreferences.value = updated
+            preferencesHydrated = true
+            updated
+        }
+        if (store != null) {
+            withContext(ioDispatcher) { store.save(next) }
         }
         return resolver()?.let(forward) ?: CoreActionResult.Accepted
     }

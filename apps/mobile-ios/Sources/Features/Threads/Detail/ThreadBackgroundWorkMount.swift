@@ -108,9 +108,13 @@ extension ThreadFloatingControlModel {
     func followBackgroundWork(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
         do {
             for try await work in client.subscribeThreadBackgroundWork(environmentID: environmentID, threadID: threadID) {
+                guard !Task.isCancelled else { return }
                 backgroundWork = work
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             backgroundWork = nil
         }
     }

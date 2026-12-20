@@ -209,7 +209,8 @@ internal class LiveGoatCoreClientRuntime(
         rpcCoordinator.clearRevocation(environmentId)
     }
 
-    fun retryOfflineHostsImmediately(reason: String) = reconnect.retryOfflineHostsImmediately(reason)
+    fun retryOfflineHostsImmediately(reason: String, supersedePending: Boolean = true) =
+        reconnect.retryOfflineHostsImmediately(reason, supersedePending)
     fun inboxResolutionMeta(itemId: String): InboxResolutionMeta? = frames.inboxResolutionMeta(itemId)
     fun threadRequestTarget(requestId: String): Pair<String, String>? = frames.threadRequestTarget(requestId)
     fun hasPendingSocket(environmentId: String): Boolean = pendingSockets.containsKey(environmentId)

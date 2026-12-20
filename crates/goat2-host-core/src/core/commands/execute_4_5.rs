@@ -274,7 +274,7 @@ pub(super) async fn execute_4(
         } => organize(host, &thread_id, OrganizeOp::SetAutoSettle { enabled }).await,
         // P5-T: lane C C5-4 delete_thread, a person's delete (v1 thread.delete, ThreadDeletion.ts).
         Command::DeleteThread { thread_id, .. } => {
-            let receipt = host.delete_thread_maybe_receipt(&thread_id).await?;
+            let receipt = host.delete_idle_thread_maybe_receipt(&thread_id).await?;
             Ok(CommandValue {
                 thread_id: Some(thread_id),
                 delete_receipt: receipt.map(|r| Box::new(r.to_wire())),
