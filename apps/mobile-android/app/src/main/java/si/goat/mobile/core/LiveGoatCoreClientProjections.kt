@@ -90,8 +90,9 @@ internal object LiveGoatCoreClientProjections {
         index: Int,
         hostRequestIdByItemId: Map<String, String> = emptyMap(),
         runStartMsById: Map<String, Long> = emptyMap(),
+        inputHumanByInputId: Map<String, Boolean> = emptyMap(),
     ): ThreadFeedItem? =
-        LiveGoatCoreClientFeedParser.parseLogLine(obj, index, hostRequestIdByItemId, runStartMsById)
+        LiveGoatCoreClientFeedParser.parseLogLine(obj, index, hostRequestIdByItemId, runStartMsById, inputHumanByInputId)
 
     fun plainLine(markdown: String): String =
         LiveGoatCoreClientFeedParser.plainLine(markdown)
@@ -236,12 +237,17 @@ internal object LiveGoatCoreClientProjections {
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")
+        val hasLiveTarget = pendingObj != null || dockObj != null
         val rawThreadId = pendingObj?.optNonNullString("threadId").orEmpty().trim()
             .ifEmpty { dockObj?.optNonNullString("threadId").orEmpty().trim() }
             .ifEmpty { fromObj?.optNonNullString("threadId").orEmpty().trim() }
-        val requestId = pendingObj?.optNonNullString("requestId").orEmpty().trim()
-            .ifEmpty { dockObj?.optNonNullString("requestId").orEmpty().trim() }
-            .ifEmpty { itemId }
+        val requestId = if (hasLiveTarget) {
+            pendingObj?.optNonNullString("requestId").orEmpty().trim()
+                .ifEmpty { dockObj?.optNonNullString("requestId").orEmpty().trim() }
+                .ifEmpty { itemId }
+        } else {
+            ""
+        }
 
         val questionsArr = pendingObj?.optJSONArray("questions")
         val parsedQuestions = parseInboxQuestions(questionsArr)
@@ -309,7 +315,26 @@ internal object LiveGoatCoreClientProjections {
             escalationBy = escalationObj?.optNonNullString("by")?.trim()?.takeIf { it.isNotEmpty() },
             reason = escalationObj?.optNonNullString("reason")?.trim()?.takeIf { it.isNotEmpty() },
         )
+        val approvalOptions = approvalObj?.optJSONArray("options")?.let { arr ->
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val dec = o.optNonNullString("decision").trim()
+                    val lbl = o.optNonNullString("label").trim().ifEmpty { dec }
+                    if (dec.isNotEmpty() && lbl.isNotEmpty()) {
+                        add(
+                            InboxApprovalOption(
+                                decision = dec,
+                                label = lbl,
+                                warning = o.optNonNullString("warning").trim().ifEmpty { null },
+                            ),
+                        )
+                    }
+                }
+            }
+        }?.takeIf { it.isNotEmpty() }
         val handoffObj = obj.optJSONObject("handoff") ?: pendingObj?.optJSONObject("handoff")
+        val handoffState = handoffObj?.optNonNullString("state").orEmpty().trim().lowercase()
         val handoffTargetKind = handoffObj?.optJSONObject("target")?.optNonNullString("kind")?.lowercase().orEmpty()
         val handoffKind = when {
             rawKind == "signin" -> InboxHandoffKind.PROVIDER
@@ -322,14 +347,17 @@ internal object LiveGoatCoreClientProjections {
             "card" -> InboxSecretKind.CARD
             else -> InboxSecretKind.SECRET
         }
-        val responseCapability = if (obj.optBoolean("truncated", false)) {
-            InboxResponseCapability.OTHER
-        } else {
-            InboxResponseCapability.LIVE
+        val secretStatus = secretObj?.optNonNullString("status").orEmpty().trim().lowercase()
+        val secretPendingHandoff = rawKind == "secret" && (handoffState == "pending" || secretStatus == "pending")
+        val responseCapability = when {
+            !hasLiveTarget -> InboxResponseCapability.OTHER
+            obj.optBoolean("truncated", false) -> InboxResponseCapability.OTHER
+            else -> InboxResponseCapability.LIVE
         }
 
+        val fromThreadTitle = fromObj?.optNonNullString("threadTitle").orEmpty().trim().ifEmpty { null }
         val title = obj.optNonNullString("title").trim().ifEmpty {
-            fromObj?.optNonNullString("threadTitle").orEmpty().trim().ifEmpty { "Attention needed" }
+            fromThreadTitle ?: "Attention needed"
         }
         val summary = obj.optNonNullString("context").trim().ifEmpty {
             approvalObj?.optNonNullString("prompt").orEmpty().trim()
@@ -366,12 +394,14 @@ internal object LiveGoatCoreClientProjections {
             requestId = requestId,
             source = source,
             rawKind = rawKind,
+            threadTitle = fromThreadTitle,
             firstQuestionId = firstQuestionId,
             options = options,
             optionConsequences = optionConsequences,
             recommended = obj.optNonNullString("recommended").trim().ifEmpty { null },
             questions = parsedQuestions,
             responseCapability = responseCapability,
+            approvalOptions = approvalOptions,
             approvalRequestKind = approvalRequestKind,
             approvalReason = approvalObj?.optNonNullString("prompt")?.trim()?.ifEmpty { null },
             routing = routing,
@@ -380,7 +410,7 @@ internal object LiveGoatCoreClientProjections {
             handoffLocation = handoffObj?.optNonNullString("location")?.trim()?.ifEmpty { null },
             secretKind = secretKind,
             secretPlaceholder = secretObj?.optNonNullString("placeholder")?.trim()?.ifEmpty { null },
-            secretPendingHandoff = false,
+            secretPendingHandoff = secretPendingHandoff,
             remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
         )

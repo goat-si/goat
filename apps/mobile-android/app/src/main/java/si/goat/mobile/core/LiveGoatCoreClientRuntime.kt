@@ -868,11 +868,20 @@ internal class LiveGoatCoreClientRuntime(
     }
 
     private fun handleVisibleThreadDelta(change: NativeClientChange) {
-        val scopedId = HostScopedThreadId.format(change.environmentId, change.threadId)
+        if (frames.isNonAssistantStreamItem(change.environmentId, change.threadId, change.itemId)) return
+        val resolvedEnv = frames.resolveStreamScopeEnv(change.environmentId, change.threadId)
+        val scopedId = HostScopedThreadId.format(resolvedEnv, change.threadId)
         val deltaFlow = streamingDeltaFlows.getOrPut(scopedId) { MutableStateFlow("") }
         if (change.isFinal) {
-            val assembled = runCatching { bridge.activeMarkdownText() }.getOrNull()?.takeIf { it.isNotBlank() }
-                ?: (deltaFlow.value + change.text)
+            val activeStreamCount = streamingDeltaFlows.values.count { it.value.isNotEmpty() }
+            val assembled = deltaFlow.value.takeIf { it.isNotBlank() }
+                ?.let { existing -> if (change.text.isNotEmpty() && !existing.endsWith(change.text)) existing + change.text else existing }
+                ?: if (activeStreamCount <= 1) {
+                    runCatching { bridge.activeMarkdownText() }.getOrNull()?.takeIf { it.isNotBlank() }
+                        ?: change.text
+                } else {
+                    change.text
+                }
             deltaFlow.value = ""
             if (assembled.isNotBlank()) {
                 val flow = threadFlows.getOrPut(scopedId) { MutableStateFlow(defaultThreadSnapshot(scopedId)) }
@@ -1032,7 +1041,9 @@ internal class LiveGoatCoreClientRuntime(
         val trimmed = machineId.trim()
         val paired = hostLookup(trimmed)
         val summary = workspaceFlow.value.hosts.firstOrNull { it.id == trimmed || it.name == trimmed }
-        val rawNodeId = paired?.nodeId?.trim()?.takeIf { it.isNotEmpty() }
+        // P0-01: MachineRef.nodeId MUST be the host device_id UUID (`environmentId`), NEVER `paired.nodeId`
+        // (which is the 26-char base32 Pen QR transport identity).
+        val rawNodeId = paired?.environmentId?.trim()?.takeIf { it.isNotEmpty() }
             ?: summary?.id?.trim()?.takeIf { it.isNotEmpty() }
             ?: trimmed
         val safeNodeId = buildString(rawNodeId.length) {
@@ -1136,6 +1147,31 @@ internal class LiveGoatCoreClientRuntime(
         timeoutMs: Long = LiveGoatCoreClientRpc.DEFAULT_RPC_TIMEOUT_MS,
     ): CoreValueResult<String> =
         rpc.performCanonicalRpc(explicitEnvironmentId, method, params, clientRequestId, timeoutMs)
+
+    /**
+     * Fleet-aware canonical RPC (`S1-01`): resolves direct hub OR fleet-relayed peer via
+     * [resolveTransportAndMachine], attaching `machine: { nodeId, name }` automatically when
+     * targeting a remote peer through its hub.
+     */
+    suspend fun performRoutedRpc(
+        targetEnvironmentId: String?,
+        method: String,
+        params: JSONObject,
+        clientRequestId: String?,
+        timeoutMs: Long = LiveGoatCoreClientRpc.DEFAULT_RPC_TIMEOUT_MS,
+    ): CoreValueResult<String> {
+        val (transportEnv, machineRef) = if (params.has("machine")) {
+            targetEnvironmentId to null
+        } else {
+            resolveTransportAndMachine(targetEnvironmentId)
+        }
+        val wireParams = if (machineRef != null && !params.has("machine")) {
+            JSONObject(params.toString()).put("machine", machineRef)
+        } else {
+            params
+        }
+        return rpc.performCanonicalRpc(transportEnv, method, wireParams, clientRequestId, timeoutMs)
+    }
 
     suspend fun dispatchReadyOutbox(
         attached: AttachedSocket,

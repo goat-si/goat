@@ -16,6 +16,7 @@ import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.FleetSelectionStore
+import si.goat.mobile.core.ThreadsFilterStore
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
@@ -24,6 +25,7 @@ import si.goat.mobile.ui.features.bots.BotsTabState
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxViewModel
 import si.goat.mobile.ui.features.library.LibraryViewModel
+import si.goat.mobile.ui.features.threads.ThreadsTabFilterState
 import si.goat.mobile.ui.features.threads.ThreadsViewModel
 
 /**
@@ -91,12 +93,21 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
     private var navigationClient: GoatCoreClient? = null
     private var previewDemo = false
 
+    /** Shared Threads tab filter state so dock FAB reacts to Terminals filter without forcing eager VM init (`S1-02`). */
+    val threadsTabFilterState: ThreadsTabFilterState = ThreadsTabFilterState()
+
+    /** Tracks the last opened existing thread ID across the session (`S1-04`). */
+    @Volatile
+    var lastOpenedThreadId: String? = null
+
     /** The activity and both layout modes use exactly the same registry and route guards. */
     fun navigator(state: GoatNavigationState, client: GoatCoreClient, demo: Boolean): GoatNavigator {
         activeNavigator?.takeIf { it.state === state && navigationClient === client && previewDemo == demo }?.let { return it }
         val streams = wave11fServicesFor(client)
         val registry = GoatDestinationRegistry().apply {
-            registerWorkspaceDestinations(client, draftStore(client), demo, streams.remoteBrowserSource, streams.devicePreviewSource) { null }
+            registerWorkspaceDestinations(client, draftStore(client), demo, streams.remoteBrowserSource, streams.devicePreviewSource) {
+                lastOpenedThreadId
+            }
         }
         navigationClient = client
         previewDemo = demo
@@ -150,7 +161,13 @@ internal class WorkspaceTabViewModelsHolder : ViewModel() {
                 },
             ),
             threadsFactory = {
-                ThreadsViewModel(coreClient = coreClient, scope = mainScope)
+                ThreadsViewModel(
+                    coreClient = coreClient,
+                    scope = mainScope,
+                    fleetSelectionStore = fleet,
+                    filterStore = ThreadsFilterStore(storage),
+                    tabFilterState = threadsTabFilterState,
+                )
             },
             inboxFactory = {
                 InboxViewModel(
