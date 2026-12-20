@@ -44,63 +44,42 @@ public protocol MediaStudioClientProtocol: Sendable {
 /// Adapter connecting `GoatCoreClientProtocol` into `MediaStudioClientProtocol`.
 public struct GoatCoreMediaStudioClient: MediaStudioClientProtocol {
     private let core: any GoatCoreClientProtocol
-
-    public init(core: any GoatCoreClientProtocol) {
-        self.core = core
-    }
+    public init(core: any GoatCoreClientProtocol) { self.core = core }
 
     public func fetchMediaCapabilities(environmentId: String) async throws -> MediaCapabilitiesResponse {
         try await core.fetchMediaCapabilities(environmentId: environmentId)
     }
-
     public func fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery) async throws -> MediaLibraryPage {
         try await core.fetchMediaLibrary(environmentId: environmentId, query: query)
     }
-
     public func updateMediaLibraryItem(environmentId: String, itemId: String, saved: Bool) async throws -> MediaLibraryItem {
         try await core.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
     }
-
     public func deleteMediaLibraryItem(environmentId: String, itemId: String) async throws {
         try await core.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
     }
-
     public func generateMedia(environmentId: String, request: MediaGenerateRequest) async throws -> MediaGenerationResult {
         try await core.generateMedia(environmentId: environmentId, request: request)
     }
-
     public func uploadMediaInput(environmentId: String, data: Data, mimeType: String) async throws -> MediaInputUploadResult {
         try await core.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
     }
-
     public func setMediaProviderEnabled(environmentId: String, provider: String, enabled: Bool) async throws -> MediaCapabilitiesResponse {
         try await core.setMediaProviderEnabled(environmentId: environmentId, provider: provider, enabled: enabled)
     }
-
     public func saveMediaProviderKey(environmentId: String, provider: String, apiKey: String) async throws -> MediaCapabilitiesResponse {
         try await core.saveMediaProviderKey(environmentId: environmentId, provider: provider, apiKey: apiKey)
     }
-
     public func deleteMediaProviderKey(environmentId: String, provider: String) async throws -> MediaCapabilitiesResponse {
         try await core.deleteMediaProviderKey(environmentId: environmentId, provider: provider)
     }
-
     public func resolveMediaFileURL(environmentId: String, path: String) async throws -> URL {
         try await core.resolveMediaFileURL(environmentId: environmentId, path: path)
     }
-
     public func downloadMediaFile(
-        environmentId: String,
-        path: String,
-        fileName: String?,
-        mimeType: String?
+        environmentId: String, path: String, fileName: String?, mimeType: String?
     ) async throws -> MediaDownloadedFile {
-        try await core.downloadMediaFile(
-            environmentId: environmentId,
-            path: path,
-            fileName: fileName,
-            mimeType: mimeType
-        )
+        try await core.downloadMediaFile(environmentId: environmentId, path: path, fileName: fileName, mimeType: mimeType)
     }
 }
 
@@ -336,16 +315,14 @@ public actor PreviewMediaStudioClient: MediaStudioClientProtocol {
         if let direct = URL(string: path), direct.isFileURL,
            FileManager.default.fileExists(atPath: direct.path)
         {
-            let resolvedName = Self.sanitizedDownloadName(
-                preferred: fileName ?? direct.lastPathComponent,
-                fallbackStem: "media",
+            let resolvedName = LiveGoatCoreClient.resolveDownloadedMediaFileName(
+                fileName: fileName ?? direct.lastPathComponent,
+                requestPath: "media",
                 mimeType: mimeType
             )
             let dest = dir.appendingPathComponent(resolvedName)
             if dest != direct {
-                if FileManager.default.fileExists(atPath: dest.path) {
-                    try FileManager.default.removeItem(at: dest)
-                }
+                if FileManager.default.fileExists(atPath: dest.path) { try FileManager.default.removeItem(at: dest) }
                 try FileManager.default.copyItem(at: direct, to: dest)
             }
             return MediaDownloadedFile(localFileURL: dest, fileName: resolvedName, mimeType: mimeType)
@@ -355,9 +332,9 @@ public actor PreviewMediaStudioClient: MediaStudioClientProtocol {
            let data = item.previewImageData
         {
             let resolvedMime = mimeType ?? item.mimeType ?? (item.kind == .video ? "video/mp4" : "image/png")
-            let resolvedName = Self.sanitizedDownloadName(
-                preferred: fileName ?? item.fileName,
-                fallbackStem: item.id,
+            let resolvedName = LiveGoatCoreClient.resolveDownloadedMediaFileName(
+                fileName: fileName ?? item.fileName,
+                requestPath: item.id,
                 mimeType: resolvedMime
             )
             let dest = dir.appendingPathComponent(resolvedName)
@@ -366,32 +343,6 @@ public actor PreviewMediaStudioClient: MediaStudioClientProtocol {
         }
 
         throw MediaStudioClientError.itemNotFound(id: path)
-    }
-
-    private static func sanitizedDownloadName(preferred: String?, fallbackStem: String, mimeType: String?) -> String {
-        let raw = (preferred ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = URL(fileURLWithPath: raw).lastPathComponent
-        let ext = Self.fileExtension(for: mimeType)
-        if !base.isEmpty && base != "/" && base != "." {
-            if URL(fileURLWithPath: base).pathExtension.isEmpty, let ext {
-                return "\(base).\(ext)"
-            }
-            return base
-        }
-        return "\(fallbackStem).\(ext ?? "bin")"
-    }
-
-    private static func fileExtension(for mimeType: String?) -> String? {
-        switch mimeType?.lowercased() {
-        case "image/png": return "png"
-        case "image/jpeg", "image/jpg": return "jpg"
-        case "image/webp": return "webp"
-        case "image/gif": return "gif"
-        case "video/mp4": return "mp4"
-        case "video/quicktime": return "mov"
-        case "video/webm": return "webm"
-        default: return nil
-        }
     }
 
     private func requireOnline() throws {
