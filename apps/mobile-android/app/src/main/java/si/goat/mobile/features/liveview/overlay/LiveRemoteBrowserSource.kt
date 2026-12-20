@@ -266,6 +266,7 @@ internal class LiveRemoteBrowserSource(
         var currentSubId: String? = null
         var frameListener: AutoCloseable? = null
         var closed = false
+        var needsResubscribe = false
 
         fun subscribeForTab(tabId: String?): Boolean {
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
@@ -352,6 +353,7 @@ internal class LiveRemoteBrowserSource(
                     "unavailable" -> {
                         val reason = event.optString("reason", "unavailable").ifBlank { "unavailable" }
                         if (reason == "disconnected") {
+                            synchronized(subscriptionLock) { needsResubscribe = true }
                             viewModel.onDisconnected()
                         } else {
                             viewModel.onFrame(RemoteBrowserFrame.Unavailable(reason))
@@ -366,6 +368,7 @@ internal class LiveRemoteBrowserSource(
                 } else {
                     currentSubId = assignedSubId
                     frameListener = newListener
+                    needsResubscribe = false
                 }
             }
             if (leakCleanup) {
@@ -407,20 +410,41 @@ internal class LiveRemoteBrowserSource(
         val initialOk = subscribeForTab(activeTabId)
         val connScope = CoroutineScope(SupervisorJob() + (liveRpc?.liveViewDispatcher ?: Dispatchers.IO))
         if (!initialOk) {
+            synchronized(subscriptionLock) { needsResubscribe = true }
             viewModel.onFrame(RemoteBrowserFrame.Unavailable("disconnected"))
-            // S9-04: Recover from cold-start cutover / reconnect race once workspace reports online.
-            connScope.launch {
-                coreClient.workspace
-                    .map { ws -> ws.hosts.any { (envId == null || it.id == envId) && it.isOnline } }
-                    .distinctUntilChanged()
-                    .collect { online ->
-                        val needsSub = synchronized(subscriptionLock) { !closed && currentSubId == null }
-                        if (online && needsSub) {
-                            val tab = synchronized(subscriptionLock) { activeTabId }
+        }
+        // S9-04 + Beta .9 P1: Always observe workspace online state for both cold-start recovery
+        // AND mid-session disconnect -> reconnect re-subscription.
+        connScope.launch {
+            var sawOnline = false
+            coreClient.workspace
+                .map { ws -> ws.hosts.any { (envId == null || it.id == envId) && it.isOnline } }
+                .distinctUntilChanged()
+                .collect { online ->
+                    if (online) {
+                        sawOnline = true
+                        val (shouldSub, tab) = synchronized(subscriptionLock) {
+                            (!closed && (currentSubId == null || needsResubscribe)) to activeTabId
+                        }
+                        if (shouldSub) {
                             subscribeForTab(viewModel.uiState.value.selectedTabId ?: tab)
                         }
+                    } else if (sawOnline) {
+                        val staleListener: AutoCloseable?
+                        val staleSubId: String?
+                        synchronized(subscriptionLock) {
+                            if (closed) return@collect
+                            needsResubscribe = true
+                            staleListener = frameListener
+                            frameListener = null
+                            staleSubId = currentSubId
+                            currentSubId = null
+                        }
+                        staleListener?.close()
+                        staleSubId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
+                        viewModel.onDisconnected()
                     }
-            }
+                }
         }
         if (surface == RemoteBrowserSurface.BROWSER) {
             connScope.launch {

@@ -36,11 +36,22 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
         private set
     private var loadJob: Job? = null
     private var readJob: Job? = null
+    private var loadRevision = 0L
     private var readerRevision = 0L
+
     fun load() {
-        val id = environmentId ?: return
+        val id = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        if (id == null) {
+            loadJob?.cancel()
+            readJob?.cancel()
+            loadRevision++
+            state = MemoryLoad.Unavailable
+            if (reader is MemoryReader.Loading) reader = MemoryReader.Closed
+            return
+        }
         loadJob?.cancel()
         readJob?.cancel()
+        val myLoadRevision = ++loadRevision
         val resume = when (val current = reader) {
             is MemoryReader.Loading -> current.file
             is MemoryReader.Error -> current.file
@@ -51,8 +62,11 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
         if (resume != null) reader = MemoryReader.Loading(resume)
         state = MemoryLoad.Loading
         loadJob = scope.launch {
-            if (client == null) { state = MemoryLoad.Unavailable; return@launch }
             try {
+                if (client == null) {
+                    state = MemoryLoad.Unavailable
+                    return@launch
+                }
                 // Build 7 P0: overlap `subscribe_memory` (`memoryStatus`) with `memory_list_files`
                 // so a slow/absent `memory_status` frame never stalls file listing by 3s.
                 val (status, files) = coroutineScope {
@@ -83,23 +97,52 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
                     val authorized = files.firstOrNull { it.path == resume.path }
                     if (authorized == null) closeReader() else open(authorized)
                 }
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 state = if (isMemoryUnavailable(e)) MemoryLoad.Unavailable else MemoryLoad.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not load host memory.")
+            } finally {
+                if (loadRevision == myLoadRevision) {
+                    if (state is MemoryLoad.Loading) {
+                        state = if (client == null) MemoryLoad.Unavailable else MemoryLoad.Error("Could not load host memory.")
+                    }
+                    if (resume != null && readerRevision == resumeRevision && reader is MemoryReader.Loading) {
+                        reader = when (val current = state) {
+                            is MemoryLoad.Unavailable -> MemoryReader.Closed
+                            is MemoryLoad.Error -> MemoryReader.Error(resume, current.message)
+                            else -> MemoryReader.Closed
+                        }
+                    }
+                }
             }
         }
     }
+
     fun open(file: MemoryFile) {
-        val id = environmentId ?: return
-        val memoryClient = client ?: return
+        val id = environmentId?.trim()?.takeIf { it.isNotEmpty() }
+        val memoryClient = client
+        if (id == null || memoryClient == null) {
+            if (reader is MemoryReader.Loading) reader = MemoryReader.Closed
+            return
+        }
         readJob?.cancel()
-        readerRevision++
+        val myReaderRevision = ++readerRevision
         reader = MemoryReader.Loading(file)
         readJob = scope.launch {
-            try { reader = MemoryReader.Ready(file, memoryClient.memoryReadFile(id, file.path)) }
-            catch (e: CancellationException) { throw e }
-            catch (e: Exception) { reader = MemoryReader.Error(file, e.message?.takeIf { it.isNotBlank() } ?: "Could not read memory file.") }
+            try {
+                reader = MemoryReader.Ready(file, memoryClient.memoryReadFile(id, file.path))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reader = MemoryReader.Error(file, e.message?.takeIf { it.isNotBlank() } ?: "Could not read memory file.")
+            } finally {
+                if (readerRevision == myReaderRevision && reader is MemoryReader.Loading) {
+                    reader = MemoryReader.Error(file, "Could not read memory file.")
+                }
+            }
         }
     }
+
     fun closeReader() { readJob?.cancel(); readerRevision++; reader = MemoryReader.Closed }
     fun cancel() { loadJob?.cancel(); readJob?.cancel() }
 
