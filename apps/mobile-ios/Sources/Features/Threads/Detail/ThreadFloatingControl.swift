@@ -154,10 +154,15 @@ public final class ThreadFloatingControlModel {
 
     /// RN's device state is reactive; the device service has no snapshot stream, so the count is read again at
     /// this interval while the thread is on screen.
-    static let devicePollInterval: Duration = .seconds(5)
+    public static let devicePollInterval: Duration = .seconds(5)
+    @ObservationIgnored private let devicePollInterval: Duration
 
-    public init(stopStore: ThreadBackgroundStopStore = .shared) {
+    public init(
+        stopStore: ThreadBackgroundStopStore = .shared,
+        devicePollInterval: Duration = ThreadFloatingControlModel.devicePollInterval
+    ) {
         self.stopStore = stopStore
+        self.devicePollInterval = devicePollInterval
     }
 
     func receiveAgents(_ roster: ThreadAgentRoster?) {
@@ -174,6 +179,7 @@ public final class ThreadFloatingControlModel {
 
     /// Reads every source until the task is cancelled (the thread leaves the screen).
     public func run(environmentID: String, threadID: String, client: any GoatCoreClientProtocol, live: LiveSurfaceClients) async {
+        guard !Task.isCancelled else { return }
         let scopedLive = live.scoped(to: environmentID)
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.followAgents(environmentID: environmentID, threadID: threadID, client: client) }
@@ -190,24 +196,51 @@ public final class ThreadFloatingControlModel {
     private func followAgents(environmentID: String, threadID: String, client: any GoatCoreClientProtocol) async {
         do {
             for try await roster in client.subscribeThreadAgents(environmentID: environmentID, threadID: threadID) {
+                guard !Task.isCancelled else { return }
                 receiveAgents(roster)
             }
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             receiveAgents(nil)
         }
     }
 
     private func followTabs(threadID: String, service: any RemoteBrowserServiceProtocol) async {
-        if let tabs = try? await service.listTabs(threadId: threadID) { receiveTabs(tabs) }
+        do {
+            let tabs = try await service.listTabs(threadId: threadID)
+            guard !Task.isCancelled else { return }
+            receiveTabs(tabs)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+        }
+        guard !Task.isCancelled else { return }
         for await tabs in service.tabUpdates(threadId: threadID) {
+            guard !Task.isCancelled else { return }
             receiveTabs(tabs)
         }
     }
 
     private func pollDevices(threadID: String, client: any DevicePreviewClientProtocol) async {
         while !Task.isCancelled {
-            receiveDevices(try? await client.loadSnapshot(threadId: threadID), threadId: threadID)
-            try? await Task.sleep(for: Self.devicePollInterval)
+            do {
+                let snapshot = try await client.loadSnapshot(threadId: threadID)
+                guard !Task.isCancelled else { return }
+                receiveDevices(snapshot, threadId: threadID)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                receiveDevices(nil, threadId: threadID)
+            }
+            do {
+                try await Task.sleep(for: devicePollInterval)
+            } catch {
+                return
+            }
         }
     }
 }
