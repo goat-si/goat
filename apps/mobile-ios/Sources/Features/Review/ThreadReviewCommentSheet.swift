@@ -9,6 +9,13 @@ import UIKit
 import AppKit
 #endif
 
+/// Presentation detent constants for `ThreadReviewCommentSheet` (`P0-11`).
+/// Expands to `.large` when focused so `autoFocus: true` never traps the Submit bar under the keyboard.
+public enum ThreadReviewCommentSheetLayout {
+    public static let defaultFraction: CGFloat = 0.75
+    public static let supportsLargeDetent: Bool = true
+}
+
 /// Native iOS port of RN `ReviewCommentComposerSheet` (`apps/mobile/src/features/review/ReviewCommentComposerSheet.tsx`).
 public struct ThreadReviewCommentSheet: View {
     private static let previewMaxLines = 5
@@ -24,6 +31,7 @@ public struct ThreadReviewCommentSheet: View {
     private let preferences: SettingsPreferences
 
     @State private var viewModel: ThreadReviewCommentViewModel
+    @State private var selectedDetent: PresentationDetent = .fraction(ThreadReviewCommentSheetLayout.defaultFraction)
     @FocusState private var isCommentFocused: Bool
     #if canImport(PhotosUI)
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
@@ -62,8 +70,10 @@ public struct ThreadReviewCommentSheet: View {
                 .padding(.bottom, 8)
 
             if let target {
-                composerBody(for: target)
-                bottomBar(for: target)
+                ScrollView(.vertical, showsIndicators: true) {
+                    composerBody(for: target)
+                }
+                .scrollDismissesKeyboard(.interactively)
             } else {
                 emptySelectionCard
                     .padding(.horizontal, 20)
@@ -71,10 +81,30 @@ public struct ThreadReviewCommentSheet: View {
                 Spacer()
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let target {
+                VStack(spacing: 0) {
+                    Divider().overlay(palette.hairlineColor)
+                    bottomBar(for: target)
+                }
+                .background(palette.sheet.color)
+            }
+        }
         .background(palette.sheet.color.ignoresSafeArea())
+        .presentationDetents(
+            [.fraction(ThreadReviewCommentSheetLayout.defaultFraction), .large],
+            selection: $selectedDetent
+        )
+        .presentationDragIndicator(.visible)
         .onAppear {
             if target != nil {
+                selectedDetent = .large
                 isCommentFocused = true
+            }
+        }
+        .onChange(of: isCommentFocused) { _, focused in
+            if focused {
+                selectedDetent = .large
             }
         }
         #if canImport(PhotosUI)
@@ -266,7 +296,7 @@ public struct ThreadReviewCommentSheet: View {
                             viewModel.removeAttachment(id: attachment.id)
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .bold))
+                                .font(.system(size: 12, weight: .bold))
                                 .foregroundStyle(palette.primaryForeground.color)
                                 .frame(width: 22, height: 22)
                                 .background(Circle().fill(palette.primary.color))

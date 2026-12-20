@@ -42,6 +42,80 @@ public enum ComposerReturnKeyDecision: Sendable, Equatable {
     }
 }
 
+/// Pure state-machine logic synchronizing `UITextView` Korean/CJK IME composition with SwiftUI bindings (`P0-01`).
+/// Ensures Hangul composition (e.g. `"네"`, `"확인"`) immediately hides the placeholder and syncs live draft text
+/// so tapping Send commits `"확인"` without truncating to `"확"`, while preventing SwiftUI re-renders from
+/// clobbering active `markedTextRange` state.
+public enum ComposerIMESyncEngine {
+    public struct TextChangeOutcome: Sendable, Equatable {
+        public let syncedText: String
+        public let hidePlaceholder: Bool
+
+        public init(syncedText: String, hidePlaceholder: Bool) {
+            self.syncedText = syncedText
+            self.hidePlaceholder = hidePlaceholder
+        }
+    }
+
+    public enum ExternalTextAction: Sendable, Equatable {
+        case noop
+        case setText(String)
+        case unmarkAndSetText(String)
+    }
+
+    public struct SendCommitOutcome: Sendable, Equatable {
+        public let shouldUnmark: Bool
+        public let committedText: String
+
+        public init(shouldUnmark: Bool, committedText: String) {
+            self.shouldUnmark = shouldUnmark
+            self.committedText = committedText
+        }
+    }
+
+    /// Always syncs text and hides placeholder even when `hasMarkedText == true` (Korean Hangul composition).
+    public static func handleTextChange(viewText: String, hasMarkedText: Bool) -> TextChangeOutcome {
+        TextChangeOutcome(
+            syncedText: viewText,
+            hidePlaceholder: !viewText.isEmpty || hasMarkedText
+        )
+    }
+
+    /// Decides whether an incoming SwiftUI `bindingText` update should touch `UITextView.text`.
+    /// - When `hasMarkedText == false` and `viewText != bindingText`, always returns `.setText(bindingText)` so
+    ///   prefilled/restored drafts populate even on initial mount (`C-Gate P1`).
+    /// - When `hasMarkedText == true` and `bindingText == lastSyncedText`, returns `.noop` so active Korean/CJK IME
+    ///   composition is never clobbered by SwiftUI re-renders.
+    /// - When `hasMarkedText == true` and an external reset clears `bindingText` to `""` (e.g. Send), returns
+    ///   `.unmarkAndSetText("")` so stale Hangul text clears cleanly.
+    public static func resolveExternalTextUpdate(
+        bindingText: String,
+        viewText: String,
+        lastSyncedText: String,
+        hasMarkedText: Bool
+    ) -> ExternalTextAction {
+        if hasMarkedText {
+            guard bindingText != lastSyncedText else { return .noop }
+            return bindingText.isEmpty ? .unmarkAndSetText(bindingText) : .noop
+        }
+        return viewText != bindingText ? .setText(bindingText) : .noop
+    }
+
+    /// Placeholder visibility guard covering active IME composition and non-empty text.
+    public static func shouldHidePlaceholder(
+        viewText: String,
+        bindingText: String,
+        hasMarkedText: Bool
+    ) -> Bool {
+        !viewText.isEmpty || !bindingText.isEmpty || hasMarkedText
+    }
+
+    /// Commits active IME composition synchronously before Send reads the draft text.
+    public static func commitOnSend(viewText: String, hasMarkedText: Bool) -> SendCommitOutcome {
+        SendCommitOutcome(shouldUnmark: hasMarkedText, committedText: viewText)
+    }
+}
+
 #if os(iOS)
 /// Native multi-line composer editor: a `UITextView` whose hardware Return key commands take priority over
 /// the system newline (RN `GoatComposerEditorCoreView.swift:113-142`), growing from one to six lines.
@@ -85,17 +159,37 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addSubview(view.placeholderLabel)
         view.placeholderLabel.font = Self.font
+        view.text = text
+        view.placeholderLabel.isHidden = ComposerIMESyncEngine.shouldHidePlaceholder(
+            viewText: text,
+            bindingText: text,
+            hasMarkedText: false
+        )
         // Requests made before this view existed are not for it.
         context.coordinator.lastBlurRequests = blurRequests
+        context.coordinator.lastSyncedText = text
         return view
     }
 
     func updateUIView(_ view: ComposerKeyTextView, context: Context) {
         context.coordinator.parent = self
         view.acceptsInput = acceptsInput
-        // Never overwrite while IME composition (Korean, Japanese) is marked, or the syllable is lost.
-        if view.markedTextRange == nil, view.text != text {
-            view.text = text
+        let hasMarked = view.markedTextRange != nil
+        switch ComposerIMESyncEngine.resolveExternalTextUpdate(
+            bindingText: text,
+            viewText: view.text ?? "",
+            lastSyncedText: context.coordinator.lastSyncedText,
+            hasMarkedText: hasMarked
+        ) {
+        case .noop:
+            break
+        case .setText(let nextText):
+            view.text = nextText
+            context.coordinator.lastSyncedText = nextText
+        case .unmarkAndSetText(let nextText):
+            view.unmarkText()
+            view.text = nextText
+            context.coordinator.lastSyncedText = nextText
         }
         if let request = cursorRequest, view.markedTextRange == nil {
             let length = (view.text as NSString).length
@@ -126,12 +220,28 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.tintColor = tintColor
         view.placeholderLabel.text = placeholder
         view.placeholderLabel.textColor = placeholderColor
-        view.placeholderLabel.isHidden = !text.isEmpty
+        view.placeholderLabel.isHidden = ComposerIMESyncEngine.shouldHidePlaceholder(
+            viewText: view.text ?? "",
+            bindingText: text,
+            hasMarkedText: view.markedTextRange != nil
+        )
         view.accessibilityLabel = placeholder
-        view.onReturn = { modifiers in
+        view.onReturn = { [weak coordinator = context.coordinator] modifiers in
             let decision = ComposerReturnKeyDecision.decide(enterBehavior: enterBehavior, modifiers: modifiers)
             switch decision {
             case .send(let alternate):
+                let commit = ComposerIMESyncEngine.commitOnSend(
+                    viewText: view.text ?? "",
+                    hasMarkedText: view.markedTextRange != nil
+                )
+                if commit.shouldUnmark {
+                    view.unmarkText()
+                }
+                let finalText = view.text ?? commit.committedText
+                coordinator?.lastSyncedText = finalText
+                if text != finalText {
+                    text = finalText
+                }
                 onSubmit(alternate)
             case .newline:
                 view.insertText("\n")
@@ -153,22 +263,37 @@ struct ComposerTextEditor: UIViewRepresentable {
         var parent: ComposerTextEditor
         var lastAppliedFocusRequestID: UInt64?
         var lastBlurRequests = 0
+        var lastSyncedText = ""
         init(_ parent: ComposerTextEditor) { self.parent = parent }
 
         func textViewDidChange(_ textView: UITextView) {
-            guard textView.markedTextRange == nil else { return }
-            parent.text = textView.text
-            (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = !textView.text.isEmpty
+            let outcome = ComposerIMESyncEngine.handleTextChange(
+                viewText: textView.text ?? "",
+                hasMarkedText: textView.markedTextRange != nil
+            )
+            lastSyncedText = outcome.syncedText
+            if parent.text != outcome.syncedText {
+                parent.text = outcome.syncedText
+            }
+            (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = outcome.hidePlaceholder
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
-            guard textView.markedTextRange == nil else { return }
             let range = textView.selectedRange
             parent.onSelectionChange(range.location + range.length)
         }
 
         func textViewDidEndEditing(_ textView: UITextView) {
-            parent.text = textView.text
+            let finalText = textView.text ?? ""
+            lastSyncedText = finalText
+            if parent.text != finalText {
+                parent.text = finalText
+            }
+            (textView as? ComposerKeyTextView)?.placeholderLabel.isHidden = ComposerIMESyncEngine.shouldHidePlaceholder(
+                viewText: finalText,
+                bindingText: finalText,
+                hasMarkedText: textView.markedTextRange != nil
+            )
         }
     }
 }
@@ -204,14 +329,18 @@ final class ComposerKeyTextView: UITextView {
 
     @objc private func handleReturn(_ sender: UIKeyCommand) {
         guard acceptsInput else { return }
-        // Return while IME text is marked commits the composition (Korean syllable), it never sends.
-        if markedTextRange != nil {
-            unmarkText()
-            return
-        }
         var modifiers: ComposerReturnKeyModifiers = []
         if sender.modifierFlags.contains(.shift) { modifiers.insert(.shift) }
         if sender.modifierFlags.contains(.command) { modifiers.insert(.command) }
+        // Commit active IME composition (e.g. final Korean syllable in "확인") before notifying onReturn.
+        if markedTextRange != nil {
+            unmarkText()
+            delegate?.textViewDidChange?(self)
+            // Only swallow plain Return when no modifier was held; onReturn handles .send vs .newline cleanly.
+            if modifiers.isEmpty {
+                return
+            }
+        }
         onReturn?(modifiers)
     }
 
