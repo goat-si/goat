@@ -1,29 +1,18 @@
 import Foundation
 
-/// The live-html sanitizer's tag and attribute strips without ICU backtracking. Each was a global, case-insensitive,
-/// dot-all regex replacement that retried from every '<' or every whitespace character and was quadratic on reply text
-/// (a fragment may be 256 KiB): \s+on[a-z]+... took 15 s on 20,000 spaces. Each scan here removes exactly what its pattern
-/// matched, leftmost and non-overlapping, with ICU's rules: \w and \b as ICU defines them, \s as the White_Space property, and
-/// case-insensitive letters that also accept U+017F (s) and U+212A (k), which fold to them. A scan resumes past every match
-/// and past every point where an attempt failed, and stops once no later attempt can succeed.
+/// Linear-time HTML tag and event-attribute stripper without ICU regex backtracking.
 enum LiveHtmlTagStripper {
     private static func isWord(_ scalar: Unicode.Scalar) -> Bool {
-        let properties = scalar.properties
-        switch properties.generalCategory {
+        switch scalar.properties.generalCategory {
         case .decimalNumber, .connectorPunctuation, .nonspacingMark, .spacingMark, .enclosingMark: return true
-        default: return properties.isAlphabetic || scalar == "\u{200C}" || scalar == "\u{200D}"
+        default: return scalar.properties.isAlphabetic || scalar == "\u{200C}" || scalar == "\u{200D}"
         }
     }
 
-    /// ICU's \s: the Unicode White_Space property (U+0085 and U+000B included).
     static func isSpace(_ scalar: Unicode.Scalar) -> Bool { scalar.properties.isWhitespace }
 
-    /// ICU's default \b (rematch.cpp isWordBoundary): never before a Grapheme_Extend or format (Cf) character, and
-    /// otherwise a change between the character here and the last earlier one that is neither.
     private static func isBoundary(_ scalars: [Unicode.Scalar], at position: Int) -> Bool {
-        func isIgnored(_ scalar: Unicode.Scalar) -> Bool {
-            scalar.properties.isGraphemeExtend || scalar.properties.generalCategory == .format
-        }
+        func isIgnored(_ s: Unicode.Scalar) -> Bool { s.properties.isGraphemeExtend || s.properties.generalCategory == .format }
         var hereIsWord = false
         if position < scalars.count {
             if isIgnored(scalars[position]) { return false }
@@ -31,19 +20,15 @@ enum LiveHtmlTagStripper {
         }
         var previous = position - 1
         while previous >= 0, isIgnored(scalars[previous]) { previous -= 1 }
-        let previousIsWord = previous >= 0 && isWord(scalars[previous])
-        return hereIsWord != previousIsWord
+        return hereIsWord != (previous >= 0 && isWord(scalars[previous]))
     }
 
-    /// One scalar compared with an ASCII letter or character under ICU case-insensitive matching.
     private static func folds(_ scalar: Unicode.Scalar, to expected: Unicode.Scalar) -> Bool {
         if scalar == expected { return true }
         switch scalar {
         case "\u{17F}": return expected == "s"
         case "\u{212A}": return expected == "k"
-        default:
-            guard scalar.isASCII, ("A"..."Z").contains(scalar) else { return false }
-            return Unicode.Scalar(scalar.value + 32) == expected
+        default: return scalar.isASCII && ("A"..."Z").contains(scalar) && Unicode.Scalar(scalar.value + 32) == expected
         }
     }
 
@@ -53,26 +38,14 @@ enum LiveHtmlTagStripper {
         return true
     }
 
-    private static func string(_ scalars: ArraySlice<Unicode.Scalar>) -> String {
-        var view = String.UnicodeScalarView()
-        view.append(contentsOf: scalars)
-        return String(view)
-    }
-
-    /// Removes the given ranges (sorted, disjoint) from the text.
     private static func removing(_ ranges: [Range<Int>], from scalars: [Unicode.Scalar]) -> String {
-        guard !ranges.isEmpty else { return string(scalars[...]) }
-        var view = String.UnicodeScalarView()
-        var cursor = 0
-        for range in ranges {
-            view.append(contentsOf: scalars[cursor..<range.lowerBound])
-            cursor = range.upperBound
-        }
+        guard !ranges.isEmpty else { return String(String.UnicodeScalarView(scalars)) }
+        var view = String.UnicodeScalarView(), cursor = 0
+        for range in ranges { view.append(contentsOf: scalars[cursor..<range.lowerBound]); cursor = range.upperBound }
         view.append(contentsOf: scalars[cursor...])
         return String(view)
     }
 
-    /// The opening tag at \`index\`: "<" + name (any case) + a word boundary; returns where the name ends.
     private static func tagName(_ scalars: [Unicode.Scalar], _ name: [Unicode.Scalar], at index: Int) -> Int? {
         guard scalars[index] == "<", matches(scalars, name, at: index + 1) else { return nil }
         let end = index + 1 + name.count
@@ -89,59 +62,43 @@ enum LiveHtmlTagStripper {
         return nil
     }
 
-    /// (?is)<name\b[^>]*> , and with \`attribute\` (?is)<name\b[^>]*\battribute\b[^>]*> .
     static func removeTags(_ text: String, name: String, attribute: String? = nil, counter: inout MarkdownScanCounter) -> String {
         let scalars = Array(text.unicodeScalars), name = Array(name.lowercased().unicodeScalars)
         let attribute = attribute.map { Array($0.lowercased().unicodeScalars) }
-        var removed: [Range<Int>] = []
-        var index = 0
+        var removed: [Range<Int>] = [], index = 0
         while index < scalars.count {
             counter.steps += 1
             guard let nameEnd = tagName(scalars, name, at: index) else { index += 1; continue }
-            // The tag ends at the first '>'; with none left, no later opener can match either.
             guard let close = nextIndex(of: ">", in: scalars, from: nameEnd, counter: &counter) else { break }
             var matched = attribute == nil
             if let attribute {
-                var position = nameEnd
-                while !matched, position + attribute.count <= close {
+                var pos = nameEnd
+                while !matched, pos + attribute.count <= close {
                     counter.steps += 1
-                    // The boundaries are checked only after the literal matches, so a run of ignored characters is
-                    // walked back over once per occurrence.
-                    matched = matches(scalars, attribute, at: position) && isBoundary(scalars, at: position)
-                        && isBoundary(scalars, at: position + attribute.count)
-                    position += 1
+                    matched = matches(scalars, attribute, at: pos) && isBoundary(scalars, at: pos) && isBoundary(scalars, at: pos + attribute.count)
+                    pos += 1
                 }
             }
-            if matched {
-                removed.append(index..<(close + 1))
-                index = close + 1
-            } else {
-                // Every opener before this tag's '>' ends at the same '>' and fails the same way.
-                index = close + 1
-            }
+            if matched { removed.append(index..<(close + 1)) }
+            index = close + 1
         }
         return removing(removed, from: scalars)
     }
 
-    /// (?is)<name\b[^>]*>.*?</name> : the opening tag, then everything up to the first closing tag after it.
     static func removeElements(_ text: String, name: String, counter: inout MarkdownScanCounter) -> String {
-        // folds(_:to:) compares with a lowercase literal ("foreignObject" has a capital).
         let scalars = Array(text.unicodeScalars), nameScalars = Array(name.lowercased().unicodeScalars)
         let closing = Array("</".unicodeScalars) + nameScalars + [">"]
-        var removed: [Range<Int>] = []
-        var index = 0
+        var removed: [Range<Int>] = [], index = 0
         while index < scalars.count {
             counter.steps += 1
             guard let nameEnd = tagName(scalars, nameScalars, at: index) else { index += 1; continue }
             guard let close = nextIndex(of: ">", in: scalars, from: nameEnd, counter: &counter) else { break }
-            var end = close + 1
-            var found = false
+            var end = close + 1, found = false
             while end + closing.count <= scalars.count {
                 counter.steps += 1
                 if matches(scalars, closing, at: end) { found = true; break }
                 end += 1
             }
-            // No closing tag after this point: no later opener can match either.
             guard found else { break }
             removed.append(index..<(end + closing.count))
             index = end + closing.count
@@ -149,11 +106,9 @@ enum LiveHtmlTagStripper {
         return removing(removed, from: scalars)
     }
 
-    /// (?is)<name\b[^>]*/> : the opening tag whose first '>' follows a '/'.
     static func removeSelfClosing(_ text: String, name: String, counter: inout MarkdownScanCounter) -> String {
         let scalars = Array(text.unicodeScalars), nameScalars = Array(name.lowercased().unicodeScalars)
-        var removed: [Range<Int>] = []
-        var index = 0
+        var removed: [Range<Int>] = [], index = 0
         while index < scalars.count {
             counter.steps += 1
             guard let nameEnd = tagName(scalars, nameScalars, at: index) else { index += 1; continue }
@@ -164,54 +119,40 @@ enum LiveHtmlTagStripper {
         return removing(removed, from: scalars)
     }
 
-    /// (?is)\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+) : an event handler attribute with the whitespace before it.
     static func removeEventAttributes(_ text: String, counter: inout MarkdownScanCounter) -> String {
         let scalars = Array(text.unicodeScalars)
-        func isLetter(_ scalar: Unicode.Scalar) -> Bool {
-            ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar) || scalar == "\u{17F}" || scalar == "\u{212A}"
-        }
-        var removed: [Range<Int>] = []
-        var noDoubleQuoteFrom = Int.max, noSingleQuoteFrom = Int.max
-        var index = 0
+        func isLetter(_ s: Unicode.Scalar) -> Bool { ("a"..."z").contains(s) || ("A"..."Z").contains(s) || s == "\u{17F}" || s == "\u{212A}" }
+        var removed: [Range<Int>] = [], noDoubleQuoteFrom = Int.max, noSingleQuoteFrom = Int.max, index = 0
         while index < scalars.count {
             counter.steps += 1
             guard isSpace(scalars[index]) else { index += 1; continue }
-            // Any start inside this run of whitespace reaches the same characters after it.
-            let runStart = index
-            var position = index
-            while position < scalars.count, isSpace(scalars[position]) { position += 1; counter.steps += 1 }
-            let runEnd = position
-            var end: Int?
-            if position + 2 < scalars.count, folds(scalars[position], to: "o"), folds(scalars[position + 1], to: "n"), isLetter(scalars[position + 2]) {
-                position += 2
-                while position < scalars.count, isLetter(scalars[position]) { position += 1; counter.steps += 1 }
-                while position < scalars.count, isSpace(scalars[position]) { position += 1; counter.steps += 1 }
-                if position < scalars.count, scalars[position] == "=" {
-                    position += 1
-                    while position < scalars.count, isSpace(scalars[position]) { position += 1; counter.steps += 1 }
-                    if position < scalars.count {
-                        let first = scalars[position]
+            let runStart = index; var pos = index
+            while pos < scalars.count, isSpace(scalars[pos]) { pos += 1; counter.steps += 1 }
+            let runEnd = pos; var end: Int?
+            if pos + 2 < scalars.count, folds(scalars[pos], to: "o"), folds(scalars[pos + 1], to: "n"), isLetter(scalars[pos + 2]) {
+                pos += 2
+                while pos < scalars.count, isLetter(scalars[pos]) { pos += 1; counter.steps += 1 }
+                while pos < scalars.count, isSpace(scalars[pos]) { pos += 1; counter.steps += 1 }
+                if pos < scalars.count, scalars[pos] == "=" {
+                    pos += 1
+                    while pos < scalars.count, isSpace(scalars[pos]) { pos += 1; counter.steps += 1 }
+                    if pos < scalars.count {
+                        let first = scalars[pos]
                         if first == "\"" || first == "'" {
                             let limit = first == "\"" ? noDoubleQuoteFrom : noSingleQuoteFrom
-                            if position + 1 < limit, let close = nextIndex(of: first, in: scalars, from: position + 1, counter: &counter) {
-                                end = close + 1
-                            } else if first == "\"" { noDoubleQuoteFrom = min(noDoubleQuoteFrom, position + 1) }
-                            else { noSingleQuoteFrom = min(noSingleQuoteFrom, position + 1) }
+                            if pos + 1 < limit, let close = nextIndex(of: first, in: scalars, from: pos + 1, counter: &counter) { end = close + 1 }
+                            else if first == "\"" { noDoubleQuoteFrom = min(noDoubleQuoteFrom, pos + 1) }
+                            else { noSingleQuoteFrom = min(noSingleQuoteFrom, pos + 1) }
                         }
                         if end == nil {
-                            var valueEnd = position
+                            var valueEnd = pos
                             while valueEnd < scalars.count, !isSpace(scalars[valueEnd]), scalars[valueEnd] != ">" { valueEnd += 1; counter.steps += 1 }
-                            if valueEnd > position { end = valueEnd }
+                            if valueEnd > pos { end = valueEnd }
                         }
                     }
                 }
             }
-            if let end {
-                removed.append(runStart..<end)
-                index = end
-            } else {
-                index = runEnd
-            }
+            if let end { removed.append(runStart..<end); index = end } else { index = runEnd }
         }
         return removing(removed, from: scalars)
     }
