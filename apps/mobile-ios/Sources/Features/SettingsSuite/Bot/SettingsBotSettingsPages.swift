@@ -37,7 +37,20 @@ struct SettingsBotHomePage: View {
                         SettingsBotModelsHost(makeModel: { models(id) }).id(id)
                     }
                 } else {
-                    Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    let alternatives = SettingsBotHomeModel.offlineSwitchTargets(snapshot)
+                    if alternatives.isEmpty {
+                        Text(snapshot.targets.isEmpty ? "Pair a machine to choose where GOAT Bot runs." : "Update GOAT on your computer to choose where GOAT Bot runs.")
+                    } else {
+                        Section("Switch computer") {
+                            Text("The current computer is offline. Choose where this device's GOAT Bot should answer.")
+                            ForEach(alternatives) { target in
+                                Button(target.label) {
+                                    preferences.switchGoatBotComputer(to: target.id, homeSupported: snapshot.supported)
+                                    Task { await model.refresh() }
+                                }
+                            }
+                        }
+                    }
                 }
                 if let id = snapshot.resolvedProactiveTargetID, let proactive = model.proactive {
                     SettingsBotProactiveHost(makeModel: { proactive(id) }).id(id)
@@ -98,7 +111,7 @@ struct SettingsBotChannelsPage: View {
 
                 if case let .available(computer, connections) = model.snapshot {
                     hostHeader(computer: computer, connections: connections)
-                    platformFilterPills
+                    SettingsChannelPlatformPills(platforms: model.platforms, selection: model.filter) { model.filter = $0 }
                     ForEach(model.platforms.filter { model.filter == nil || model.filter == $0 }, id: \.self) { platform in
                         platformCard(
                             platform: platform,
@@ -148,28 +161,6 @@ struct SettingsBotChannelsPage: View {
             }
             .buttonStyle(.plain)
             .disabled(model.loading)
-        }
-    }
-
-    private var platformFilterPills: some View {
-        SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
-            Button {
-                model.filter = nil
-            } label: {
-                SettingsOutlinedPillLabel(title: "All", selected: model.filter == nil)
-            }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(model.filter == nil ? [.isSelected] : [])
-
-            ForEach(model.platforms, id: \.self) { platform in
-                Button {
-                    model.filter = platform
-                } label: {
-                    SettingsOutlinedPillLabel(title: platform.label, selected: model.filter == platform)
-                }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(model.filter == platform ? [.isSelected] : [])
-            }
         }
     }
 

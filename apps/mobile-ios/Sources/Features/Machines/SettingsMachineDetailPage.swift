@@ -28,6 +28,18 @@ public struct SettingsMachineDetailPage: View {
                     hubRoleSection(role)
                 }
 
+                if model.showsProviders {
+                    Section {
+                        ForEach(model.providerSignInActions) { action in
+                            SettingsMachineActionRow(title: action.title, systemImage: "person.crop.circle",
+                                                     accessibilityLabel: action.title) { model.openProviderSignIn(action) }
+                                .listRowBackground(palette.card.color)
+                        }
+                    } header: {
+                        sectionHeader("Providers")
+                    }
+                }
+
                 if let direct = model.directConnection {
                     directConnectionSection(direct)
                     directModeSection(direct)
@@ -116,7 +128,10 @@ public struct SettingsMachineDetailPage: View {
         } message: {
             Text(model.setAsHubPrompt?.message ?? "")
         }
-        .task { await model.load() }
+        .task(id: model.providerConnected) {
+            await model.load()
+            if !Task.isCancelled { await model.observeProviders() }
+        }
     }
 
     private func sectionHeader(_ text: String) -> some View {
