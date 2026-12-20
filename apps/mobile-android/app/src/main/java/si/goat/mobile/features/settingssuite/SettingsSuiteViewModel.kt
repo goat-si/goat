@@ -272,6 +272,14 @@ class SettingsSuiteViewModel(
                     mutation.id == "notifications.hideLockScreenContent"
             )) {
             notificationPrivacy.handle(mutation)
+            if (service is PreviewSettingsSuiteService) {
+                viewModelScope.launch {
+                    when (val result = service.apply(mutation)) {
+                        is M4CResult.Success -> state.update { it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value)) }
+                        is M4CResult.Failure -> state.update { it.copy(actionErrorMessage = result.error.message) }
+                    }
+                }
+            }
             state.update { current ->
                 val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
                     SettingsSuiteLoadState.Loaded(
