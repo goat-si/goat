@@ -198,28 +198,28 @@ internal object LiveGoatCoreClientProjections {
     ): Pair<InboxItem, InboxResolutionMeta>? {
         val itemId = obj.optString("id", "").trim()
         if (itemId.isEmpty()) return null
-        val source = obj.optString("source", "pending_request").lowercase()
-        val rawKind = obj.optString("kind", "").lowercase()
+        val source = obj.optNonNullString("source").ifBlank { "pending_request" }.lowercase()
+        val rawKind = obj.optNonNullString("kind").lowercase()
         if (rawKind == "usage_limit") return null
         val fromObj = obj.optJSONObject("from")
         val dockObj = obj.optJSONObject("dock")
         val pendingObj = obj.optJSONObject("pending")
-        val rawThreadId = pendingObj?.optString("threadId", "").orEmpty().trim()
-            .ifEmpty { dockObj?.optString("threadId", "").orEmpty().trim() }
-            .ifEmpty { fromObj?.optString("threadId", "").orEmpty().trim() }
-        val requestId = pendingObj?.optString("requestId", "").orEmpty().trim()
-            .ifEmpty { dockObj?.optString("requestId", "").orEmpty().trim() }
+        val rawThreadId = pendingObj?.optNonNullString("threadId").orEmpty().trim()
+            .ifEmpty { dockObj?.optNonNullString("threadId").orEmpty().trim() }
+            .ifEmpty { fromObj?.optNonNullString("threadId").orEmpty().trim() }
+        val requestId = pendingObj?.optNonNullString("requestId").orEmpty().trim()
+            .ifEmpty { dockObj?.optNonNullString("requestId").orEmpty().trim() }
             .ifEmpty { itemId }
 
         val questionsArr = pendingObj?.optJSONArray("questions")
         val parsedQuestions = parseInboxQuestions(questionsArr)
         val firstQuestion = questionsArr?.optJSONObject(0)
-        val firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.optNonNullString("id")?.trim()?.takeIf { it.isNotEmpty() }
         val approvalObj = pendingObj?.optJSONObject("approval")
         val hasApproval = approvalObj != null
         val machineObj = obj.optJSONObject("machine")
-        val remoteMachineNodeId = machineObj?.optString("nodeId", "")?.trim()?.takeIf { it.isNotEmpty() }
-        val remoteMachineName = machineObj?.optString("name", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteMachineName = machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
 
         val kind = when {
             rawKind == "handoff" || rawKind == "secret" || rawKind == "signin" || rawKind == "resend" ->
@@ -236,9 +236,9 @@ internal object LiveGoatCoreClientProjections {
             if (topOptions != null) {
                 for (i in 0 until topOptions.length()) {
                     val o = topOptions.optJSONObject(i) ?: continue
-                    val id = o.optString("id", "").trim()
-                    val label = o.optString("label", "").trim().ifEmpty { id }
-                    val cons = o.optString("consequence", "").trim()
+                    val id = o.optNonNullString("id").trim()
+                    val label = o.optNonNullString("label").trim().ifEmpty { id }
+                    val cons = o.optNonNullString("consequence").trim()
                     if (id.isNotEmpty() || label.isNotEmpty()) {
                         val key = id.ifEmpty { label }
                         add(key to label)
@@ -255,8 +255,8 @@ internal object LiveGoatCoreClientProjections {
                 if (qOpts != null) {
                     for (i in 0 until qOpts.length()) {
                         val o = qOpts.optJSONObject(i) ?: continue
-                        val value = o.optString("value", "").trim()
-                        val label = o.optString("label", "").trim().ifEmpty { value }
+                        val value = o.optNonNullString("value").trim()
+                        val label = o.optNonNullString("label").trim().ifEmpty { value }
                         if (label.isNotEmpty()) add(value.ifEmpty { label } to label)
                     }
                 }
@@ -273,20 +273,19 @@ internal object LiveGoatCoreClientProjections {
         }
         val escalationObj = obj.optJSONObject("escalation")
         val routing = InboxRouting(
-            parent = fromObj?.optString("parentThreadTitle", "")?.trim()?.takeIf { it.isNotEmpty() },
-            escalationBy = escalationObj?.optString("by", "")?.trim()?.takeIf { it.isNotEmpty() },
-            reason = escalationObj?.optString("reason", "")?.trim()?.takeIf { it.isNotEmpty() },
+            parent = fromObj?.optNonNullString("parentThreadTitle")?.trim()?.takeIf { it.isNotEmpty() },
+            escalationBy = escalationObj?.optNonNullString("by")?.trim()?.takeIf { it.isNotEmpty() },
+            reason = escalationObj?.optNonNullString("reason")?.trim()?.takeIf { it.isNotEmpty() },
         )
         val handoffObj = obj.optJSONObject("handoff") ?: pendingObj?.optJSONObject("handoff")
-        val handoffTargetKind = handoffObj?.optJSONObject("target")?.optString("kind", "")?.lowercase().orEmpty()
+        val handoffTargetKind = handoffObj?.optJSONObject("target")?.optNonNullString("kind")?.lowercase().orEmpty()
         val handoffKind = when {
             rawKind == "signin" -> InboxHandoffKind.PROVIDER
             handoffTargetKind == "browser" -> InboxHandoffKind.BROWSER
-            handoffTargetKind == "desktop" -> InboxHandoffKind.COMPUTER_APPS
             else -> InboxHandoffKind.STEP
         }
         val secretObj = obj.optJSONObject("secret") ?: pendingObj?.optJSONObject("secret")
-        val secretKind = when (secretObj?.optString("kind", "")?.lowercase()) {
+        val secretKind = when (secretObj?.optNonNullString("kind")?.lowercase()) {
             "login" -> InboxSecretKind.LOGIN
             "card" -> InboxSecretKind.CARD
             else -> InboxSecretKind.SECRET
@@ -297,17 +296,17 @@ internal object LiveGoatCoreClientProjections {
             InboxResponseCapability.LIVE
         }
 
-        val title = obj.optString("title", "").trim().ifEmpty {
-            fromObj?.optString("threadTitle", "").orEmpty().trim().ifEmpty { "Attention needed" }
+        val title = obj.optNonNullString("title").trim().ifEmpty {
+            fromObj?.optNonNullString("threadTitle").orEmpty().trim().ifEmpty { "Attention needed" }
         }
-        val summary = obj.optString("context", "").trim().ifEmpty {
-            approvalObj?.optString("prompt", "").orEmpty().trim()
+        val summary = obj.optNonNullString("context").trim().ifEmpty {
+            approvalObj?.optNonNullString("prompt").orEmpty().trim()
         }.ifEmpty {
-            firstQuestion?.optString("question", "").orEmpty().trim()
+            firstQuestion?.optNonNullString("question").orEmpty().trim()
         }.ifEmpty {
             "Action required on ${remoteMachineName ?: envName}"
         }
-        val updatedRaw = obj.optString("updatedAt", "").ifBlank { obj.optString("createdAt", "") }
+        val updatedRaw = obj.optNonNullString("updatedAt").ifBlank { obj.optNonNullString("createdAt") }
         val tsMs = parseRfc3339Ms(updatedRaw) ?: nowMs
         val targetEnvId = remoteMachineNodeId ?: environmentId
         val scopedThreadId = if (rawThreadId.isNotEmpty()) {
@@ -338,17 +337,17 @@ internal object LiveGoatCoreClientProjections {
             firstQuestionId = firstQuestionId,
             options = options,
             optionConsequences = optionConsequences,
-            recommended = obj.optString("recommended", "").trim().ifEmpty { null },
+            recommended = obj.optNonNullString("recommended").trim().ifEmpty { null },
             questions = parsedQuestions,
             responseCapability = responseCapability,
             approvalRequestKind = approvalRequestKind,
-            approvalReason = approvalObj?.optString("prompt", "")?.trim()?.ifEmpty { null },
+            approvalReason = approvalObj?.optNonNullString("prompt")?.trim()?.ifEmpty { null },
             routing = routing,
-            routedToAgent = obj.optString("routedTo", "").equals("parent", ignoreCase = true),
+            routedToAgent = obj.optNonNullString("routedTo").equals("parent", ignoreCase = true),
             handoffKind = handoffKind,
-            handoffLocation = handoffObj?.optString("location", "")?.trim()?.ifEmpty { null },
+            handoffLocation = handoffObj?.optNonNullString("location")?.trim()?.ifEmpty { null },
             secretKind = secretKind,
-            secretPlaceholder = secretObj?.optString("placeholder", "")?.trim()?.ifEmpty { null },
+            secretPlaceholder = secretObj?.optNonNullString("placeholder")?.trim()?.ifEmpty { null },
             secretPendingHandoff = false,
             remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
@@ -361,16 +360,16 @@ internal object LiveGoatCoreClientProjections {
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val q = arr.optJSONObject(i) ?: continue
-                val id = q.optString("id", "").trim().ifEmpty { "q-$i" }
-                val text = q.optString("question", "").trim().ifEmpty { q.optString("header", "").trim() }
+                val id = q.optNonNullString("id").trim().ifEmpty { "q-$i" }
+                val text = q.optNonNullString("question").trim().ifEmpty { q.optNonNullString("header").trim() }
                 if (text.isEmpty()) continue
                 val optsArr = q.optJSONArray("options")
                 val opts = if (optsArr == null) emptyList() else buildList(optsArr.length()) {
                     for (j in 0 until optsArr.length()) {
                         val o = optsArr.optJSONObject(j) ?: continue
-                        val label = o.optString("label", "").trim()
-                        val value = o.optString("value", "").trim().ifEmpty { null }
-                        val desc = o.optString("description", "").trim().ifEmpty { null }
+                        val label = o.optNonNullString("label").trim()
+                        val value = o.optNonNullString("value").trim().ifEmpty { null }
+                        val desc = o.optNonNullString("description").trim().ifEmpty { null }
                         if (label.isNotEmpty() || value != null) {
                             add(InboxQuestionOption(label = label.ifEmpty { value.orEmpty() }, value = value, description = desc))
                         }
@@ -385,12 +384,15 @@ internal object LiveGoatCoreClientProjections {
                         multiSelect = q.optBoolean("multiSelect", false),
                         allowCustomAnswer = q.optBoolean("allowCustomAnswer", true),
                         optional = !required,
-                        initialAnswer = q.optString("initialAnswer", "").ifBlank { null },
+                        initialAnswer = q.optNonNullString("initialAnswer").ifBlank { null },
                     ),
                 )
             }
         }
     }
+
+    private fun JSONObject.optNonNullString(key: String): String =
+        if (isNull(key)) "" else optString(key, "")
 
     fun formatRelativeTime(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {
         if (epochMs <= 0L) return "now"

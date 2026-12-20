@@ -19,6 +19,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
     private val activeEnvironmentIdProvider: () -> String?,
+    private val resolveTransportAndMachine: (String?) -> Pair<String?, JSONObject?>,
     private val monotonicOutboxGeneration: (String, Long) -> Long,
     private val performCanonicalRpc: suspend (String?, String, JSONObject, String?) -> CoreValueResult<String>,
     private val clockMs: () -> Long,
@@ -78,12 +79,14 @@ internal class LiveGoatCoreClientOutboxSync(
 
     suspend fun loadThreadPage(scopedThreadId: String) {
         val scoped = resolveScopedThreadId(scopedThreadId)
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         val params = JSONObject().apply {
             put("threadId", scoped.threadId)
             put("before", MAX_SAFE_WIRE_INTEGER)
             put("limit", 50)
+            machineRef?.let { put("machine", it) }
         }
-        val res = performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
+        val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
             if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {

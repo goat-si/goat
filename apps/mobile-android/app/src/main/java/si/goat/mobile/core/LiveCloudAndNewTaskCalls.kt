@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.cloudprojects.ApprovalKeyBindResult
@@ -245,14 +246,22 @@ internal class LiveCloudAndNewTaskCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val detail = root.optJSONObject("pullRequestDetail")
+                val detailObj = root.optJSONObject("pullRequestDetail")
+                val summaryObj = detailObj?.optJSONObject("summary")
                     ?: root.optJSONObject("pullRequest")
                     ?: root.optJSONObject("detail")
+                    ?: detailObj
                     ?: root
+                val headBranch = summaryObj.optString("headBranch").ifBlank {
+                    detailObj?.optString("headBranch").orEmpty().ifBlank { "main" }
+                }
+                val url = summaryObj.optString("url").ifBlank {
+                    detailObj?.optString("url").orEmpty()
+                }
                 CoreValueResult.Success(
                     NewTaskPullRequestHead(
-                        headBranch = detail.optString("headBranch", "main"),
-                        url = detail.optString("url"),
+                        headBranch = headBranch,
+                        url = url,
                     ),
                 )
             }
@@ -447,11 +456,13 @@ internal class LiveCloudAndNewTaskCalls(
         val beforeSeq = runtime.oldestLoadedSeqForThread(scoped.compositeId)
             ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
             ?: 9_007_199_254_740_991L
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
         val params = JSONObject()
             .put("threadId", scoped.threadId)
             .put("before", beforeSeq)
             .put("limit", 50)
-        return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+            .apply { machineRef?.let { put("machine", it) } }
+        return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
             is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
             is CoreValueResult.Success -> {
                 val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
@@ -461,15 +472,17 @@ internal class LiveCloudAndNewTaskCalls(
                 val flow = runtime.threadFlows.getOrPut(scoped.compositeId) {
                     MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
                 }
-                val current = flow.value ?: runtime.defaultThreadSnapshot(scoped.compositeId)
-                val existingIds = current.items.mapTo(HashSet()) { it.id }
-                val olderUnique = page.items.filterNot { it.id in existingIds }
                 // Feed items are stored newest-first (index 0 renders at the bottom of
                 // LazyColumn(reverseLayout = true)), so older history appends at the tail.
-                flow.value = current.copy(
-                    items = if (olderUnique.isNotEmpty()) current.items + olderUnique else current.items,
-                    hasMoreHistory = page.hasMore,
-                )
+                flow.update { existing ->
+                    val current = existing ?: runtime.defaultThreadSnapshot(scoped.compositeId)
+                    val existingIds = current.items.mapTo(HashSet()) { it.id }
+                    val olderUnique = page.items.filterNot { it.id in existingIds }
+                    current.copy(
+                        items = if (olderUnique.isNotEmpty()) current.items + olderUnique else current.items,
+                        hasMoreHistory = page.hasMore,
+                    )
+                }
                 CoreActionResult.Accepted
             }
         }

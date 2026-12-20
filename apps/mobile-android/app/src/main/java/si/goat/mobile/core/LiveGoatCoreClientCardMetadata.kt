@@ -11,6 +11,7 @@ internal data class ProjectCardPageRecord(
     val totalCount: Int,
     val remaining: Int,
     val parentThreadId: String? = null,
+    val isListPage: Boolean = false,
 )
 
 /**
@@ -49,7 +50,7 @@ internal object LiveGoatCoreClientCardMetadata {
         val settledOverride = obj.optNonNullString("settledOverride").lowercase()
         val isSettled = when (settledOverride) {
             "settled" -> true
-            "unsettled" -> false
+            "active", "unsettled" -> false
             else -> settledAtMs != null && (unsettledAtMs == null || settledAtMs >= unsettledAtMs)
         }
 
@@ -59,8 +60,13 @@ internal object LiveGoatCoreClientCardMetadata {
         val unread = obj.optBoolean("unread", false)
 
         val engineObj = obj.optJSONObject("engine")
-        val providerId = engineObj?.optNonNullString("provider")?.ifBlank { null }
+        val modelSelObj = engineObj?.optJSONObject("modelSelection")
+        val providerId = engineObj?.optNonNullString("providerInstanceId")?.ifBlank { null }
+            ?: modelSelObj?.optNonNullString("provider")?.ifBlank { null }
+            ?: modelSelObj?.optNonNullString("instanceId")?.ifBlank { null }
+            ?: engineObj?.optNonNullString("provider")?.ifBlank { null }
             ?: engineObj?.optNonNullString("instanceId")?.ifBlank { null }
+            ?: modelSelObj?.optNonNullString("model")?.ifBlank { null }
             ?: engineObj?.optNonNullString("model")?.ifBlank { null }
 
         val projectId = obj.optNonNullString("projectId").trim()
@@ -151,7 +157,11 @@ internal object LiveGoatCoreClientCardMetadata {
         )
     }
 
-    fun parseCardPages(environmentId: String, root: JSONObject): List<ProjectCardPageRecord> {
+    fun parseCardPages(
+        environmentId: String,
+        root: JSONObject,
+        isListPage: Boolean = false,
+    ): List<ProjectCardPageRecord> {
         val arr = root.optJSONArray("pages") ?: return emptyList()
         val frameNodeId = root.optNonNullString("nodeId").ifBlank { null }
         return buildList(arr.length()) {
@@ -166,6 +176,7 @@ internal object LiveGoatCoreClientCardMetadata {
                         totalCount = p.optInt("totalCount", 0).coerceAtLeast(0),
                         remaining = p.optInt("remaining", 0).coerceAtLeast(0),
                         parentThreadId = p.optNonNullString("parentThreadId").ifBlank { null },
+                        isListPage = isListPage,
                     ),
                 )
             }

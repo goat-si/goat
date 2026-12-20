@@ -183,8 +183,18 @@ internal class LiveNotesHostCalls(
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
                 val payload = root.optJSONObject("assetUrl") ?: root
-                val url = payload.optString("url").ifBlank { payload.optString("assetUrl") }
-                val expires = payload.optLong("expiresAtEpochMs", runtime.clockMs() + 15 * 60_000L)
+                val relativeUrl = if (payload.isNull("relativeUrl")) "" else payload.optString("relativeUrl", "")
+                val fallbackUrl = if (payload.isNull("url")) "" else payload.optString("url", "")
+                val url = relativeUrl.ifBlank { fallbackUrl }.ifBlank {
+                    if (root.isNull("assetUrl")) "" else root.optString("assetUrl", "")
+                }
+                val defaultExpiry = runtime.clockMs() + 15 * 60_000L
+                val expires = when {
+                    payload.has("expiresAt") && !payload.isNull("expiresAt") -> payload.optLong("expiresAt", defaultExpiry)
+                    payload.has("expiresAtEpochMs") && !payload.isNull("expiresAtEpochMs") ->
+                        payload.optLong("expiresAtEpochMs", defaultExpiry)
+                    else -> defaultExpiry
+                }
                 CoreValueResult.Success(NoteFileMintResult(url = url, expiresAtEpochMs = expires))
             }
         }

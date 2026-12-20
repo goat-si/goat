@@ -61,6 +61,7 @@ internal class LiveGoatCoreClientFrames(
     private val isConnected: (String) -> Boolean,
     private val onPhoneHelloConnected: (String, String) -> Unit = { _, _ -> },
     private val onFleetUpdated: () -> Unit = {},
+    private val onThreadReset: (String) -> Unit = {},
     private val clockMs: () -> Long,
 ) {
     private val cardsLock = Any()
@@ -86,6 +87,11 @@ internal class LiveGoatCoreClientFrames(
     private val hostSettingsByEnv = ConcurrentHashMap<String, JSONObject>()
     private val hostCapabilitiesByEnv = ConcurrentHashMap<String, Set<String>>()
     private val hostArtifactsEnabledByEnv = ConcurrentHashMap<String, Boolean>()
+    private val listPageSubIds = ConcurrentHashMap.newKeySet<String>()
+
+    fun markListPageSubId(subId: String) {
+        if (subId.isNotBlank()) listPageSubIds.add(subId)
+    }
 
     fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
 
@@ -256,7 +262,8 @@ internal class LiveGoatCoreClientFrames(
             "card_page" -> handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = root.optString("threadId", "").trim()
-                if (threadId.isNotEmpty()) removeCard(environmentId, threadId)
+                val scopedEnv = resolveFrameScopeEnv(environmentId, root)
+                if (threadId.isNotEmpty()) removeCard(environmentId, scopedEnv, threadId)
             }
             "cards_caught_up" -> {
                 root.optJSONObject("cursor")?.let { cursorObj ->
@@ -267,28 +274,29 @@ internal class LiveGoatCoreClientFrames(
                 publishCards()
             }
             "inbox" -> handleInboxFrame(environmentId, root)
-            "thread_reset" -> handleThreadReset(environmentId, root)
+            "thread_reset" -> handleThreadReset(resolveFrameScopeEnv(environmentId, root), root)
             "thread_caught_up" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val cursorObj = root.optJSONObject("cursor")
                 if (rawThreadId.isNotEmpty() && cursorObj != null) {
-                    val remoteNodeId = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
-                    val scopedEnv = remoteNodeId.ifEmpty { environmentId }
+                    val scopedEnv = resolveFrameScopeEnv(environmentId, root)
                     threadCursorByScopedId[HostScopedThreadId.format(scopedEnv, rawThreadId)] = cursorObj.toString()
                 }
             }
             "thread_event" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val line = root.optJSONObject("line") ?: return
-                if (rawThreadId.isNotEmpty()) applyThreadLines(environmentId, rawThreadId, listOf(line), replace = false)
+                val scopedEnv = resolveFrameScopeEnv(environmentId, root)
+                if (rawThreadId.isNotEmpty()) applyThreadLines(scopedEnv, rawThreadId, listOf(line), replace = false)
             }
             "thread_event_batch" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val arr = root.optJSONArray("lines") ?: return
                 if (rawThreadId.isEmpty()) return
+                val scopedEnv = resolveFrameScopeEnv(environmentId, root)
                 val lines = ArrayList<JSONObject>(arr.length())
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(lines::add)
-                applyThreadLines(environmentId, rawThreadId, lines, replace = false)
+                applyThreadLines(scopedEnv, rawThreadId, lines, replace = false)
             }
             "error" -> {
                 val code = root.optString("code", "unknown")
@@ -371,13 +379,22 @@ internal class LiveGoatCoreClientFrames(
         )
     }
 
+    private fun resolveFrameScopeEnv(transportEnvId: String, root: JSONObject): String =
+        root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim().ifEmpty { transportEnvId }
+
     private fun handleCardPageFrame(environmentId: String, root: JSONObject) {
-        val pages = LiveGoatCoreClientCardMetadata.parseCardPages(environmentId, root)
+        val subId = root.optNonNullString("subId").trim()
+        val isListPage = (subId.isNotEmpty() && listPageSubIds.contains(subId)) ||
+            subId.startsWith("sub-ws:cards:list:")
+        val pages = LiveGoatCoreClientCardMetadata.parseCardPages(environmentId, root, isListPage = isListPage)
         synchronized(cardsLock) {
             val existing = cardPagesByEnv.getOrPut(environmentId) { mutableListOf() }
             for (page in pages) {
                 val idx = existing.indexOfFirst {
-                    it.projectId == page.projectId && it.nodeId == page.nodeId && it.parentThreadId == page.parentThreadId
+                    it.projectId == page.projectId &&
+                        it.nodeId == page.nodeId &&
+                        it.parentThreadId == page.parentThreadId &&
+                        it.isListPage == page.isListPage
                 }
                 if (idx >= 0) existing[idx] = page else existing.add(page)
             }
@@ -502,6 +519,8 @@ internal class LiveGoatCoreClientFrames(
                     nowMs = nowMs,
                 )
                 threadModels.card(parsed.first.id, card)
+                val appliedSeq = card.optLong("appliedSeq", 0L)
+                if (appliedSeq > 0L) latestSeqByThread.merge(parsed.first.id, appliedSeq, ::maxOf)
                 parsed.second?.let { cardProjectIdByScopedId[parsed.first.id] = it }
                 if (!parsed.first.isRunning) settledThreadIds.add(parsed.first.id)
             }
@@ -515,11 +534,11 @@ internal class LiveGoatCoreClientFrames(
         publishCards()
     }
 
-    private fun removeCard(environmentId: String, rawThreadId: String) {
-        val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
+    private fun removeCard(transportEnvironmentId: String, cardEnvironmentId: String, rawThreadId: String) {
+        val scopedId = HostScopedThreadId.format(cardEnvironmentId, rawThreadId)
         synchronized(cardsLock) {
-            cardsByEnv[environmentId]?.remove(scopedId)
-            metadataByEnv[environmentId]?.remove(scopedId)
+            cardsByEnv[transportEnvironmentId]?.remove(scopedId)
+            metadataByEnv[transportEnvironmentId]?.remove(scopedId)
             threadModels.remove(scopedId)
         }
         publishCards()
@@ -629,6 +648,7 @@ internal class LiveGoatCoreClientFrames(
         latestSeqByThread.remove(scopedId)
         threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
+        onThreadReset(scopedId)
         threadFlows[scopedId]?.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())
         }

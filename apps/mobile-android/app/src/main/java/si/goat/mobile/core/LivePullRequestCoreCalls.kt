@@ -776,10 +776,27 @@ internal class LivePullRequestCoreCalls(
     )
 
     private fun parseDetail(root: JSONObject, ref: PullRequestRef): PullRequestDetail {
-        val obj = root.optJSONObject("pullRequestDetail")
+        val detailObj = root.optJSONObject("pullRequestDetail")
+        val summaryObj = detailObj?.optJSONObject("summary")
             ?: root.optJSONObject("pullRequest")
             ?: root.optJSONObject("detail")
+            ?: detailObj
             ?: root
+        val metaObj = detailObj ?: summaryObj
+        fun pickString(key: String, default: String = ""): String =
+            summaryObj.optString(key).takeIf { !summaryObj.isNull(key) && it.isNotBlank() }
+                ?: metaObj.optString(key).takeIf { !metaObj.isNull(key) && it.isNotBlank() }
+                ?: default
+        fun pickInt(key: String, default: Int = 0): Int = when {
+            summaryObj.has(key) && !summaryObj.isNull(key) -> summaryObj.optInt(key, default)
+            metaObj.has(key) && !metaObj.isNull(key) -> metaObj.optInt(key, default)
+            else -> default
+        }
+        fun pickBoolean(key: String, default: Boolean = false): Boolean = when {
+            summaryObj.has(key) && !summaryObj.isNull(key) -> summaryObj.optBoolean(key, default)
+            metaObj.has(key) && !metaObj.isNull(key) -> metaObj.optBoolean(key, default)
+            else -> default
+        }
         val defaultCaps = PullRequestCapabilities(
             diff = true,
             comment = true,
@@ -803,35 +820,36 @@ internal class LivePullRequestCoreCalls(
             editChangeRequest = true,
         )
         return PullRequestDetail(
-            provider = obj.optString("provider", "github"),
+            provider = pickString("provider", "github"),
             capabilities = defaultCaps,
             viewerPermissions = defaultPerms,
-            projectId = obj.optString("projectId").ifBlank { ref.projectId },
-            projectTitle = obj.optString("projectTitle"),
-            workspaceRoot = obj.optString("workspaceRoot"),
-            repository = obj.optString("repository").ifBlank { ref.repository },
-            number = obj.optInt("number", ref.number),
-            title = obj.optString("title"),
-            body = obj.optString("body"),
-            url = obj.optString("url"),
-            author = obj.optJSONObject("author")?.let(::parseActor),
-            state = parseState(obj.optString("state")),
-            isDraft = obj.optBoolean("isDraft", false),
-            mergeability = parseMergeability(obj.optString("mergeability")),
-            additions = obj.optInt("additions", 0),
-            deletions = obj.optInt("deletions", 0),
-            changedFiles = obj.optInt("changedFiles", 0),
-            headBranch = obj.optString("headBranch"),
-            baseBranch = obj.optString("baseBranch", "main"),
-            createdAt = obj.optString("createdAt"),
-            updatedAt = obj.optString("updatedAt"),
-            mergedAt = obj.optString("mergedAt").ifBlank { null },
-            closedAt = obj.optString("closedAt").ifBlank { null },
-            reviewers = parseActors(obj.optJSONArray("reviewers")),
-            labels = parseLabels(obj.optJSONArray("labels")),
-            checks = parseChecks(obj.optJSONArray("checks")),
+            projectId = pickString("projectId").ifBlank { ref.projectId },
+            projectTitle = pickString("projectTitle"),
+            workspaceRoot = pickString("workspaceRoot"),
+            repository = pickString("repository").ifBlank { ref.repository },
+            number = pickInt("number", ref.number),
+            title = pickString("title"),
+            body = metaObj.optString("body").takeUnless { metaObj.isNull("body") }.orEmpty(),
+            url = pickString("url"),
+            author = (summaryObj.optJSONObject("author") ?: metaObj.optJSONObject("author"))?.let(::parseActor),
+            state = parseState(pickString("state")),
+            isDraft = pickBoolean("isDraft", false),
+            mergeability = parseMergeability(pickString("mergeability")),
+            additions = pickInt("additions", 0),
+            deletions = pickInt("deletions", 0),
+            changedFiles = pickInt("changedFiles", 0),
+            headBranch = pickString("headBranch"),
+            baseBranch = pickString("baseBranch", "main"),
+            createdAt = pickString("createdAt"),
+            updatedAt = pickString("updatedAt"),
+            mergedAt = pickString("mergedAt").ifBlank { null },
+            closedAt = pickString("closedAt").ifBlank { null },
+            reviewers = parseActors(metaObj.optJSONArray("reviewers") ?: summaryObj.optJSONArray("reviewers")),
+            labels = parseLabels(summaryObj.optJSONArray("labels") ?: metaObj.optJSONArray("labels")),
+            checks = parseChecks(metaObj.optJSONArray("checks") ?: summaryObj.optJSONArray("checks")),
             mergeMethodsAllowed = setOf(PullRequestMergeMethod.SQUASH, PullRequestMergeMethod.MERGE, PullRequestMergeMethod.REBASE),
-            headSha = obj.optString("headSha").ifBlank { null },
+            headSha = metaObj.optString("headSha").takeUnless { metaObj.isNull("headSha") }?.ifBlank { null }
+                ?: summaryObj.optString("headSha").takeUnless { summaryObj.isNull("headSha") }?.ifBlank { null },
         )
     }
 

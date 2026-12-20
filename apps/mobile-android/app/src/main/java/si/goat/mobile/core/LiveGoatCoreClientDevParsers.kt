@@ -461,13 +461,17 @@ internal object LiveGoatCoreClientDevParsers {
 
     fun parsePrDetail(rawJson: String, fallbackId: String): PrDetailItem {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
-        val prObj = root.optJSONObject("pullRequestDetail")
+        val detailObj = root.optJSONObject("pullRequestDetail")
+        val summaryObj = detailObj?.optJSONObject("summary")
             ?: root.optJSONObject("pullRequest")
+            ?: detailObj
             ?: root
+        val metaObj = detailObj ?: summaryObj
+        val url = summaryObj.optNonNullString("url").ifBlank { metaObj.optNonNullString("url") }.ifBlank { null }
         return PrDetailItem(
-            summary = parsePrSummaryObject(prObj, fallbackId),
-            body = prObj.optNonNullString("body"),
-            url = prObj.optNonNullString("url").ifBlank { null },
+            summary = parsePrSummaryObject(summaryObj, fallbackId),
+            body = metaObj.optNonNullString("body"),
+            url = url,
         )
     }
 

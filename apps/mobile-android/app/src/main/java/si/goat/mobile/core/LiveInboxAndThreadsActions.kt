@@ -53,8 +53,17 @@ internal class LiveInboxAndThreadsActions(
             }
             val handoffActions = when {
                 kind != InboxQueueKind.HANDOFF -> emptySet()
-                rawKind == "signin" -> setOf(InboxHandoffAction.OPENED, InboxHandoffAction.COMPLETED, InboxHandoffAction.CANCELLED)
-                else -> setOf(InboxHandoffAction.OPENED, InboxHandoffAction.COMPLETED, InboxHandoffAction.DECLINED, InboxHandoffAction.CANCELLED)
+                rawKind == "signin" -> setOf(
+                    InboxHandoffAction.OPENED,
+                    InboxHandoffAction.COMPLETED,
+                    InboxHandoffAction.DECLINED,
+                    InboxHandoffAction.CANCELLED,
+                )
+                else -> setOf(
+                    InboxHandoffAction.OPENED,
+                    InboxHandoffAction.COMPLETED,
+                    InboxHandoffAction.CANCELLED,
+                )
             }
             val decisionOptions = meta?.options.orEmpty().map { (id, label) ->
                 InboxDecisionOption(id = id, label = label, consequence = meta?.optionConsequences?.get(id))
@@ -173,7 +182,15 @@ internal class LiveInboxAndThreadsActions(
 
     override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult {
         val (transportEnv, machineRef) = resolveRefTransportAndMachine(ref)
+        val meta = runtime.inboxResolutionMeta(ref.itemId) ?: runtime.inboxResolutionMeta(ref.requestId)
+        val rawKind = meta?.rawKind?.lowercase().orEmpty()
         if (action == InboxHandoffAction.OPENED) {
+            // Host `handoff_take_over` strictly validates `RequestKind::Handoff` and refuses
+            // `RequestKind::Signin`, so opening a signin card only marks it locally.
+            if (rawKind == "signin") {
+                openedHandoffIds.update { it + ref.itemId }
+                return CoreActionResult.Accepted
+            }
             val params = JSONObject()
                 .put("threadId", ref.threadId)
                 .put("requestId", ref.requestId)
@@ -188,7 +205,9 @@ internal class LiveInboxAndThreadsActions(
             InboxHandoffAction.COMPLETED -> "accept"
             InboxHandoffAction.ALLOW_SESSION -> "acceptForSession"
             InboxHandoffAction.ALLOW_ALWAYS -> "acceptAlways"
-            InboxHandoffAction.DECLINED -> "decline"
+            // Host `resolve_request` accepts ONLY Accept|Cancel for RequestKind::Handoff (Decline is rejected),
+            // whereas RequestKind::Signin accepts Decline.
+            InboxHandoffAction.DECLINED -> if (rawKind == "handoff") "cancel" else "decline"
             InboxHandoffAction.CANCELLED -> "cancel"
             InboxHandoffAction.OPENED -> "accept"
         }

@@ -334,7 +334,9 @@ internal class LiveRichContentHost(
             runCatching {
                 val root = JSONObject(ok.value)
                 val payload = root.optJSONObject("assetUrl") ?: root
-                payload.optString("url").ifBlank { null }
+                val relativeUrl = if (payload.isNull("relativeUrl")) "" else payload.optString("relativeUrl", "")
+                val fallbackUrl = if (payload.isNull("url")) "" else payload.optString("url", "")
+                relativeUrl.ifBlank { fallbackUrl }.ifBlank { null }
             }.getOrNull()
         }
     }

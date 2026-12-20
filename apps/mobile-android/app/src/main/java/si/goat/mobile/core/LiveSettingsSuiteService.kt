@@ -456,7 +456,28 @@ internal class LiveSettingsSuiteService(
                 val ver = runCatching {
                     val root = JSONObject(res.value)
                     val payload = root.optJSONObject("fleetUpdateCheck") ?: root
-                    payload.optString("targetVersion").ifBlank { null }
+                    val servers = payload.optJSONArray("appAndServers")
+                    var candidate: String? = null
+                    if (servers != null) {
+                        var firstAvailable: String? = null
+                        for (i in 0 until servers.length()) {
+                            val entry = servers.optJSONObject(i) ?: continue
+                            if (!entry.optBoolean("updateAvailable", false)) continue
+                            val avail = if (entry.isNull("availableVersion")) "" else entry.optString("availableVersion", "").trim()
+                            if (avail.isEmpty()) continue
+                            val entryId = if (entry.isNull("id")) "" else entry.optString("id", "").trim()
+                            val nodeId = if (entry.isNull("nodeId")) "" else entry.optString("nodeId", "").trim()
+                            if (entry.optBoolean("isLocal", false) || entryId == environmentId || nodeId == environmentId) {
+                                candidate = avail
+                                break
+                            }
+                            if (firstAvailable == null) firstAvailable = avail
+                        }
+                        if (candidate == null) candidate = firstAvailable
+                    }
+                    candidate
+                        ?: (if (payload.isNull("targetVersion")) "" else payload.optString("targetVersion", "").trim())
+                            .ifBlank { null }
                 }.getOrNull()
                 M4CResult.Success(ver)
             }

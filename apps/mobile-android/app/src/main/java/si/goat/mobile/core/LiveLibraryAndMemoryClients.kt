@@ -26,7 +26,7 @@ internal class LiveLibraryAndMemoryClients(
     )
 
     private val botArtifactsByKey = ConcurrentHashMap<Pair<String, String>, ArtifactLookupEntry>()
-    private val subscribedMemoryEnvs = ConcurrentHashMap.newKeySet<String>()
+    private val subscribedMemorySocketByEnv = ConcurrentHashMap<String, String>()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -61,8 +61,8 @@ internal class LiveLibraryAndMemoryClients(
     // ---- GoatMemoryClient ----
 
     override suspend fun memoryStatus(environmentId: String): MemoryStatus? {
-        runtime.frames.memoryStatusFor(environmentId)?.let { return it }
-        if (runtime.isConnected(environmentId) && subscribedMemoryEnvs.add(environmentId)) {
+        val currentSocket = runtime.resolveAttachedSocket(environmentId)?.socketId
+        if (currentSocket != null && subscribedMemorySocketByEnv.put(environmentId, currentSocket) != currentSocket) {
             runtime.subscribeOnHost("ws:memory:$environmentId", environmentId, "subscribe_memory", null)
         }
         return runtime.frames.memoryStatusFor(environmentId)

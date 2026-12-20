@@ -1195,4 +1195,308 @@ class LiveTF4AndroidInterfacesInboxCommandValueTest {
         assertEquals(1, remoteProjs.value.size)
         assertEquals("/repo/goat", remoteProjs.value.first().path)
     }
+
+    @Test
+    fun cGateR1RegressionFixesCoverAllEightWireContracts() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        var now = 1_750_000_000_000L
+        bridge.rpcResponder = { req ->
+            val p = JSONObject(req.paramsJson)
+            when (req.method) {
+                "pull_request_get" -> true to JSONObject()
+                    .put(
+                        "pullRequestDetail",
+                        JSONObject()
+                            .put(
+                                "summary",
+                                JSONObject()
+                                    .put("id", "pr-888")
+                                    .put("repository", "goat-si/goat")
+                                    .put("number", 888)
+                                    .put("title", "Nested summary PR")
+                                    .put("url", "https://github.com/goat-si/goat/pull/888")
+                                    .put("headBranch", "feat/nested-summary")
+                                    .put("baseBranch", "goat2")
+                                    .put("state", "open")
+                                    .put("additions", 42)
+                                    .put("deletions", 7),
+                            )
+                            .put("body", "Detailed PR body")
+                            .put("headSha", "abc1234"),
+                    )
+                    .toString()
+                "workspace_asset_url" -> true to JSONObject()
+                    .put(
+                        "assetUrl",
+                        JSONObject()
+                            .put("relativeUrl", "/api/assets/real-wire-tok")
+                            .put("expiresAt", 1_750_000_900_000L),
+                    )
+                    .toString()
+                "fleet_update_check" -> true to JSONObject()
+                    .put(
+                        "fleetUpdateCheck",
+                        JSONObject().put(
+                            "appAndServers",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "env-hub-1")
+                                    .put("isLocal", true)
+                                    .put("updateAvailable", true)
+                                    .put("availableVersion", "2.9.0"),
+                            ),
+                        ),
+                    )
+                    .toString()
+                "read_page" -> true to JSONObject()
+                    .put("lines", JSONArray().put(JSONObject().put("seq", 5).put("type", "item.completed").put("item", JSONObject().put("id", "rm-1").put("type", "message").put("role", "assistant").put("text", "Remote page"))))
+                    .put("hasMore", false)
+                    .toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveClient(bridge, dispatcher, clockMs = { now })
+        runCurrent()
+
+        // 1. PullRequestDetail nested `summary` shape across all 3 parsers
+        val prHead = live.loadPullRequestHead("env-hub-1", "proj-goat", "goat-si/goat", 888) as CoreValueResult.Success
+        assertEquals("feat/nested-summary", prHead.value.headBranch)
+        assertEquals("https://github.com/goat-si/goat/pull/888", prHead.value.url)
+        val prRef = PullRequestRef("env-hub-1", "proj-goat", "goat-si/goat", 888)
+        val prDetail = live.loadPullRequestDetail(prRef) as CoreValueResult.Success
+        assertEquals("Nested summary PR", prDetail.value.title)
+        assertEquals("feat/nested-summary", prDetail.value.headBranch)
+        assertEquals("goat2", prDetail.value.baseBranch)
+        assertEquals("Detailed PR body", prDetail.value.body)
+        assertEquals("abc1234", prDetail.value.headSha)
+        assertEquals(42, prDetail.value.additions)
+        val devPrDetail = LiveGoatCoreClientDevParsers.parsePrDetail(
+            bridge.rpcResponder!!.invoke(
+                FakeNativeClientBridge.SentRpc("env-hub-1", "pull_request_get", "{}", null, "req-pr-dev"),
+            ).second,
+            "fallback",
+        )
+        assertEquals("Nested summary PR", devPrDetail.summary.title)
+        assertEquals("https://github.com/goat-si/goat/pull/888", devPrDetail.url)
+
+        // 2. CommandValue.assetUrl wire `relativeUrl` + `expiresAt`
+        val mint = live.mintNoteFileUrl("env-hub-1", "todo.md", null) as CoreValueResult.Success
+        assertEquals("/api/assets/real-wire-tok", mint.value.url)
+        assertEquals(1_750_000_900_000L, mint.value.expiresAtEpochMs)
+
+        // 3. loadNextCardPage continues list cursor with `kind: "list"` (never `kind: "next"`)
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "phone_hello")
+                .put("environmentId", "env-hub-1")
+                .put("capabilities", JSONArray().put("fleet_thread_pages/1"))
+                .toString(),
+        )
+        runCurrent()
+        bridge.sentSubscriptions.clear()
+        assertEquals(CoreActionResult.Accepted, live.loadMoreThreads())
+        val firstListSub = bridge.sentSubscriptions.last { it.topic == "subscribe_cards" }
+        assertEquals("list", JSONObject(firstListSub.paramsJson!!).getJSONObject("projectPage").getString("kind"))
+        val listSubId = "sub-${firstListSub.scopeId}"
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "card_page")
+                .put("subId", listSubId)
+                .put(
+                    "pages",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("parentThreadId", "parent-skip")
+                                .put("before", "subagent-cursor")
+                                .put("remaining", 4)
+                                .put("totalCount", 8),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("projectId", JSONObject.NULL)
+                                .put("before", "list-cursor-page-2")
+                                .put("remaining", 10)
+                                .put("totalCount", 60),
+                        ),
+                )
+                .toString(),
+        )
+        runCurrent()
+        bridge.sentSubscriptions.clear()
+        assertEquals(CoreActionResult.Accepted, live.loadMoreThreads())
+        val secondListSub = bridge.sentSubscriptions.last { it.topic == "subscribe_cards" }
+        val secondPageObj = JSONObject(secondListSub.paramsJson!!).getJSONObject("projectPage")
+        assertEquals("list", secondPageObj.getString("kind"))
+        assertEquals("list-cursor-page-2", secondPageObj.getString("before"))
+
+        // 4. Foreground probe uses matching self-owned subId on subscribe_host_status + unsubscribe (zero Rust mux leak)
+        bridge.sentSubscriptions.clear()
+        bridge.sentRawTextFrames.clear()
+        live.didEnterBackground()
+        now += 60_000L
+        live.didBecomeActive()
+        runCurrent()
+        assertTrue("Foreground probe must not leak Rust multiplexer subscriptions", bridge.sentSubscriptions.isEmpty())
+        val probeSubFrame = bridge.sentRawTextFrames
+            .map { JSONObject(it.second) }
+            .firstOrNull { it.optString("type") == "subscribe_host_status" }
+        assertNotNull("Foreground probe must send subscribe_host_status raw frame", probeSubFrame)
+        val probeSubId = probeSubFrame!!.getString("subId")
+        // Host responds with inbound frame -> healthy socket unsubscribes exact same probeSubId
+        now += 100L
+        bridge.emitInboundFrame("env-hub-1", "pen-env-hub-1-1", """{"type":"host_status","artifacts":true}""")
+        advanceTimeBy(6_000L)
+        runCurrent()
+        val unsubFrame = bridge.sentRawTextFrames
+            .map { JSONObject(it.second) }
+            .firstOrNull { it.optString("type") == "unsubscribe" && it.optString("subId") == probeSubId }
+        assertNotNull("Healthy probe must unsubscribe exact same subId", unsubFrame)
+
+        // 5. Inbox signin vs handoff validation rules
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "inbox")
+                .put(
+                    "items",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("id", "dec-signin-1")
+                                .put("kind", "signin")
+                                .put("title", "Sign in to GitHub")
+                                .put("recommended", JSONObject.NULL)
+                                .put("pending", JSONObject().put("threadId", "t-auth").put("requestId", "req-signin-1")),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("id", "dec-handoff-1")
+                                .put("kind", "handoff")
+                                .put("title", "Finish browser step")
+                                .put("pending", JSONObject().put("threadId", "t-ho").put("requestId", "req-ho-1")),
+                        ),
+                )
+                .toString(),
+        )
+        runCurrent()
+        val signinItem = live.inboxQueue.value.items.first { it.id == "dec-signin-1" }
+        val handoffItem = live.inboxQueue.value.items.first { it.id == "dec-handoff-1" }
+        assertNull("JSON null recommended must stay null, not \"null\"", signinItem.decisionRecommended)
+        assertTrue(InboxHandoffAction.DECLINED in signinItem.handoffActions)
+        assertFalse(InboxHandoffAction.DECLINED in handoffItem.handoffActions)
+        bridge.sentRpcs.clear()
+        val signinRef = InboxRequestRef("dec-signin-1", "env-hub-1", "t-auth", "req-signin-1", "env-hub-1")
+        assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(signinRef, InboxHandoffAction.OPENED))
+        assertTrue("OPENED on signin must NOT send handoff_take_over", bridge.sentRpcs.none { it.method == "handoff_take_over" })
+        runCurrent()
+        assertTrue(live.inboxQueue.value.items.first { it.id == "dec-signin-1" }.handoffOpened)
+        val handoffRef = InboxRequestRef("dec-handoff-1", "env-hub-1", "t-ho", "req-ho-1", "env-hub-1")
+        assertEquals(CoreActionResult.Accepted, live.respondInboxHandoff(handoffRef, InboxHandoffAction.DECLINED))
+        val hoResolve = bridge.sentRpcs.last { it.method == "resolve_request" }
+        assertEquals("cancel", JSONObject(hoResolve.paramsJson).getString("outcome"))
+
+        // 6. markThreadsRead sends real ThreadCard.appliedSeq (42) for unopened threads
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "card_changed")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "t-unopened")
+                        .put("title", "Unopened thread")
+                        .put("appliedSeq", 42)
+                        .put("unread", true)
+                        .put("settledOverride", "active"),
+                )
+                .toString(),
+        )
+        runCurrent()
+        bridge.sentRpcs.clear()
+        assertEquals(CoreActionResult.Accepted, live.markThreadsRead(listOf("env-hub-1::t-unopened"), 1_750_000_000_000L))
+        val markReadRpc = bridge.sentRpcs.last { it.method == "mark_read" }
+        assertEquals(42L, JSONObject(markReadRpc.paramsJson).getLong("seq"))
+
+        // 7. LiveSettingsSuiteService.checkEnvironmentUpdate parses fleetUpdateCheck.appAndServers
+        val upd = live.settingsSuite.checkEnvironmentUpdate("env-hub-1") as M4CResult.Success
+        assertEquals("2.9.0", upd.value)
+
+        // 8. Remote machine routing on card_removed, thread_event, thread_reset, and read_page
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "fleet_summary")
+                .put(
+                    "machines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("machine", JSONObject().put("nodeId", "peer-mini").put("name", "Mac Mini"))
+                            .put("isLocal", false)
+                            .put("state", "online"),
+                    ),
+                )
+                .toString(),
+        )
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "card_changed")
+                .put(
+                    "card",
+                    JSONObject()
+                        .put("id", "t-remote")
+                        .put("title", "Remote thread")
+                        .put("machine", JSONObject().put("nodeId", "peer-mini").put("name", "Mac Mini")),
+                )
+                .toString(),
+        )
+        runCurrent()
+        assertTrue(live.workspace.value.threads.any { it.id == "peer-mini::t-remote" })
+        bridge.sentRpcs.clear()
+        val remoteFlow = live.observeThread("peer-mini::t-remote")
+        runCurrent()
+        val remoteReadPage = bridge.sentRpcs.firstOrNull { it.method == "read_page" }
+        assertNotNull("Remote observeThread must route read_page via connected hub", remoteReadPage)
+        assertEquals("env-hub-1", remoteReadPage!!.environmentId)
+        assertEquals("peer-mini", JSONObject(remoteReadPage.paramsJson).getJSONObject("machine").getString("nodeId"))
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "t-remote")
+                .put("machine", JSONObject().put("nodeId", "peer-mini").put("name", "Mac Mini"))
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 9)
+                        .put("type", "item.completed")
+                        .put("item", JSONObject().put("id", "rm-ev-9").put("type", "assistant_message").put("text", "Hello from peer")),
+                )
+                .toString(),
+        )
+        runCurrent()
+        assertTrue(remoteFlow.value!!.items.any { it.id == "rm-ev-9" })
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "card_removed")
+                .put("threadId", "t-remote")
+                .put("machine", JSONObject().put("nodeId", "peer-mini").put("name", "Mac Mini"))
+                .toString(),
+        )
+        runCurrent()
+        assertFalse(live.workspace.value.threads.any { it.id == "peer-mini::t-remote" })
+    }
 }
