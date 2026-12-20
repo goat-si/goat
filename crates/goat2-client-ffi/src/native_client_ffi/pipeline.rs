@@ -35,7 +35,7 @@ use crate::workspace_ffi::WorkspaceHandle;
 
 pub(crate) const MAX_DIRTY_SHELL_CARDS: usize = 2_048;
 pub(crate) const MAX_KNOWN_SHELL_CARDS: usize = 4_096;
-pub(crate) const MAX_BUFFERED_VISIBLE_META: usize = 256;
+pub(crate) const MAX_ENV_EPOCHS: usize = 256;
 pub(crate) const MAX_ACTIVE_MARKDOWN_SLOTS: usize = 64;
 const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
 const MAX_PENDING_DB_BASELINES: usize = 128;
@@ -56,15 +56,6 @@ pub(crate) struct PendingWake {
     generation: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BufferedVisibleMeta {
-    pub(crate) item_id: String,
-    pub(crate) first_offset_utf16: u64,
-    pub(crate) stream_kind: Option<String>,
-    pub(crate) stream_epoch: u64,
-    pub(crate) is_final: bool,
-}
-
 pub(crate) struct RuntimeState {
     pub(crate) runtime: NativeClientRuntime,
     next_listener_id: u64,
@@ -74,7 +65,6 @@ pub(crate) struct RuntimeState {
     touch_seq: u64,
     pub(crate) dirty_shell_cards: BTreeMap<(String, String), (u64, FfiShellCard)>,
     pub(crate) known_shell_cards: BTreeMap<(String, String), (u64, bool, bool)>,
-    pub(crate) buffered_visible_meta: BTreeMap<(String, String), (u64, BufferedVisibleMeta)>,
     stream_epochs: BTreeMap<(String, String), (u64, u64)>,
     env_min_epochs: BTreeMap<String, (u64, u64)>,
     global_min_epoch: u64,
@@ -92,7 +82,6 @@ impl RuntimeState {
             touch_seq: 0,
             dirty_shell_cards: BTreeMap::new(),
             known_shell_cards: BTreeMap::new(),
-            buffered_visible_meta: BTreeMap::new(),
             stream_epochs: BTreeMap::new(),
             env_min_epochs: BTreeMap::new(),
             global_min_epoch: 0,
@@ -188,7 +177,7 @@ impl RuntimeState {
                 *existing = epoch;
             }
         } else {
-            if self.env_min_epochs.len() >= MAX_BUFFERED_VISIBLE_META
+            if self.env_min_epochs.len() >= MAX_ENV_EPOCHS
                 && let Some(oldest) = self
                     .env_min_epochs
                     .iter()
@@ -212,49 +201,9 @@ impl RuntimeState {
         self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
     }
 
-    pub(crate) fn upsert_buffered_visible_meta(
-        &mut self,
-        key: (String, String),
-        item_id: String,
-        first_offset_utf16: u64,
-        stream_kind: Option<String>,
-        stream_epoch: u64,
-        is_final: bool,
-    ) {
-        let touch = self.next_touch();
-        if let Some((entry_touch, meta)) = self.buffered_visible_meta.get_mut(&key)
-            && meta.stream_epoch == stream_epoch
-        {
-            *entry_touch = touch;
-            meta.is_final |= is_final;
-            if meta.stream_kind.is_none() {
-                meta.stream_kind = stream_kind;
-            }
-            return;
-        }
-        if !self.buffered_visible_meta.contains_key(&key)
-            && self.buffered_visible_meta.len() >= MAX_BUFFERED_VISIBLE_META
-            && let Some(oldest) = self
-                .buffered_visible_meta
-                .iter()
-                .min_by_key(|(_, (t, _))| *t)
-                .map(|(k, _)| k.clone())
-        {
-            self.buffered_visible_meta.remove(&oldest);
-        }
-        self.buffered_visible_meta.insert(
-            key,
-            (
-                touch,
-                BufferedVisibleMeta {
-                    item_id,
-                    first_offset_utf16,
-                    stream_kind,
-                    stream_epoch,
-                    is_final,
-                },
-            ),
-        );
+    #[cfg(test)]
+    pub(crate) fn stream_epochs_len(&self) -> usize {
+        self.stream_epochs.len()
     }
 
     pub(crate) fn push_deferred_supervisor_command(&mut self, cmd: FfiSupervisorCommand) {
@@ -297,8 +246,8 @@ pub(crate) struct ActiveMarkdownSlot {
 }
 
 /// Bounded per-`(environment_id, thread_id)` active streaming Markdown table with monotonic
-/// stream-epoch fencing preventing any cross-environment, cross-thread, or concurrent
-/// flush-vs-finish TOCTOU bleed without ever nesting locks.
+/// stream-epoch fencing and item-scoped completion fencing preventing any cross-environment,
+/// cross-thread, or concurrent flush-vs-finish TOCTOU bleed without ever nesting locks.
 #[derive(Default)]
 pub(crate) struct ActiveMarkdownMap {
     touch_seq: u64,
@@ -306,6 +255,10 @@ pub(crate) struct ActiveMarkdownMap {
     min_epochs: BTreeMap<(String, String), (u64, u64)>,
     env_min_epochs: BTreeMap<String, (u64, u64)>,
     global_min_epoch: u64,
+    /// Per-item completion fence `(environment_id, thread_id, item_id) -> (touch, completed_epoch)`
+    /// so `item.completed` fences only the completed item without disturbing sibling items or
+    /// bumping the thread-wide `stream_epoch`.
+    completed_items: BTreeMap<(String, String, String), (u64, u64)>,
 }
 
 impl ActiveMarkdownMap {
@@ -322,6 +275,42 @@ impl ActiveMarkdownMap {
         let key_min = self.min_epochs.get(key).map_or(0, |(_, e)| *e);
         let env_min = self.env_min_epochs.get(&key.0).map_or(0, |(_, e)| *e);
         key_min.max(env_min).max(self.global_min_epoch)
+    }
+
+    pub(crate) fn is_item_fenced(
+        &self,
+        key: &(String, String),
+        item_id: &str,
+        stream_epoch: u64,
+    ) -> bool {
+        if stream_epoch < self.min_epoch_for(key) {
+            return true;
+        }
+        self.completed_items
+            .get(&(key.0.clone(), key.1.clone(), item_id.to_owned()))
+            .is_some_and(|(_, completed_epoch)| *completed_epoch >= stream_epoch)
+    }
+
+    fn record_completed_item(&mut self, key: &(String, String), item_id: &str, stream_epoch: u64) {
+        let item_key = (key.0.clone(), key.1.clone(), item_id.to_owned());
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.completed_items.get_mut(&item_key) {
+            *entry_touch = touch;
+            if stream_epoch > *existing {
+                *existing = stream_epoch;
+            }
+            return;
+        }
+        if self.completed_items.len() >= MAX_KNOWN_SHELL_CARDS
+            && let Some(oldest) = self
+                .completed_items
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.completed_items.remove(&oldest);
+        }
+        self.completed_items.insert(item_key, (touch, stream_epoch));
     }
 
     fn record_min_epoch(&mut self, key: (String, String), epoch: u64) {
@@ -357,6 +346,8 @@ impl ActiveMarkdownMap {
         epoch: u64,
     ) -> Option<ActiveMarkdownSlot> {
         self.record_min_epoch(key.clone(), epoch);
+        self.completed_items
+            .retain(|(env, thr, _), (_, e)| !(env == &key.0 && thr == &key.1 && *e < epoch));
         if self
             .slots
             .get(key)
@@ -368,28 +359,34 @@ impl ActiveMarkdownMap {
         }
     }
 
-    /// Conditionally fence and remove `(environment_id, thread_id)` when `force_fence` is true or
-    /// when an existing slot at `< epoch` satisfies `predicate`. Returns `(removed_slot, fenced)`.
-    pub(crate) fn fence_key_if(
+    /// Item-scoped completion fence: records `(key, item_id)` completed at `stream_epoch` without
+    /// advancing the thread-wide epoch (so sibling buffered/live items continue undisturbed) and
+    /// removes the active markdown slot if it belongs to `item_id` or `is_assistant_message`.
+    pub(crate) fn finish_item(
         &mut self,
         key: &(String, String),
-        epoch: u64,
-        force_fence: bool,
-        predicate: impl FnOnce(&ActiveMarkdownSlot) -> bool,
-    ) -> (Option<ActiveMarkdownSlot>, bool) {
-        let matched = self
-            .slots
-            .get(key)
-            .is_some_and(|(_, slot)| slot.stream_epoch < epoch && predicate(slot));
-        if force_fence || matched {
-            self.record_min_epoch(key.clone(), epoch);
+        item_id: &str,
+        is_assistant_message: bool,
+        stream_epoch: u64,
+    ) -> Option<ActiveMarkdownSlot> {
+        self.record_completed_item(key, item_id, stream_epoch);
+        let matches = self.slots.get(key).is_some_and(|(_, slot)| {
+            slot.stream_epoch <= stream_epoch
+                && (is_assistant_message
+                    || slot.item_id.is_none()
+                    || slot.item_id.as_deref() == Some(item_id))
+        });
+        if !matches {
+            return None;
         }
-        let removed = if matched {
-            self.slots.remove(key).map(|(_, slot)| slot)
-        } else {
-            None
-        };
-        (removed, force_fence || matched)
+        let removed = self.slots.remove(key).map(|(_, slot)| slot);
+        if let Some(ref slot) = removed
+            && let Some(ref slot_item_id) = slot.item_id
+            && slot_item_id != item_id
+        {
+            self.record_completed_item(key, slot_item_id, slot.stream_epoch);
+        }
+        removed
     }
 
     pub(crate) fn fence_environment(
@@ -404,7 +401,7 @@ impl ActiveMarkdownMap {
                 *existing = epoch;
             }
         } else {
-            if self.env_min_epochs.len() >= MAX_BUFFERED_VISIBLE_META
+            if self.env_min_epochs.len() >= MAX_ENV_EPOCHS
                 && let Some(oldest) = self
                     .env_min_epochs
                     .iter()
@@ -418,6 +415,8 @@ impl ActiveMarkdownMap {
         }
         self.min_epochs
             .retain(|(env, _), (_, e)| !(env == environment_id && *e < epoch));
+        self.completed_items
+            .retain(|(env, _, _), (_, e)| !(env == environment_id && *e < epoch));
 
         let keys: Vec<(String, String)> = self
             .slots
@@ -440,6 +439,7 @@ impl ActiveMarkdownMap {
         }
         self.min_epochs.retain(|_, (_, e)| *e >= epoch);
         self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
+        self.completed_items.retain(|_, (_, e)| *e >= epoch);
 
         let keys: Vec<(String, String)> = self
             .slots
@@ -482,8 +482,8 @@ impl ActiveMarkdownMap {
         removed
     }
 
-    /// Atomically check `stream_epoch >= min_epoch_for(&key)` under the `active_markdown` lock,
-    /// rejecting any stale chunk racing with a finish/reset/surface-switch/socket-close.
+    /// Atomically check both thread-wide `min_epoch_for(&key)` AND per-item `completed_items`
+    /// under the `active_markdown` lock, rejecting any stale chunk racing with finish/reset/switch.
     pub(crate) fn upsert_for_chunk_fenced(
         &mut self,
         key: (String, String),
@@ -491,7 +491,7 @@ impl ActiveMarkdownMap {
         next_offset_utf16: u64,
         stream_epoch: u64,
     ) -> Option<Arc<StreamingMarkdownSession>> {
-        if stream_epoch < self.min_epoch_for(&key) {
+        if self.is_item_fenced(&key, item_id, stream_epoch) {
             return None;
         }
         let touch = self.next_touch();
