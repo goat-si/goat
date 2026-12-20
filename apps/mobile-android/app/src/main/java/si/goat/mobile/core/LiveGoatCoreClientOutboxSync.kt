@@ -495,7 +495,7 @@ internal class LiveGoatCoreClientOutboxSync(
                 else -> {
                     var i = start
                     while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
-                    i
+                    if (i == start) -1 else i
                 }
             }
         }

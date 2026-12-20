@@ -230,13 +230,21 @@ internal class LiveTerminalFrameState(
     fun observeSession(sessionId: String): StateFlow<TerminalSessionItem?> {
         val flushed = synchronized(lock) {
             buffers[sessionId]?.let { buf ->
-                flushBufferOutputLocked(buf, clockMs())
-                buf.session
+                val didFlush = flushBufferOutputLocked(buf, clockMs())
+                val gen = if (didFlush) revisionCounter.incrementAndGet() else null
+                buf.session to gen
             }
         }
-        val flow = sessionFlows.computeIfAbsent(sessionId) { MutableStateFlow(flushed) }
-        if (flushed != null && flow.value !== flushed) {
-            flow.value = flushed
+        val flow = sessionFlows.computeIfAbsent(sessionId) { MutableStateFlow(flushed?.first) }
+        if (flushed != null) {
+            val (item, gen) = flushed
+            if (gen != null) {
+                publish(item, gen)
+            } else if (flow.value == null) {
+                synchronized(publishLock) {
+                    if (flow.value == null) flow.value = item
+                }
+            }
         }
         return flow.asStateFlow()
     }
@@ -259,7 +267,7 @@ internal class LiveTerminalFrameState(
         threadId: String?,
         preferredActiveId: String? = null,
     ): TerminalSnapshot {
-        val flushedItems = ArrayList<TerminalSessionItem>()
+        val flushedItems = ArrayList<Pair<TerminalSessionItem, Long>>()
         val snapshot = synchronized(lock) {
             val nowMs = clockMs()
             val rawTid = threadId?.let { HostScopedThreadId.parse(it).threadId }.orEmpty()
@@ -270,7 +278,7 @@ internal class LiveTerminalFrameState(
                 val threadOk = rawTid.isEmpty() || s.threadId.isBlank() || HostScopedThreadId.parse(s.threadId).threadId == rawTid
                 if (envOk && threadOk) {
                     if (flushBufferOutputLocked(buf, nowMs)) {
-                        flushedItems.add(buf.session)
+                        flushedItems.add(buf.session to revisionCounter.incrementAndGet())
                     }
                     matching.add(buf.session)
                 }
@@ -284,12 +292,12 @@ internal class LiveTerminalFrameState(
                 sessions = matching,
             )
         }
-        for (item in flushedItems) publish(item)
+        for ((item, gen) in flushedItems) publish(item, gen)
         return snapshot
     }
 
     fun seedSessions(environmentId: String, sessions: List<TerminalSessionItem>) {
-        val updated = ArrayList<TerminalSessionItem>(sessions.size)
+        val updated = ArrayList<Pair<TerminalSessionItem, Long>>(sessions.size)
         synchronized(lock) {
             for (raw in sessions) {
                 val seeded = if (raw.environmentId.isBlank() && environmentId.isNotBlank()) {
@@ -303,7 +311,7 @@ internal class LiveTerminalFrameState(
                     buf.committedLines.addAll(seeded.outputLines)
                     buf.lineCounter = seeded.outputLines.size.toLong()
                     buffers[seeded.sessionId] = buf
-                    updated.add(seeded)
+                    updated.add(seeded to revisionCounter.incrementAndGet())
                 } else {
                     flushBufferOutputLocked(existing, clockMs())
                     val merged = existing.session.copy(
@@ -319,11 +327,11 @@ internal class LiveTerminalFrameState(
                         ),
                     )
                     existing.session = merged
-                    updated.add(merged)
+                    updated.add(merged to revisionCounter.incrementAndGet())
                 }
             }
         }
-        for (item in updated) publish(item)
+        for ((item, gen) in updated) publish(item, gen)
     }
 
     fun seedSession(environmentId: String, session: TerminalSessionItem): TerminalSessionItem {

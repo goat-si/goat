@@ -760,6 +760,10 @@ class AndroidPerfBTransportRpcTest {
         assertEquals(1, extractedNested.size)
         assertEquals("o3", extractedNested[0].getJSONObject("engine").getJSONObject("modelSelection").getString("model"))
 
+        // Malformed JSON must terminate cleanly without hanging
+        assertEquals(emptyList<JSONObject>(), LiveGoatCoreClientOutboxSync.extractModelLifecycleLines("""{"lines":[}]}"""))
+        assertNull(UniFFIPenSocketProxy.extractTopLevelFrameType("""{"a":},"type":"ping"}"""))
+
         // P1-3: Unsubscribe works both after background->foreground and on direct Thread A -> Thread B navigation
         val dispatcher = UnconfinedTestDispatcher(testScheduler)
         val bridge = FakeNativeClientBridge()

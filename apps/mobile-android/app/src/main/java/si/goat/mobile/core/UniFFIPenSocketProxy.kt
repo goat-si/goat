@@ -283,7 +283,7 @@ internal object UniFFIPenSocketProxy {
             else -> {
                 var i = start
                 while (i < len && s[i] != ',' && s[i] != '}' && s[i] != ']' && s[i] > ' ') i++
-                i
+                if (i == start) -1 else i
             }
         }
     }

@@ -97,6 +97,7 @@ internal class LiveGoatCoreClientFrames(
     private var paginationDirty = false
     private var cardsSnapshotGen = 0L
     private var lastPublishedCardsGen = 0L
+    private var lastPublishedPaginationGen = 0L
     private var cardsPublishJob: Job? = null
     private val cardsByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadSummary>>()
 
@@ -819,9 +820,13 @@ internal class LiveGoatCoreClientFrames(
             null
         }
         synchronized(cardsPublishLock) {
-            if (snapshotGen < lastPublishedCardsGen) return
-            lastPublishedCardsGen = snapshotGen
             if (sorted != null) {
+                if (snapshotGen < lastPublishedCardsGen) return
+                lastPublishedCardsGen = snapshotGen
+                val applyPagination = doPagination && snapshotGen >= lastPublishedPaginationGen
+                if (applyPagination) {
+                    lastPublishedPaginationGen = snapshotGen
+                }
                 publishCardsCount.incrementAndGet()
                 val metaSnapshot = allMeta ?: emptyMap()
                 if (_threadsListMetadata.value != metaSnapshot) {
@@ -832,20 +837,23 @@ internal class LiveGoatCoreClientFrames(
                         cachedThreadsCount = sorted.size,
                         durableMetadataPreserved = true,
                     )
+                    val targetPagination = if (applyPagination) nextCursor else current.threadPagination
                     if (current.threads == sorted &&
                         current.cacheSummary == nextCacheSummary &&
-                        current.threadPagination == nextCursor
+                        current.threadPagination == targetPagination
                     ) {
                         current
                     } else {
                         current.copy(
                             threads = sorted,
                             cacheSummary = nextCacheSummary,
-                            threadPagination = nextCursor,
+                            threadPagination = targetPagination,
                         )
                     }
                 }
             } else if (doPagination) {
+                if (snapshotGen < lastPublishedPaginationGen) return
+                lastPublishedPaginationGen = snapshotGen
                 workspaceFlow.update { current ->
                     if (current.threadPagination == nextCursor) current else current.copy(threadPagination = nextCursor)
                 }
