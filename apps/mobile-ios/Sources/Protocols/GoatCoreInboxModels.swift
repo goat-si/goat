@@ -17,6 +17,7 @@ public enum InboxApprovalDecision: String, Sendable, Equatable, Hashable, Codabl
     case accept
     case acceptForSession
     case decline
+    case cancel
 }
 
 public struct InboxApprovalOption: Sendable, Equatable, Hashable, Codable {

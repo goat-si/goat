@@ -197,6 +197,7 @@ extension LiveGoatCoreClient {
                 cursor: nil
             )
         }
+        sendCurrentClientPresence(socketID: socketID)
     }
 
     func notifyWorkspaceChanged() {
@@ -474,6 +475,7 @@ extension LiveGoatCoreClient {
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
                 if wasActive {
+                    presenceAndPush.clearSocket(socketID)
                     frames.memory.clear(envID, socketID: socketID)
                     frames.livePreview.handleDisconnected(environmentID: envID)
                     frames.botSettings.cancelHostStatusWaiters(for: envID)

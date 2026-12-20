@@ -231,7 +231,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     private let handle: NativeClientHandle
-    private let pairingService: GoatClientCore.PenPairingService
+    let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
     var penHttpMediaStorage: PenHttpMedia?

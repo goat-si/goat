@@ -110,8 +110,12 @@ public struct InboxRoutes {
             answerUserInput: { decisionID, answers in
                 try await workspace.client.answerDecision(decisionID: decisionID, answers: answers)
             },
-            answerSecretRequest: nil,
-            respondHandoff: nil
+            answerSecretRequest: { decisionID, submission in
+                try await workspace.client.answerSecretRequest(decisionID: decisionID, submission: submission)
+            },
+            respondHandoff: { decisionID, response in
+                try await workspace.client.respondHandoff(decisionID: decisionID, response: response)
+            }
         )
         routes.addEnvironmentAvailable = { navigator.canOpen(.settingsEnvironmentNew) }
         routes.machineFilterIsShared = true

@@ -101,6 +101,101 @@ public enum GoatDeepLink: Equatable, Sendable {
             || lower == "settings/auth" || lower == "settings/waitlist"
     }
 
+    /// Parses an APNs or local notification `userInfo` payload into a routable `GoatDeepLink`.
+    /// Returns `nil` for test notifications, silent dismiss payloads, blocked external approval links, or unknown payloads.
+    public static func fromNotificationUserInfo(_ userInfo: [AnyHashable: Any]) -> GoatDeepLink? {
+        if isSilentNotificationDismiss(userInfo) { return nil }
+        let payload = flattenedNotificationPayload(userInfo)
+        let kind = (payload["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if kind == SettingsTestNotification.kind { return nil }
+
+        for urlKey in ["url", "deepLink", "deep_link", "link"] {
+            if let rawURL = (payload[urlKey] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !rawURL.isEmpty {
+                guard !isBlockedExternalApprovalDeepLink(rawURL),
+                      let url = URL(string: rawURL),
+                      let scheme = url.scheme?.lowercased(),
+                      PairingLinkParser.acceptedPairLinkSchemes.contains(scheme) || acceptsScheme(scheme) else {
+                    return nil
+                }
+                return parse(url)
+            }
+        }
+
+        let envID = firstNonEmptyString(in: payload, keys: ["environmentId", "environment_id", "machineId", "machine_id", "nodeId", "node_id"]) ?? ""
+        if let threadID = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"]) {
+            let scoped = envID.isEmpty ? threadID : HostScopedThreadID.format(environmentID: envID, threadID: threadID)
+            let resolvedEnv = envID.isEmpty ? (HostScopedThreadID.environmentID(from: threadID) ?? "") : envID
+            return .detail(.thread(.existing(GoatThreadRef(environmentId: resolvedEnv, threadId: scoped))))
+        }
+        if let botID = firstNonEmptyString(in: payload, keys: ["botId", "bot_id"]) {
+            let path = envID.isEmpty ? "bots" : "bot/\(envID)/\(botID)"
+            return parse(path: path) ?? .tab(.bots)
+        }
+        if kind == "needs_you" || firstNonEmptyString(in: payload, keys: ["requestId", "request_id"]) != nil {
+            return .tab(.inbox)
+        }
+        return nil
+    }
+
+    /// True when an APNs or local notification payload is a silent dismiss doorbell (never presented as a banner).
+    public static func isSilentNotificationDismiss(_ userInfo: [AnyHashable: Any]) -> Bool {
+        let payload = flattenedNotificationPayload(userInfo)
+        let kind = ((payload["type"] as? String) ?? (payload["kind"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if kind == "dismiss" || kind == "notification_dismissed" || kind == "silent_dismiss" {
+            return true
+        }
+        let reason = (payload["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return reason == "request_resolved" || reason == "thread_read"
+    }
+
+    /// Extracts `(threadID, requestID, badgeCount)` from a silent dismiss payload.
+    public static func notificationDismissIdentifiers(
+        from userInfo: [AnyHashable: Any]
+    ) -> (threadID: String?, requestID: String?, badgeCount: Int?) {
+        let payload = flattenedNotificationPayload(userInfo)
+        let threadID = firstNonEmptyString(in: payload, keys: ["threadId", "thread_id"])
+        let requestID = firstNonEmptyString(in: payload, keys: ["requestId", "request_id"])
+        let badgeCount: Int? = {
+            if let num = payload["badgeCount"] as? Int { return max(0, num) }
+            if let num = payload["badge"] as? Int { return max(0, num) }
+            if let aps = userInfo["aps"] as? [AnyHashable: Any], let num = aps["badge"] as? Int {
+                return max(0, num)
+            }
+            return nil
+        }()
+        return (threadID, requestID, badgeCount)
+    }
+
+    private static func flattenedNotificationPayload(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
+        var out: [String: Any] = [:]
+        if let nested = userInfo["data"] as? [AnyHashable: Any] {
+            for (k, v) in nested {
+                if let key = k as? String { out[key] = v }
+            }
+        }
+        if let nested = userInfo["goat"] as? [AnyHashable: Any] {
+            for (k, v) in nested {
+                if let key = k as? String { out[key] = v }
+            }
+        }
+        for (k, v) in userInfo {
+            if let key = k as? String, key != "aps" { out[key] = v }
+        }
+        return out
+    }
+
+    private static func firstNonEmptyString(in dict: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let raw = dict[key] as? String {
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
+    }
+
     /// RN keeps the link's params as the draft, minus the checkout (`branch`, `worktreePath`) that the draft
     /// screen takes from the draft itself.
     private static func draftLink(segments: [String], query: [String: String]) -> GoatDeepLink? {

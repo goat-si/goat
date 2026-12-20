@@ -301,5 +301,47 @@ extension UniFFINativeClientBridge {
         let data = (try? Data(contentsOf: sinkURL)) ?? Data()
         return PenHttpBinaryResponse(status: meta.status, contentType: meta.contentType, data: data)
     }
+
+    public func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        _ = try pairingService.registerPushDevice(
+            noiseKeyB64: noiseKeyB64,
+            baseUrl: baseUrl,
+            accountId: accountId,
+            deviceId: deviceId,
+            platform: platform,
+            pushToken: pushToken,
+            environment: environment,
+            entitlement: entitlement,
+            timeoutMs: timeoutMs
+        )
+    }
+
+    public func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        try pairingService.unregisterPushDevice(
+            noiseKeyB64: noiseKeyB64,
+            baseUrl: baseUrl,
+            accountId: accountId,
+            deviceId: deviceId,
+            entitlement: entitlement,
+            timeoutMs: timeoutMs
+        )
+    }
     #endif
 }

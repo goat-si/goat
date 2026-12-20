@@ -345,7 +345,11 @@ enum LiveGoatCoreClientPairing {
             throw CancellationError()
         }
         let phoneIdentity = try loadOrCreatePhoneIdentity(bridge: bridge, store: store)
-        let dialRelays = qr.relays.isEmpty ? bridge.compiledRelays() : qr.relays
+        let dialRelays = Self.resolvedRelays(
+            relays: qr.relays,
+            direct: qr.direct,
+            compiledRelays: bridge.compiledRelays()
+        ).relays
         GoatCoreLog.info("Pen pairing dial started nodeId=\(qr.nodeID) service=goat2 relays=\(dialRelays.count) direct=\(qr.direct.count)")
         let dial = PenPairingDialRequest(
             nodeID: qr.nodeID,
@@ -506,13 +510,30 @@ enum LiveGoatCoreClientPairing {
         )
     }
 
+    static func resolvedRelays(
+        relays: [String],
+        direct: [String],
+        compiledRelays: [String]
+    ) -> (relays: [String], fallbackRelays: [String]) {
+        if relays.isEmpty && !direct.isEmpty {
+            // Relay-free direct LAN / Tailscale pairing must never inject fallback public relays.
+            return ([], [])
+        }
+        let fallback = compiledRelays.isEmpty ? PairingLinkParser.defaultPenRelays : compiledRelays
+        return (relays.isEmpty ? fallback : relays, fallback)
+    }
+
     static func openSocketRequest(
         for machine: PersistedPairedMachineRecord,
         generation: UInt64,
         localNoiseKeyB64: String,
         compiledRelays: [String] = PairingLinkParser.defaultPenRelays
     ) -> PenOpenSocketRequest {
-        let fallback = compiledRelays.isEmpty ? PairingLinkParser.defaultPenRelays : compiledRelays
+        let resolved = resolvedRelays(
+            relays: machine.relays,
+            direct: machine.direct,
+            compiledRelays: compiledRelays
+        )
         return PenOpenSocketRequest(
             socketID: "pen-\(machine.environmentID)-\(generation)",
             generation: generation,
@@ -520,8 +541,8 @@ enum LiveGoatCoreClientPairing {
             remoteNoisePubB64: machine.remoteNoisePubB64,
             localNoiseKeyB64: localNoiseKeyB64,
             localSignKeyB64: "",
-            relays: machine.relays.isEmpty ? fallback : machine.relays,
-            fallbackRelays: fallback,
+            relays: resolved.relays,
+            fallbackRelays: resolved.fallbackRelays,
             direct: machine.direct,
             service: "goat2",
             wsPath: "/ws",

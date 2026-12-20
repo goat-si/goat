@@ -15,6 +15,10 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let identity: GoatAppIdentity
     let frames = LiveGoatCoreClientFrames()
     let historyPages = ThreadHistoryPageStore()
+    let fileTreeCache = LiveFileTreeCache()
+    let presenceAndPush = LivePresenceAndPushState()
+    var cachedDiffRefsByKey: [String: (from: String?, to: String?)] = [:]
+    var cachedDiffFileMetaByKey: [String: (changeType: String, oldPath: String)] = [:]
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
@@ -128,6 +132,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             guard let self else { return }
             self.updateCachedTerminalStatus(environmentID: envID, sessionID: termID, status: status, exitCode: exitCode)
             self.notifyTerminalsChanged()
+        }
+        frames.onPushTargetUpdated = { [weak self] envID, target in
+            self?.handlePushTargetAdvertised(environmentID: envID, target: target)
+        }
+        frames.onNotificationDismissed = { [weak self] envID, socketID, event in
+            self?.handleNotificationDismissedFrame(environmentID: envID, socketID: socketID, event: event)
         }
         bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
             guard let self else { return }
@@ -296,6 +306,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         historyPages.clearEnvironment(id)
         clearCachedTerminals(environmentID: id)
         notifyTerminalsChanged()
+        fileTreeCache.clearEnvironment(id)
+        presenceAndPush.clearEnvironment(id)
         lock.withLock {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
@@ -556,6 +568,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
+        if let serverResult = await searchThreadsViaServerIfAvailable(query: query) {
+            return serverResult
+        }
         // C-Gate P1-2: `cardsByEnv` is keyed by transport environment ID, while relayed fleet peer cards
         // carry their own `summary.machineID`. Filter by `summary.machineID` so fleet peer queries return
         // relayed cards instead of `[]`.

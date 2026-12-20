@@ -10,6 +10,9 @@ public struct PullRequestInlineCommentContentView: View {
     public let bodyText: String
     public let isEditing: Bool
     public let isStale: Bool
+    public let isBusy: Bool
+    public let onDelete: (() -> Void)?
+    public let onSave: (() -> Void)?
 
     public init(
         number: Int,
@@ -18,7 +21,10 @@ public struct PullRequestInlineCommentContentView: View {
         code: String,
         bodyText: String,
         isEditing: Bool = false,
-        isStale: Bool = false
+        isStale: Bool = false,
+        isBusy: Bool = false,
+        onDelete: (() -> Void)? = nil,
+        onSave: (() -> Void)? = nil
     ) {
         self.number = number
         self.path = path
@@ -27,10 +33,13 @@ public struct PullRequestInlineCommentContentView: View {
         self.bodyText = bodyText
         self.isEditing = isEditing
         self.isStale = isStale
+        self.isBusy = isBusy
+        self.onDelete = onDelete
+        self.onSave = onSave
     }
 
     public var body: some View {
-        let canSave = !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isStale
+        let canSave = !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isStale && !isBusy
         return VStack(alignment: .leading, spacing: GoatTokens.Layout.sectionSpacing) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(PRReviewRules.inlineCommentTitle(isEditing: isEditing))
@@ -68,9 +77,13 @@ public struct PullRequestInlineCommentContentView: View {
                     .foregroundStyle(palette.danger.color)
             }
             if isEditing {
-                GoatSecondaryButton(PRReviewRules.deleteDraftTitle, isDestructive: true) {}
+                GoatSecondaryButton(PRReviewRules.deleteDraftTitle, isDestructive: true, isDisabled: isBusy) {
+                    onDelete?()
+                }
             }
-            GoatPrimaryButton(PRReviewRules.saveTitle(isBusy: false), isFullWidth: true, isDisabled: !canSave) {}
+            GoatPrimaryButton(PRReviewRules.saveTitle(isBusy: isBusy), isFullWidth: true, isDisabled: !canSave) {
+                onSave?()
+            }
         }
         .padding(GoatTokens.Layout.screenHorizontalPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

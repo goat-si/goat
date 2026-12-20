@@ -12,10 +12,18 @@ extension LiveGoatCoreClient {
             "scope": Self.wireDiffScope(scope),
         ])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff", paramsJSON: params)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let filesArr = (root?["files"] as? [[String: Any]]) ?? []
+        let diffObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["diff"])
+        let fromRef = (diffObj?["from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let toRef = (diffObj?["to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if fromRef != nil || toRef != nil {
+            let refKey = "\(envID)::\(rawThreadID)::\(scope.rawValue)"
+            lock.withLock { cachedDiffRefsByKey[refKey] = (from: fromRef, to: toRef) }
+        }
+        let filesArr = (diffObj?["files"] as? [[String: Any]]) ?? []
         var totalAdd = 0
         var totalDel = 0
+        let reviewedSet = lock.withLock { reviewedDiffKeys }
+        var fileMetaUpdates: [String: (changeType: String, oldPath: String)] = [:]
         let files: [DiffFileSummaryItem] = filesArr.compactMap { dict in
             guard let path = (dict["path"] as? String) ?? (dict["newPath"] as? String), !path.isEmpty else {
                 return nil
@@ -24,90 +32,136 @@ extension LiveGoatCoreClient {
             let del = (dict["deletions"] as? Int) ?? 0
             totalAdd += add
             totalDel += del
-            let statusStr = ((dict["status"] as? String) ?? (dict["changeType"] as? String) ?? "modified").lowercased()
+            let rawChangeType = (dict["changeType"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusStr = ((dict["status"] as? String) ?? rawChangeType ?? "modified").lowercased()
             let status: DiffFileStatus
             switch statusStr {
-            case "added", "a": status = .added
+            case "added", "a", "new": status = .added
             case "deleted", "d": status = .deleted
-            case "renamed", "r": status = .renamed
+            case "renamed", "r", "rename-pure", "rename-changed": status = .renamed
             case "binary", "b": status = .binary
             default: status = .modified
             }
+            let wireChangeType: String = {
+                if let rawChangeType, ["change", "rename-pure", "rename-changed", "new", "deleted"].contains(rawChangeType) {
+                    return rawChangeType
+                }
+                switch status {
+                case .added: return "new"
+                case .deleted: return "deleted"
+                case .renamed: return "rename-changed"
+                case .modified, .binary: return "change"
+                }
+            }()
+            let oldPath = (dict["previousPath"] as? String) ?? (dict["oldPath"] as? String)
+            fileMetaUpdates["\(envID)::\(rawThreadID)::\(scope.rawValue)::\(path)"] = (
+                changeType: wireChangeType,
+                oldPath: oldPath ?? path
+            )
+            let isBinary = (dict["binary"] as? Bool) ?? (dict["isBinary"] as? Bool) ?? (status == .binary)
+            let reviewKey = "\(envID)::\(scope.rawValue)::\(path)"
+            let reviewed = (dict["reviewed"] as? Bool) ?? reviewedSet.contains(reviewKey)
             return DiffFileSummaryItem(
                 path: path,
-                oldPath: dict["oldPath"] as? String,
+                oldPath: oldPath,
                 status: status,
                 additions: add,
                 deletions: del,
-                isBinary: (dict["isBinary"] as? Bool) ?? (status == .binary),
+                isBinary: isBinary,
                 isTruncated: (dict["isTruncated"] as? Bool) ?? false,
-                reviewed: (dict["reviewed"] as? Bool) ?? false,
-                syntaxHint: (dict["syntaxHint"] as? String) ?? "text"
+                reviewed: reviewed,
+                syntaxHint: (dict["syntaxHint"] as? String) ?? URL(fileURLWithPath: path).pathExtension
             )
         }
+        if !fileMetaUpdates.isEmpty {
+            lock.withLock {
+                for (key, value) in fileMetaUpdates {
+                    cachedDiffFileMetaByKey[key] = value
+                }
+            }
+        }
+        let totalsObj = diffObj?["totals"] as? [String: Any]
         return DiffSnapshot(
             scope: scope,
-            revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
-            totalFiles: files.count,
+            revision: LiveGoatCoreClientProjections.uint64Value(diffObj?["revision"]) ?? 1,
+            totalFiles: (totalsObj?["count"] as? Int) ?? files.count,
             reviewedFiles: files.filter(\.reviewed).count,
-            totalAdditions: totalAdd,
-            totalDeletions: totalDel,
+            totalAdditions: (totalsObj?["additions"] as? Int) ?? totalAdd,
+            totalDeletions: (totalsObj?["deletions"] as? Int) ?? totalDel,
             files: files
         )
     }
 
     public func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
         let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let fromRef = scope == .branchBase ? "merge-base" : (scope == .staged ? "HEAD" : "INDEX")
-        let toRef = scope == .staged ? "INDEX" : "WORKTREE"
+        let refKey = "\(envID)::\(rawThreadID)::\(scope.rawValue)"
+        let fileMetaKey = "\(refKey)::\(path)"
+        let (cachedRefs, cachedFileMeta) = lock.withLock {
+            (cachedDiffRefsByKey[refKey], cachedDiffFileMetaByKey[fileMetaKey])
+        }
+        let fromRef = cachedRefs?.from ?? (scope == .branchBase ? "merge-base" : (scope == .staged ? "HEAD" : "INDEX"))
+        let toRef = cachedRefs?.to ?? (scope == .staged ? "INDEX" : "WORKTREE")
         let params = LiveGoatCoreClientProjections.encodeJSON([
             "threadId": rawThreadID,
             "from": fromRef,
             "to": toRef,
-            "oldPath": path,
+            "oldPath": cachedFileMeta?.oldPath ?? path,
             "newPath": path,
-            "changeType": "change",
+            "changeType": cachedFileMeta?.changeType ?? "change",
         ])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff_file_contents", paramsJSON: params)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let hunksArr = (root?["hunks"] as? [[String: Any]]) ?? []
-        let hunks: [DiffHunkItem] = hunksArr.enumerated().map { idx, hunk in
-            let lineDicts = (hunk["lines"] as? [[String: Any]]) ?? []
-            let lines = lineDicts.map { l -> DiffLineItem in
-                let kindStr = (l["kind"] as? String ?? "context").lowercased()
-                let kind: DiffLineKind
-                switch kindStr {
-                case "addition", "add", "+": kind = .addition
-                case "deletion", "del", "-": kind = .deletion
-                case "no_newline": kind = .noNewline
-                default: kind = .context
+        let contentsObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["contents"])
+        let hunksArr = (contentsObj?["hunks"] as? [[String: Any]]) ?? (root?["hunks"] as? [[String: Any]])
+        let hunks: [DiffHunkItem]
+        if let hunksArr, !hunksArr.isEmpty {
+            hunks = hunksArr.enumerated().map { idx, hunk in
+                let lineDicts = (hunk["lines"] as? [[String: Any]]) ?? []
+                let lines = lineDicts.map { l -> DiffLineItem in
+                    let kindStr = (l["kind"] as? String ?? "context").lowercased()
+                    let kind: DiffLineKind
+                    switch kindStr {
+                    case "addition", "add", "+": kind = .addition
+                    case "deletion", "del", "-": kind = .deletion
+                    case "no_newline": kind = .noNewline
+                    default: kind = .context
+                    }
+                    return DiffLineItem(
+                        kind: kind,
+                        oldLine: l["oldLine"] as? Int,
+                        newLine: l["newLine"] as? Int,
+                        content: (l["content"] as? String) ?? ""
+                    )
                 }
-                return DiffLineItem(
-                    kind: kind,
-                    oldLine: l["oldLine"] as? Int,
-                    newLine: l["newLine"] as? Int,
-                    content: (l["content"] as? String) ?? ""
+                return DiffHunkItem(
+                    header: (hunk["header"] as? String) ?? "@@ -\(idx + 1),1 +\(idx + 1),1 @@",
+                    heading: hunk["heading"] as? String,
+                    oldStart: (hunk["oldStart"] as? Int) ?? 1,
+                    oldCount: (hunk["oldCount"] as? Int) ?? lines.count,
+                    newStart: (hunk["newStart"] as? Int) ?? 1,
+                    newCount: (hunk["newCount"] as? Int) ?? lines.count,
+                    lines: lines
                 )
             }
-            return DiffHunkItem(
-                header: (hunk["header"] as? String) ?? "@@ -\(idx + 1),1 +\(idx + 1),1 @@",
-                heading: hunk["heading"] as? String,
-                oldStart: (hunk["oldStart"] as? Int) ?? 1,
-                oldCount: (hunk["oldCount"] as? Int) ?? lines.count,
-                newStart: (hunk["newStart"] as? Int) ?? 1,
-                newCount: (hunk["newCount"] as? Int) ?? lines.count,
-                lines: lines
-            )
+        } else if let oldText = contentsObj?["oldContents"] as? String,
+                  let newText = contentsObj?["newContents"] as? String {
+            hunks = LiveDevSurfacesCodec.buildUnifiedHunks(oldContents: oldText, newContents: newText)
+        } else {
+            hunks = []
         }
         let summary = DiffFileSummaryItem(
             path: path,
             status: .modified,
             additions: hunks.flatMap(\.lines).filter { $0.kind == .addition }.count,
             deletions: hunks.flatMap(\.lines).filter { $0.kind == .deletion }.count,
-            isBinary: (root?["isBinary"] as? Bool) ?? false,
-            isTruncated: (root?["truncated"] as? Bool) ?? false
+            isBinary: (contentsObj?["isBinary"] as? Bool) ?? (root?["isBinary"] as? Bool) ?? false,
+            isTruncated: (contentsObj?["truncated"] as? Bool) ?? (root?["truncated"] as? Bool) ?? false
         )
-        return DiffFileDetail(summary: summary, truncationReason: root?["truncationReason"] as? String, hunks: hunks)
+        return DiffFileDetail(
+            summary: summary,
+            truncationReason: (contentsObj?["truncationReason"] as? String) ?? (root?["truncationReason"] as? String),
+            hunks: hunks
+        )
     }
 
     public func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
@@ -128,43 +182,15 @@ extension LiveGoatCoreClient {
     // MARK: - Files Browser
 
     public func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
-        let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let normalizedDir = dirPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["cwd": ".", "directoryPath": normalizedDir.isEmpty ? "." : normalizedDir])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_list_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let entriesArr = (root?["entries"] as? [[String: Any]]) ?? []
-        let items: [FileTreeEntryItem] = entriesArr.compactMap { dict in
-            guard let path = (dict["path"] as? String) ?? (dict["relativePath"] as? String), !path.isEmpty else {
-                return nil
-            }
-            let name = (dict["name"] as? String) ?? URL(fileURLWithPath: path).lastPathComponent
-            let kindStr = (dict["kind"] as? String ?? "file").lowercased()
-            let kind: FileEntryKind = kindStr == "directory" || kindStr == "dir"
-                ? .directory
-                : (kindStr == "symlink" ? .symlink : .file)
-            let depth = path.split(separator: "/").count - 1
-            return FileTreeEntryItem(
-                path: path,
-                name: name,
-                kind: kind,
-                depth: max(0, depth),
-                sizeBytes: LiveGoatCoreClientProjections.uint64Value(dict["sizeBytes"]),
-                ignored: (dict["ignored"] as? Bool) ?? false,
-                expanded: false,
-                loaded: true
-            )
-        }
-        return FilesSnapshot(
-            revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
-            cachedDirectoryCount: 1,
-            cachedPreviewCount: 0,
-            visibleEntries: items
-        )
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await loadFilesSnapshot(scope: scope, dirPath: dirPath)
     }
 
     public func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
-        try await loadFilesSnapshot(threadID: threadID, dirPath: expanded ? dirPath : ".")
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await setDirectoryExpanded(scope: scope, dirPath: dirPath, expanded: expanded)
     }
 
     public func loadFilePreview(
@@ -173,17 +199,28 @@ extension LiveGoatCoreClient {
         startLine: Int,
         endLine: Int
     ) async throws -> FilePreviewResult {
-        let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["cwd": ".", "relativePath": path])
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let cwd = (!rawThreadID.isEmpty ? frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.workspaceRoot : nil)
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "."
+        var payload: [String: Any] = ["cwd": cwd, "relativePath": path]
+        if !rawThreadID.isEmpty { payload["threadId"] = rawThreadID }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_read_file", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let content = (root?["content"] as? String) ?? (root?["text"] as? String) ?? ""
-        let isBinary = (root?["isBinary"] as? Bool) ?? false
-        let totalBytes = LiveGoatCoreClientProjections.uint64Value(root?["totalBytes"]) ?? UInt64(content.utf8.count)
-        let allLines = content.components(separatedBy: "\n")
+        let fileObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceFile"])
+        let content = (fileObj?["contents"] as? String)
+            ?? (fileObj?["content"] as? String)
+            ?? (fileObj?["text"] as? String)
+            ?? ""
+        let textFormatEncoding = ((fileObj?["textFormat"] as? [String: Any])?["encoding"] as? String)?.lowercased()
+        let isBinary = (fileObj?["isBinary"] as? Bool) ?? (textFormatEncoding == "unsupported")
+        let totalBytes = LiveGoatCoreClientProjections.uint64Value(fileObj?["byteLength"])
+            ?? LiveGoatCoreClientProjections.uint64Value(fileObj?["totalBytes"])
+            ?? UInt64(content.utf8.count)
+        let serverTruncated = (fileObj?["truncated"] as? Bool) ?? false
+        let allLines = content.isEmpty ? [] : content.components(separatedBy: "\n")
         let lower = max(1, startLine)
-        let upper = min(allLines.count, max(lower, endLine))
-        let sliced: [FileLineItem] = isBinary || allLines.isEmpty ? [] : (lower...upper).map { idx in
+        let upper = allLines.isEmpty ? 0 : min(allLines.count, max(lower, endLine))
+        let sliced: [FileLineItem] = isBinary || allLines.isEmpty || lower > upper ? [] : (lower...upper).map { idx in
             FileLineItem(lineNumber: idx, text: allLines[idx - 1])
         }
         let meta = FilePreviewMetaItem(
@@ -191,7 +228,7 @@ extension LiveGoatCoreClient {
             totalBytes: totalBytes,
             totalLines: allLines.count,
             isBinary: isBinary,
-            truncated: upper < allLines.count
+            truncated: serverTruncated || upper < allLines.count
         )
         let slice = isBinary ? nil : FileLineSliceItem(
             path: path,
@@ -199,7 +236,7 @@ extension LiveGoatCoreClient {
             endLine: upper,
             totalLines: allLines.count,
             isBinary: false,
-            hasMore: upper < allLines.count,
+            hasMore: serverTruncated || upper < allLines.count,
             lines: sliced
         )
         return FilePreviewResult(meta: meta, slice: slice, syntaxHint: URL(fileURLWithPath: path).pathExtension)
@@ -209,8 +246,8 @@ extension LiveGoatCoreClient {
         let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
         let params = LiveGoatCoreClientProjections.encodeJSON(["input": ["cwd": ".", "query": query, "limit": max(1, limit)]])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_search_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let matches = (root?["entries"] as? [[String: Any]]) ?? (root?["matches"] as? [[String: Any]]) ?? []
+        let container = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceSearchEntries"])
+        let matches = (container?["entries"] as? [[String: Any]]) ?? (container?["matches"] as? [[String: Any]]) ?? []
         return matches.compactMap { dict in
             guard let path = (dict["path"] as? String) ?? (dict["relativePath"] as? String), !path.isEmpty else {
                 return nil
@@ -223,7 +260,9 @@ extension LiveGoatCoreClient {
     }
 
     public func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
-        try await loadFilesSnapshot(threadID: threadID, dirPath: path)
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await invalidateFilePath(scope: scope, path: path)
     }
 
     // MARK: - Terminal

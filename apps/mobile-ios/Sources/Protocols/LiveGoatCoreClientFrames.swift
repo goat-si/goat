@@ -18,8 +18,24 @@ struct InboxResolutionMeta: Sendable {
     let threadID: String
     let requestID: String
     let source: String
+    let requestKind: String
     let firstQuestionID: String?
     let options: [(id: String, label: String)]
+    let remoteMachineNodeID: String?
+    let remoteMachineName: String?
+    let secretRequestKind: InboxSecretRequestKind?
+
+    var remoteMachineWire: [String: Any]? {
+        guard let nodeID = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nodeID.isEmpty else {
+            return nil
+        }
+        let name = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "nodeId": nodeID,
+            "name": (name?.isEmpty == false ? name! : nodeID),
+        ]
+    }
 }
 
 struct LiveProjectRecord: Sendable {
@@ -79,6 +95,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var threadRequestTargetsByID: [String: (environmentID: String, threadID: String)] = [:]
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
+    private var phoneIDByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -89,6 +106,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onWorkspaceChanged: (@Sendable () -> Void)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
     var onCardsCaughtUp: (@Sendable (_ environmentID: String) -> Void)?
+    var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
+    var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
 
     static func buildPongReplyIfPing(_ rawJSON: String) -> String? {
         guard rawJSON.contains("\"ping\""),
@@ -98,6 +117,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         }
         let at = (obj["at"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? currentRFC3339UTC()
         return LiveGoatCoreClientProjections.encodeJSON(["type": "pong", "at": at])
+    }
+
+    func phoneID(for environmentID: String) -> String? {
+        lock.withLock { phoneIDByEnv[environmentID] }
     }
 
     func inboxResolutionMeta(for itemID: String) -> InboxResolutionMeta? {
@@ -172,6 +195,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             projectsByEnv.removeValue(forKey: environmentID)
             inboxByEnv.removeValue(forKey: environmentID)
             pendingInboxParts.removeValue(forKey: environmentID)
+            phoneIDByEnv.removeValue(forKey: environmentID)
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
@@ -204,10 +228,20 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
             if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let phoneID = (root["phoneId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !phoneID.isEmpty {
+                lock.withLock { phoneIDByEnv[environmentID] = phoneID }
+            }
             if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            if let pushObj = root["push"] as? [String: Any],
+               let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+               let accountID = (pushObj["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
+            }
             onPhoneHello?(environmentID, socketID)
             memory.notifyAccessChanged(environmentID)
             onWorkspaceChanged?()
@@ -341,6 +375,27 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
                     .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 onThreadChanged?(targetEnv, rawThreadID)
+            }
+
+        case "notification_dismissed":
+            if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty,
+               let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]),
+               let rawReason = (root["reason"] as? String)?.lowercased(),
+               let reason = HostNotificationDismissEvent.Reason(rawValue: rawReason) {
+                let requestID = (root["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let openAsks = UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(root["threadOpenAsks"]) ?? 0)
+                let badgeCount = LiveGoatCoreClientProjections.uint64Value(root["badgeCount"]).map { UInt32(clamping: $0) }
+                let event = HostNotificationDismissEvent(
+                    environmentID: environmentID,
+                    sequence: seq,
+                    threadID: threadID,
+                    requestID: requestID,
+                    reason: reason,
+                    threadOpenAsks: openAsks,
+                    badgeCount: badgeCount
+                )
+                onNotificationDismissed?(environmentID, socketID, event)
             }
 
         case "error":

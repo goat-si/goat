@@ -26,10 +26,12 @@ extension LiveGoatCoreClientFrames {
         }
 
         let remoteMachine = obj["machine"] as? [String: Any]
-        let resolvedMachineID = (remoteMachine?["nodeId"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
-        let resolvedMachineName = (remoteMachine?["name"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? envName
+        let remoteMachineNodeID = (remoteMachine?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let remoteMachineName = (remoteMachine?["name"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let resolvedMachineID = remoteMachineNodeID ?? environmentID
+        let resolvedMachineName = remoteMachineName ?? envName
 
         let fromObj = obj["from"] as? [String: Any]
         let dockObj = obj["dock"] as? [String: Any]
@@ -56,9 +58,9 @@ extension LiveGoatCoreClientFrames {
             kind = .handoff
         } else if rawKind == "secret" || secretObj != nil {
             kind = .secret
-        } else if rawKind == "question" || rawKind == "user_input" || !rawQuestions.isEmpty {
+        } else if rawKind == "question" || rawKind == "user_input" || rawKind == "resend" || !rawQuestions.isEmpty {
             kind = .userInput
-        } else if rawKind == "approval" || approvalObj != nil {
+        } else if rawKind == "approval" || rawKind == "signin" || approvalObj != nil {
             kind = .approval
         } else {
             // Drop unrecognized non-RN kinds (e.g. runFailure/runningUpdate/completedResult).
@@ -137,8 +139,33 @@ extension LiveGoatCoreClientFrames {
         )
 
         let approvalRequest: InboxApprovalRequest? = kind == .approval
-            ? Self.parseInboxApprovalRequest(approvalObj: approvalObj, fallbackSummary: summary)
+            ? Self.parseInboxApprovalRequest(
+                approvalObj: approvalObj,
+                topOptions: options,
+                isSignin: rawKind == "signin",
+                fallbackSummary: summary
+            )
             : nil
+        let effectiveQuestions: [InboxQuestion] = {
+            if !projectedQuestions.isEmpty { return projectedQuestions }
+            guard rawKind == "resend" else { return [] }
+            let resendOptions: [InboxQuestionOption] = options.isEmpty
+                ? [
+                    InboxQuestionOption(label: "Resend", value: "resend"),
+                    InboxQuestionOption(label: "Drop", value: "dropped"),
+                ]
+                : options.map { InboxQuestionOption(label: $0.label, value: $0.id) }
+            return [
+                InboxQuestion(
+                    id: "goat2:resend",
+                    header: "Delivery uncertain",
+                    question: summary,
+                    options: resendOptions,
+                    multiSelect: false,
+                    allowsCustomAnswer: false
+                ),
+            ]
+        }()
         // L9-07: `DecisionItem.recommended` is the contract key (`crates/goat2-contracts/src/decision.rs:151`).
         let recommendedID = (obj["recommended"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? (obj["recommendedOptionId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
@@ -165,42 +192,79 @@ extension LiveGoatCoreClientFrames {
             parentTitle: parentTitle,
             escalation: escalation,
             approval: approvalRequest,
-            questions: projectedQuestions,
+            questions: effectiveQuestions,
             decision: durableDecision,
             handoff: handoffRequest,
             secret: secretRequest,
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(
-            itemID: itemID, environmentID: environmentID, threadID: rawThreadID, requestID: requestID,
-            source: source, firstQuestionID: firstQuestionID, options: options
+            itemID: itemID,
+            environmentID: environmentID,
+            threadID: rawThreadID,
+            requestID: requestID,
+            source: source,
+            requestKind: rawKind,
+            firstQuestionID: firstQuestionID ?? (rawKind == "resend" ? "goat2:resend" : nil),
+            options: options,
+            remoteMachineNodeID: remoteMachineNodeID,
+            remoteMachineName: remoteMachineName,
+            secretRequestKind: secretRequest?.requestKind
         )
         return (item, meta)
     }
 
     private static func parseInboxApprovalRequest(
         approvalObj: [String: Any]?,
+        topOptions: [(id: String, label: String)],
+        isSignin: Bool,
         fallbackSummary: String
     ) -> InboxApprovalRequest {
-        let parsedOptions: [InboxApprovalOption] = ((approvalObj?["options"] as? [[String: Any]]) ?? []).compactMap { opt in
-            let rawDecision = (opt["decision"] as? String) ?? ""
-            let decision: InboxApprovalDecision
-            switch rawDecision.lowercased() {
-            case "accept": decision = .accept
-            case "acceptforsession", "accept_for_session": decision = .acceptForSession
-            case "decline": decision = .decline
+        func mapDecision(_ raw: String) -> InboxApprovalDecision? {
+            switch raw.lowercased() {
+            case "accept": return .accept
+            case "acceptforsession", "accept_for_session": return .acceptForSession
+            case "decline": return .decline
+            case "cancel": return .cancel
             default: return nil
             }
+        }
+        func defaultLabel(for decision: InboxApprovalDecision) -> String {
+            switch decision {
+            case .accept: return isSignin ? "Continue" : "Allow once"
+            case .acceptForSession: return "Allow session"
+            case .decline: return "Decline"
+            case .cancel: return "Cancel"
+            }
+        }
+        var parsedOptions: [InboxApprovalOption] = ((approvalObj?["options"] as? [[String: Any]]) ?? []).compactMap { opt in
+            guard let decision = mapDecision((opt["decision"] as? String) ?? "") else { return nil }
             let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? (decision == .accept ? "Allow once" : decision == .acceptForSession ? "Allow session" : "Decline")
+                ?? defaultLabel(for: decision)
             return InboxApprovalOption(decision: decision, label: label)
         }
+        if parsedOptions.isEmpty {
+            parsedOptions = topOptions.compactMap { opt in
+                guard let decision = mapDecision(opt.id) else { return nil }
+                let label = opt.label.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    ?? defaultLabel(for: decision)
+                return InboxApprovalOption(decision: decision, label: label)
+            }
+        }
+        let fallbackOptions: [InboxApprovalOption] = isSignin
+            ? [
+                InboxApprovalOption(decision: .accept, label: "Continue"),
+                InboxApprovalOption(decision: .cancel, label: "Cancel"),
+            ]
+            : InboxApprovalRequest.defaultOptions
+        let resolvedAppName = (approvalObj?["appName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? (isSignin ? "Sign in" : nil)
         return InboxApprovalRequest(
             detail: (approvalObj?["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackSummary,
             reason: (approvalObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
-            options: parsedOptions.isEmpty ? InboxApprovalRequest.defaultOptions : parsedOptions,
+            options: parsedOptions.isEmpty ? fallbackOptions : parsedOptions,
             isLive: true,
-            appName: (approvalObj?["appName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            appName: resolvedAppName
         )
     }
 

@@ -112,6 +112,25 @@ public struct GoatAppRootView: View {
                 if phase == .active {
                     (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
                 }
+                reportPresence(for: phase)
+            }
+            .onChange(of: workspaceViewModel.selectedTab) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onChange(of: workspaceViewModel.selectedThreadID) { _, _ in
+                reportPresence(for: scenePhase)
+            }
+            .onAppear {
+                if let pending = PendingNotificationDeepLinkStore.shared.takePending() {
+                    _ = workspaceViewModel.navigator.open(pending)
+                }
+                reportPresence(for: scenePhase)
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .goatNotificationDeepLinkDidReceive)) { notification in
+                if let link = PendingNotificationDeepLinkStore.shared.takePending()
+                    ?? (notification.userInfo?["link"] as? GoatDeepLink) {
+                    _ = workspaceViewModel.navigator.open(link)
+                }
             }
             // RN app links (`App.tsx:231-257`): goat2://inbox, goat2://threads/<machine>/<thread>, settings/...,
             // plus Pen pairing links routed via `#6695` + `#6705` (`navigator.open(url:)`).
@@ -150,6 +169,20 @@ public struct GoatAppRootView: View {
                       ) else { return }
                 detailVM.handleLiveThreadNotification(info)
             }
+    }
+
+    private func reportPresence(for phase: ScenePhase) {
+        let activeThreads = workspaceViewModel.selectedThreadID.map { [$0] } ?? []
+        let mode: String = workspaceViewModel.navigator.isSettingsOpen
+            ? "settings"
+            : workspaceViewModel.selectedTab.rawValue
+        let presence = ClientPresenceState(
+            focused: phase == .active,
+            visible: phase != .background,
+            mode: mode,
+            activeThreadIDs: activeThreads
+        )
+        (workspaceViewModel.client as? any LivePresenceAndPushClient)?.updateClientPresence(presence)
     }
 
     private static func activeOpenThreadTarget(

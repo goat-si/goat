@@ -118,7 +118,7 @@ public final class PairingViewModel: Identifiable {
         self.route = route
         self.services = services ?? PairingServices(
             pen: UnattachedPenPairingService(),
-            approvalScan: PairingApprovalScan.notWired,
+            approvalScan: PairingApprovalScan.live,
             camera: SystemPairingCameraAccess(),
             clipboard: SystemPairingClipboard(),
             hubStore: UnattachedPairingHubStore(),

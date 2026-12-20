@@ -148,7 +148,7 @@ public final class InboxViewModel {
 
     /// RN `normalizeCardDetails` (packages/contracts/src/secretRequest.ts:16-27): 12-19 digits once spaces and
     /// dashes are removed, month 1-12, a 2- or 4-digit year, a 3- or 4-digit CVC and a name.
-    public static func cardIsValid(_ card: [String: String]) -> Bool {
+    public nonisolated static func cardIsValid(_ card: [String: String]) -> Bool {
         func matches(_ value: String?, _ pattern: String) -> Bool {
             guard let value else { return false }
             return value.range(of: pattern, options: .regularExpression) != nil
