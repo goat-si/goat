@@ -96,6 +96,7 @@ public struct StreamingMessageTailView: View {
 public struct ThreadMessageCardView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatOpenFeedFile) private var openFeedFile
+    @Environment(\.goatActiveThreadRef) private var activeThreadRef
     public let message: ThreadMessageItem
     public let streamingTail: ThreadStreamingTailStore?
     @Binding public var askDraftText: String
@@ -147,7 +148,11 @@ public struct ThreadMessageCardView: View {
                 fallbackMaxWidth: ThreadRNFeedStyle.userBubbleFallbackMaxWidth
             ) {
                 messageBodyContent(isMutedProse: false, insideBorderedSurface: true)
-                    .threadMessageAttachments(message.attachments, inlineAttachmentIDs: message.inlineAttachmentIDs)
+                    .threadMessageAttachments(
+                        message.attachments,
+                        threadRef: activeThreadRef,
+                        inlineAttachmentIDs: message.inlineAttachmentIDs
+                    )
                     .padding(.horizontal, ThreadRNFeedStyle.userBubbleHorizontalPadding)
                     .padding(.vertical, ThreadRNFeedStyle.userBubbleVerticalPadding)
                     .background(ThreadRNFeedStyle.userBubble(for: palette).color)
@@ -175,7 +180,7 @@ public struct ThreadMessageCardView: View {
         VStack(alignment: .leading, spacing: 10) {
             if message.role == .system {
                 messageBodyContent(isMutedProse: true, insideBorderedSurface: false)
-                    .threadMessageAttachments(message.attachments)
+                    .threadMessageAttachments(message.attachments, threadRef: activeThreadRef)
             } else {
                 messageBodyContent(isMutedProse: false, insideBorderedSurface: false)
             }

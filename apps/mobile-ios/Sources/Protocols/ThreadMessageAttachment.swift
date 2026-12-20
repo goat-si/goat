@@ -377,20 +377,70 @@ public struct ThreadMessageAttachment: Identifiable, Sendable, Equatable, Hashab
 
     private enum CodingKeys: String, CodingKey {
         case id
+        case attachmentId
         case kind = "type"
         case name
+        case filename
         case mimeType
         case sizeBytes
+        case blob
         case source
+    }
+
+    private struct BlobSizeContainer: Decodable {
+        let sizeBytes: Int?
     }
 
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(String.self, forKey: .id)
-        kind = try container.decode(ThreadMessageAttachmentKind.self, forKey: .kind)
-        name = try container.decode(String.self, forKey: .name)
-        mimeType = try container.decode(String.self, forKey: .mimeType)
-        sizeBytes = try container.decode(Int.self, forKey: .sizeBytes)
+        let rawID = (try container.decodeIfPresent(String.self, forKey: .id)
+            ?? container.decodeIfPresent(String.self, forKey: .attachmentId))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let decodedID = rawID, !decodedID.isEmpty else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.id,
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Missing attachment id/attachmentId")
+            )
+        }
+        id = decodedID
+
+        let rawName = (try container.decodeIfPresent(String.self, forKey: .name)
+            ?? container.decodeIfPresent(String.self, forKey: .filename))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let decodedName = rawName, !decodedName.isEmpty else {
+            throw DecodingError.keyNotFound(
+                CodingKeys.name,
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Missing attachment name/filename")
+            )
+        }
+        name = decodedName
+
+        let decodedMime = (try container.decodeIfPresent(String.self, forKey: .mimeType))?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        mimeType = (decodedMime?.isEmpty == false) ? decodedMime! : "application/octet-stream"
+
+        if let explicitKind = try container.decodeIfPresent(ThreadMessageAttachmentKind.self, forKey: .kind) {
+            kind = explicitKind
+        } else {
+            let lowerMime = mimeType
+                .split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+                .first?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+            let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif"]
+            kind = (lowerMime.hasPrefix("image/") || imageExts.contains(ext)) ? .image : .file
+        }
+
+        if let explicitSize = try container.decodeIfPresent(Int.self, forKey: .sizeBytes) {
+            sizeBytes = max(0, explicitSize)
+        } else if let blob = try? container.decodeIfPresent(BlobSizeContainer.self, forKey: .blob),
+                  let blobSize = blob.sizeBytes {
+            sizeBytes = max(0, blobSize)
+        } else {
+            sizeBytes = 0
+        }
+
         source = try container.decodeIfPresent(ThreadMessageAttachmentSource.self, forKey: .source)
         localPreviewData = nil
     }

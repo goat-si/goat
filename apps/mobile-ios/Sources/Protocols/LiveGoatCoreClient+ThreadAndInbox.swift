@@ -363,19 +363,82 @@ extension LiveGoatCoreClient {
         dispatchMode: ComposerDispatchMode
     ) async throws -> ComposerDispatchResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
         }
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        let target = try resolveSentMediaTarget(scopedOrRawThreadID: threadID)
+        let envID = target.transportEnvironmentID
+        let rawThreadID = target.rawThreadID
+        let scoped = HostScopedThreadID.format(environmentID: target.threadEnvironmentID, threadID: rawThreadID)
         let resolvedConfig = configuration ?? lock.withLock { composerConfigByScopedThread[scoped] }
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
-        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON([
+
+        let isInitiallyConnected = lock.withLock {
+            socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
+        }
+        if !attachments.isEmpty && !isInitiallyConnected {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+
+        var uploadedWire: [[String: Any]] = []
+        var optimisticAttachments: [ThreadMessageAttachment] = []
+        if !attachments.isEmpty {
+            try Self.prevalidateAttachmentsForInput(attachments)
+            uploadedWire.reserveCapacity(attachments.count)
+            optimisticAttachments.reserveCapacity(attachments.count)
+            let uploadThreadID: String? = target.remoteMachineWire == nil ? rawThreadID : nil
+            var totalUploadedImageBytes: UInt64 = 0
+            for item in attachments {
+                let uploaded = try await uploadComposerAttachment(
+                    transportEnvironmentID: envID,
+                    threadID: uploadThreadID,
+                    attachment: item,
+                    progress: { _ in }
+                )
+                if uploaded.metadata.type == "image" {
+                    let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(uploaded.metadata.sizeBytes)
+                    guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
+                        throw GoatCoreError.rpcFailure(
+                            message: "Attached images exceed the 80 MB per-message limit."
+                        )
+                    }
+                    totalUploadedImageBytes = nextTotal
+                }
+                uploadedWire.append(uploaded.metadata.wireDictionary())
+                optimisticAttachments.append(
+                    ThreadMessageAttachment(
+                        id: uploaded.metadata.id,
+                        kind: ThreadMessageAttachmentKind(rawType: uploaded.metadata.type),
+                        name: uploaded.metadata.name,
+                        mimeType: uploaded.metadata.mimeType,
+                        sizeBytes: Int(clamping: uploaded.metadata.sizeBytes),
+                        localPreviewData: uploaded.localPreviewData
+                    )
+                )
+            }
+        }
+
+        // Recheck connectivity after multi-second attachment uploads before touching SQLite outbox.
+        let isConnected = lock.withLock {
+            socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
+        }
+        if !attachments.isEmpty && !isConnected {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+
+        var payload: [String: Any] = [
             "threadId": rawThreadID,
             "text": trimmed,
             "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
-        ])
+        ]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        if !uploadedWire.isEmpty {
+            payload["attachments"] = uploadedWire
+        }
+        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
 
         _ = try bridge.enqueueOutbox(
             entryID: entryID,
@@ -396,19 +459,25 @@ extension LiveGoatCoreClient {
         }
 
         var resolvedMessageID = clientRequestID
-        var isConnected = false
-        if lock.withLock({ socketIDByEnv[envID] != nil }) {
-            isConnected = true
-            let rpcJSON = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "send_input",
-                paramsJSON: payloadJSON,
-                clientRequestID: clientRequestID
-            )
-            try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
-            _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
-            if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
-                resolvedMessageID = serverInputID
+        if isConnected {
+            do {
+                let rpcJSON = try await performCanonicalRPC(
+                    environmentID: envID,
+                    method: "send_input",
+                    paramsJSON: payloadJSON,
+                    clientRequestID: clientRequestID
+                )
+                try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
+                _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
+                    resolvedMessageID = serverInputID
+                }
+            } catch {
+                // Clean up the just-enqueued outbox entry so callers (ThreadDetailViewModel) never
+                // leave a duplicate/phantom SQLite outbox row on offline drop or RPC rejection.
+                _ = try? bridge.cancelOutbox(entryID: entryID)
+                _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                throw error
             }
         }
 
@@ -422,7 +491,8 @@ extension LiveGoatCoreClient {
             isStreaming: false,
             createdAt: now,
             updatedAt: now,
-            localTime: isConnected ? .now : .sending
+            localTime: isConnected ? .now : .sending,
+            attachments: optimisticAttachments
         )
         let runState: ComposerRunState = isConnected
             ? ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)

@@ -22,12 +22,10 @@ enum SentAttachmentAccess {
 
 extension LiveGoatCoreClient {
     func canReadSentAttachments(_ thread: GoatThreadRef) -> Bool {
-        let env = thread.environmentId
-        if let scope = HostScopedThreadID.parse(thread.threadId), scope.environmentID != env { return false }
-        let scoped = HostScopedThreadID.format(environmentID: env, threadID: HostScopedThreadID.rawThreadID(from: thread.threadId))
+        guard let target = try? resolveSentMediaTarget(thread: thread) else { return false }
+        let env = target.transportEnvironmentID
         return lock.withLock { pairedMachines[env] != nil && socketIDByEnv[env] != nil && !revokedEnvIDs.contains(env) }
             && frames.botSettings.snapshot(for: env).canOperate(connected: true)
-            && frames.threadList.lifecycleRecord(forScopedID: scoped)?.remoteMachineNodeID == nil
     }
 }
 

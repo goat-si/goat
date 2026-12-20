@@ -421,3 +421,76 @@ extension DeferredLiveGoatCoreClient: PullRequestRoutingVerifying {
         await verifier.reportPullRequestRoutedState(target: target, state: state, isDraft: isDraft)
     }
 }
+
+extension DeferredLiveGoatCoreClient: GoatArtifactsClientProtocol {
+    func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).listArtifacts(machineID: machineID)
+    }
+
+    func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).getArtifact(
+            machineID: machineID,
+            artifactID: artifactID
+        )
+    }
+
+    func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).readArtifactText(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version
+        )
+    }
+
+    func setArtifactPinned(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        pinned: Bool
+    ) async throws -> ArtifactDetail {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).setArtifactPinned(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            pinned: pinned
+        )
+    }
+
+    func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).renameArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            title: title
+        )
+    }
+
+    func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).setArtifactStarred(
+            machineID: machineID,
+            artifactID: artifactID,
+            starred: starred
+        )
+    }
+
+    func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).deleteArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            expectedVersion: expectedVersion
+        )
+    }
+
+    func restoreArtifact(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        expectedVersion: Int
+    ) async throws -> ArtifactWrite {
+        try await GoatLibraryClientResolver.resolveArtifacts(resolve()).restoreArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            expectedVersion: expectedVersion
+        )
+    }
+}
