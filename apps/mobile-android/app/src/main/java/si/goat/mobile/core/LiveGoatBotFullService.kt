@@ -930,7 +930,7 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun loadAvatarImage(url: String): ByteArray? {
-        if (!avatarPath.matches(url)) return null
+        val canonicalUrl = validateBotAvatarPath(url) ?: return null
         val http = penHttp ?: return null
         val route = resolveRoute()
         val transport = route.transportEnvId ?: return null
@@ -938,8 +938,8 @@ internal class LiveGoatBotFullService(
         val machineNodeId = route.targetNodeId?.takeIf { route.isRemoteHub && it.isNotBlank() }
         val cacheEnvId = route.effectiveEnvId ?: transport
         return try {
-            avatarCache.getOrFetch(cacheEnvId, url) {
-                http.image(transport, url, machineNodeId = machineNodeId)
+            avatarCache.getOrFetch(cacheEnvId, canonicalUrl) {
+                http.image(transport, canonicalUrl, machineNodeId = machineNodeId)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled

@@ -41,7 +41,7 @@ internal class LiveBotAvatarCache(
         url: String,
         fetch: suspend () -> ByteArray,
     ): ByteArray {
-        require(avatarPath.matches(url)) { "Invalid bot avatar." }
+        require(isValidBotAvatarPath(url)) { "Invalid bot avatar." }
         get(environmentId, url)?.let { return it }
         val key = cacheKey(environmentId, url)
         val mutex = synchronized(lock) { inFlightLocks.getOrPut(key) { Mutex() } }

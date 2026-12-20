@@ -69,6 +69,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.features.richcontent.markdown.RichBlock
+import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBridge
 import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -98,17 +100,49 @@ internal object ThreadMarkdownBlockCache {
     fun getOrParse(markdown: String): List<MarkdownBlock> {
         if (markdown.length > MAX_CACHED_CHARS) {
             synchronized(lock) { parseCount += 1L }
-            return parseMarkdownBlocks(markdown)
+            return parseThreadMarkdownBlocks(markdown)
         }
         synchronized(lock) {
             lru[markdown]?.let { return it }
         }
-        val parsed = parseMarkdownBlocks(markdown)
+        val parsed = parseThreadMarkdownBlocks(markdown)
         synchronized(lock) {
             parseCount += 1L
             lru[markdown] = parsed
         }
         return parsed
+    }
+
+    private fun parseThreadMarkdownBlocks(markdown: String): List<MarkdownBlock> {
+        val rustRichBlocks = RustRichMarkdownBridge.parseRichBlocksOrNull(
+            markdown = markdown,
+            baseOffset = 0,
+            budgetedGenUiOffsets = emptySet(),
+        )
+        if (rustRichBlocks != null) {
+            return buildList {
+                rustRichBlocks.forEachIndexed { index, block ->
+                    when (block) {
+                        is RichBlock.Heading -> add(MarkdownBlock.Heading(block.text, block.level))
+                        is RichBlock.Paragraph -> add(MarkdownBlock.Paragraph(block.text))
+                        is RichBlock.ListBlock -> if (!block.ordered) {
+                            block.items.forEach { add(MarkdownBlock.Bullet(it)) }
+                        } else {
+                            block.items.forEachIndexed { i, text -> add(MarkdownBlock.Paragraph("${block.start + i}. $text")) }
+                        }
+                        is RichBlock.Fence -> add(MarkdownBlock.CodeBlock(block.info.ifBlank { null }, block.code))
+                        else -> {
+                            val end = rustRichBlocks.getOrNull(index + 1)?.sourceOffset ?: markdown.length
+                            val start = block.sourceOffset.coerceIn(0, markdown.length)
+                            val clampedEnd = end.coerceIn(start, markdown.length)
+                            val fallbackText = markdown.substring(start, clampedEnd).trimEnd()
+                            if (fallbackText.isNotEmpty()) add(MarkdownBlock.Paragraph(fallbackText))
+                        }
+                    }
+                }
+            }
+        }
+        return parseMarkdownBlocks(markdown)
     }
 
     internal fun clearForTests() {
@@ -365,8 +399,3 @@ internal fun estimateChipWidthEm(label: String): Float {
     }
     return min(16.5f, 2.4f + textEm)
 }
-
-/**
- * Strips trailing unbalanced punctuation (`.,;:!?)]`) from a bare URL in O(n) linear time while
- * preserving balanced parentheses and brackets inside URL paths such as Wikipedia links.
- */
