@@ -6,14 +6,17 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.LiveTerminalStreamClient
 import si.goat.mobile.core.TerminalSessionItem
 import si.goat.mobile.core.TerminalSnapshot
 
@@ -61,6 +64,10 @@ class TerminalViewModel(
     private val pausedFailedBySession = mutableMapOf<String, MutableList<SessionOp.SendInput>>()
     private val closedSessionIds = mutableSetOf<String>()
     private var opDrainJob: Job? = null
+    private var streamObserveJob: Job? = null
+    private var observedSessionId: String? = null
+    private var resizeJob: Job? = null
+    private var lastRequestedResize: Triple<String, Int, Int>? = null
 
     /**
      * Binds the active client. On a genuine client replacement (`client !== activeClient`),
@@ -76,6 +83,12 @@ class TerminalViewModel(
         closedSessionIds.clear()
         opDrainJob?.cancel()
         opDrainJob = null
+        streamObserveJob?.cancel()
+        streamObserveJob = null
+        observedSessionId = null
+        resizeJob?.cancel()
+        resizeJob = null
+        lastRequestedResize = null
         _uiState.update {
             it.copy(
                 isSendingInput = false,
@@ -101,13 +114,16 @@ class TerminalViewModel(
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     val clamped = clampedSnapshot(res.value)
                     closedSessionIds.removeAll(clamped.sessions.map { it.sessionId }.toSet())
+                    val activeId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
                     _uiState.update { current ->
-                        val activeId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
                         val restoredDraft = activeId?.let { current.draftsBySession[it] } ?: current.commandInput
                         current.copy(
                             loadState = TerminalLoadState.Loaded(clamped),
                             commandInput = restoredDraft,
                         )
+                    }
+                    if (activeId != null) {
+                        observeLiveSession(client, activeId, epoch, subscribeOnHost = true)
                     }
                 }
             }
@@ -141,14 +157,26 @@ class TerminalViewModel(
                 is CoreValueResult.Success -> {
                     if (gen != loadGeneration || epoch != clientEpoch) return@launch
                     val clamped = clampedSnapshot(res.value)
+                    var resolvedActiveId: String? = null
                     _uiState.update { current ->
-                        val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
+                        val existingSessions = current.snapshot?.sessions.orEmpty()
+                        val mergedSnapshot = if (clamped.sessions.isEmpty() && existingSessions.isNotEmpty()) {
+                            clamped.copy(
+                                activeSessionId = clamped.activeSessionId ?: sessionId,
+                                sessions = existingSessions,
+                            )
+                        } else {
+                            clamped
+                        }
+                        val nextActiveId = mergedSnapshot.activeSessionId ?: mergedSnapshot.sessions.firstOrNull()?.sessionId
+                        resolvedActiveId = nextActiveId
                         val nextDraft = nextActiveId?.let { current.draftsBySession[it] }.orEmpty()
                         current.copy(
-                            loadState = TerminalLoadState.Loaded(clamped),
+                            loadState = TerminalLoadState.Loaded(mergedSnapshot),
                             commandInput = nextDraft,
                         )
                     }
+                    resolvedActiveId?.let { observeLiveSession(client, it, epoch, subscribeOnHost = false) }
                 }
             }
         }
@@ -186,12 +214,15 @@ class TerminalViewModel(
                         is CoreValueResult.Success -> {
                             if (gen != loadGeneration || epoch != clientEpoch) return@launch
                             val clamped = clampedSnapshot(snap.value)
+                            val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
                             _uiState.update { current ->
-                                val nextActiveId = clamped.activeSessionId ?: clamped.sessions.firstOrNull()?.sessionId
                                 current.copy(
                                     loadState = TerminalLoadState.Loaded(clamped),
                                     commandInput = nextActiveId?.let { current.draftsBySession[it] }.orEmpty(),
                                 )
+                            }
+                            if (nextActiveId != null) {
+                                observeLiveSession(client, nextActiveId, epoch, subscribeOnHost = true)
                             }
                         }
                     }
@@ -224,6 +255,63 @@ class TerminalViewModel(
 
     fun consumeScrollToBottom() {
         _uiState.update { it.copy(pendingScrollToBottomSessionId = null) }
+    }
+
+    fun resizeActiveSession(cols: Int, rows: Int) {
+        val clampedCols = cols.coerceIn(20, 500)
+        val clampedRows = rows.coerceIn(5, 200)
+        val state = _uiState.value
+        val session = state.activeSession ?: return
+        val client = activeClient as? LiveTerminalStreamClient ?: return
+        val key = Triple(session.sessionId, clampedCols, clampedRows)
+        if (lastRequestedResize == key) return
+        if (session.dimensions.cols == clampedCols && session.dimensions.rows == clampedRows) {
+            lastRequestedResize = key
+            return
+        }
+        lastRequestedResize = key
+        val debounceMs = state.snapshot?.resizeDebounceMs?.coerceAtLeast(0L) ?: 0L
+        val epoch = clientEpoch
+        val sessionId = session.sessionId
+        val resolvedThreadId = session.threadId.ifBlank { threadId }
+        resizeJob?.cancel()
+        resizeJob = activeScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            if (epoch != clientEpoch || sessionId in closedSessionIds) return@launch
+            val res = executeSafeOp {
+                client.resizeTerminalSession(sessionId, clampedCols, clampedRows, resolvedThreadId)
+            }
+            if (epoch != clientEpoch || sessionId in closedSessionIds) return@launch
+            if (res is CoreValueResult.Success) {
+                val updated = _uiState.value.sessions.firstOrNull { it.sessionId == sessionId }
+                if (updated != null && updated.dimensions != res.value) {
+                    replaceSession(updated.copy(dimensions = res.value))
+                }
+            }
+        }
+    }
+
+    private fun observeLiveSession(
+        client: GoatCoreClient,
+        sessionId: String,
+        epoch: Long,
+        subscribeOnHost: Boolean,
+    ) {
+        val streamClient = client as? LiveTerminalStreamClient ?: return
+        if (observedSessionId == sessionId && streamObserveJob?.isActive == true) return
+        observedSessionId = sessionId
+        streamObserveJob?.cancel()
+        streamObserveJob = activeScope.launch {
+            if (subscribeOnHost) {
+                runCatching { client.selectTerminalSession(sessionId) }
+            }
+            streamClient.observeTerminalSession(sessionId)
+                .filterNotNull()
+                .collect { liveItem ->
+                    if (epoch != clientEpoch || liveItem.sessionId in closedSessionIds) return@collect
+                    replaceSession(liveItem)
+                }
+        }
     }
 
     fun dismissBanner() {
@@ -593,6 +681,10 @@ class TerminalViewModel(
         pausedFailedBySession.clear()
         opDrainJob?.cancel()
         opDrainJob = null
+        streamObserveJob?.cancel()
+        streamObserveJob = null
+        resizeJob?.cancel()
+        resizeJob = null
         super.onCleared()
     }
 

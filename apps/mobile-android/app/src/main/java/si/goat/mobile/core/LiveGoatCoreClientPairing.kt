@@ -94,7 +94,11 @@ internal class LiveGoatCoreClientPairing(
                             nodeId = nodeId,
                             remoteNoisePubB64 = remotePub,
                             deviceId = o.optString("deviceId", ""),
-                            relays = relays.ifEmpty { penChannel.compiledDefaultRelays() },
+                            relays = if (relays.isEmpty() && direct.isNotEmpty()) {
+                                emptyList()
+                            } else {
+                                relays.ifEmpty { penChannel.compiledDefaultRelays() }
+                            },
                             direct = direct,
                             routeKind = route,
                             // Absent means natively paired. Present but blank, null or not a string stays
@@ -326,8 +330,12 @@ internal class LiveGoatCoreClientPairing(
             return PenPairingOutcome.Failed(msg)
         }
 
-        val relays = qr.relays.ifEmpty {
-            runCatching { bridge.compiledRelays() }.getOrDefault(penChannel.compiledDefaultRelays())
+        val relays = if (qr.relays.isEmpty() && qr.direct.isNotEmpty()) {
+            emptyList()
+        } else {
+            qr.relays.ifEmpty {
+                runCatching { bridge.compiledRelays() }.getOrDefault(penChannel.compiledDefaultRelays())
+            }
         }
         GoatCoreLog.i("Pen pairing dial started nodeId=${qr.nodeId} phoneNodeId=${identity.nodeId} relays=${relays.size} direct=${qr.direct.size}")
         val dial = PenPairingDialRequest(

@@ -46,7 +46,7 @@ import si.goat.mobile.features.pullrequests.data.ThreadPullRequestLink
 
 /**
  * Late-bound surface bundle delegated via Kotlin `by` on [LiveGoatCoreClient], keeping
- * `LiveGoatCoreClient.kt` compact while guaranteeing compile-time coverage of all 9 superinterfaces.
+ * `LiveGoatCoreClient.kt` compact while guaranteeing compile-time coverage of all 15 superinterfaces.
  */
 internal class LiveGoatCoreClientSurfaces :
     GitHostCalls,
@@ -57,7 +57,14 @@ internal class LiveGoatCoreClientSurfaces :
     Wave12GCloudCoreCalls,
     ComposerAttachHostCalls,
     InboxQueueClient,
-    ThreadsListActionsClient {
+    ThreadsListActionsClient,
+    ThreadsTerminalClient,
+    ThreadsListClient,
+    FleetHubClient,
+    GoatLibraryClient,
+    GoatMemoryClient,
+    GoatBotLibraryClient,
+    GoatRemoteMachinesSource {
 
     lateinit var git: LiveGitHostCalls
     lateinit var notes: LiveNotesHostCalls
@@ -66,6 +73,9 @@ internal class LiveGoatCoreClientSurfaces :
     lateinit var richContent: LiveRichContentHost
     lateinit var cloudAndNewTask: LiveCloudAndNewTaskCalls
     lateinit var inboxAndThreads: LiveInboxAndThreadsActions
+    lateinit var terminals: LiveThreadsTerminalsStore
+    lateinit var threadsAndFleet: LiveThreadsAndFleetClients
+    lateinit var libraryAndMemory: LiveLibraryAndMemoryClients
 
     // GitHostCalls
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) = git.loadGitStatus(environmentId, threadId, refresh)
@@ -219,4 +229,37 @@ internal class LiveGoatCoreClientSurfaces :
     override suspend fun forkThread(threadId: String, newWorktree: Boolean) = inboxAndThreads.forkThread(threadId, newWorktree)
     override suspend fun discardPendingDraft(draftKey: String) = inboxAndThreads.discardPendingDraft(draftKey)
     override suspend fun readSoftDeleteReceipts(environmentId: String) = inboxAndThreads.readSoftDeleteReceipts(environmentId)
+
+    // ThreadsTerminalClient
+    override val threadsTerminals: StateFlow<List<ThreadsTerminalSummary>> get() = terminals.threadsTerminals
+    override suspend fun loadThreadsTerminals(): CoreValueResult<List<ThreadsTerminalSummary>> = terminals.loadThreadsTerminals()
+
+    // ThreadsListClient
+    override val threadsListMetadata: StateFlow<Map<String, ThreadListItemMetadata>> get() = threadsAndFleet.threadsListMetadata
+    override val pendingThreadDrafts: StateFlow<List<PendingThreadDraft>> get() = threadsAndFleet.pendingThreadDrafts
+    override suspend fun loadThreadsIndexPage(request: ThreadsIndexPageRequest) = threadsAndFleet.loadThreadsIndexPage(request)
+    override suspend fun markThreadsRead(threadIds: List<String>, visitedAtEpochMs: Long) = threadsAndFleet.markThreadsRead(threadIds, visitedAtEpochMs)
+    override suspend fun acknowledgeThreadWoke(threadId: String, visitedAtEpochMs: Long) = threadsAndFleet.acknowledgeThreadWoke(threadId, visitedAtEpochMs)
+    override suspend fun loadShellSummaryCounts() = threadsAndFleet.loadShellSummaryCounts()
+
+    // FleetHubClient
+    override val fleetHubId: StateFlow<String?> get() = threadsAndFleet.fleetHubId
+    override suspend fun setFleetHub(id: String) = threadsAndFleet.setFleetHub(id)
+
+    // GoatRemoteMachinesSource
+    override val remoteMachines: StateFlow<Map<String, String>> get() = threadsAndFleet.remoteMachines
+
+    // GoatLibraryClient
+    override val libraryProjects: StateFlow<List<LibraryProject>> get() = libraryAndMemory.libraryProjects
+    override val libraryPhoneCapabilities: StateFlow<Map<String, LibraryPhoneCapabilities>> get() = libraryAndMemory.libraryPhoneCapabilities
+
+    // GoatMemoryClient
+    override suspend fun memoryStatus(environmentId: String) = libraryAndMemory.memoryStatus(environmentId)
+    override suspend fun memoryListFiles(environmentId: String) = libraryAndMemory.memoryListFiles(environmentId)
+    override suspend fun memoryReadFile(environmentId: String, path: String) = libraryAndMemory.memoryReadFile(environmentId, path)
+    override suspend fun listBotNotes(environmentId: String) = libraryAndMemory.listBotNotes(environmentId)
+
+    // GoatBotLibraryClient
+    override suspend fun listBotLibraryFiles(environmentId: String) = libraryAndMemory.listBotLibraryFiles(environmentId)
+    override suspend fun readBotLibraryFile(environmentId: String, relativePath: String) = libraryAndMemory.readBotLibraryFile(environmentId, relativePath)
 }

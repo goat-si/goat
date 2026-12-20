@@ -13,6 +13,7 @@ internal class LiveAttachmentUpload(
     private val openContent: (Uri) -> InputStream?,
     private val sign: suspend (String, String, JSONObject, Pair<String, String>?) -> JSONObject,
     private val upload: suspend (String, String, String, ByteArray) -> HttpResult,
+    private val onUploaded: (environmentId: String, threadId: String, attachmentId: String, name: String, mimeType: String, bytes: ByteArray) -> Unit = { _, _, _, _, _, _ -> },
 ) {
     constructor(
         openContent: (Uri) -> InputStream?,
@@ -77,6 +78,7 @@ internal class LiveAttachmentUpload(
             require(result.string("mimeType") == mime && result.getLong("sizeBytes") == bytes.size.toLong())
             val blob = result.getJSONObject("blob")
             require(blob.getString("path").isNotBlank() && blob.getLong("sizeBytes") == bytes.size.toLong())
+            onUploaded(environmentId, threadId, id, name, mime, bytes)
             return request.put("id", id).put("blob", JSONObject()
                 .put("path", requireNotNull(blob.string("path"))).put("sizeBytes", bytes.size))
         } catch (e: CancellationException) {
@@ -90,6 +92,7 @@ internal class LiveAttachmentUpload(
 internal fun LiveGoatCoreClientRuntime.attachmentUploader(
     openContent: (Uri) -> InputStream?,
     http: LivePenHttp,
+    onUploaded: (environmentId: String, threadId: String, attachmentId: String, name: String, mimeType: String, bytes: ByteArray) -> Unit = { _, _, _, _, _, _ -> },
 ): (String) -> LiveAttachmentUpload = { socket ->
     LiveAttachmentUpload(
         openContent,
@@ -109,5 +112,6 @@ internal fun LiveGoatCoreClientRuntime.attachmentUploader(
             val (status, body) = http.post(id, path, mime, bytes, socket)
             LiveAttachmentUpload.HttpResult(status, body)
         },
+        onUploaded = onUploaded,
     )
 }

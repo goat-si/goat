@@ -108,15 +108,17 @@ internal class LiveGitHostCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_PULL, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = outer.optJSONObject("gitPull") ?: outer
                 val statusStr = root.optString("status", "pulled").lowercase()
                 val status = if (statusStr.contains("skip") || statusStr.contains("up_to_date")) {
                     GitPullOutcomeStatus.SKIPPED_UP_TO_DATE
                 } else {
                     GitPullOutcomeStatus.PULLED
                 }
-                val refName = root.optString("branch").ifBlank { root.optString("refName", "") }
-                val updated = root.optJSONObject("statusSnapshot")?.let { parseGitStatusObject(it) }
+                val refName = root.optString("refName").ifBlank { root.optString("branch", "") }
+                val updated = (root.optJSONObject("statusSnapshot")
+                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
                 CoreValueResult.Success(GitPullOutcome(status = status, refName = refName, updatedStatus = updated))
             }
         }
@@ -136,8 +138,10 @@ internal class LiveGitHostCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_CHECKOUT_BRANCH, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val updated = root.optJSONObject("status")?.let { parseGitStatusObject(it) }
+                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = outer.optJSONObject("gitCheckoutBranch") ?: outer
+                val updated = (root.optJSONObject("status")
+                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
                 CoreValueResult.Success(
                     GitBranchMutationOutcome(
                         refName = root.optString("branch").ifBlank { branchName },
@@ -164,8 +168,10 @@ internal class LiveGitHostCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GIT_CREATE_BRANCH, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val updated = root.optJSONObject("status")?.let { parseGitStatusObject(it) }
+                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = outer.optJSONObject("gitCreateBranch") ?: outer
+                val updated = (root.optJSONObject("status")
+                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
                 CoreValueResult.Success(
                     GitBranchMutationOutcome(
                         refName = root.optString("branch").ifBlank { branchName },
@@ -191,9 +197,11 @@ internal class LiveGitHostCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_HANDOFF_WORKTREE, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val outer = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = outer.optJSONObject("worktreeHandoff") ?: outer
                 val path = root.optString("worktreePath").ifBlank { root.optString("path", "") }
-                val updated = root.optJSONObject("status")?.let { parseGitStatusObject(it) }
+                val updated = (root.optJSONObject("status")
+                    ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) }
                 CoreValueResult.Success(
                     GitWorktreeMutationOutcome(
                         branchName = root.optString("branch").ifBlank { newBranch },
@@ -207,7 +215,7 @@ internal class LiveGitHostCalls(
 
     private fun parseGitStatus(raw: String): GitThreadStatusSnapshot {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return GitThreadStatusSnapshot(isRepo = false)
-        return parseGitStatusObject(root.optJSONObject("status") ?: root)
+        return parseGitStatusObject(root.optJSONObject("gitStatus") ?: root.optJSONObject("status") ?: root)
     }
 
     private fun parseGitStatusObject(obj: JSONObject): GitThreadStatusSnapshot {
@@ -233,7 +241,14 @@ internal class LiveGitHostCalls(
                 null
             }
         }
-        val branch = obj.optString("branch").ifBlank { obj.optString("refName").ifBlank { null } }
+        val branch = obj.optString("refName").ifBlank { obj.optString("branch").ifBlank { null } }
+        val scp = obj.optJSONObject("sourceControlProvider")
+        val repoHost = obj.optString("repositoryHost").ifBlank {
+            scp?.optString("host").orEmpty().ifBlank { null }
+        }
+        val repoName = obj.optString("repositoryName").ifBlank {
+            scp?.optString("repository").orEmpty().ifBlank { null }
+        }
         return GitThreadStatusSnapshot(
             isRepo = obj.optBoolean("isRepo", true),
             refName = branch,
@@ -243,20 +258,23 @@ internal class LiveGitHostCalls(
             hasUpstream = obj.optBoolean("hasUpstream", false),
             aheadCount = obj.optInt("aheadCount", obj.optInt("ahead", 0)),
             behindCount = obj.optInt("behindCount", obj.optInt("behind", 0)),
-            aheadOfDefaultCount = if (obj.has("aheadOfDefaultCount")) obj.optInt("aheadOfDefaultCount") else null,
-            hasWorkingTreeChanges = wt?.optBoolean("hasChanges", files.isNotEmpty())
-                ?: obj.optBoolean("hasWorkingTreeChanges", files.isNotEmpty()),
+            aheadOfDefaultCount = if (obj.has("aheadOfDefaultCount") && !obj.isNull("aheadOfDefaultCount")) obj.optInt("aheadOfDefaultCount") else null,
+            hasWorkingTreeChanges = obj.optBoolean(
+                "hasWorkingTreeChanges",
+                wt?.optBoolean("hasChanges", files.isNotEmpty()) ?: files.isNotEmpty(),
+            ),
             workingTreeFiles = files,
             pr = pr,
             cwd = obj.optString("cwd").ifBlank { null },
             worktreePath = obj.optString("worktreePath").ifBlank { null },
-            repositoryHost = obj.optString("repositoryHost").ifBlank { null },
-            repositoryName = obj.optString("repositoryName").ifBlank { null },
+            repositoryHost = repoHost,
+            repositoryName = repoName,
         )
     }
 
     private fun parseBranchPage(raw: String): GitBranchPage {
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return GitBranchPage(emptyList())
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return GitBranchPage(emptyList())
+        val root = outer.optJSONObject("listRefs") ?: outer
         val arr = root.optJSONArray("refs") ?: root.optJSONArray("branches") ?: JSONArray()
         val refs = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
@@ -285,7 +303,8 @@ internal class LiveGitHostCalls(
     }
 
     private fun parseStackedActionOutcome(raw: String, request: GitStackedActionRequest): GitStackedActionOutcome {
-        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val root = outer.optJSONObject("gitAction") ?: outer
         val fallbackTitle = when (request.action) {
             GitStackedAction.COMMIT -> "Committed changes"
             GitStackedAction.PUSH -> "Pushed branch"
@@ -293,12 +312,27 @@ internal class LiveGitHostCalls(
             GitStackedAction.COMMIT_PUSH -> "Committed and pushed"
             GitStackedAction.COMMIT_PUSH_PR -> "Committed, pushed, and created PR"
         }
+        val branchStep = root.optJSONObject("branch")
+        val commitStep = root.optJSONObject("commit")
+        val prStep = root.optJSONObject("pr")
+        val createdBranch = root.optString("createdBranchName").ifBlank {
+            root.optString("branchName").ifBlank {
+                branchStep?.optString("name").orEmpty().ifBlank { null }
+            }
+        }
+        val prUrl = root.optString("prUrl").ifBlank {
+            prStep?.optString("url").orEmpty().ifBlank { null }
+        }
+        val toastDescription = root.optString("toastDescription").ifBlank {
+            commitStep?.optString("subject").orEmpty().ifBlank { null }
+        }
         return GitStackedActionOutcome(
             toastTitle = root.optString("toastTitle").ifBlank { fallbackTitle },
-            toastDescription = root.optString("toastDescription").ifBlank { null },
-            createdBranchName = root.optString("createdBranchName").ifBlank { root.optString("branchName").ifBlank { null } },
-            prUrl = root.optString("prUrl").ifBlank { null },
-            updatedStatus = root.optJSONObject("status")?.let { parseGitStatusObject(it) },
+            toastDescription = toastDescription,
+            createdBranchName = createdBranch,
+            prUrl = prUrl,
+            updatedStatus = (root.optJSONObject("status")
+                ?: outer.optJSONObject("gitStatus"))?.let { parseGitStatusObject(it) },
         )
     }
 

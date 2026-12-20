@@ -175,10 +175,7 @@ func TestQRMeshJoinFullFlowInspectRefreshAndApprove(t *testing.T) {
 	if err != nil {
 		t.Fatalf("machine B login: %v", err)
 	}
-	if resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("machine B meshJoin = %+v, want pending_approval", resB.MeshJoin)
-	}
-	mj := resB.MeshJoin
+	mj := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B QR")
 	wantPubHash, _ := login.DevicePubKeyHash(b.id.SignPub, b.id.NoisePub)
 	if mj.QRRequestID == "" || mj.QRChallenge == "" || mj.QRExpiresAt == 0 ||
 		mj.QRApproverNodeID != a.d.NodeID() || mj.QRPubKeyHash != wantPubHash || len(mj.QRVerifyCode) != 7 {
@@ -355,10 +352,7 @@ func TestQRMeshJoinSecurityNegativeCases(t *testing.T) {
 	if err != nil {
 		t.Fatalf("machine B login: %v", err)
 	}
-	mj := resB.MeshJoin
-	if mj == nil || mj.State != "pending_approval" {
-		t.Fatalf("want pending_approval, got %+v", mj)
-	}
+	mj := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B QR expired")
 	hostFP := ident.Fingerprint(b.id.NoisePub)
 	nowMs := uint64(clk.ms.Load())
 
@@ -504,10 +498,10 @@ func TestQRMeshJoinPreservesConflictNonSolo(t *testing.T) {
 
 	// Machine B enters pending_approval while solo.
 	resB, err := b.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
-	if err != nil || resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("machine B login = %+v, err=%v", resB.MeshJoin, err)
+	if err != nil {
+		t.Fatalf("machine B login err=%v", err)
 	}
-	mj := resB.MeshJoin
+	mj := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B QR solo")
 
 	// Before Machine A approves, a phone gets paired on Machine B (<data_dir>/mesh/phones.json).
 	meshDir := filepath.Join(filepath.Dir(b.st.Dir), "mesh")
@@ -571,10 +565,10 @@ func TestQRMeshJoinRaceConcurrentApproveLogoutAndJoin(t *testing.T) {
 	setServiceClientsWithSignPub(t, h, 1, phoneID, trustedPhone, true)
 
 	resB, err := b.d.AccountLoginComplete(ctx, login.ProviderGoogle, f.URL)
-	if err != nil || resB.MeshJoin == nil || resB.MeshJoin.State != "pending_approval" {
-		t.Fatalf("machine B login = %+v, err=%v", resB.MeshJoin, err)
+	if err != nil {
+		t.Fatalf("machine B login err=%v", err)
 	}
-	mj := resB.MeshJoin
+	mj := waitForPendingApproval(t, b.d, resB.MeshJoin, 10*time.Second, "machine B QR nonce")
 	nowMs := uint64(time.Now().UnixMilli())
 	sig := signMeshJoinApprove(t, trustedPhone.SignPriv, meshA, acct.AccountID, a.d.NodeID(),
 		mj.QRRequestID, mj.QRChallenge, uint64(mj.QRExpiresAt), b.id, ident.Fingerprint(b.id.NoisePub), mj.QRVerifyCode, phoneID, nowMs)

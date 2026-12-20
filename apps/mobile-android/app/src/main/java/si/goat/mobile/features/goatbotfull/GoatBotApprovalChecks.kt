@@ -61,3 +61,23 @@ internal fun applyGoatBotRespondFailure(
 } else {
     state.copy(actionErrorMessage = error.message)
 }
+
+internal fun findGoatBotApprovalEntry(state: GoatBotFullUiState, requestId: String): GoatBotEntry.Approval? =
+    state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Approval>()
+        ?.firstOrNull { it.request.requestId == requestId }
+
+internal fun applyGoatBotLoadedSnapshot(
+    state: GoatBotFullUiState,
+    snapshot: GoatBotFullSnapshot,
+    submittedText: String?,
+    submittedAttachmentIds: Set<String>,
+): GoatBotFullUiState = state.copy(
+    loadState = GoatBotLoadState.Loaded(snapshot),
+    composerText = if (submittedText != null && state.composerText == submittedText) "" else state.composerText,
+    attachments = if (submittedAttachmentIds.isEmpty()) {
+        state.attachments
+    } else {
+        state.attachments.filterNot { a -> a.id in submittedAttachmentIds }
+    },
+    actionErrorMessage = null,
+)

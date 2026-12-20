@@ -59,11 +59,14 @@ import androidx.compose.ui.unit.dp
 import java.util.UUID
 import si.goat.mobile.core.AttachmentKind
 import si.goat.mobile.core.ComposerAttachment
+import si.goat.mobile.core.ComposerModelOption
+import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.features.composerattach.ComposerAttachmentStrip
 import si.goat.mobile.features.composerattach.isImageMimeOrExtension
 import si.goat.mobile.ui.components.GoatComposerCapsule
 import si.goat.mobile.ui.components.GoatComposerFieldText
 import si.goat.mobile.ui.components.GoatComposerSendButton
+import si.goat.mobile.ui.components.GoatProviderKind
 import si.goat.mobile.ui.features.thread.CameraCaptureUriStore
 import si.goat.mobile.ui.features.thread.ComposerCompactModelTrigger
 import si.goat.mobile.ui.features.thread.ComposerModelChip
@@ -73,6 +76,39 @@ import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
 private const val MAX_ATTACHMENT_PICK_COUNT = 8
+
+/**
+ * Resolves the active [ComposerModelOption] for the GOAT Bot composer chip so the real active
+ * provider glyph (never hardcoded null or generic CPU) is shown both before and after the host's
+ * full provider catalog arrives.
+ */
+internal fun resolveBotComposerModelOption(
+    selection: ComposerSelection,
+    availableModels: List<ComposerModelOption>,
+): ComposerModelOption {
+    val exact = availableModels.firstOrNull { option ->
+        option.id == selection.modelId &&
+            (selection.providerInstanceId.isNullOrBlank() || option.providerInstanceId == selection.providerInstanceId)
+    } ?: availableModels.firstOrNull { it.id == selection.modelId }
+    val resolvedProvider = exact?.provider?.takeIf { it.isNotBlank() }
+        ?: selection.providerInstanceId?.takeIf { it.isNotBlank() }
+            ?.let { inst ->
+                val kind = GoatProviderKind.resolve(inst, selection.modelId)
+                if (kind != GoatProviderKind.GENERIC) kind.displayName else inst
+            }
+        ?: GoatProviderKind.resolve(null, selection.modelId)
+            .takeIf { it != GoatProviderKind.GENERIC }
+            ?.displayName
+        ?: ""
+    return exact?.copy(provider = resolvedProvider) ?: ComposerModelOption(
+        id = selection.modelId,
+        label = selection.modelLabel.ifBlank { selection.modelId },
+        provider = resolvedProvider,
+        efforts = selection.effort.takeIf { it.isNotBlank() }?.let(::listOf).orEmpty(),
+        modes = emptyList(),
+        providerInstanceId = selection.providerInstanceId,
+    )
+}
 
 internal fun goatBotComposerPlaceholder(state: GoatBotFullUiState): String {
     val hasPendingApproval = state.rows.any { row ->
@@ -139,6 +175,7 @@ internal fun GoatBotComposerBar(
     val selectedModel = snapshot?.selectedModel
     val availableModels = snapshot?.availableModels.orEmpty()
     val hasModelPicker = selectedModel != null && availableModels.isNotEmpty()
+    val showModelChip = selectedModel != null
     val showPlusButton = state.composerMenuActions.isNotEmpty() ||
         (!canSend && snapshot?.attachmentsSupported == true)
     val stopLabel = if (state.isStoppingRun) {
@@ -246,22 +283,23 @@ internal fun GoatBotComposerBar(
                     keyboardActions = KeyboardActions(onSend = { if (state.canSubmit) viewModel.send() }),
                 )
             },
-            rail = if (!hasModelPicker) {
+            rail = if (!showModelChip) {
                 null
             } else {
                 {
-                    val modelOption = availableModels.firstOrNull { it.id == selectedModel!!.modelId }
+                    val activeSelection = selectedModel!!
+                    val modelOption = resolveBotComposerModelOption(activeSelection, availableModels)
                     if (expanded) {
                         ComposerModelChip(
-                            selection = selectedModel!!,
+                            selection = activeSelection,
                             model = modelOption,
-                            onClick = viewModel::openModelPicker,
+                            onClick = { if (hasModelPicker && canSend) viewModel.openModelPicker() },
                         )
                     } else {
                         ComposerCompactModelTrigger(
-                            selection = selectedModel!!,
+                            selection = activeSelection,
                             model = modelOption,
-                            enabled = canSend,
+                            enabled = hasModelPicker && canSend,
                             onClick = viewModel::openModelPicker,
                         )
                     }

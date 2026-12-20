@@ -134,16 +134,20 @@ internal class LivePullRequestCoreCalls(
             if (input.filters?.draft != null) put("draft", input.filters.draft.wire == "only")
         }
         return rpc(environmentId, "pull_request_list", params) { root ->
-            val arr = root.optJSONArray("entries") ?: root.optJSONArray("pullRequests") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestList") ?: root
+            val arr = payload.optJSONArray("items")
+                ?: payload.optJSONArray("entries")
+                ?: payload.optJSONArray("pullRequests")
+                ?: JSONArray()
             val entries = buildList(arr.length()) {
-                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(parseEntry(it)) }
+                for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(parseEntry(it, payload)) }
             }
             PullRequestListResult(
                 viewers = emptyMap(),
                 providers = emptyList(),
                 entries = entries,
                 errors = emptyList(),
-                truncated = root.optBoolean("truncated", false),
+                truncated = payload.optBoolean("truncated", false),
                 nextCursors = emptyMap(),
             )
         }
@@ -168,10 +172,11 @@ internal class LivePullRequestCoreCalls(
             input.query?.let { put("query", it) }
         }
         return rpc(environmentId, "pull_request_search", params) { root ->
+            val payload = root.optJSONObject("pullRequestSearch") ?: root
             PullRequestFilterOptions(
-                labels = parseLabels(root.optJSONArray("labels")),
-                authors = parseActors(root.optJSONArray("authors")),
-                truncated = root.optBoolean("truncated", false),
+                labels = parseLabels(payload.optJSONArray("labels")),
+                authors = parseActors(payload.optJSONArray("authors")),
+                truncated = payload.optBoolean("truncated", false),
             )
         }
     }
@@ -191,7 +196,8 @@ internal class LivePullRequestCoreCalls(
             put("pullRequest", refJson(ref))
         }
         return rpc(ref.environmentId, "pull_request_timeline", params) { root ->
-            val commentsArr = root.optJSONArray("comments") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestTimeline") ?: root
+            val commentsArr = payload.optJSONArray("comments") ?: JSONArray()
             val comments = buildList(commentsArr.length()) {
                 for (i in 0 until commentsArr.length()) {
                     val c = commentsArr.optJSONObject(i) ?: continue
@@ -209,7 +215,7 @@ internal class LivePullRequestCoreCalls(
                     )
                 }
             }
-            val threadsArr = root.optJSONArray("reviewThreads") ?: JSONArray()
+            val threadsArr = payload.optJSONArray("reviewThreads") ?: JSONArray()
             val threads = buildList(threadsArr.length()) {
                 for (i in 0 until threadsArr.length()) {
                     val t = threadsArr.optJSONObject(i) ?: continue
@@ -241,7 +247,7 @@ internal class LivePullRequestCoreCalls(
                     )
                 }
             }
-            val commitsArr = root.optJSONArray("commits") ?: JSONArray()
+            val commitsArr = payload.optJSONArray("commits") ?: JSONArray()
             val commits = buildList(commitsArr.length()) {
                 for (i in 0 until commitsArr.length()) {
                     val cm = commitsArr.optJSONObject(i) ?: continue
@@ -256,8 +262,8 @@ internal class LivePullRequestCoreCalls(
             }
             PullRequestActivity(
                 comments = comments,
-                commentCount = root.optInt("commentCount", comments.size),
-                commentsTruncated = root.optBoolean("commentsTruncated", false),
+                commentCount = payload.optInt("commentCount", comments.size),
+                commentsTruncated = payload.optBoolean("commentsTruncated", false),
                 reviewThreads = threads,
                 commits = commits,
             )
@@ -271,7 +277,10 @@ internal class LivePullRequestCoreCalls(
             put("includeWorkflows", true)
         }
         return rpc(ref.environmentId, "pull_request_workflow_runs", params) { root ->
-            parseChecks(root.optJSONArray("checks") ?: root.optJSONArray("runs"))
+            val payload = root.optJSONObject("pullRequestWorkflowRuns")
+                ?: root.optJSONObject("pullRequestDetail")
+                ?: root
+            parseChecks(payload.optJSONArray("checks") ?: payload.optJSONArray("runs"))
         }
     }
 
@@ -282,7 +291,8 @@ internal class LivePullRequestCoreCalls(
             put("includeDetail", true)
         }
         return rpc(ref.environmentId, "pull_request_get", params) { root ->
-            val stackObj = root.optJSONObject("stack") ?: return@rpc null
+            val detail = root.optJSONObject("pullRequestDetail") ?: root.optJSONObject("pullRequest") ?: root
+            val stackObj = detail.optJSONObject("stack") ?: root.optJSONObject("stack") ?: return@rpc null
             val layersArr = stackObj.optJSONArray("layers") ?: JSONArray()
             val layers = buildList(layersArr.length()) {
                 for (i in 0 until layersArr.length()) {
@@ -336,13 +346,17 @@ internal class LivePullRequestCoreCalls(
             input.path?.let { put("path", it) }
         }
         return rpc(input.ref.environmentId, "pull_request_diff", params) { root ->
-            val revObj = root.optJSONObject("revision")
+            val payload = root.optJSONObject("pullRequestDiff") ?: root
+            val revObj = payload.optJSONObject("revision")
             PullRequestDiffResult(
-                patch = root.optString("patch"),
-                truncated = root.optBoolean("truncated", false),
-                nextCursor = root.optString("nextCursor").ifBlank { null },
+                patch = payload.optString("patch"),
+                truncated = payload.optBoolean("truncated", false),
+                nextCursor = if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null },
                 revision = revObj?.let {
-                    PullRequestDiffRevision(it.optString("baseSha").ifBlank { null }, it.optString("headSha"))
+                    PullRequestDiffRevision(
+                        if (it.isNull("baseSha")) null else it.optString("baseSha").ifBlank { null },
+                        it.optString("headSha"),
+                    )
                 },
             )
         }
@@ -354,7 +368,8 @@ internal class LivePullRequestCoreCalls(
             put("pullRequest", refJson(ref))
         }
         return rpc(ref.environmentId, "pull_request_viewed_files", params) { root ->
-            val arr = root.optJSONArray("files") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestViewedFiles") ?: root
+            val arr = payload.optJSONArray("files") ?: JSONArray()
             val files = buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val f = arr.optJSONObject(i) ?: continue
@@ -364,7 +379,7 @@ internal class LivePullRequestCoreCalls(
                     add(PullRequestFileViewed(f.optString("path"), state))
                 }
             }
-            PullRequestFilesViewedResult(files = files, truncated = root.optBoolean("truncated", false))
+            PullRequestFilesViewedResult(files = files, truncated = payload.optBoolean("truncated", false))
         }
     }
 
@@ -553,7 +568,8 @@ internal class LivePullRequestCoreCalls(
             .put("pullRequest", refJson(ref))
             .put("input", JSONObject().apply { query?.let { put("query", it) } })
         return rpc(ref.environmentId, "pull_request_reviewer_candidates", params) { root ->
-            val arr = root.optJSONArray("candidates") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestReviewerCandidates") ?: root
+            val arr = payload.optJSONArray("candidates") ?: JSONArray()
             val list = buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val c = arr.optJSONObject(i) ?: continue
@@ -570,7 +586,7 @@ internal class LivePullRequestCoreCalls(
                     )
                 }
             }
-            PullRequestReviewerCandidateList(list, root.optBoolean("truncated", false))
+            PullRequestReviewerCandidateList(list, payload.optBoolean("truncated", false))
         }
     }
 
@@ -597,7 +613,8 @@ internal class LivePullRequestCoreCalls(
             .put("pullRequest", refJson(ref))
             .put("input", JSONObject())
         return rpc(ref.environmentId, "pull_request_label_candidates", params) { root ->
-            val arr = root.optJSONArray("candidates") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestLabelCandidates") ?: root
+            val arr = payload.optJSONArray("candidates") ?: JSONArray()
             val list = buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val c = arr.optJSONObject(i) ?: continue
@@ -611,7 +628,7 @@ internal class LivePullRequestCoreCalls(
                     )
                 }
             }
-            PullRequestLabelCandidateList(list, root.optBoolean("truncated", false))
+            PullRequestLabelCandidateList(list, payload.optBoolean("truncated", false))
         }
     }
 
@@ -630,7 +647,8 @@ internal class LivePullRequestCoreCalls(
             .put("cwd", projectCwd(ref.environmentId, ref.projectId))
             .put("pullRequest", refJson(ref))
         return rpc(ref.environmentId, "pull_request_linked_threads", params) { root ->
-            val arr = root.optJSONArray("threads") ?: JSONArray()
+            val payload = root.optJSONObject("pullRequestLinkedThreads") ?: root
+            val arr = payload.optJSONArray("threads") ?: JSONArray()
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val t = arr.optJSONObject(i) ?: continue
@@ -639,7 +657,7 @@ internal class LivePullRequestCoreCalls(
                             id = t.optString("id"),
                             projectId = t.optString("projectId", ref.projectId),
                             title = t.optString("title"),
-                            archivedAt = t.optString("archivedAt").ifBlank { null },
+                            archivedAt = if (t.isNull("archivedAt")) null else t.optString("archivedAt").ifBlank { null },
                             settled = t.optBoolean("settled", false),
                         ),
                     )
@@ -652,7 +670,11 @@ internal class LivePullRequestCoreCalls(
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
         val params = JSONObject().put("threadId", rawTid)
         return rpc(environmentId, "thread_pull_request", params) { root ->
-            val arr = root.optJSONArray("links") ?: root.optJSONArray("pullRequests") ?: JSONArray()
+            val payload = root.optJSONObject("threadPullRequest") ?: root
+            val arr = payload.optJSONArray("pullRequests")
+                ?: payload.optJSONArray("links")
+                ?: payload.optJSONObject("pullRequest")?.let { JSONArray().put(it) }
+                ?: JSONArray()
             buildList(arr.length()) {
                 for (i in 0 until arr.length()) {
                     val l = arr.optJSONObject(i) ?: continue
@@ -728,12 +750,12 @@ internal class LivePullRequestCoreCalls(
         return JSONObject().put("host", "github.com").put("repository", "").put("number", num)
     }
 
-    private fun parseEntry(obj: JSONObject): PullRequestListEntry = PullRequestListEntry(
+    private fun parseEntry(obj: JSONObject, parent: JSONObject? = null): PullRequestListEntry = PullRequestListEntry(
         provider = obj.optString("provider", "github"),
-        host = obj.optString("host", "github.com"),
+        host = obj.optString("host").ifBlank { parent?.optString("host").orEmpty().ifBlank { "github.com" } },
         projectId = obj.optString("projectId"),
         projectTitle = obj.optString("projectTitle"),
-        repository = obj.optString("repository"),
+        repository = obj.optString("repository").ifBlank { parent?.optString("repository").orEmpty() },
         number = obj.optInt("number"),
         title = obj.optString("title"),
         url = obj.optString("url"),
@@ -754,7 +776,27 @@ internal class LivePullRequestCoreCalls(
     )
 
     private fun parseDetail(root: JSONObject, ref: PullRequestRef): PullRequestDetail {
-        val obj = root.optJSONObject("detail") ?: root.optJSONObject("pullRequest") ?: root
+        val detailObj = root.optJSONObject("pullRequestDetail")
+        val summaryObj = detailObj?.optJSONObject("summary")
+            ?: root.optJSONObject("pullRequest")
+            ?: root.optJSONObject("detail")
+            ?: detailObj
+            ?: root
+        val metaObj = detailObj ?: summaryObj
+        fun pickString(key: String, default: String = ""): String =
+            summaryObj.optString(key).takeIf { !summaryObj.isNull(key) && it.isNotBlank() }
+                ?: metaObj.optString(key).takeIf { !metaObj.isNull(key) && it.isNotBlank() }
+                ?: default
+        fun pickInt(key: String, default: Int = 0): Int = when {
+            summaryObj.has(key) && !summaryObj.isNull(key) -> summaryObj.optInt(key, default)
+            metaObj.has(key) && !metaObj.isNull(key) -> metaObj.optInt(key, default)
+            else -> default
+        }
+        fun pickBoolean(key: String, default: Boolean = false): Boolean = when {
+            summaryObj.has(key) && !summaryObj.isNull(key) -> summaryObj.optBoolean(key, default)
+            metaObj.has(key) && !metaObj.isNull(key) -> metaObj.optBoolean(key, default)
+            else -> default
+        }
         val defaultCaps = PullRequestCapabilities(
             diff = true,
             comment = true,
@@ -778,35 +820,36 @@ internal class LivePullRequestCoreCalls(
             editChangeRequest = true,
         )
         return PullRequestDetail(
-            provider = obj.optString("provider", "github"),
+            provider = pickString("provider", "github"),
             capabilities = defaultCaps,
             viewerPermissions = defaultPerms,
-            projectId = obj.optString("projectId").ifBlank { ref.projectId },
-            projectTitle = obj.optString("projectTitle"),
-            workspaceRoot = obj.optString("workspaceRoot"),
-            repository = obj.optString("repository").ifBlank { ref.repository },
-            number = obj.optInt("number", ref.number),
-            title = obj.optString("title"),
-            body = obj.optString("body"),
-            url = obj.optString("url"),
-            author = obj.optJSONObject("author")?.let(::parseActor),
-            state = parseState(obj.optString("state")),
-            isDraft = obj.optBoolean("isDraft", false),
-            mergeability = parseMergeability(obj.optString("mergeability")),
-            additions = obj.optInt("additions", 0),
-            deletions = obj.optInt("deletions", 0),
-            changedFiles = obj.optInt("changedFiles", 0),
-            headBranch = obj.optString("headBranch"),
-            baseBranch = obj.optString("baseBranch", "main"),
-            createdAt = obj.optString("createdAt"),
-            updatedAt = obj.optString("updatedAt"),
-            mergedAt = obj.optString("mergedAt").ifBlank { null },
-            closedAt = obj.optString("closedAt").ifBlank { null },
-            reviewers = parseActors(obj.optJSONArray("reviewers")),
-            labels = parseLabels(obj.optJSONArray("labels")),
-            checks = parseChecks(obj.optJSONArray("checks")),
+            projectId = pickString("projectId").ifBlank { ref.projectId },
+            projectTitle = pickString("projectTitle"),
+            workspaceRoot = pickString("workspaceRoot"),
+            repository = pickString("repository").ifBlank { ref.repository },
+            number = pickInt("number", ref.number),
+            title = pickString("title"),
+            body = metaObj.optString("body").takeUnless { metaObj.isNull("body") }.orEmpty(),
+            url = pickString("url"),
+            author = (summaryObj.optJSONObject("author") ?: metaObj.optJSONObject("author"))?.let(::parseActor),
+            state = parseState(pickString("state")),
+            isDraft = pickBoolean("isDraft", false),
+            mergeability = parseMergeability(pickString("mergeability")),
+            additions = pickInt("additions", 0),
+            deletions = pickInt("deletions", 0),
+            changedFiles = pickInt("changedFiles", 0),
+            headBranch = pickString("headBranch"),
+            baseBranch = pickString("baseBranch", "main"),
+            createdAt = pickString("createdAt"),
+            updatedAt = pickString("updatedAt"),
+            mergedAt = pickString("mergedAt").ifBlank { null },
+            closedAt = pickString("closedAt").ifBlank { null },
+            reviewers = parseActors(metaObj.optJSONArray("reviewers") ?: summaryObj.optJSONArray("reviewers")),
+            labels = parseLabels(summaryObj.optJSONArray("labels") ?: metaObj.optJSONArray("labels")),
+            checks = parseChecks(metaObj.optJSONArray("checks") ?: summaryObj.optJSONArray("checks")),
             mergeMethodsAllowed = setOf(PullRequestMergeMethod.SQUASH, PullRequestMergeMethod.MERGE, PullRequestMergeMethod.REBASE),
-            headSha = obj.optString("headSha").ifBlank { null },
+            headSha = metaObj.optString("headSha").takeUnless { metaObj.isNull("headSha") }?.ifBlank { null }
+                ?: summaryObj.optString("headSha").takeUnless { summaryObj.isNull("headSha") }?.ifBlank { null },
         )
     }
 

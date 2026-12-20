@@ -55,6 +55,11 @@ class CutoverGatedGoatCoreClient private constructor(
     private val delegates: CutoverGatedGoatCoreClientDelegates,
 ) : GoatCoreClient,
     GoatBotRosterClient,
+    ThreadsTerminalClient by delegates,
+    LiveTerminalStreamClient by delegates,
+    PushRegistrationClient by delegates,
+    ClientPresenceClient by delegates,
+    OAuthCallbackClient by delegates,
     GitHostCalls by delegates,
     NotesHostCalls by delegates,
     MediaHostCalls by delegates,
@@ -64,6 +69,12 @@ class CutoverGatedGoatCoreClient private constructor(
     ComposerAttachHostCalls by delegates,
     InboxQueueClient by delegates,
     ThreadsListActionsClient by delegates,
+    ThreadsListClient by delegates,
+    FleetHubClient by delegates,
+    GoatLibraryClient by delegates,
+    GoatMemoryClient by delegates,
+    GoatBotLibraryClient by delegates,
+    GoatRemoteMachinesSource by delegates,
     LiveViewHostRpc by delegates {
 
     constructor(

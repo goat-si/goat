@@ -365,6 +365,14 @@ data class GoatBotFullSnapshot(
     val chatTabs: List<GoatBotChatTab> = emptyList(),
     /** Currently active chat tab id. */
     val activeChatTabId: String? = null,
+    /** Custom bot face shape preset (`cat`, `bean`, etc.), `"goat"`, or emoji picture (`crates/goat2-contracts/src/bot.rs`). */
+    val avatar: String = "",
+    /** Custom bot face hex color (`#RRGGBB`) for member bots. */
+    val avatarColor: String? = null,
+    /** Host-managed custom bot avatar path (`/api/bots/avatars/av_<32hex>.<ext>`). */
+    val avatarImageUrl: String? = null,
+    /** Custom avatar framing crop (`circle` | `rounded` | `square`). */
+    val avatarCrop: String? = null,
 )
 
 /** Bot connection and chat readiness state matching RN `GoatBotEmptyChat.tsx:26,51-85`. */

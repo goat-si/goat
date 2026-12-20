@@ -704,6 +704,40 @@ class PrRustTestShardTests(unittest.TestCase):
             workflow.write_text("jobs:\n  rust-tests:\n    x: 1\n  rust:\n    y: 2\n", encoding="utf-8")
             self.assertEqual(cli("--pr-shards", "--workflow", str(workflow), "--changed-file", "Cargo.lock").returncode, 2)
 
+            # #6675: touching control_extended.rs pulls in mcp_control_extended integration target automatically,
+            # and --include-host-it (ci:rust-full) includes all host-it-<i>-of-<n> shards.
+            ctrl_shards = cli(
+                "--pr-shards",
+                "--changed-file",
+                "crates/goat2-host-ports/src/mcp/control_extended.rs",
+            )
+            self.assertEqual(ctrl_shards.returncode, 0, ctrl_shards.stderr)
+            ctrl_list = json.loads(ctrl_shards.stdout)
+            self.assertIn("host-crates", ctrl_list)
+            host_it_shards = [s for s in ctrl_list if s.startswith("host-it-")]
+            self.assertEqual(len(host_it_shards), 1, ctrl_list)
+            ctrl_cmd = cli(
+                "--pr-shard",
+                host_it_shards[0],
+                "--changed-file",
+                "crates/goat2-host-ports/src/mcp/control_extended.rs",
+            )
+            self.assertEqual(ctrl_cmd.returncode, 0, ctrl_cmd.stderr)
+            self.assertIn("--test mcp_control_extended", ctrl_cmd.stdout)
+
+            full_shards = cli(
+                "--pr-shards",
+                "--include-host-it",
+                "--changed-file",
+                "crates/goat2-contracts/src/lib.rs",
+            )
+            self.assertEqual(full_shards.returncode, 0, full_shards.stderr)
+            full_list = json.loads(full_shards.stdout)
+            self.assertIn("core", full_list)
+            self.assertIn("host-it-1-of-3", full_list)
+            self.assertIn("host-it-2-of-3", full_list)
+            self.assertIn("host-it-3-of-3", full_list)
+
 
 if __name__ == "__main__":
     unittest.main()

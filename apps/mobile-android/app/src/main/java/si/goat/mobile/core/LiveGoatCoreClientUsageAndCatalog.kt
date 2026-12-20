@@ -1,5 +1,7 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
@@ -24,6 +26,8 @@ internal class LiveGoatCoreClientUsageAndCatalog(
     private val configuredWidgetProvidersByEnv = HashMap<String, Set<UsageProviderKind>>()
     private val limitGroupsByEnv = HashMap<String, List<UsageLimitGroup>>()
     private val usageLedgerByEnv = HashMap<String, JSONObject>()
+    private val _providersVersion = MutableStateFlow(0L)
+    val providersVersion: StateFlow<Long> = _providersVersion
 
     fun clearEnvironment(environmentId: String) {
         synchronized(lock) {
@@ -33,6 +37,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             limitGroupsByEnv.remove(environmentId)
             usageLedgerByEnv.remove(environmentId)
         }
+        _providersVersion.value += 1L
     }
 
     fun handleProvidersFrame(environmentId: String, root: JSONObject) {
@@ -131,6 +136,7 @@ internal class LiveGoatCoreClientUsageAndCatalog(
             configuredWidgetProvidersByEnv[targetEnv] = configuredProviders
             limitGroupsByEnv[targetEnv] = limitGroups
         }
+        _providersVersion.value += 1L
     }
 
     fun handleUsageFrame(environmentId: String, root: JSONObject) {

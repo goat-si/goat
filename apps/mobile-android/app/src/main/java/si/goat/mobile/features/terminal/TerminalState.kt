@@ -207,6 +207,26 @@ object TerminalAnsiParser {
                             if (i < raw.length && raw[i].code in 0x40..0x7E) {
                                 when (raw[i]) {
                                     'm' -> style = applySgr(params.toString(), style)
+                                    'C' -> {
+                                        val count = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                                        cursorCol = (cursorCol + count).coerceAtMost(4096)
+                                    }
+                                    'D' -> {
+                                        val count = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                                        cursorCol = (cursorCol - count).coerceAtLeast(0)
+                                    }
+                                    'G' -> {
+                                        val col1Based = (params.toString().toIntOrNull() ?: 1).coerceAtLeast(1)
+                                        cursorCol = (col1Based - 1).coerceAtMost(4096)
+                                    }
+                                    'J' -> {
+                                        val mode = params.toString().toIntOrNull() ?: 0
+                                        if (mode == 2 || mode == 3) {
+                                            completedLines.clear()
+                                            currentLine.clear()
+                                            cursorCol = 0
+                                        }
+                                    }
                                     'K' -> {
                                         val mode = params.toString().toIntOrNull() ?: 0
                                         when (mode) {

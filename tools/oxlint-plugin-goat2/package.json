@@ -12,9 +12,9 @@
     "typecheck": "tsc -p tsconfig.json"
   },
   "devDependencies": {
-    "@oxlint/plugins": "1.89.0",
+    "@oxlint/plugins": "1.97.0",
     "@types/node": "catalog:",
-    "oxlint": "1.89.0",
+    "oxlint": "1.97.0",
     "typescript": "catalog:"
   }
 }

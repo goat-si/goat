@@ -16,6 +16,29 @@ internal data class FleetPeerMachineRecord(
     val penNodeId: String = "",
 )
 
+internal data class PoolOwnerRecord(
+    val clusterId: String,
+    val generation: String,
+    val rosterRevision: String,
+    val nodeId: String,
+    val phase: String,
+    val roster: Map<String, String> = emptyMap(),
+) {
+    val isReady: Boolean
+        get() = phase.equals("ready", ignoreCase = true)
+
+    fun toExpectedPoolOwnerJson(): JSONObject = JSONObject()
+        .put("clusterId", clusterId)
+        .put("generation", generation)
+        .put("rosterRevision", rosterRevision)
+        .put("nodeId", nodeId)
+}
+
+internal data class PoolMainBotRecord(
+    val botId: String,
+    val nodeId: String,
+)
+
 internal data class HostStatusRecord(
     val environmentId: String,
     val contractsVersion: Int,
@@ -23,6 +46,8 @@ internal data class HostStatusRecord(
     val diskLevel: String,
     val admissionBlocked: Boolean,
     val updatedAtMs: Long,
+    val poolOwner: PoolOwnerRecord? = null,
+    val poolMain: PoolMainBotRecord? = null,
 )
 
 /**
@@ -71,6 +96,35 @@ internal class LiveGoatCoreClientFleetState(
     fun hostStatus(environmentId: String): HostStatusRecord? = synchronized(lock) {
         hostStatusByEnv[environmentId]
     }
+
+    fun allHostStatuses(): Map<String, HostStatusRecord> = synchronized(lock) {
+        LinkedHashMap(hostStatusByEnv)
+    }
+
+    fun findTransportForPoolHub(targetNodeId: String, isConnected: (String) -> Boolean): Pair<String, HostStatusRecord>? =
+        synchronized(lock) {
+            for ((envId, status) in hostStatusByEnv) {
+                if (!isConnected(envId)) continue
+                if (status.poolOwner?.nodeId == targetNodeId || status.poolMain?.nodeId == targetNodeId) {
+                    return envId to status
+                }
+            }
+            for ((hubEnvId, peers) in machinesByHubEnv) {
+                if (!isConnected(hubEnvId)) continue
+                if (peers.containsKey(targetNodeId)) {
+                    val status = hostStatusByEnv[hubEnvId] ?: HostStatusRecord(
+                        environmentId = hubEnvId,
+                        contractsVersion = 0,
+                        pressureLevel = "nominal",
+                        diskLevel = "nominal",
+                        admissionBlocked = false,
+                        updatedAtMs = clockMs(),
+                    )
+                    return hubEnvId to status
+                }
+            }
+            null
+        }
 
     fun handleFleetFrame(environmentId: String, root: JSONObject): Boolean {
         val snapshot = root.optJSONObject("snapshot") ?: return false
@@ -146,6 +200,8 @@ internal class LiveGoatCoreClientFleetState(
         val admissionBlocked = admissionObj?.optBoolean("blocked", false)
             ?: admissionObj?.optNonNullString("mode")?.equals("reject", ignoreCase = true)
             ?: false
+        val poolOwner = parsePoolOwner(root.optJSONObject("poolOwner"))
+        val poolMain = parsePoolMain(root.optJSONObject("poolMain"))
         synchronized(lock) {
             hostStatusByEnv[environmentId] = HostStatusRecord(
                 environmentId = environmentId,
@@ -154,9 +210,45 @@ internal class LiveGoatCoreClientFleetState(
                 diskLevel = diskLevel,
                 admissionBlocked = admissionBlocked,
                 updatedAtMs = clockMs(),
+                poolOwner = poolOwner,
+                poolMain = poolMain,
             )
         }
         return true
+    }
+
+    private fun parsePoolOwner(obj: JSONObject?): PoolOwnerRecord? {
+        if (obj == null) return null
+        val clusterId = obj.optNonNullString("clusterId").trim().ifEmpty { return null }
+        val nodeId = obj.optNonNullString("nodeId").trim().ifEmpty { return null }
+        val generation = obj.opt("generation")?.toString()?.trim().orEmpty().ifEmpty { return null }
+        val rosterRevision = obj.opt("rosterRevision")?.toString()?.trim().orEmpty().ifEmpty { return null }
+        val phase = obj.optNonNullString("phase").trim().ifEmpty { "preparing" }
+        val rosterObj = obj.optJSONObject("roster")
+        val roster = LinkedHashMap<String, String>()
+        if (rosterObj != null) {
+            val keys = rosterObj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = rosterObj.optNonNullString(key).trim()
+                if (value.isNotEmpty()) roster[key] = value
+            }
+        }
+        return PoolOwnerRecord(
+            clusterId = clusterId,
+            generation = generation,
+            rosterRevision = rosterRevision,
+            nodeId = nodeId,
+            phase = phase,
+            roster = roster,
+        )
+    }
+
+    private fun parsePoolMain(obj: JSONObject?): PoolMainBotRecord? {
+        if (obj == null) return null
+        val botId = obj.optNonNullString("botId").trim().ifEmpty { return null }
+        val nodeId = obj.optNonNullString("nodeId").trim().ifEmpty { return null }
+        return PoolMainBotRecord(botId = botId, nodeId = nodeId)
     }
 
     private fun parseFleetMachine(hubEnvironmentId: String, entry: JSONObject): FleetPeerMachineRecord? {

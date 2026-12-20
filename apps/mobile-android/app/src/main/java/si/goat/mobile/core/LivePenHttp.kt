@@ -6,6 +6,7 @@ import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -23,6 +24,7 @@ internal class LivePenHttp(
     private val hostFor: (String) -> PersistedPairedHost?,
     private val identityFor: (PersistedPairedHost) -> PenPhoneIdentityRecord,
     private val socketFor: (String) -> String?,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val execute: suspend (JSONObject, ByteArray?) -> JSONObject = PenMediaService(channel)::execute,
 ) {
     suspend fun post(
@@ -33,7 +35,7 @@ internal class LivePenHttp(
     suspend fun get(
         id: String, path: String, expectedSocket: String? = socketFor(id),
         maxBytes: Long = MAX_JSON_BYTES,
-    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+    ): Pair<Int, String> = withContext(ioDispatcher) {
         val file = File.createTempFile("pen-http-", ".json")
         try {
             val result = request(id, path, null, expectedSocket) {
@@ -67,15 +69,23 @@ internal class LivePenHttp(
 
     suspend fun fetchBytes(
         id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
-    ): Pair<ByteArray, String> = withContext(Dispatchers.IO) {
+    ): Pair<ByteArray, String> = withContext(ioDispatcher) {
+        require(isValidMediaPath(path)) { "Invalid host asset path." }
         val file = File.createTempFile("pen-media-", ".bin")
         try {
             val response = request(id, path, null) {
+                put("method", "GET")
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
             val status = response.optInt("status", 0)
-            check(status in 200..299 && file.length() in 0L..maxBytes) { "HTTP $status reading $path" }
+            val bytesWritten = response.optLong("bytesWritten", -1L)
+            check(
+                status in 200..299 &&
+                    file.exists() &&
+                    file.length() in 0L..maxBytes &&
+                    (bytesWritten < 0L || file.length() == bytesWritten),
+            ) { "HTTP $status reading $path" }
             val mime = response.optString("contentType").ifBlank { "application/octet-stream" }
             file.readBytes() to mime
         } finally {
@@ -83,9 +93,16 @@ internal class LivePenHttp(
         }
     }
 
-    suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun image(id: String, path: String, machineNodeId: String? = null): ByteArray = withContext(ioDispatcher) {
         require(avatarPath.matches(path)) { "Invalid bot avatar." }
-        fetchAsset(id, path, MAX_AVATAR_BYTES.toLong()).first
+        val requestPath = if (machineNodeId != null) {
+            val trimmed = machineNodeId.trim()
+            require(MACHINE_NODE_ID_PATTERN.matches(trimmed)) { "Invalid bot avatar machine." }
+            "$path?machine=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        } else {
+            path
+        }
+        fetchAssetInternal(id, requestPath, MAX_AVATAR_BYTES.toLong()).first
     }
 
     /** Downloads a host-minted asset (`/api/assets/...` or `/api/bots/avatars/...`) over Pen HTTP. */
@@ -96,10 +113,19 @@ internal class LivePenHttp(
     ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
         val cleanPath = path.trim()
         require(isAllowedAssetPath(cleanPath)) { "Invalid asset path." }
+        fetchAssetInternal(id, cleanPath, maxBytes)
+    }
+
+    private suspend fun fetchAssetInternal(
+        id: String,
+        requestPath: String,
+        maxBytes: Long,
+    ): Pair<ByteArray, String?> {
         // Android's java.io.tmpdir is the private application cache.
         val file = File.createTempFile("goat-asset-", ".bin")
-        try {
-            val response = request(id, cleanPath, null) {
+        return try {
+            val response = request(id, requestPath, null) {
+                put("method", "GET")
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", maxBytes)
             }
@@ -122,7 +148,7 @@ internal class LivePenHttp(
         id: String, path: String, body: ByteArray?, expectedSocket: String? = socketFor(id),
         configure: JSONObject.() -> Unit,
     ) =
-        withContext(Dispatchers.IO) {
+        withContext(ioDispatcher) {
             try {
                 val socket = checkNotNull(expectedSocket)
                 check(socketFor(id) == socket)
@@ -160,12 +186,21 @@ internal class LivePenHttp(
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
         const val MAX_ASSET_BYTES: Long = 25L * 1024L * 1024L
+        private val MACHINE_NODE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
 
         internal fun isAllowedAssetPath(path: String): Boolean {
             if (path.isEmpty() || path.length > 4096) return false
             if (path.any { it.isWhitespace() || it.code < 0x20 }) return false
             if (".." in path || "\\" in path) return false
             return path.startsWith("/api/assets/") || avatarPath.matches(path)
+        }
+
+        internal fun isValidMediaPath(path: String): Boolean {
+            if (!path.startsWith("/") || path.startsWith("//")) return false
+            if (path.length > 4096 || path.any { it.isISOControl() || it.isWhitespace() }) return false
+            val withoutQuery = path.substringBefore('?').substringBefore('#')
+            if (withoutQuery.split('/').any { it == ".." || it == "." }) return false
+            return true
         }
     }
 }

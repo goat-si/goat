@@ -41,13 +41,23 @@ class LiveGoatCoreClient private constructor(
     private val clockMs: () -> Long,
     applicationContext: android.content.Context?,
     private val alertContext: android.content.Context?,
-    penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)?,
-    openAttachmentStream: ((android.net.Uri) -> InputStream?)?,
+    penHttpExecute: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+    openAttachmentStream: ((android.net.Uri) -> InputStream?)? = null,
     private val surfaces: LiveGoatCoreClientSurfaces,
+    private val cloudHttpTransportOverride: CloudAuthHttpTransport? = null,
+    private val browserLauncherOverride: ((String) -> Boolean)? = null,
+    private val pushGatewayOverride: LivePushGateway? = null,
+    private val penHttpExecutorOverride: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+    private val cloudLoginBaseUrl: String = MobileOAuthContract.DEFAULT_LOGIN_URL,
+    private val cloudAllowLoopbackHttp: Boolean = false,
 ) : GoatCoreClient,
     GoatLifecycleParticipant,
     GoatMemoryTrimParticipant,
     GoatBotRosterClient,
+    LiveTerminalStreamClient,
+    PushRegistrationClient,
+    ClientPresenceClient,
+    OAuthCallbackClient,
     LiveViewHostRpc,
     GitHostCalls by surfaces,
     NotesHostCalls by surfaces,
@@ -57,7 +67,14 @@ class LiveGoatCoreClient private constructor(
     Wave12GCloudCoreCalls by surfaces,
     ComposerAttachHostCalls by surfaces,
     InboxQueueClient by surfaces,
-    ThreadsListActionsClient by surfaces {
+    ThreadsListActionsClient by surfaces,
+    ThreadsTerminalClient by surfaces,
+    ThreadsListClient by surfaces,
+    FleetHubClient by surfaces,
+    GoatLibraryClient by surfaces,
+    GoatMemoryClient by surfaces,
+    GoatBotLibraryClient by surfaces,
+    GoatRemoteMachinesSource by surfaces {
 
     constructor(
         penChannel: PenChannel,
@@ -86,10 +103,49 @@ class LiveGoatCoreClient private constructor(
         surfaces = LiveGoatCoreClientSurfaces(),
     )
 
+    internal constructor(
+        penChannel: PenChannel,
+        bridge: NativeClientBridge,
+        secretStore: SecureSecretStore? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        preferencesStore: AppPreferencesStore? = null,
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        applicationContext: android.content.Context? = null,
+        alertContext: android.content.Context? = null,
+        cloudHttpTransport: CloudAuthHttpTransport? = null,
+        browserLauncher: ((String) -> Boolean)? = null,
+        pushGateway: LivePushGateway? = null,
+        penHttpExecutor: (suspend (JSONObject, ByteArray?) -> JSONObject)? = null,
+        cloudLoginBaseUrl: String = MobileOAuthContract.DEFAULT_LOGIN_URL,
+        cloudAllowLoopbackHttp: Boolean = false,
+    ) : this(
+        penChannel = penChannel,
+        bridge = bridge,
+        secretStore = secretStore,
+        ioDispatcher = ioDispatcher,
+        preferencesStore = preferencesStore,
+        missingKeyText = { "Pair $it again." },
+        clockMs = clockMs,
+        applicationContext = applicationContext,
+        alertContext = alertContext,
+        surfaces = LiveGoatCoreClientSurfaces(),
+        cloudHttpTransportOverride = cloudHttpTransport,
+        browserLauncherOverride = browserLauncher,
+        pushGatewayOverride = pushGateway,
+        penHttpExecutorOverride = penHttpExecutor,
+        cloudLoginBaseUrl = cloudLoginBaseUrl,
+        cloudAllowLoopbackHttp = cloudAllowLoopbackHttp,
+    )
+
     private val threadFlows = ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
     @Volatile private var visible = true
+    @Volatile private var pushRegisteredFlag = false
     private val alertPoster = (alertContext ?: applicationContext)?.let { context ->
-        PhoneAlertPoster(context.applicationContext, foreground = { visible }) { env, id ->
+        PhoneAlertPoster(
+            context = context.applicationContext,
+            foreground = { visible },
+            pushRegistered = { pushRegisteredFlag },
+        ) { env, id ->
             _workspace.value.threads.firstOrNull { row ->
                 row.environmentId == env && (row.id == id || row.id == HostScopedThreadId.format(env, id))
             }?.title
@@ -146,24 +202,86 @@ class LiveGoatCoreClient private constructor(
         clockMs = clockMs,
     )
 
-    private val penHttp = if (penHttpExecute != null) {
-        LivePenHttp(
-            penChannel,
-            { pairingController.getHost(it) },
-            { pairingController.phoneIdentityFor(it) },
-            { runtime.resolveAttachedSocket(it)?.socketId },
-            execute = penHttpExecute,
-        )
-    } else {
-        LivePenHttp(
-            penChannel,
-            { pairingController.getHost(it) },
-            { pairingController.phoneIdentityFor(it) },
-            { runtime.resolveAttachedSocket(it)?.socketId },
-        )
+    private val penHttp = run {
+        val exec = penHttpExecute ?: penHttpExecutorOverride
+        if (exec != null) {
+            LivePenHttp(
+                channel = penChannel,
+                hostFor = { pairingController.getHost(it) },
+                identityFor = { pairingController.phoneIdentityFor(it) },
+                socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
+                ioDispatcher = ioDispatcher,
+                execute = exec,
+            )
+        } else {
+            LivePenHttp(
+                channel = penChannel,
+                hostFor = { pairingController.getHost(it) },
+                identityFor = { pairingController.phoneIdentityFor(it) },
+                socketFor = { runtime.resolveAttachedSocket(it)?.socketId },
+                ioDispatcher = ioDispatcher,
+            )
+        }
     }
+    private val botAvatarCache = LiveBotAvatarCache()
+    private val attachmentUploaderFactory: ((String) -> LiveAttachmentUpload)? =
+        (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
+            ?.let { streamOpener ->
+                runtime.attachmentUploader(streamOpener, penHttp) { envId, tid, attId, name, mime, bytes ->
+                    surfaces.richContent.cacheOptimisticAttachment(envId, tid, attId, name, mime, bytes)
+                }
+            }
+
+    internal val cloudAuthController = LiveCloudAuthAndQrController(
+        bridge = bridge,
+        penChannel = penChannel,
+        secretStore = secretStore,
+        pairingControllerProvider = { pairingController },
+        penHttp = penHttp,
+        workspaceFlow = _workspace,
+        onReconnectHost = ::reconnectHostById,
+        applicationContext = applicationContext,
+        loginBaseUrl = cloudLoginBaseUrl,
+        allowLoopbackHttp = cloudAllowLoopbackHttp,
+        httpTransport = cloudHttpTransportOverride ?: UrlConnectionCloudAuthHttpTransport(cloudAllowLoopbackHttp),
+        browserLauncher = browserLauncherOverride ?: { url ->
+            val ctx = applicationContext
+            if (ctx == null) false else runCatching {
+                val intent = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                    .addCategory(android.content.Intent.CATEGORY_BROWSABLE)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                ctx.startActivity(intent)
+                true
+            }.getOrDefault(false)
+        },
+        ioDispatcher = ioDispatcher,
+        clockMs = clockMs,
+    )
+
+    private val pushController: LiveFcmPushController = LiveFcmPushController(
+        gateway = pushGatewayOverride ?: PenRelayPushGateway(bridge, ioDispatcher),
+        connectedEnvironments = { runtime.connectedEnvironmentIds() },
+        pushTargetForEnvironment = { envId -> runtime.frames.pushTargetFor(envId) },
+        noiseKeyForEnvironment = { envId ->
+            val host = pairingController.getHost(envId)
+            runCatching {
+                if (host != null) pairingController.phoneIdentityFor(host).noiseKeyB64
+                else pairingController.getOrCreatePhoneIdentity().noiseKeyB64
+            }.getOrNull()
+        },
+        deviceIdForEnvironment = { envId ->
+            runtime.frames.phoneIdFor(envId)?.takeIf { it.isNotBlank() }
+                ?: pairingController.getHost(envId)?.deviceId?.takeIf { it.isNotBlank() }
+                ?: runCatching { pairingController.getOrCreatePhoneIdentity().nodeId }.getOrDefault("android-phone")
+        },
+        entitlementProvider = { cloudAuthController.currentEntitlement() },
+        onStateChanged = { nextState ->
+            pushRegisteredFlag = nextState.registered
+            runtime.reportPresenceForAll()
+        },
+    )
     private val roster = LiveBotRoster(runtime, workspace, { pairingController.getHost(it) != null },
-        ::reconnectHostById, penHttp)
+        ::reconnectHostById, penHttp, botAvatarCache)
 
     private val richContent = LiveGoatRichContentHost(
         runtime = runtime,
@@ -195,18 +313,21 @@ class LiveGoatCoreClient private constructor(
         threadFlows = threadFlows,
         allHostsProvider = { pairingController.allHosts() },
         clockMs = clockMs,
-        uploader = (openAttachmentStream ?: applicationContext?.let { ctx -> ctx.contentResolver::openInputStream })
-            ?.let { streamOpener -> runtime.attachmentUploader(streamOpener, penHttp) },
+        uploader = attachmentUploaderFactory,
         answerAttachmentError = {
             applicationContext?.getString(si.goat.mobile.R.string.a8_composer_answer_files_unsupported)
                 ?: "Files can't be attached to an answer yet. Answer without the file, then send the file as a normal message in this thread."
         },
     )
 
+    private val terminalsStore = LiveThreadsTerminalsStore(runtime)
+
     private val devSurfaces = LiveGoatCoreClientDevSurfaces(
         performRpc = { envId, method, params, cid -> runtime.performCanonicalRpc(envId, method, params, cid) },
         subscribeTopic = { scopeId, envId, topic, params -> runtime.subscribeOnHost(scopeId, envId, topic, params) },
         sendFireAndForget = { envId, frame -> runtime.sendFireAndForgetFrame(envId, frame) },
+        terminalsStore = terminalsStore,
+        terminalState = runtime.frames.terminalState,
     )
 
     private val liveSettingsSuite = LiveSettingsSuiteService(
@@ -221,22 +342,18 @@ class LiveGoatCoreClient private constructor(
 
     override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
         botServices.computeIfAbsent(botId to rosterEnvironmentId) { (bId, envId) ->
-            LiveGoatBotFullService(bId, envId, runtime, actions, workspace, liveSettingsSuite)
+            LiveGoatBotFullService(
+                botId = bId,
+                rosterEnvironmentId = envId,
+                runtime = runtime,
+                settingsService = liveSettingsSuite,
+                penHttp = penHttp,
+                avatarCache = botAvatarCache,
+                uploader = attachmentUploaderFactory,
+            )
         }
 
     init {
-        surfaces.git = LiveGitHostCalls(runtime)
-        surfaces.notes = LiveNotesHostCalls(runtime)
-        surfaces.media = LiveMediaHostCalls(penHttp)
-        surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
-        surfaces.richContent = LiveRichContentHost(runtime, penHttp)
-        surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
-            runtime = runtime,
-            actions = actions,
-            reconnectHost = ::reconnectHostById,
-            loadUsageSummary = ::loadUsageSummary,
-        )
-        surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
         pairingController = LiveGoatCoreClientPairing(
             bridge = bridge,
             penChannel = penChannel,
@@ -258,6 +375,30 @@ class LiveGoatCoreClient private constructor(
             ioDispatcher = ioDispatcher,
             clockMs = clockMs,
         )
+        surfaces.git = LiveGitHostCalls(runtime)
+        surfaces.notes = LiveNotesHostCalls(runtime)
+        surfaces.media = LiveMediaHostCalls(penHttp)
+        surfaces.pullRequests = LivePullRequestCoreCalls(runtime)
+        surfaces.richContent = LiveRichContentHost(runtime, penHttp)
+        surfaces.terminals = terminalsStore
+        runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onRecordAttachmentThread = surfaces.richContent::recordAttachmentThread
+        surfaces.cloudAndNewTask = LiveCloudAndNewTaskCalls(
+            runtime = runtime,
+            actions = actions,
+            cloudAuth = cloudAuthController,
+            reconnectHost = ::reconnectHostById,
+            loadUsageSummary = ::loadUsageSummary,
+        )
+        surfaces.inboxAndThreads = LiveInboxAndThreadsActions(runtime, actions)
+        surfaces.threadsAndFleet = LiveThreadsAndFleetClients(
+            runtime = runtime,
+            actions = actions,
+            cloudAndNewTask = surfaces.cloudAndNewTask,
+            switchActiveHost = ::switchActiveHost,
+            loadMoreThreadsAction = ::loadMoreThreads,
+        )
+        surfaces.libraryAndMemory = LiveLibraryAndMemoryClients(runtime, surfaces.richContent)
         runCatching { bridge.subscribeWake { _, _ -> runtime.scheduleDrain() } }
         runtime.paintHotShellFromCache()
         runtime.scope.launch {
@@ -286,6 +427,7 @@ class LiveGoatCoreClient private constructor(
             scope = runtime.scope,
             workspaceFlow = workspace,
             pairingController = pairingController,
+            cloudAuth = cloudAuthController,
             isConnected = { envId -> runtime.isConnected(envId) },
             isAuthExpired = { _workspace.value.connectionState is CoreConnectionState.AuthExpired },
             onSelectHost = { envId -> switchActiveHost(envId) },
@@ -352,6 +494,7 @@ class LiveGoatCoreClient private constructor(
             lastForegroundSurface = surface
             runCatching { bridge.setActiveSurface(surface, clockMs()) }
             runtime.ensureThreadSubscribed(scoped)
+            runtime.setActiveThreadPresence(scoped.environmentId, scoped.threadId)
         }
         return flow.asStateFlow()
     }
@@ -413,13 +556,17 @@ class LiveGoatCoreClient private constructor(
 
     override suspend fun removeHost(hostId: String): CoreActionResult {
         disconnectHost(hostId)
+        pushController.clearEnvironment(hostId)
+        pushRegisteredFlag = pushController.pushRegistrationState.value.registered
         try {
             pairingController.removeHost(hostId)
         } catch (failure: HostStorageFailure) {
             return CoreActionResult.Unavailable(failure.message.orEmpty())
         }
         phoneKeyProblems.remove(hostId)
+        botAvatarCache.clearEnvironment(hostId)
         runtime.frames.clearEnvironment(hostId)
+        terminalsStore.clearEnvironment(hostId)
         if (runtime.activeEnvironmentId == hostId) {
             runtime.activeEnvironmentId = pairingController.allHosts().firstOrNull()?.environmentId
         }
@@ -453,8 +600,13 @@ class LiveGoatCoreClient private constructor(
     }
 
     override suspend fun loadMoreThreads(): CoreActionResult {
-        runtime.paintHotShellFromCache()
-        return CoreActionResult.Accepted
+        val attached = runtime.resolveAttachedSocket(null)
+            ?: return CoreActionResult.Unavailable("No paired host is connected.")
+        val requested = runtime.loadNextCardPage(environmentId = null, projectKey = null)
+        if (!requested) {
+            runtime.paintHotShellFromCache()
+        }
+        return if (attached.socketId.isNotBlank()) CoreActionResult.Accepted else CoreActionResult.Unavailable("Host is not connected.")
     }
 
     // ---- Path 5: Inbox Approvals & Questions ----
@@ -670,6 +822,38 @@ class LiveGoatCoreClient private constructor(
     override suspend fun clearTerminalScrollback(sessionId: String) = devSurfaces.clearTerminalScrollback(sessionId)
     override suspend fun reconnectTerminalSession(sessionId: String) = devSurfaces.reconnectTerminalSession(sessionId)
     override suspend fun closeTerminalSession(sessionId: String) = devSurfaces.closeTerminalSession(sessionId)
+
+    // ---- LiveTerminalStreamClient & PushRegistrationClient ----
+
+    override fun observeTerminalSession(sessionId: String): StateFlow<TerminalSessionItem?> =
+        runtime.frames.terminalState.observeSession(sessionId)
+
+    override suspend fun resizeTerminalSession(
+        sessionId: String,
+        cols: Int,
+        rows: Int,
+        threadId: String?,
+    ): CoreValueResult<TerminalDimensions> =
+        devSurfaces.resizeTerminalSession(sessionId, cols, rows, threadId)
+
+    override val pushRegistrationState: StateFlow<PushRegistrationState>
+        get() = pushController.pushRegistrationState
+
+    override suspend fun registerFcmPushToken(token: String, environmentId: String?): CoreActionResult =
+        pushController.registerFcmPushToken(token, environmentId)
+
+    override suspend fun unregisterFcmPushToken(environmentId: String?): CoreActionResult =
+        pushController.unregisterFcmPushToken(environmentId)
+
+    override fun setActiveThreadPresence(environmentId: String, rawThreadId: String) {
+        runtime.setActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    override fun clearActiveThreadPresence(environmentId: String?, rawThreadId: String?) {
+        runtime.clearActiveThreadPresence(environmentId, rawThreadId)
+    }
+
+    override suspend fun handleOAuthCallback(callbackUrl: String) = cloudAuthController.completeOAuthCallback(callbackUrl)
     override suspend fun loadPullRequests(filter: PrFilter) = devSurfaces.loadPullRequests(filter)
     override suspend fun loadPullRequestDetail(prId: String) = devSurfaces.loadPullRequestDetail(prId)
     override suspend fun setPullRequestWatched(prId: String, watched: Boolean) = devSurfaces.setPullRequestWatched(prId, watched)
@@ -717,14 +901,71 @@ class LiveGoatCoreClient private constructor(
 
     override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = surfaces.cloudAndNewTask.forkThreadFromMessage(threadId, messageId)
 
+    override val liveViewDispatcher: CoroutineDispatcher get() = runtime.ioDispatcher
+
     override suspend fun performLiveViewRpc(environmentId: String?, method: String, params: JSONObject, clientRequestId: String?) =
         runtime.performCanonicalRpc(environmentId, method, params, clientRequestId)
 
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         runtime.subscribeOnHost(scopeId, environmentId, topic, params)
 
+    override fun subscribeLiveViewTopicWithId(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): String? =
+        runtime.subscribeOnHostWithId(scopeId, environmentId, topic, params)
+
     override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
         runtime.unsubscribeOnHost(environmentId, subId)
+    }
+
+    override fun registerPreviewFrameListener(subId: String, listener: (JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerPreviewFrameListener(subId, listener = listener)
+
+    override fun registerLiveViewControlListener(threadId: String, listener: (JSONObject) -> Unit): AutoCloseable =
+        runtime.frames.registerLiveViewControlListener(threadId, listener)
+
+    override suspend fun performDeviceHttpGet(environmentId: String?, path: String): CoreValueResult<String> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            val (status, body) = penHttp.get(envId, path)
+            when (status) {
+                in 200..299 -> CoreValueResult.Success(body)
+                404, 405, 501 -> CoreValueResult.Failure(
+                    "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
+                    isUnavailable = true,
+                )
+                else -> CoreValueResult.Failure("Device request failed (HTTP $status).")
+            }
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
+        }
+    }
+
+    override suspend fun performDeviceHttpPost(environmentId: String?, path: String, bodyJson: String): CoreValueResult<String> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            val (status, body) = penHttp.post(envId, path, "application/json", bodyJson.toByteArray(Charsets.UTF_8))
+            when (status) {
+                in 200..299 -> CoreValueResult.Success(body)
+                404, 405, 501 -> CoreValueResult.Failure(
+                    "This paired host does not expose device previews over the phone tunnel yet (HTTP $status).",
+                    isUnavailable = true,
+                )
+                else -> CoreValueResult.Failure("Device request failed (HTTP $status).")
+            }
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device request failed.", isUnavailable = true)
+        }
+    }
+
+    override suspend fun fetchDeviceHttpBytes(environmentId: String?, path: String): CoreValueResult<Pair<ByteArray, String>> {
+        val envId = runtime.resolveAttachedSocket(environmentId)?.environmentId
+            ?: return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        return try {
+            CoreValueResult.Success(penHttp.fetchBytes(envId, path))
+        } catch (t: Throwable) {
+            CoreValueResult.Failure(t.message ?: "Device preview screenshot failed.", isUnavailable = true)
+        }
     }
 
     // ---- Dual-SQLite 0xdead10cc Lifecycle & Memory Trim ----
@@ -733,6 +974,7 @@ class LiveGoatCoreClient private constructor(
 
     override fun didEnterBackground() {
         visible = false
+        runtime.markBackgrounded()
         runtime.reportVisibility(false)
         runtime.reconnect.setForeground(false)
         runCatching {
@@ -753,6 +995,7 @@ class LiveGoatCoreClient private constructor(
         runtime.reconnect.setForeground(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")
+        runtime.probeConnectedSocketsOnForeground()
         runtime.scheduleDrain()
     }
 
@@ -782,6 +1025,8 @@ class LiveGoatCoreClient private constructor(
         const val TOPIC_SUBSCRIBE_USAGE: String = "subscribe_usage"
         const val TOPIC_SUBSCRIBE_INBOX: String = "subscribe_inbox"
         const val TOPIC_SUBSCRIBE_FLEET: String = "subscribe_fleet"
+        const val TOPIC_SUBSCRIBE_FLEET_SUMMARY: String = "subscribe_fleet_summary"
+        const val TOPIC_SUBSCRIBE_SETTINGS: String = "subscribe_settings"
         const val TOPIC_SUBSCRIBE_HOST_STATUS: String = "subscribe_host_status"
         const val TOPIC_SUBSCRIBE_THREAD: String = "subscribe_thread"
 

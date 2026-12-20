@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Live [GoatRichContentHost] implementation over canonical GOAT 2 `artifact_*`, `mcp_app_request`,
- * `workspace_asset_url` RPCs and [LivePenHttp] asset downloads.
+ * `create_asset_url`, `workspace_asset_url` RPCs and [LivePenHttp] asset downloads.
  */
 internal class LiveRichContentHost(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -23,6 +23,53 @@ internal class LiveRichContentHost(
     private val caches = ConcurrentHashMap<String, ArtifactKeyValueStore>()
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
     private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
+    private val attachmentThreadByKey = ConcurrentHashMap<String, String>()
+    private val optimisticLock = Any()
+    private val optimisticAttachments = LinkedHashMap<String, HostMediaPayload>(16, 0.75f, true)
+    private var optimisticTotalBytes: Long = 0L
+
+    fun recordAttachmentThread(environmentId: String, threadId: String, attachmentId: String) {
+        val env = environmentId.trim()
+        val tid = HostScopedThreadId.parse(threadId, env).threadId.trim()
+        val aid = attachmentId.trim()
+        if (env.isNotEmpty() && tid.isNotEmpty() && aid.isNotEmpty()) {
+            attachmentThreadByKey["$env::$aid"] = tid
+        }
+    }
+
+    fun cacheOptimisticAttachment(
+        environmentId: String,
+        threadId: String,
+        attachmentId: String,
+        name: String,
+        mimeType: String,
+        bytes: ByteArray,
+    ) {
+        recordAttachmentThread(environmentId, threadId, attachmentId)
+        if (bytes.isEmpty() || bytes.size.toLong() > MAX_OPTIMISTIC_ENTRY_BYTES) return
+        val key = "${environmentId.trim()}::${attachmentId.trim()}"
+        val payload = HostMediaPayload(
+            name = name.ifBlank { attachmentId },
+            mimeType = mimeType.ifBlank { "application/octet-stream" },
+            bytes = bytes.copyOf(),
+            sourceUrl = "local://optimistic/$attachmentId",
+        )
+        synchronized(optimisticLock) {
+            optimisticAttachments.remove(key)?.let { prev -> optimisticTotalBytes -= prev.bytes.size.toLong() }
+            optimisticAttachments[key] = payload
+            optimisticTotalBytes += payload.bytes.size.toLong()
+            val iter = optimisticAttachments.entries.iterator()
+            while (iter.hasNext() && (optimisticAttachments.size > MAX_OPTIMISTIC_ENTRIES || optimisticTotalBytes > MAX_OPTIMISTIC_TOTAL_BYTES)) {
+                val eldest = iter.next()
+                if (eldest.key == key) break
+                optimisticTotalBytes -= eldest.value.bytes.size.toLong()
+                iter.remove()
+            }
+        }
+    }
+
+    private fun getOptimisticAttachment(environmentId: String, attachmentId: String): HostMediaPayload? =
+        synchronized(optimisticLock) { optimisticAttachments["${environmentId.trim()}::${attachmentId.trim()}"] }
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -53,11 +100,15 @@ internal class LiveRichContentHost(
 
     override suspend fun listArtifacts(environmentId: String): HostCallResult<ArtifactListRead> =
         rpcHost(environmentId, "artifact_list", JSONObject()) { root ->
-            val arr = root.optJSONArray("artifacts") ?: root.optJSONArray("records") ?: JSONArray()
+            val payload = root.optJSONObject("artifactList") ?: root
+            val arr = payload.optJSONArray("artifacts") ?: payload.optJSONArray("records") ?: JSONArray()
             val records = buildList(arr.length()) {
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(parseArtifactRecord(it)) }
             }
-            ArtifactListRead(records = records, complete = root.optBoolean("complete", true))
+            val hasNextCursor = payload.has("nextCursor") && !payload.isNull("nextCursor") &&
+                payload.optString("nextCursor").isNotBlank()
+            val complete = if (payload.has("complete")) payload.optBoolean("complete", !hasNextCursor) else !hasNextCursor
+            ArtifactListRead(records = records, complete = complete)
         }
 
     override suspend fun getArtifact(environmentId: String, artifactId: String): HostCallResult<ArtifactDetail> =
@@ -70,9 +121,10 @@ internal class LiveRichContentHost(
     ): HostCallResult<ArtifactText> {
         val params = JSONObject().put("artifactId", artifactId).put("version", version)
         return rpcHost(environmentId, "artifact_read_text", params) { root ->
-            val record = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId)
-            val ver = parseArtifactVersion(root.optJSONObject("version") ?: root, artifactId, version)
-            ArtifactText(artifact = record, version = ver, text = root.optString("text"))
+            val payload = root.optJSONObject("artifactText") ?: root
+            val record = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId)
+            val ver = parseArtifactVersion(payload.optJSONObject("version") ?: payload, artifactId, version)
+            ArtifactText(artifact = record, version = ver, text = payload.optString("text"))
         }
     }
 
@@ -111,9 +163,10 @@ internal class LiveRichContentHost(
     ): HostCallResult<ArtifactDeleted> {
         val params = JSONObject().put("artifactId", artifactId).put("expectedVersion", expectedVersion)
         return rpcHost(environmentId, "artifact_delete", params) { root ->
+            val payload = root.optJSONObject("artifactDeleted") ?: root
             ArtifactDeleted(
-                artifact = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId),
-                replayed = root.optBoolean("replayed", false),
+                artifact = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId),
+                replayed = payload.optBoolean("replayed", false),
             )
         }
     }
@@ -129,10 +182,11 @@ internal class LiveRichContentHost(
             .put("version", version)
             .put("expectedVersion", expectedVersion)
         return rpcHost(environmentId, "artifact_restore", params) { root ->
+            val payload = root.optJSONObject("artifactWrite") ?: root
             ArtifactWrite(
-                artifact = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId),
-                version = parseArtifactVersion(root.optJSONObject("version") ?: root, artifactId, version),
-                replayed = root.optBoolean("replayed", false),
+                artifact = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId),
+                version = parseArtifactVersion(payload.optJSONObject("version") ?: payload, artifactId, version),
+                replayed = payload.optBoolean("replayed", false),
             )
         }
     }
@@ -144,7 +198,8 @@ internal class LiveRichContentHost(
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
         val params = JSONObject().put("threadId", rawTid)
         return rpcHost(environmentId, "artifact_list", params) { root ->
-            val arr = root.optJSONArray("artifacts") ?: root.optJSONArray("records") ?: JSONArray()
+            val payload = root.optJSONObject("artifactList") ?: root
+            val arr = payload.optJSONArray("artifacts") ?: payload.optJSONArray("records") ?: JSONArray()
             val byMsg = LinkedHashMap<String, MutableList<TurnArtifactTarget>>()
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
@@ -169,7 +224,10 @@ internal class LiveRichContentHost(
         threadId: String?,
         source: String,
     ): HostCallResult<HostMediaPayload> {
-        val path = resolveAssetUrl(environmentId, threadId, source) ?: source
+        val path = resolveAssetUrl(environmentId, threadId, source)
+            ?: return HostCallResult.Failure(
+                HostCallError(code = HostCallError.NOT_CONNECTED, message = "Could not resolve host image asset URL."),
+            )
         return fetchMedia(environmentId, path)
     }
 
@@ -178,8 +236,36 @@ internal class LiveRichContentHost(
         threadId: String?,
         attachmentId: String,
     ): HostCallResult<HostMediaPayload> {
-        val path = "/api/attachments/$attachmentId"
-        return fetchMedia(environmentId, path)
+        val cleanAttachmentId = attachmentId.trim()
+        val optimistic = getOptimisticAttachment(environmentId, cleanAttachmentId)
+        val rawTid = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId).threadId }
+            ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
+            ?: runtime.workspaceFlow.value.threads.firstOrNull { it.environmentId == environmentId }
+                ?.let { HostScopedThreadId.parse(it.id, environmentId).threadId }
+        if (cleanAttachmentId.isEmpty() || rawTid.isNullOrBlank()) {
+            return optimistic?.let { HostCallResult.Success(it) }
+                ?: HostCallResult.Failure(
+                    HostCallError(code = HostCallError.NOT_CONNECTED, message = "Thread context is unavailable for attachment."),
+                )
+        }
+        val params = JSONObject()
+            .put("threadId", rawTid)
+            .put("attachmentId", cleanAttachmentId)
+        val minted = runtime.performCanonicalRpc(environmentId, "create_asset_url", params, freshCid())
+        val relativeUrl = (minted as? CoreValueResult.Success)?.let { ok ->
+            extractValidatedAssetPath(ok.value)
+        }
+        if (relativeUrl == null) {
+            if (optimistic != null) return HostCallResult.Success(optimistic)
+            val errMsg = (minted as? CoreValueResult.Failure)?.message ?: "Host returned an invalid attachment asset URL."
+            return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = errMsg))
+        }
+        val fetched = fetchMedia(environmentId, relativeUrl)
+        return if (fetched is HostCallResult.Failure && optimistic != null) {
+            HostCallResult.Success(optimistic)
+        } else {
+            fetched
+        }
     }
 
     override suspend fun resolveMcpApp(
@@ -198,16 +284,17 @@ internal class LiveRichContentHost(
             .put("itemId", itemId)
             .put("request", JSONObject().put("op", "read_resource").put("uri", uri))
         return rpcHost(environmentId, "mcp_app_request", params) { root ->
-            val domainsArr = root.optJSONArray("frameDomains") ?: JSONArray()
+            val payload = root.optJSONObject("mcpReadResource") ?: root
+            val domainsArr = payload.optJSONArray("frameDomains") ?: JSONArray()
             val domains = buildList(domainsArr.length()) {
                 for (i in 0 until domainsArr.length()) {
                     domainsArr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
                 }
             }
             McpAppDocument(
-                server = root.optString("server").ifBlank { root.optString("title", "MCP App") },
-                frameUrl = root.optString("frameUrl").ifBlank { root.optString("url") },
-                allow = root.optString("allow"),
+                server = payload.optString("server").ifBlank { payload.optString("title", "MCP App") },
+                frameUrl = payload.optString("frameUrl").ifBlank { payload.optString("url") },
+                allow = payload.optString("allow"),
                 frameDomains = domains,
             )
         }
@@ -310,20 +397,46 @@ internal class LiveRichContentHost(
         }
 
     private suspend fun resolveAssetUrl(environmentId: String, threadId: String?, relativePath: String): String? {
-        if (relativePath.startsWith("/api/") || relativePath.startsWith("http://") || relativePath.startsWith("https://")) {
-            return relativePath
+        val trimmed = relativePath.trim()
+        if (isValidHostAssetPath(trimmed) || (trimmed.startsWith("/api/media-gen/") && LivePenHttp.isValidMediaPath(trimmed))) {
+            return trimmed
         }
+        val rawTid = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId).threadId }
+        val scopedId = rawTid?.let { HostScopedThreadId.format(environmentId, it) }
+        val cwd = runtime.workspaceFlow.value.threads
+            .firstOrNull { it.id == scopedId || it.id == threadId }
+            ?.let { it.threadCwd?.takeIf(String::isNotBlank) ?: it.workspaceRoot?.takeIf(String::isNotBlank) }
+            ?: "."
         val params = JSONObject().apply {
-            put("cwd", ".")
-            put("relativePath", relativePath)
-            threadId?.takeIf { it.isNotBlank() }?.let {
-                put("threadId", HostScopedThreadId.parse(it, environmentId).threadId)
-            }
+            put("cwd", cwd)
+            put("relativePath", trimmed)
+            rawTid?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
         }
         val res = runtime.performCanonicalRpc(environmentId, "workspace_asset_url", params, freshCid())
-        return (res as? CoreValueResult.Success)?.let { ok ->
-            runCatching { JSONObject(ok.value).optString("url").ifBlank { null } }.getOrNull()
-        }
+        return (res as? CoreValueResult.Success)?.let { ok -> extractValidatedAssetPath(ok.value) }
+    }
+
+    private fun extractValidatedAssetPath(rawJson: String): String? {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        val payload = root.optJSONObject("assetUrl") ?: root
+        val relativeUrl = if (payload.isNull("relativeUrl")) "" else payload.optString("relativeUrl", "").trim()
+        val fallbackUrl = if (payload.isNull("url")) "" else payload.optString("url", "").trim()
+        val candidate = relativeUrl.ifEmpty { fallbackUrl }
+        return candidate.takeIf { isValidHostAssetPath(it) }
+    }
+
+    private fun isValidHostAssetPath(path: String): Boolean {
+        if (!path.startsWith("/api/assets/")) return false
+        if ('?' in path || '#' in path || '\\' in path) return false
+        if (!LivePenHttp.isValidMediaPath(path)) return false
+        val segments = path.removePrefix("/api/assets/").split('/')
+        return segments.size == 2 && segments.all(String::isNotBlank)
+    }
+
+    companion object {
+        private const val MAX_OPTIMISTIC_ENTRIES: Int = 24
+        private const val MAX_OPTIMISTIC_ENTRY_BYTES: Long = 10L * 1024L * 1024L
+        private const val MAX_OPTIMISTIC_TOTAL_BYTES: Long = 24L * 1024L * 1024L
     }
 
     private suspend fun fetchMedia(environmentId: String, path: String): HostCallResult<HostMediaPayload> = try {
@@ -379,8 +492,9 @@ internal class LiveRichContentHost(
         )
 
     private fun parseArtifactDetail(root: JSONObject, artifactId: String): ArtifactDetail {
-        val record = parseArtifactRecord(root.optJSONObject("artifact") ?: root, fallbackId = artifactId)
-        val arr = root.optJSONArray("versions") ?: JSONArray()
+        val payload = root.optJSONObject("artifactDetail") ?: root
+        val record = parseArtifactRecord(payload.optJSONObject("artifact") ?: payload, fallbackId = artifactId)
+        val arr = payload.optJSONArray("versions") ?: JSONArray()
         val versions = buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 arr.optJSONObject(i)?.let { add(parseArtifactVersion(it, record.artifactId)) }

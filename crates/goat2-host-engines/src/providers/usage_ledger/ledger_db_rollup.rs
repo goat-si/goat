@@ -12,6 +12,7 @@
 //! ONLY for the at-most-4 boundary 30-minute buckets that straddle a window cutoff or local day flip.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::AtomicBool;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use goat2_contracts::UsageLedgerSnapshot as WireSnapshot;
@@ -20,8 +21,9 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::aggregate::{
     RollupBucketRow, SnapshotAccumulator, WindowAccumulator, event_cost, usd_to_pico,
 };
-use super::ledger_db_query::{EVENT_COLUMNS, Grouping, read_event, visit_deduped};
+use super::ledger_db_query::{EVENT_COLUMNS, Grouping, read_event, visit_deduped_cancellable};
 use super::pricing_catalog::PricingCatalog;
+use super::scanner::is_cancelled;
 use super::types::{
     UsageBucketReport, UsageEvent, UsageLedgerSnapshot, UsageProvider, UsageWindow,
 };
@@ -604,7 +606,17 @@ fn flush_buckets(
 
 /// Rebuilds `rollup_resolved_keys` and `rollup_session_buckets` from scratch inside the caller's
 /// write transaction with bounded Rust heap (flushing buckets in fixed-size chunks).
-pub(super) fn rebuild_rollups(conn: &Connection, catalog: &PricingCatalog) -> rusqlite::Result<()> {
+pub(super) fn rebuild_rollups(
+    conn: &Connection,
+    catalog: &PricingCatalog,
+    cancel: &AtomicBool,
+) -> rusqlite::Result<()> {
+    if is_cancelled(cancel) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            Some("usage ledger scan cancelled".to_owned()),
+        ));
+    }
     conn.execute_batch(
         "DELETE FROM rollup_session_buckets;
          DELETE FROM rollup_resolved_keys;",
@@ -614,14 +626,22 @@ pub(super) fn rebuild_rollups(conn: &Connection, catalog: &PricingCatalog) -> ru
         HashMap::with_capacity(REBUILD_FLUSH_BUCKETS);
     let mut inner_err: Option<rusqlite::Error> = None;
 
-    visit_deduped(
+    visit_deduped_cancellable(
         conn,
         None,
         &[],
         Grouping::ProviderAndKey,
         false,
+        cancel,
         &mut |ev| {
             if inner_err.is_some() {
+                return;
+            }
+            if is_cancelled(cancel) {
+                inner_err = Some(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+                    Some("usage ledger scan cancelled".to_owned()),
+                ));
                 return;
             }
             if ev.dedup_key.is_some()

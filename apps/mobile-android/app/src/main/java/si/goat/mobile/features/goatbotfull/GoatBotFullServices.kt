@@ -95,6 +95,15 @@ interface GoatBotFullService {
     /** Loads Task Peek thread activity and child threads (`MobileBotWork.tsx:229-233`, `MobileBotPeek.tsx:281-284`). */
     suspend fun loadTaskPeek(taskId: String): M4CResult<GoatBotTaskPeek?> =
         M4CResult.Failure(M4CServiceError.CoreBindingNotAttached("loadTaskPeek"))
+
+    /** Fetches cached bytes for a host-managed custom bot avatar path (`/api/bots/avatars/av_<32hex>.<ext>`). */
+    suspend fun loadAvatarImage(url: String): ByteArray? = null
+
+    /** Emits ticks when live thread events, streaming deltas, bot profiles, or provider catalogs change. */
+    fun observeUpdates(): kotlinx.coroutines.flow.Flow<Unit> = kotlinx.coroutines.flow.emptyFlow()
+
+    /** Rebuilds the snapshot from live in-memory state (thread events, deltas, roster) with zero extra RPCs. */
+    suspend fun refreshFromLocalState(): M4CResult<GoatBotFullSnapshot> = loadSnapshot()
 }
 
 class UnconfiguredGoatBotFullService : GoatBotFullService {
@@ -273,7 +282,7 @@ object GoatBotFullFixtures {
     )
 }
 
-class PreviewGoatBotFullService(
+open class PreviewGoatBotFullService(
     initial: GoatBotFullSnapshot = GoatBotFullFixtures.snapshot(),
     private val clock: () -> Long = System::currentTimeMillis,
 ) : GoatBotFullService {

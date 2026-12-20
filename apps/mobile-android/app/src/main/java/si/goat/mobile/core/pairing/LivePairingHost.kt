@@ -2,16 +2,14 @@ package si.goat.mobile.core.pairing
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
+import si.goat.mobile.core.LiveCloudAuthAndQrController
 import si.goat.mobile.core.LiveGoatCoreClientPairing
 import si.goat.mobile.core.WorkspaceSnapshot
 
@@ -24,6 +22,7 @@ internal class LivePairingHost(
     private val scope: CoroutineScope,
     private val workspaceFlow: StateFlow<WorkspaceSnapshot>,
     private val pairingController: LiveGoatCoreClientPairing,
+    private val cloudAuth: LiveCloudAuthAndQrController,
     private val isConnected: (String) -> Boolean,
     private val isAuthExpired: () -> Boolean,
     private val onSelectHost: suspend (String) -> CoreActionResult,
@@ -35,8 +34,7 @@ internal class LivePairingHost(
     @Volatile
     private var rememberedHubId: String? = null
 
-    private val _accountSession = MutableStateFlow(AccountSessionSnapshot())
-    override val accountSession: StateFlow<AccountSessionSnapshot> = _accountSession.asStateFlow()
+    override val accountSession: StateFlow<AccountSessionSnapshot> = cloudAuth.accountSession
 
     override val connections: StateFlow<PairingConnectionsSnapshot> = workspaceFlow
         .map { snapshot -> buildConnectionsSnapshot(snapshot) }
@@ -125,30 +123,20 @@ internal class LivePairingHost(
         }
     }
 
-    override suspend fun beginAccountSignIn(): CoreActionResult {
-        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
-        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
-    }
+    override suspend fun beginAccountSignIn(): CoreActionResult =
+        cloudAuth.beginAccountSignIn()
 
-    override suspend fun continueAccountSignIn(): CoreActionResult {
-        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
-        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
-    }
+    override suspend fun continueAccountSignIn(): CoreActionResult =
+        cloudAuth.continueAccountSignIn()
 
-    override suspend fun cancelAccountSignIn(): CoreActionResult {
-        _accountSession.update { it.copy(browserFlow = AccountBrowserFlow.NONE, error = null) }
-        return CoreActionResult.Accepted
-    }
+    override suspend fun cancelAccountSignIn(): CoreActionResult =
+        cloudAuth.cancelAccountSignIn()
 
-    override suspend fun connectAccountMachine(nodeId: String): CoreActionResult {
-        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
-        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
-    }
+    override suspend fun connectAccountMachine(nodeId: String): CoreActionResult =
+        cloudAuth.connectAccountMachine(nodeId)
 
-    override suspend fun signOutAccount(): CoreActionResult {
-        _accountSession.update { it.copy(error = ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE) }
-        return CoreActionResult.Unavailable(ACCOUNT_SIGN_IN_UNAVAILABLE_MESSAGE)
-    }
+    override suspend fun signOutAccount(): CoreActionResult =
+        cloudAuth.signOutAccount()
 
     override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> {
         val machines = pairingController.allHosts().map { host ->

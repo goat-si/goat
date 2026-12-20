@@ -1,10 +1,12 @@
 package si.goat.mobile.core
 
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 import si.goat.mobile.features.cloudprojects.ApprovalKeyBindResult
@@ -33,6 +35,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class LiveCloudAndNewTaskCalls(
     private val runtime: LiveGoatCoreClientRuntime,
     private val actions: LiveGoatCoreClientActions,
+    private val cloudAuth: LiveCloudAuthAndQrController,
     private val reconnectHost: suspend (String) -> CoreActionResult,
     private val loadUsageSummary: suspend (UsageWindowRequest, Set<String>?, Boolean) -> CoreValueResult<UsageSnapshotData>,
 ) : Wave12GCloudCoreCalls, ComposerAttachHostCalls {
@@ -41,6 +44,7 @@ internal class LiveCloudAndNewTaskCalls(
     private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
     private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
+    private val inFlightOlderHistoryThreads = ConcurrentHashMap.newKeySet<String>()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -126,7 +130,8 @@ internal class LiveCloudAndNewTaskCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val arr = root.optJSONArray("refs") ?: root.optJSONArray("branches") ?: JSONArray()
+                val payload = root.optJSONObject("listRefs") ?: root
+                val arr = payload.optJSONArray("refs") ?: payload.optJSONArray("branches") ?: JSONArray()
                 val branches = buildList(arr.length()) {
                     for (i in 0 until arr.length()) {
                         val b = arr.optJSONObject(i) ?: continue
@@ -137,12 +142,12 @@ internal class LiveCloudAndNewTaskCalls(
                                 current = b.optBoolean("current", false),
                                 isDefault = b.optBoolean("isDefault", false),
                                 isRemote = b.optBoolean("isRemote", false),
-                                worktreePath = b.optString("worktreePath").ifBlank { null },
+                                worktreePath = if (b.isNull("worktreePath")) null else b.optString("worktreePath").ifBlank { null },
                             ),
                         )
                     }
                 }
-                val next = root.optString("nextCursor").ifBlank { null }
+                val next = if (payload.isNull("nextCursor")) null else payload.optString("nextCursor").ifBlank { null }
                 CoreValueResult.Success(NewTaskBranchPage(branches = branches, nextCursor = next))
             }
         }
@@ -220,10 +225,12 @@ internal class LiveCloudAndNewTaskCalls(
         return when (val res = runtime.performCanonicalRpc(environmentId, "pull_request_linked_threads", params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("threads") }.getOrNull()
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val payload = root?.optJSONObject("pullRequestLinkedThreads") ?: root
+                val arr = payload?.optJSONArray("threads")
                 val id = (0 until (arr?.length() ?: 0)).firstNotNullOfOrNull { idx ->
                     val t = arr?.optJSONObject(idx) ?: return@firstNotNullOfOrNull null
-                    if (t.optString("archivedAt").isBlank()) t.optString("id").ifBlank { null } else null
+                    if (t.isNull("archivedAt") || t.optString("archivedAt").isBlank()) t.optString("id").ifBlank { null } else null
                 }
                 CoreValueResult.Success(id)
             }
@@ -246,11 +253,22 @@ internal class LiveCloudAndNewTaskCalls(
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val detail = root.optJSONObject("detail") ?: root.optJSONObject("pullRequest") ?: root
+                val detailObj = root.optJSONObject("pullRequestDetail")
+                val summaryObj = detailObj?.optJSONObject("summary")
+                    ?: root.optJSONObject("pullRequest")
+                    ?: root.optJSONObject("detail")
+                    ?: detailObj
+                    ?: root
+                val headBranch = summaryObj.optString("headBranch").ifBlank {
+                    detailObj?.optString("headBranch").orEmpty().ifBlank { "main" }
+                }
+                val url = summaryObj.optString("url").ifBlank {
+                    detailObj?.optString("url").orEmpty()
+                }
                 CoreValueResult.Success(
                     NewTaskPullRequestHead(
-                        headBranch = detail.optString("headBranch", "main"),
-                        url = detail.optString("url"),
+                        headBranch = headBranch,
+                        url = url,
                     ),
                 )
             }
@@ -334,19 +352,26 @@ internal class LiveCloudAndNewTaskCalls(
             val params = JSONObject().put("query", query.trim().take(200)).put("limit", 30)
             val res = runtime.performCanonicalRpc(envId, "search_threads", params, freshCid())
             if (res is CoreValueResult.Success) {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("hits") }.getOrNull() ?: continue
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: continue
+                val wrapper = root.optJSONObject("searchThreads") ?: root
+                val arr = wrapper.optJSONArray("matches")
+                    ?: wrapper.optJSONArray("hits")
+                    ?: root.optJSONArray("matches")
+                    ?: root.optJSONArray("hits")
+                    ?: continue
                 for (i in 0 until arr.length()) {
                     val h = arr.optJSONObject(i) ?: continue
+                    val matchEnv = h.optString("host").ifBlank { envId }
                     matches.add(
                         ThreadMessageSearchMatch(
-                            environmentId = envId,
+                            environmentId = matchEnv,
                             threadId = h.optString("threadId"),
                             messageId = h.optString("messageId").ifBlank { "hit-$i" },
                             source = h.optString("source", "assistant"),
                             snippet = h.optString("snippet"),
                             quality = if (h.has("quality")) h.optDouble("quality") else null,
                             hits = if (h.has("hits")) h.optInt("hits") else null,
-                            messageCreatedAt = h.optString("messageCreatedAt").ifBlank { null },
+                            messageCreatedAt = if (h.isNull("messageCreatedAt")) null else h.optString("messageCreatedAt").ifBlank { null },
                         ),
                     )
                 }
@@ -435,66 +460,134 @@ internal class LiveCloudAndNewTaskCalls(
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val beforeSeq = oldestLoadedSeqByThread[scoped.compositeId]
-            ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
-            ?: 9_007_199_254_740_991L
-        val params = JSONObject()
-            .put("threadId", scoped.threadId)
-            .put("before", beforeSeq)
-            .put("limit", 50)
-        return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
-            is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
-                var minSeq = Long.MAX_VALUE
-                if (lines != null) {
-                    for (i in 0 until lines.length()) {
-                        val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
-                        if (seq in 1L until minSeq) minSeq = seq
+        if (!inFlightOlderHistoryThreads.add(scoped.compositeId)) {
+            return CoreActionResult.Accepted
+        }
+        try {
+            val minExistingSeq = runtime.threadFlows[scoped.compositeId]?.value?.items
+                ?.mapNotNull { it.seq?.takeIf { s -> s > 0L } }
+                ?.minOrNull()
+            val trackedOldest = listOfNotNull(
+                oldestLoadedSeqByThread[scoped.compositeId],
+                runtime.oldestLoadedSeqForThread(scoped.compositeId),
+            ).minOrNull()
+            val beforeSeq = listOfNotNull(trackedOldest, minExistingSeq).minOrNull()
+                ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
+                ?: 9_007_199_254_740_991L
+            if (beforeSeq <= 1L) {
+                runtime.threadFlows[scoped.compositeId]?.update { it?.copy(hasMoreHistory = false) }
+                return CoreActionResult.Accepted
+            }
+            val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(scoped.environmentId.ifBlank { null })
+            val params = JSONObject()
+                .put("threadId", scoped.threadId)
+                .put("before", beforeSeq)
+                .put("limit", 50)
+                .apply { machineRef?.let { put("machine", it) } }
+            return when (val res = runtime.performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
+                is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
+                is CoreValueResult.Success -> {
+                    val root = runCatching { JSONObject(res.value) }.getOrNull()
+                    val pageObj = root?.optJSONObject("page") ?: root
+                    val lines = root?.optJSONArray("lines") ?: pageObj?.optJSONArray("lines")
+                    var minSeq = Long.MAX_VALUE
+                    val lineCount = lines?.length() ?: 0
+                    if (lines != null) {
+                        for (i in 0 until lineCount) {
+                            val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
+                            if (seq in 1L until minSeq) minSeq = seq
+                        }
                     }
-                }
-                if (minSeq < Long.MAX_VALUE) {
-                    oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
-                }
-                val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
-                if (page.items.isNotEmpty()) {
+                    val cursorAdvanced = minSeq < Long.MAX_VALUE && minSeq < beforeSeq
+                    if (minSeq < Long.MAX_VALUE) {
+                        oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
+                        runtime.recordOldestLoadedSeq(scoped.compositeId, minSeq)
+                    }
+                    val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                    page.items.forEach { item ->
+                        item.attachments.forEach { att ->
+                            runtime.frames.recordAttachmentThread(scoped.environmentId, scoped.threadId, att.id)
+                        }
+                    }
+                    val explicitHasMore = if (pageObj != null && pageObj.has("hasMore")) pageObj.optBoolean("hasMore") else null
+                    val nextHasMore = when {
+                        explicitHasMore == false -> false
+                        lineCount == 0 && page.items.isEmpty() -> false
+                        minSeq <= 1L -> false
+                        minSeq < Long.MAX_VALUE && !cursorAdvanced -> false
+                        explicitHasMore != null -> explicitHasMore
+                        else -> lineCount >= 50 || page.items.size >= 50
+                    }
                     val flow = runtime.threadFlows.getOrPut(scoped.compositeId) {
                         MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
                     }
-                    val current = flow.value ?: runtime.defaultThreadSnapshot(scoped.compositeId)
-                    val existingIds = current.items.mapTo(HashSet()) { it.id }
-                    val olderUnique = page.items.filterNot { it.id in existingIds }
-                    if (olderUnique.isNotEmpty()) {
-                        // Feed items are stored newest-first (index 0 renders at the bottom of
-                        // LazyColumn(reverseLayout = true)), so older history appends at the tail.
-                        flow.value = current.copy(items = current.items + olderUnique)
+                    flow.update { current ->
+                        val base = current ?: runtime.defaultThreadSnapshot(scoped.compositeId)
+                        val existingIds = base.items.mapTo(HashSet()) { it.id }
+                        val olderUnique = page.items.filterNot { it.id in existingIds }
+                        val nextItems = if (olderUnique.isNotEmpty()) {
+                            val hasSeq = base.items.any { (it.seq ?: 0L) > 0L } && olderUnique.any { (it.seq ?: 0L) > 0L }
+                            if (hasSeq) {
+                                LiveGoatCoreClientFeedParser.mergeFeedItemsNewestFirst(
+                                    existingNewestFirst = base.items,
+                                    incomingChronological = olderUnique.asReversed(),
+                                    evictStreamingPlaceholders = false,
+                                )
+                            } else {
+                                base.items + olderUnique
+                            }
+                        } else {
+                            base.items
+                        }
+                        base.copy(
+                            items = nextItems,
+                            hasMoreHistory = nextHasMore,
+                        )
                     }
+                    CoreActionResult.Accepted
                 }
-                CoreActionResult.Accepted
             }
+        } finally {
+            inFlightOlderHistoryThreads.remove(scoped.compositeId)
         }
     }
 
     // ---- Wave12GCloudCoreCalls ----
 
     override suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        cloudAuth.refreshCloudAccount()
 
     override suspend fun signInCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.beginAccountSignIn()) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
-    override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+    override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> {
+        cloudAuth.cancelAccountSignIn()
+        return CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+    }
 
     override suspend fun continueCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.continueAccountSignIn()) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
     override suspend fun signOutCloudAccount(): CoreActionResult =
-        CoreActionResult.Unavailable(CLOUD_UNAVAILABLE_MESSAGE)
+        cloudAuth.signOutAccount()
 
     override suspend fun requestCloudMachineApproval(nodeId: String): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        when (val res = cloudAuth.connectAccountMachine(nodeId)) {
+            CoreActionResult.Accepted -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.QueuedOffline -> CoreValueResult.Success(cloudAuth.toCloudAccountSnapshot())
+            is CoreActionResult.Unavailable -> CoreValueResult.Failure(res.reason, isUnavailable = true)
+            is CoreActionResult.Rejected -> CoreValueResult.Failure(res.message)
+        }
 
     override suspend fun loadLatestCloudRun(threadId: String): CoreValueResult<CloudRunCard?> =
         CoreValueResult.Success(null)
@@ -571,25 +664,25 @@ internal class LiveCloudAndNewTaskCalls(
     )
 
     override suspend fun inspectMeshJoinQr(payload: ApproveQrPayload.MeshJoin): CoreValueResult<MeshInspect> =
-        CoreValueResult.Failure("Mesh QR broker is unavailable for offline inspection.", isUnavailable = true)
+        cloudAuth.inspectMeshJoinQr(payload)
 
     override suspend fun inspectTempWebQr(payload: ApproveQrPayload.TempWeb): CoreValueResult<WebInspect> =
-        CoreValueResult.Failure("Temporary web QR broker is unavailable for offline inspection.", isUnavailable = true)
+        cloudAuth.inspectTempWebQr(payload)
 
     override suspend fun resolvePhoneApprovalContext(nodeId: String): CoreValueResult<PhoneApprovalContext> =
-        CoreValueResult.Failure("Phone approval identity is not bound for '$nodeId'.", isUnavailable = true)
+        cloudAuth.resolvePhoneApprovalContext(nodeId)
 
     override suspend fun approveMeshJoinQr(nodeId: String, body: MeshApprovalRequest): CoreActionResult =
-        actions.rpcToAction(nodeId, "account_join_answer", JSONObject().put("id", body.requestId).put("accept", true))
+        cloudAuth.approveMeshJoinQr(nodeId, body)
 
     override suspend fun approveTempWebQr(body: TempWebApprovalRequest): CoreActionResult =
-        actions.rpcToAction(null, "code_join_answer", JSONObject().put("id", body.grant.sessionId).put("accept", true))
+        cloudAuth.approveTempWebQr(body)
 
     override suspend fun requestApprovalKeyBinding(
         nodeId: String,
         body: BindApprovalKeyRequest,
     ): CoreValueResult<ApprovalKeyBindResult> =
-        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
+        cloudAuth.requestApprovalKeyBinding(nodeId, body)
 
     override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> =
         CoreValueResult.Success(pendingShares.values.toList())

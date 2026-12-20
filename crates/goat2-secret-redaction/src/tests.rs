@@ -352,31 +352,90 @@ fn single_snapshot_union_merge_pem_and_composite_credentials() {
 
 #[test]
 fn union_merge_handles_200k_matches_linearly() {
-    let count = 200_000;
-    let input = "token=secret123 ".repeat(count);
-    let expected = "token=[REDACTED] ".repeat(count);
-    let started = std::time::Instant::now();
-    let output = redact_text(&input);
-    let elapsed = started.elapsed();
-    assert!(output == expected, "200k output mismatch");
+    let measure = |count: usize| {
+        let input = "token=secret123 ".repeat(count);
+        let expected = "token=[REDACTED] ".repeat(count);
+        crate::spans::reset_scan_stats();
+        let output = redact_text(&input);
+        let stats = crate::spans::scan_stats();
+        assert!(output == expected, "{count} output mismatch");
+        stats
+    };
+
+    let stats_n = measure(2_000);
+    let stats_4n = measure(8_000);
+    assert!(stats_n.merge_steps > 0 && stats_n.match_steps > 0);
     assert!(
-        elapsed < std::time::Duration::from_secs(5),
-        "200k redaction took too long: {elapsed:?}"
+        stats_4n.merge_steps <= stats_n.merge_steps * 6,
+        "union merge grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.match_steps <= stats_n.match_steps * 5,
+        "span collection grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.total_work() <= stats_n.total_work() * 6,
+        "200k redaction work grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.render_rounds <= 2,
+        "unexpected exposed-boundary render rounds: {stats_4n:?}"
+    );
+
+    let full = measure(200_000);
+    assert!(
+        full.merge_steps <= stats_n.merge_steps * 220,
+        "200k union-merge work exceeded O(N log N) scaling: 2k={stats_n:?}, 200k={full:?}"
+    );
+    assert!(
+        full.match_steps <= stats_n.match_steps * 110,
+        "200k match steps exceeded linear scaling: 2k={stats_n:?}, 200k={full:?}"
     );
 }
 
 #[test]
 fn repeated_pem_header_with_midline_authorization_stays_linear() {
     let unit = concat!("-----BE", "GIN PRI", "VATE KEY-----Authorization: x");
-    let count = 12_000;
-    let input = unit.repeat(count);
-    let expected = "[REDACTED]Authorization: x".repeat(count);
-    let started = std::time::Instant::now();
-    let output = redact_text(&input);
-    let elapsed = started.elapsed();
-    assert!(output == expected, "mid-line PEM+Authorization mismatch");
+    let measure = |count: usize| {
+        let input = unit.repeat(count);
+        let expected = "[REDACTED]Authorization: x".repeat(count);
+        crate::spans::reset_scan_stats();
+        let output = redact_text(&input);
+        let stats = crate::spans::scan_stats();
+        assert!(output == expected, "mid-line PEM+Authorization mismatch");
+        stats
+    };
+
+    let stats_n = measure(1_500);
+    let stats_4n = measure(6_000);
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
-        "PEM+Authorization took too long: {elapsed:?}"
+        stats_n.boundary_steps > 0 && stats_n.merge_steps > 0 && stats_n.match_steps > 0,
+        "expected instrumented work counters > 0: {stats_n:?}"
+    );
+    assert!(
+        stats_4n.boundary_steps <= stats_n.boundary_steps * 5,
+        "PEM boundary probe slices grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.merge_steps <= stats_n.merge_steps * 6,
+        "PEM+Authorization merge grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.match_steps <= stats_n.match_steps * 6,
+        "PEM+Authorization match steps grew super-linearly: 1x={stats_n:?}, 4x={stats_4n:?}"
+    );
+    assert!(
+        stats_4n.render_rounds <= 2,
+        "unexpected exposed-boundary render rounds: {stats_4n:?}"
+    );
+
+    let full = measure(12_000);
+    assert!(
+        full.boundary_steps <= stats_n.boundary_steps * 10,
+        "12k PEM boundary work exceeded linear scaling: 1.5k={stats_n:?}, 12k={full:?}"
+    );
+    assert!(
+        full.merge_steps <= stats_n.merge_steps * 14,
+        "12k PEM+Authorization merge work exceeded O(N log N) scaling: 1.5k={stats_n:?}, 12k={full:?}"
     );
 }
