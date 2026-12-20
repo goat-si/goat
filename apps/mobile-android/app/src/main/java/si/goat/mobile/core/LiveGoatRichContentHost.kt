@@ -52,6 +52,7 @@ internal class LiveGoatRichContentHost(
     private val optimisticAttachments = LinkedHashMap<String, HostMediaPayload>(16, 0.75f, true)
     private var optimisticTotalBytes: Long = 0L
     private val mcpServerNameByItem = ConcurrentHashMap<String, String>()
+    private val mcpToolCallByItem = ConcurrentHashMap<String, McpAppToolCallPayload>()
 
     init {
         synchronized(registryLock) {
@@ -571,6 +572,7 @@ internal class LiveGoatRichContentHost(
         var allowAttr = ""
         var frameDomains: List<String> = emptyList()
         var attachmentId = cleanItemId
+        var toolCallPayload: McpAppToolCallPayload? = null
 
         val itemParams = JSONObject().apply {
             put("threadId", route.rawThreadId)
@@ -587,9 +589,19 @@ internal class LiveGoatRichContentHost(
                 itemMeta.allow?.let { allowAttr = it }
                 if (itemMeta.frameDomains.isNotEmpty()) frameDomains = itemMeta.frameDomains
                 itemMeta.attachmentId?.takeIf { it.isNotBlank() }?.let { attachmentId = it }
+                toolCallPayload = McpAppToolCallPayload(
+                    arguments = itemMeta.toolArguments,
+                    result = itemMeta.toolResult,
+                )
             }
         }
-        mcpServerNameByItem["${route.transportEnvironmentId}:${route.rawThreadId}:$cleanItemId"] = serverName
+        val itemCacheKey = "${route.transportEnvironmentId}:${route.rawThreadId}:$cleanItemId"
+        mcpServerNameByItem[itemCacheKey] = serverName
+        if (toolCallPayload != null) {
+            mcpToolCallByItem[itemCacheKey] = toolCallPayload
+        } else {
+            mcpToolCallByItem.remove(itemCacheKey)
+        }
 
         val assetParams = JSONObject().apply {
             put("threadId", route.rawThreadId)
@@ -678,11 +690,24 @@ internal class LiveGoatRichContentHost(
         }
         val convRoute = resolveMediaRoute(environmentId, conversationThreadId) ?: route
         val rawConvTid = convRoute.rawThreadId.ifBlank { route.rawThreadId }
-        val serverName = mcpServerNameByItem["${route.transportEnvironmentId}:${route.rawThreadId}:${itemId.trim()}"]
-            ?: "MCP App"
+        val itemCacheKey = "${route.transportEnvironmentId}:${route.rawThreadId}:${itemId.trim()}"
+        val serverName = mcpServerNameByItem[itemCacheKey] ?: "MCP App"
+        val initialToolCall = mcpToolCallByItem[itemCacheKey]
 
         val session = object : McpAppSession {
             @Volatile private var closed = false
+            @Volatile private var toolCallSent = false
+
+            private fun notify(method: String, params: JSONObject) {
+                if (closed) return
+                bridge.postToApp(
+                    JSONObject()
+                        .put("jsonrpc", "2.0")
+                        .put("method", method)
+                        .put("params", params)
+                        .toString(),
+                )
+            }
 
             private fun replyResult(id: Any?, result: Any) {
                 if (closed || id == null) return
@@ -718,7 +743,7 @@ internal class LiveGoatRichContentHost(
                     val op = reqObj.optString("op").trim()
                     if (op.isEmpty()) return
                     runtime.scope.launch {
-                        handleLegacyOp(op, reqObj, id, userActivated)
+                        handleLegacyOp(op, reqObj, id)
                     }
                     return
                 }
@@ -743,11 +768,26 @@ internal class LiveGoatRichContentHost(
                             .put("hostContext", hostCtx)
                         replyResult(id, result)
                     }
-                    "ui/notifications/initialized",
+                    "ping" -> replyResult(id, JSONObject())
+                    "ui/notifications/initialized" -> {
+                        if (!toolCallSent) {
+                            toolCallSent = true
+                            val toolCall = initialToolCall ?: mcpToolCallByItem[itemCacheKey]
+                            if (toolCall != null) {
+                                notify(
+                                    "ui/notifications/tool-input",
+                                    JSONObject().put("arguments", toolCall.arguments),
+                                )
+                                toolCall.result?.let { resultObj ->
+                                    notify("ui/notifications/tool-result", resultObj)
+                                }
+                            }
+                        }
+                    }
                     "ui/notifications/size-changed",
                     -> Unit
                     "tools/call" -> runtime.scope.launch {
-                        handleToolsCall(id, params, userActivated)
+                        handleToolsCall(id, params)
                     }
                     "resources/read" -> runtime.scope.launch {
                         handleResourcesRead(id, params)
@@ -756,13 +796,13 @@ internal class LiveGoatRichContentHost(
                         handleUpdateModelContext(id, params)
                     }
                     "ui/open-link" -> runtime.scope.launch {
-                        handleOpenLink(id, params, userActivated)
+                        handleOpenLink(id, params)
                     }
                     "ui/message" -> runtime.scope.launch {
-                        handleSendMessage(id, params, userActivated)
+                        handleSendMessage(id, params)
                     }
                     "ui/download-file" -> runtime.scope.launch {
-                        handleDownloadFile(id, params, userActivated)
+                        handleDownloadFile(id, params)
                     }
                     else -> {
                         if (id != null) replyError(id, -32601, "Method not supported: $method")
@@ -770,9 +810,9 @@ internal class LiveGoatRichContentHost(
                 }
             }
 
-            private suspend fun handleLegacyOp(op: String, raw: JSONObject, id: Any?, userActivated: Boolean) {
+            private suspend fun handleLegacyOp(op: String, raw: JSONObject, id: Any?) {
                 when (op) {
-                    "call_tool" -> handleToolsCall(id, raw, userActivated)
+                    "call_tool" -> handleToolsCall(id, raw)
                     "read_resource" -> handleResourcesRead(id, raw)
                     "update_model_context" -> handleUpdateModelContext(id, raw)
                     "tool_info" -> {
@@ -795,7 +835,7 @@ internal class LiveGoatRichContentHost(
                 }
             }
 
-            private suspend fun handleToolsCall(id: Any?, params: JSONObject, userActivated: Boolean) {
+            private suspend fun handleToolsCall(id: Any?, params: JSONObject) {
                 val toolName = params.optString("name").trim()
                 if (toolName.isEmpty()) {
                     replyError(id, -32602, "Tool name is required.")
@@ -822,10 +862,6 @@ internal class LiveGoatRichContentHost(
                     return
                 }
                 if (!readOnly) {
-                    if (!userActivated) {
-                        replyError(id, -32000, "User interaction is required to run '$toolTitle'.")
-                        return
-                    }
                     val formattedArgs = if (args.length() == 0) "{}" else runCatching { args.toString(2) }.getOrDefault(args.toString())
                     val approved = bridge.confirm(
                         title = "Allow $serverName to run $toolTitle?",
@@ -871,9 +907,10 @@ internal class LiveGoatRichContentHost(
             }
 
             private suspend fun handleUpdateModelContext(id: Any?, params: JSONObject) {
+                // Security: unconditionally pin conversationThreadId to the host-validated thread (never trust iframe params).
                 val body = JSONObject().apply {
                     put("op", "update_model_context")
-                    put("conversationThreadId", params.optString("conversationThreadId").ifBlank { rawConvTid })
+                    put("conversationThreadId", rawConvTid)
                     params.optJSONArray("content")?.let { put("content", it) }
                     params.optJSONObject("structuredContent")?.let { put("structuredContent", it) }
                 }
@@ -883,14 +920,10 @@ internal class LiveGoatRichContentHost(
                 }
             }
 
-            private suspend fun handleOpenLink(id: Any?, params: JSONObject, userActivated: Boolean) {
+            private suspend fun handleOpenLink(id: Any?, params: JSONObject) {
                 val url = params.optString("url").trim()
                 if (!isAllowedMcpAppExternalUrl(url)) {
                     replyError(id, -32602, "Invalid link URL.")
-                    return
-                }
-                if (!userActivated) {
-                    replyError(id, -32000, "User interaction is required to open links.")
                     return
                 }
                 val approved = bridge.confirm(
@@ -909,14 +942,10 @@ internal class LiveGoatRichContentHost(
                 }
             }
 
-            private suspend fun handleSendMessage(id: Any?, params: JSONObject, userActivated: Boolean) {
+            private suspend fun handleSendMessage(id: Any?, params: JSONObject) {
                 val text = extractMcpMessageText(params)
                 if (text.isBlank()) {
                     replyError(id, -32602, "Message content is empty.")
-                    return
-                }
-                if (!userActivated) {
-                    replyError(id, -32000, "User interaction is required to send messages.")
                     return
                 }
                 val approved = bridge.confirm(
@@ -943,36 +972,70 @@ internal class LiveGoatRichContentHost(
                 }
             }
 
-            private suspend fun handleDownloadFile(id: Any?, params: JSONObject, userActivated: Boolean) {
+            private suspend fun handleDownloadFile(id: Any?, params: JSONObject) {
                 val contents = params.optJSONArray("contents")
                 if (contents == null || contents.length() == 0) {
                     replyError(id, -32602, "No file contents provided.")
                     return
                 }
-                if (!userActivated) {
-                    replyError(id, -32000, "User interaction is required to save files.")
-                    return
-                }
                 val decodedFiles = mutableListOf<Triple<String, String, ByteArray>>()
                 var totalBytes = 0L
-                for (i in 0 until contents.length()) {
-                    val item = contents.optJSONObject(i) ?: continue
-                    val rawName = item.optNonNullString("uri").substringAfterLast('/')
-                        .ifBlank { item.optNonNullString("name").ifBlank { "download-${i + 1}" } }
-                    val mime = item.optNonNullString("mimeType").ifBlank { "application/octet-stream" }
-                    val blob = item.optNonNullString("blob")
-                    val text = item.optNonNullString("text")
+
+                fun appendContentObject(obj: JSONObject, fallbackIndex: Int, fallbackName: String? = null): Boolean {
+                    val rawName = obj.optNonNullString("uri").substringAfterLast('/')
+                        .ifBlank { obj.optNonNullString("name").ifBlank { fallbackName ?: "download-$fallbackIndex" } }
+                    val mime = obj.optNonNullString("mimeType").ifBlank { "application/octet-stream" }
+                    val blob = obj.optNonNullString("blob")
+                    val text = obj.optNonNullString("text")
                     val bytes = when {
                         blob.isNotEmpty() -> runCatching { Base64.decode(blob, Base64.DEFAULT) }.getOrNull()
                         text.isNotEmpty() -> text.toByteArray(Charsets.UTF_8)
                         else -> null
-                    } ?: continue
+                    } ?: return true
                     totalBytes += bytes.size.toLong()
-                    if (totalBytes > MCP_APP_MAX_DOWNLOAD_BYTES) {
+                    if (totalBytes > MCP_APP_MAX_DOWNLOAD_BYTES) return false
+                    decodedFiles.add(Triple(rawName, mime, bytes))
+                    return true
+                }
+
+                for (i in 0 until contents.length()) {
+                    val item = contents.optJSONObject(i) ?: continue
+                    val itemType = item.optNonNullString("type").lowercase(Locale.US)
+                    val embeddedResource = item.optJSONObject("resource")
+                    if (embeddedResource != null) {
+                        if (!appendContentObject(embeddedResource, i + 1, item.optNonNullString("name").ifBlank { null })) {
+                            replyError(id, -32602, "Download exceeds 25 MB limit.")
+                            return
+                        }
+                        continue
+                    }
+                    if (itemType == "resource_link") {
+                        val uri = item.optNonNullString("uri").trim()
+                        if (uri.isEmpty()) continue
+                        val readRes = sendMcpAppRpc(JSONObject().put("op", "read_resource").put("uri", uri))
+                        if (readRes is HostCallResult.Failure) {
+                            replyError(id, -32000, readRes.error.message ?: "Could not read linked resource.")
+                            return
+                        }
+                        val payload = (readRes as HostCallResult.Success).value.let { root ->
+                            root.optJSONObject("mcpReadResource")
+                                ?: root.optJSONObject("value")?.optJSONObject("mcpReadResource")
+                                ?: root
+                        }
+                        val resolvedContents = payload.optJSONArray("contents") ?: continue
+                        for (j in 0 until resolvedContents.length()) {
+                            val resolvedObj = resolvedContents.optJSONObject(j) ?: continue
+                            if (!appendContentObject(resolvedObj, i + 1, item.optNonNullString("name").ifBlank { null })) {
+                                replyError(id, -32602, "Download exceeds 25 MB limit.")
+                                return
+                            }
+                        }
+                        continue
+                    }
+                    if (!appendContentObject(item, i + 1)) {
                         replyError(id, -32602, "Download exceeds 25 MB limit.")
                         return
                     }
-                    decodedFiles.add(Triple(rawName, mime, bytes))
                 }
                 if (decodedFiles.isEmpty()) {
                     replyError(id, -32602, "No valid file content to save.")
@@ -1062,11 +1125,18 @@ internal class LiveGoatRichContentHost(
         val remoteMachine: Pair<String, String>?,
     )
 
+    private data class McpAppToolCallPayload(
+        val arguments: JSONObject,
+        val result: JSONObject?,
+    )
+
     private data class McpAppItemMeta(
         val server: String?,
         val attachmentId: String?,
         val allow: String?,
         val frameDomains: List<String>,
+        val toolArguments: JSONObject = JSONObject(),
+        val toolResult: JSONObject? = null,
     )
 
     private fun resolveMediaRoute(environmentId: String, threadId: String?): MediaRoute? {
@@ -1225,7 +1295,16 @@ internal class LiveGoatRichContentHost(
             ?: root
         val body = item.optJSONObject("body") ?: item
         val outputMeta = body.optJSONObject("outputMeta") ?: item.optJSONObject("outputMeta")
-        val appObj = outputMeta?.optJSONObject("inlineApp")
+        val output = body.optJSONObject("output") ?: item.optJSONObject("output")
+        val appObj = outputMeta?.optJSONObject("goatMcpApp")
+            ?: outputMeta?.optJSONObject("t3McpApp")
+            ?: output?.optJSONObject("goatMcpApp")
+            ?: output?.optJSONObject("t3McpApp")
+            ?: body.optJSONObject("goatMcpApp")
+            ?: body.optJSONObject("t3McpApp")
+            ?: item.optJSONObject("goatMcpApp")
+            ?: item.optJSONObject("t3McpApp")
+            ?: outputMeta?.optJSONObject("inlineApp")
             ?: outputMeta?.optJSONObject("app")
             ?: body.optJSONObject("inlineApp")
             ?: body.optJSONObject("mcpApp")
@@ -1240,7 +1319,9 @@ internal class LiveGoatRichContentHost(
             .ifBlank { appObj.optNonNullString("htmlAttachmentId") }
             .ifBlank { body.optNonNullString("attachmentId") }
             .takeIf { it.isNotBlank() }
-        val allow = appObj.optNonNullString("allow").takeIf { it.isNotBlank() }
+        val allow = buildMcpAppAllowAttribute(appObj.optJSONObject("permissions"))
+            .ifBlank { appObj.optNonNullString("allow") }
+            .takeIf { it.isNotBlank() }
         val csp = appObj.optJSONObject("csp")
         val domainsArr = csp?.optJSONArray("frameDomains") ?: appObj.optJSONArray("frameDomains") ?: JSONArray()
         val domains = buildList(domainsArr.length()) {
@@ -1248,7 +1329,40 @@ internal class LiveGoatRichContentHost(
                 domainsArr.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
         }
-        return McpAppItemMeta(server = server, attachmentId = attachmentId, allow = allow, frameDomains = domains)
+        val toolArguments = body.optJSONObject("input")
+            ?: item.optJSONObject("input")
+            ?: JSONObject()
+        val rawResult = output?.optJSONObject("result")
+            ?: output?.takeIf { it.has("content") || it.has("structuredContent") || it.has("isError") }
+        val toolResult = rawResult?.let(::normalizeMcpAppToolResult)
+        return McpAppItemMeta(
+            server = server,
+            attachmentId = attachmentId,
+            allow = allow,
+            frameDomains = domains,
+            toolArguments = toolArguments,
+            toolResult = toolResult,
+        )
+    }
+
+    private fun buildMcpAppAllowAttribute(permissions: JSONObject?): String {
+        if (permissions == null) return ""
+        val features = ArrayList<String>(4)
+        if (permissions.optBoolean("camera", false)) features.add("camera")
+        if (permissions.optBoolean("microphone", false)) features.add("microphone")
+        if (permissions.optBoolean("geolocation", false)) features.add("geolocation")
+        if (permissions.optBoolean("clipboardWrite", false)) features.add("clipboard-write")
+        return features.joinToString("; ")
+    }
+
+    private fun normalizeMcpAppToolResult(raw: JSONObject): JSONObject {
+        val out = JSONObject()
+        out.put("content", raw.optJSONArray("content") ?: JSONArray())
+        raw.optJSONObject("structuredContent")?.let { out.put("structuredContent", it) }
+        if (raw.has("isError") && !raw.isNull("isError")) {
+            out.put("isError", raw.optBoolean("isError", false))
+        }
+        return out
     }
 
     private fun serializeHostContext(ctx: McpAppHostContext): JSONObject {

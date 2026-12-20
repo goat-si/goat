@@ -192,10 +192,18 @@ fun rememberGoatBotViewModel(coreClient: GoatCoreClient, botId: String?, rosterE
 
 /**
  * One store per bot of the current core client. A new client clears every bot's model, cancelling its work.
+ * Holds a live delegating [M4CBiometricAuthorizer] reference so Activity recreation (rotation / theme switch)
+ * always delegates biometric prompts to the currently attached [FragmentActivity].
  */
 class GoatBotViewModelHolder : ViewModel() {
     private var client: GoatCoreClient? = null
     private val stores = HashMap<Pair<String?, String?>, ViewModelStore>()
+    private val activeAuthorizer = java.util.concurrent.atomic.AtomicReference<M4CBiometricAuthorizer>(
+        FailClosedM4CBiometricAuthorizer(),
+    )
+    private val delegatingAuthorizer = M4CBiometricAuthorizer { reason ->
+        activeAuthorizer.get().authorize(reason)
+    }
 
     fun forBot(
         coreClient: GoatCoreClient,
@@ -203,6 +211,7 @@ class GoatBotViewModelHolder : ViewModel() {
         rosterEnvironmentId: String?,
         biometricAuthorizer: M4CBiometricAuthorizer = FailClosedM4CBiometricAuthorizer(),
     ): GoatBotFullViewModel {
+        activeAuthorizer.set(biometricAuthorizer)
         if (client !== coreClient) {
             clearAll()
             client = coreClient
@@ -213,7 +222,7 @@ class GoatBotViewModelHolder : ViewModel() {
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
                 GoatBotFullViewModel(
                     service = coreClient.goatBotFull(botId, rosterEnvironmentId),
-                    biometricAuthorizer = biometricAuthorizer,
+                    biometricAuthorizer = delegatingAuthorizer,
                 ) as T
         }
         return ViewModelProvider(store, factory)[GoatBotFullViewModel::class.java]
@@ -227,6 +236,7 @@ class GoatBotViewModelHolder : ViewModel() {
     override fun onCleared() {
         clearAll()
         client = null
+        activeAuthorizer.set(FailClosedM4CBiometricAuthorizer())
     }
 }
 

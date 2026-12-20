@@ -180,7 +180,9 @@ internal class LiveLibraryAndMemoryClients(
             )
             is CoreValueResult.Success -> {
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                val newRev = root.optNonNullString("revision")
+                val newRev = root.optJSONObject("memoryEdit")?.optNonNullString("revision").orEmpty()
+                    .ifBlank { root.optJSONObject("value")?.optJSONObject("memoryEdit")?.optNonNullString("revision").orEmpty() }
+                    .ifBlank { root.optNonNullString("revision") }
                     .ifBlank { root.optJSONObject("memoryWrite")?.optNonNullString("revision").orEmpty() }
                 if (newRev.isNotBlank()) {
                     lastMemoryRevisionByKey[envId to path] = newRev
@@ -190,10 +192,20 @@ internal class LiveLibraryAndMemoryClients(
         }
     }
 
-    suspend fun memoryForget(environmentId: String, path: String, baseRevision: String? = null): JSONObject {
+    /** Forgets memory entries strictly 1-hop (`MemoryForget` rejects unknown fields like `baseRevision`). */
+    suspend fun memoryForget(
+        environmentId: String,
+        path: String? = null,
+        memoryId: String? = null,
+        sentence: String? = null,
+        sourceId: String? = null,
+    ): JSONObject {
         val envId = requireDirectMemoryEnv(environmentId)
-        val params = JSONObject().put("path", path).apply {
-            baseRevision?.trim()?.takeIf { it.isNotEmpty() }?.let { put("baseRevision", it) }
+        val params = JSONObject().apply {
+            path?.trim()?.takeIf { it.isNotEmpty() }?.let { put("path", it) }
+            memoryId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("memoryId", it) }
+            sentence?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sentence", it) }
+            sourceId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sourceId", it) }
         }
         return runDirectMemoryRpc(envId, "memory_forget", params)
     }

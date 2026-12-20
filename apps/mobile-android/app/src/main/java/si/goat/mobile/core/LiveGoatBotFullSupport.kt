@@ -742,7 +742,9 @@ internal object LiveGoatBotFullSupport {
 
     fun parseProposals(rawJson: String): List<GoatBotProposal> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("proposals")
+        val arr = root.optJSONArray("botProposals")
+            ?: root.optJSONObject("value")?.optJSONArray("botProposals")
+            ?: root.optJSONArray("proposals")
             ?: root.optJSONObject("botProposals")?.optJSONArray("proposals")
             ?: root.optJSONObject("value")?.optJSONArray("proposals")
             ?: return emptyList()
@@ -791,21 +793,22 @@ internal object LiveGoatBotFullSupport {
                                     id = it.string("id") ?: "item-$j",
                                     title = it.optString("title"),
                                     summary = it.optString("summary"),
-                                    source = it.optString("source"),
+                                    source = it.optString("sourceLabel").ifBlank { it.optString("source") },
                                     causeKey = it.string("causeKey"),
                                     draftId = it.string("draftId"),
                                 ),
                             )
                         }
                     }
+                    val status = b.string("status")?.lowercase().orEmpty()
                     add(
                         GoatBotProactiveBriefing(
                             id = id,
                             title = b.optString("title", "Morning briefing"),
                             summary = b.optString("summary"),
                             createdAtMs = b.optLong("createdAtMs", 0L),
-                            read = b.optBoolean("read", false),
-                            dismissed = b.optBoolean("dismissed", false),
+                            read = status == "read" || b.optBoolean("read", false),
+                            dismissed = status == "dismissed" || b.optBoolean("dismissed", false),
                             items = items,
                         ),
                     )

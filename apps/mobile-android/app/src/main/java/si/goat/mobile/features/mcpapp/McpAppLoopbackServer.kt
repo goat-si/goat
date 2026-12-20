@@ -57,7 +57,11 @@ internal class McpAppLoopbackServer {
         random.nextBytes(tokenBytes)
         val token = tokenBytes.joinToString("") { "%02x".format(it) }
         val safeName = sanitizeFilename(filename)
-        val normalizedContentType = contentType.trim().ifEmpty { "text/html; charset=utf-8" }
+        val normalizedContentType = contentType
+            .replace("\r", "")
+            .replace("\n", "")
+            .trim()
+            .ifEmpty { "text/html; charset=utf-8" }
         val csp = buildCspHeader(frameDomains)
         synchronized(lock) {
             if (assetsByToken.size >= MAX_HOSTED_ASSETS) {
@@ -241,7 +245,7 @@ internal class McpAppLoopbackServer {
                 .filter { SAFE_FRAME_DOMAIN.matches(it) }
                 .distinct()
             val frameSrc = if (allowedFrames.isEmpty()) "'none'" else allowedFrames.joinToString(" ")
-            return "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self'; " +
+            return "default-src 'none'; script-src 'unsafe-inline' 'self'; " +
                 "style-src 'unsafe-inline' 'self'; img-src data: blob: 'self'; " +
                 "font-src data: 'self'; connect-src 'none'; frame-src $frameSrc; " +
                 "base-uri 'none'; form-action 'none'"

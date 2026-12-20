@@ -224,13 +224,37 @@ class LiveTF5CBotsMcpLibraryTest {
                         "turnItem",
                         JSONObject()
                             .put("id", "item-1")
+                            .put("input", JSONObject().put("query", "status"))
+                            .put(
+                                "output",
+                                JSONObject().put(
+                                    "result",
+                                    JSONObject().put(
+                                        "content",
+                                        JSONArray().put(JSONObject().put("type", "text").put("text", "linear-ok")),
+                                    ),
+                                ),
+                            )
                             .put(
                                 "outputMeta",
                                 JSONObject().put(
-                                    "inlineApp",
+                                    "goatMcpApp",
                                     JSONObject()
                                         .put("server", "Linear")
-                                        .put("attachmentId", "att-app-1"),
+                                        .put("tool", "list_issues")
+                                        .put("resourceUri", "ui://linear/board")
+                                        .put("attachmentId", "att-app-1")
+                                        .put(
+                                            "permissions",
+                                            JSONObject().put("camera", true).put("clipboardWrite", true),
+                                        )
+                                        .put(
+                                            "csp",
+                                            JSONObject().put(
+                                                "frameDomains",
+                                                JSONArray().put("https://charts.example"),
+                                            ),
+                                        ),
                                 ),
                             ),
                     )
@@ -244,12 +268,16 @@ class LiveTF5CBotsMcpLibraryTest {
         val result = client.resolveMcpApp(envId, "goat2-remote:peer-node:thr-7", "item-1", revision = "rev-1")
         assertTrue("Expected MCP app to resolve via create_asset_url, got: $result", result is HostCallResult.Success)
         val doc = (result as HostCallResult.Success).value
+        assertEquals("Linear", doc.server)
+        assertEquals("camera; clipboard-write", doc.allow)
+        assertEquals(listOf("https://charts.example"), doc.frameDomains)
         assertTrue("Expected loopback http://127.0.0.1 URL, got: ${doc.frameUrl}", doc.frameUrl.startsWith("http://127.0.0.1:"))
         assertEquals("/api/assets/tok123/app.html?machine=peer-node", fetchedPath)
         val createCall = bridge.sentRpcs.firstOrNull { it.method == "create_asset_url" }
         assertNotNull("Must call create_asset_url (not read_resource)", createCall)
         val createParams = JSONObject(createCall!!.paramsJson)
         assertEquals("thr-7", createParams.getString("threadId"))
+        assertEquals("att-app-1", createParams.getString("attachmentId"))
         assertEquals("peer-node", createParams.getJSONObject("machine").getString("nodeId"))
         assertTrue(
             "Must NOT call mcp_app_request read_resource with turn revision",
@@ -291,25 +319,67 @@ class LiveTF5CBotsMcpLibraryTest {
         }
 
         bridge.rpcResponder = { req ->
-            val body = JSONObject(req.paramsJson).optJSONObject("request")
-            when (body?.optString("op")) {
-                "tool_info" -> true to JSONObject()
+            when (req.method) {
+                "get_turn_item" -> true to JSONObject()
                     .put(
-                        "mcpToolInfo",
+                        "turnItem",
                         JSONObject()
-                            .put("callable", true)
-                            .put("readOnly", false)
-                            .put("title", "Delete Issue"),
+                            .put("id", "item-1")
+                            .put("input", JSONObject().put("query", "open-bugs"))
+                            .put(
+                                "output",
+                                JSONObject().put(
+                                    "result",
+                                    JSONObject().put(
+                                        "content",
+                                        JSONArray().put(JSONObject().put("type", "text").put("text", "3 issues")),
+                                    ),
+                                ),
+                            )
+                            .put(
+                                "outputMeta",
+                                JSONObject().put(
+                                    "goatMcpApp",
+                                    JSONObject()
+                                        .put("server", "Linear")
+                                        .put("attachmentId", "att-app-2"),
+                                ),
+                            ),
                     )
                     .toString()
-                "call_tool" -> true to JSONObject()
-                    .put("mcpCallTool", JSONObject().put("content", JSONArray()))
+                "create_asset_url" -> true to JSONObject()
+                    .put(
+                        "assetUrl",
+                        JSONObject()
+                            .put("relativeUrl", "https://apps.example/frame.html")
+                            .put("expiresAt", System.currentTimeMillis() + 300_000L),
+                    )
                     .toString()
-                else -> true to "{}"
+                else -> {
+                    val body = JSONObject(req.paramsJson).optJSONObject("request")
+                    when (body?.optString("op")) {
+                        "tool_info" -> true to JSONObject()
+                            .put(
+                                "mcpToolInfo",
+                                JSONObject()
+                                    .put("callable", true)
+                                    .put("readOnly", false)
+                                    .put("title", "Delete Issue"),
+                            )
+                            .toString()
+                        "call_tool" -> true to JSONObject()
+                            .put("mcpCallTool", JSONObject().put("content", JSONArray()))
+                            .toString()
+                        else -> true to "{}"
+                    }
+                }
             }
         }
 
-        val opened = client.openMcpAppSession("env-hub-1", "thr-1", "thr-1", "item-1", appBridge)
+        // Resolve first so tool-input and tool-result payloads are cached for ui/notifications/initialized
+        assertTrue(client.resolveMcpApp("env-hub-1", "thr-1", "item-1", null) is HostCallResult.Success)
+
+        val opened = client.openMcpAppSession("env-hub-1", "thr-1", "thr-conv-1", "item-1", appBridge)
         assertTrue(opened is HostCallResult.Success)
         val session = (opened as HostCallResult.Success).value
 
@@ -322,7 +392,44 @@ class LiveTF5CBotsMcpLibraryTest {
         assertEquals(1, initResp.getInt("id"))
         assertNotNull(initResp.optJSONObject("result")?.optJSONObject("hostContext"))
 
-        // 2. Mutating tools/call must check tool_info and confirm; declining MUST block call_tool
+        // 2. ui/notifications/initialized must deliver tool-input and tool-result notifications
+        val beforeInitNotifs = posted.size
+        session.receive("""{"jsonrpc":"2.0","method":"ui/notifications/initialized","params":{}}""", false)
+        runCurrent()
+        val delivered = posted.drop(beforeInitNotifs).map { JSONObject(it) }
+        val toolInputMsg = delivered.firstOrNull { it.optString("method") == "ui/notifications/tool-input" }
+        val toolResultMsg = delivered.firstOrNull { it.optString("method") == "ui/notifications/tool-result" }
+        assertNotNull("Must send ui/notifications/tool-input on initialized", toolInputMsg)
+        assertEquals("open-bugs", toolInputMsg!!.getJSONObject("params").getJSONObject("arguments").getString("query"))
+        assertNotNull("Must send ui/notifications/tool-result on initialized", toolResultMsg)
+        assertEquals(
+            "3 issues",
+            toolResultMsg!!.getJSONObject("params").getJSONArray("content").getJSONObject(0).getString("text"),
+        )
+
+        // 3. ping must reply with {}
+        session.receive("""{"jsonrpc":"2.0","id":9,"method":"ping","params":{}}""", false)
+        runCurrent()
+        assertEquals(9, JSONObject(posted.last()).getInt("id"))
+        assertNotNull(JSONObject(posted.last()).optJSONObject("result"))
+
+        // 4. ui/update-model-context MUST ignore forged conversationThreadId and pin to host-validated thr-conv-1
+        session.receive(
+            """{"jsonrpc":"2.0","id":3,"method":"ui/update-model-context","params":{"conversationThreadId":"thr-victim-999","content":[{"type":"text","text":"hi"}]}}""",
+            false,
+        )
+        runCurrent()
+        val updateCtxRpc = bridge.sentRpcs.last {
+            it.method == "mcp_app_request" &&
+                JSONObject(it.paramsJson).optJSONObject("request")?.optString("op") == "update_model_context"
+        }
+        assertEquals(
+            "Must unconditionally pin conversationThreadId to host-validated thread",
+            "thr-conv-1",
+            JSONObject(updateCtxRpc.paramsJson).getJSONObject("request").getString("conversationThreadId"),
+        )
+
+        // 5. Mutating tools/call must check tool_info and confirm; declining MUST block call_tool
         confirmAnswer = false
         session.receive("""{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"delete_issue","arguments":{"id":"42"}}}""", true)
         runCurrent()
@@ -771,7 +878,7 @@ class LiveTF5CBotsMcpLibraryTest {
             when (req.method) {
                 "list_bot_proposals" -> true to JSONObject()
                     .put(
-                        "proposals",
+                        "botProposals",
                         JSONArray().put(
                             JSONObject()
                                 .put("proposalId", "prop-1")
@@ -1000,8 +1107,9 @@ class LiveTF5CBotsMcpLibraryTest {
                     )
                     .toString()
                 "memory_write_file" -> true to JSONObject()
-                    .put("revision", "rev-42")
+                    .put("memoryEdit", JSONObject().put("revision", "rev-42"))
                     .toString()
+                "memory_forget" -> true to JSONObject().put("ok", true).toString()
                 else -> true to "{}"
             }
         }
@@ -1022,18 +1130,59 @@ class LiveTF5CBotsMcpLibraryTest {
         client.memoryReadFile("env-hub-1", "notes/today.md")
         val surfacesField = LiveGoatCoreClient::class.java.getDeclaredField("surfaces").apply { isAccessible = true }
         val surfaces = surfacesField.get(client) as si.goat.mobile.core.LiveGoatCoreClientSurfaces
-        val writeRes = surfaces.libraryAndMemory.memoryWriteFile(
+        surfaces.libraryAndMemory.memoryWriteFile(
             environmentId = "env-hub-1",
             path = "notes/today.md",
             content = "# Updated",
         )
-        assertEquals("rev-42", writeRes.optString("revision"))
         val rpc = bridge.sentRpcs.last { it.method == "memory_write_file" }
         val params = JSONObject(rpc.paramsJson)
         assertEquals("notes/today.md", params.getString("path"))
         assertEquals("rev-41", params.getString("baseRevision"))
         assertFalse("memory_write_file must stay strictly 1-hop (no machine field)", params.has("machine"))
-        assertEquals("rev-42", surfaces.libraryAndMemory.lastKnownMemoryRevision("env-hub-1", "notes/today.md"))
+        assertEquals(
+            "Must track revision from canonical Rust memoryEdit.revision",
+            "rev-42",
+            surfaces.libraryAndMemory.lastKnownMemoryRevision("env-hub-1", "notes/today.md"),
+        )
+
+        // memoryForget must NOT send unknown baseRevision field (deny_unknown_fields on MemoryForget)
+        surfaces.libraryAndMemory.memoryForget(environmentId = "env-hub-1", path = "notes/today.md")
+        val forgetParams = JSONObject(bridge.sentRpcs.last { it.method == "memory_forget" }.paramsJson)
+        assertEquals("notes/today.md", forgetParams.getString("path"))
+        assertFalse("memory_forget must NEVER send unknown baseRevision field", forgetParams.has("baseRevision"))
+        assertFalse("memory_forget must stay strictly 1-hop (no machine field)", forgetParams.has("machine"))
+    }
+
+    @Test
+    fun s3_02_viewModelHolderUpdatesBiometricAuthorizerAcrossActivityRecreation() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        val (client, _) = attachLiveClient(bridge, dispatcher)
+        val holder = si.goat.mobile.features.goatbotfull.GoatBotViewModelHolder()
+        var firstCalls = 0
+        var secondCalls = 0
+        val firstAuth = si.goat.mobile.features.settings.M4CBiometricAuthorizer {
+            firstCalls += 1
+            si.goat.mobile.features.settings.M4CBiometricOutcome.Unavailable("Destroyed activity")
+        }
+        val secondAuth = si.goat.mobile.features.settings.M4CBiometricAuthorizer {
+            secondCalls += 1
+            si.goat.mobile.features.settings.M4CBiometricOutcome.Authorized
+        }
+        val vm1 = holder.forBot(client, "goat", "env-hub-1", firstAuth)
+        val vm2 = holder.forBot(client, "goat", "env-hub-1", secondAuth)
+        org.junit.Assert.assertSame("Same ViewModel instance should be retained across Activity recreation", vm1, vm2)
+
+        // Invoke the biometric authorizer attached to vm1/vm2 — must hit secondAuth, NOT firstAuth
+        val authField = si.goat.mobile.features.goatbotfull.GoatBotFullViewModel::class.java
+            .getDeclaredField("biometricAuthorizer")
+            .apply { isAccessible = true }
+        val activeAuth = authField.get(vm2) as si.goat.mobile.features.settings.M4CBiometricAuthorizer
+        val outcome = activeAuth.authorize("Approve command")
+        assertEquals(si.goat.mobile.features.settings.M4CBiometricOutcome.Authorized, outcome)
+        assertEquals("Destroyed Activity authorizer must NOT be called", 0, firstCalls)
+        assertEquals("Live Activity authorizer must be called", 1, secondCalls)
     }
 
     @Test
