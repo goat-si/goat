@@ -112,6 +112,7 @@ impl TerminalWatch {
     pub(super) fn note_activity(&mut self) {
         self.checked = false;
         self.in_flight = None;
+        self.recheck_at = None;
     }
 
     /// The threads to ask now (with the generation the answer must carry). A busy driver is asked
@@ -173,7 +174,9 @@ impl TerminalWatch {
 
     /// When to ask again.
     pub(super) fn deadline(&self) -> Option<Instant> {
-        self.recheck_at
+        (self.checked && self.in_flight.is_none())
+            .then(|| self.recheck_at)
+            .flatten()
     }
 }
 
@@ -182,6 +185,16 @@ mod tests {
     use super::*;
     use crate::protocol::RpcError;
     use serde_json::json;
+
+    fn thread_cpu_time() -> Duration {
+        let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+        // SAFETY: clock_gettime initializes the supplied timespec on success.
+        let result =
+            unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
+        assert_eq!(result, 0);
+        let time = unsafe { time.assume_init() };
+        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
 
     fn page(data: Value, cursor: Value) -> Result<Value, CallError> {
         Ok(json!({ "data": data, "nextCursor": cursor }))
@@ -374,5 +387,33 @@ mod tests {
             .due(true, "own", now)
             .expect("asked for the new thread");
         assert_eq!(threads, vec!["own".to_string(), "sub-a".into()]);
+    }
+
+    #[test]
+    fn terminal_watch_cpu_spin_harness_reports_timer_poll_count_and_thread_cpu() {
+        let now = Instant::now();
+        let mut watch = TerminalWatch::new(RECHECK, false);
+        let (generation, _) = watch.due(true, "own", now).unwrap();
+        watch.answered(generation, &[("own".into(), Terminals::Running)], now);
+        assert_eq!(watch.due(false, "own", now + RECHECK), None);
+
+        let check_at = now + RECHECK * 2;
+        let started = thread_cpu_time();
+        let mut polls = 0;
+        for _ in 0..1_000_000 {
+            if watch
+                .deadline()
+                .is_some_and(|deadline| deadline <= check_at)
+            {
+                polls += 1;
+            } else {
+                break;
+            }
+        }
+        let cpu = thread_cpu_time() - started;
+        println!(
+            "terminal_watch_harness polls={polls} thread_cpu_us={}",
+            cpu.as_micros()
+        );
     }
 }
