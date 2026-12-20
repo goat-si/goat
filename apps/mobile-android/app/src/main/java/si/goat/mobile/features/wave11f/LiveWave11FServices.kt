@@ -14,6 +14,7 @@ import si.goat.mobile.features.conversationfind.HistorySearchClient
 import si.goat.mobile.features.conversationfind.HistorySearchHit
 import si.goat.mobile.features.conversationfind.HistorySearchRequest
 import si.goat.mobile.features.conversationfind.HistorySearchResult
+import si.goat.mobile.features.devicepreview.DeviceHardwareButton
 import si.goat.mobile.features.devicepreview.DeviceInput
 import si.goat.mobile.features.devicepreview.DevicePreview
 import si.goat.mobile.features.devicepreview.DevicePreviewClient
@@ -21,6 +22,8 @@ import si.goat.mobile.features.devicepreview.DevicePreviewHostState
 import si.goat.mobile.features.devicepreview.DevicePreviewKey
 import si.goat.mobile.features.devicepreview.DevicePreviewSource
 import si.goat.mobile.features.devicepreview.DevicePreviewViewModel
+import si.goat.mobile.features.devicepreview.DeviceTouchPhase
+import kotlin.math.roundToInt
 import si.goat.mobile.features.remotebrowser.AutomationFeedEntry
 import si.goat.mobile.features.remotebrowser.ComputerUseStopClient
 import si.goat.mobile.features.remotebrowser.RemoteBrowserClient
@@ -66,9 +69,15 @@ private class LiveRemoteBrowserSource(
             val params = JSONObject().apply {
                 put("threadId", parsed.threadId)
                 put("surface", surface.name.lowercase())
-                tabId?.let { put("tabId", it) }
+                tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
             }
-            liveRpc?.performLiveViewRpc(parsed.environmentId.ifBlank { null }, "live_view_take_control", params, "crq-${UUID.randomUUID()}")
+            val res = liveRpc?.performLiveViewRpc(
+                parsed.environmentId.ifBlank { null },
+                "live_view_take_control",
+                params,
+                "crq-${UUID.randomUUID()}",
+            ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
             return RemoteBrowserControlState(
                 threadId = threadId,
                 surface = surface,
@@ -83,9 +92,15 @@ private class LiveRemoteBrowserSource(
             val params = JSONObject().apply {
                 put("threadId", parsed.threadId)
                 put("surface", surface.name.lowercase())
-                tabId?.let { put("tabId", it) }
+                tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
             }
-            liveRpc?.performLiveViewRpc(parsed.environmentId.ifBlank { null }, "live_view_release_control", params, "crq-${UUID.randomUUID()}")
+            val res = liveRpc?.performLiveViewRpc(
+                parsed.environmentId.ifBlank { null },
+                "live_view_release_control",
+                params,
+                "crq-${UUID.randomUUID()}",
+            ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun sendInput(
@@ -96,13 +111,20 @@ private class LiveRemoteBrowserSource(
             input: RemoteBrowserInput,
         ) {
             val parsed = HostScopedThreadId.parse(threadId)
+            val event = encodeLiveViewInputEvent(input)
             val params = JSONObject().apply {
                 put("threadId", parsed.threadId)
                 put("surface", surface.name.lowercase())
-                put("event", JSONObject().put("kind", input::class.simpleName.orEmpty()).put("generation", generation))
-                tabId?.let { put("tabId", it) }
+                put("event", event)
+                tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
             }
-            liveRpc?.performLiveViewRpc(parsed.environmentId.ifBlank { null }, "live_view_input", params, "crq-${UUID.randomUUID()}")
+            val res = liveRpc?.performLiveViewRpc(
+                parsed.environmentId.ifBlank { null },
+                "live_view_input",
+                params,
+                "crq-${UUID.randomUUID()}",
+            ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun openAddress(
@@ -114,9 +136,15 @@ private class LiveRemoteBrowserSource(
             val params = JSONObject().apply {
                 put("threadId", parsed.threadId)
                 put("url", url)
-                tabId?.let { put("tabId", it) }
+                tabId?.takeIf { it.isNotBlank() }?.let { put("tabId", it) }
             }
-            liveRpc?.performLiveViewRpc(parsed.environmentId.ifBlank { null }, "live_view_navigate", params, "crq-${UUID.randomUUID()}")
+            val res = liveRpc?.performLiveViewRpc(
+                parsed.environmentId.ifBlank { null },
+                "live_view_navigate",
+                params,
+                "crq-${UUID.randomUUID()}",
+            ) ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
             return RemoteBrowserOpenResult(
                 control = RemoteBrowserControlState(threadId = threadId, surface = RemoteBrowserSurface.BROWSER, tabId = tabId),
                 openedTabId = tabId,
@@ -130,13 +158,83 @@ private class LiveRemoteBrowserSource(
 
     override fun connect(threadId: String, viewModel: RemoteBrowserViewModel): AutoCloseable {
         val parsed = HostScopedThreadId.parse(threadId)
-        liveRpc?.subscribeLiveViewTopic(
+        val envId = parsed.environmentId.ifBlank { null }
+        val subId = "preview-browser-${UUID.randomUUID()}"
+        val subscribed = liveRpc?.subscribeLiveViewTopic(
             scopeId = "preview:browser:${parsed.compositeId}",
-            environmentId = parsed.environmentId.ifBlank { null },
+            environmentId = envId,
             topic = "subscribe_preview_frames",
-            params = JSONObject().put("threadId", parsed.threadId).put("surface", "browser"),
-        )
-        return AutoCloseable {}
+            params = JSONObject()
+                .put("subId", subId)
+                .put("threadId", parsed.threadId)
+                .put("surface", "browser"),
+        ) == true
+        return AutoCloseable {
+            if (subscribed) {
+                liveRpc?.unsubscribeLiveViewTopic(envId, subId)
+            }
+        }
+    }
+}
+
+private fun encodeLiveViewInputEvent(input: RemoteBrowserInput): JSONObject = when (input) {
+    is RemoteBrowserInput.Mouse -> JSONObject()
+        .put("type", "mouse")
+        .put("action", input.action.name.lowercase())
+        .put("x", input.x.coerceIn(0, 16384))
+        .put("y", input.y.coerceIn(0, 16384))
+        .put("button", input.button.name.lowercase())
+        .put("buttons", input.buttons.coerceIn(0, 7))
+        .put("clickCount", input.clickCount.coerceIn(0, 10))
+        .put("modifiers", input.modifiers.coerceIn(0, 15))
+    is RemoteBrowserInput.Wheel -> JSONObject()
+        .put("type", "wheel")
+        .put("x", input.x.coerceIn(0, 16384))
+        .put("y", input.y.coerceIn(0, 16384))
+        .put("deltaX", input.deltaX.roundToInt().coerceIn(-32768, 32768))
+        .put("deltaY", input.deltaY.roundToInt().coerceIn(-32768, 32768))
+        .put("modifiers", 0)
+    is RemoteBrowserInput.Text -> JSONObject()
+        .put("type", "text")
+        .put("text", input.text)
+    RemoteBrowserInput.HistoryBack -> JSONObject()
+        .put("type", "history")
+        .put("direction", "back")
+    RemoteBrowserInput.HistoryForward -> JSONObject()
+        .put("type", "history")
+        .put("direction", "forward")
+    RemoteBrowserInput.Reload -> JSONObject()
+        .put("type", "reload")
+        .put("ignoreCache", false)
+}
+
+private fun encodePhoneRelayInput(input: DeviceInput): JSONObject? {
+    fun norm(v: Double): Int = (v.coerceIn(0.0, 1.0) * 10_000.0).roundToInt().coerceIn(0, 10_000)
+    return when (input) {
+        is DeviceInput.Tap -> JSONObject()
+            .put("type", "tap")
+            .put("x", norm(input.x))
+            .put("y", norm(input.y))
+        is DeviceInput.Touch -> when (input.phase) {
+            DeviceTouchPhase.END -> JSONObject().put("type", "releaseHid")
+            DeviceTouchPhase.BEGIN, DeviceTouchPhase.MOVE -> JSONObject()
+                .put("type", "tap")
+                .put("x", norm(input.x))
+                .put("y", norm(input.y))
+        }
+        is DeviceInput.Swipe -> JSONObject()
+            .put("type", "swipe")
+            .put("x1", norm(input.x1))
+            .put("y1", norm(input.y1))
+            .put("x2", norm(input.x2))
+            .put("y2", norm(input.y2))
+            .put("durationMs", input.durationMs.coerceIn(1L, 5_000L))
+        is DeviceInput.Button -> when (input.button) {
+            DeviceHardwareButton.HOME -> JSONObject().put("type", "button").put("name", "home")
+            DeviceHardwareButton.APP_SWITCHER -> JSONObject().put("type", "button").put("name", "appSwitcher")
+            DeviceHardwareButton.BACK -> JSONObject().put("type", "button").put("name", "back")
+            DeviceHardwareButton.ROTATE -> null
+        }
     }
 }
 
@@ -154,25 +252,43 @@ private class LiveDevicePreviewSource(
 
     override val client: DevicePreviewClient = object : DevicePreviewClient {
         override suspend fun sendInput(key: DevicePreviewKey, input: DeviceInput) {
-            val params = JSONObject()
-                .put("threadId", key.deviceId)
-                .put("surface", "device")
-                .put("event", JSONObject().put("kind", input::class.simpleName.orEmpty()))
-            liveRpc?.performLiveViewRpc(null, "live_view_input", params, "crq-${UUID.randomUUID()}")
+            val relayInput = encodePhoneRelayInput(input) ?: return
+            val req = JSONObject().apply {
+                put("kind", "phoneInput")
+                put("deviceId", key.deviceId)
+                key.hostId.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+                put("input", relayInput)
+            }
+            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+                ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun shutdown(key: DevicePreviewKey) {
-            val params = JSONObject().put("request", JSONObject().put("op", "shutdown").put("deviceId", key.deviceId))
-            liveRpc?.performLiveViewRpc(null, "device_settings", params, "crq-${UUID.randomUUID()}")
+            val req = JSONObject().apply {
+                put("kind", "phoneInput")
+                put("deviceId", key.deviceId)
+                key.hostId.takeIf { it.isNotBlank() }?.let { put("hostId", it) }
+                put("input", JSONObject().put("type", "releaseHid"))
+            }
+            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+                ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
         }
 
         override suspend fun retryHost(hostId: String) {
-            coreClient.reconnectNewTaskEnvironment(hostId)
+            val req = JSONObject().apply {
+                put("kind", "list")
+                hostId.takeIf { it.isNotBlank() }?.let { put("retryHostId", it) }
+            }
+            liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
         }
 
         override suspend fun inspectDeviceTools() {
-            val params = JSONObject().put("request", JSONObject().put("op", "inspect_tools"))
-            liveRpc?.performLiveViewRpc(null, "device_settings", params, "crq-${UUID.randomUUID()}")
+            val req = JSONObject().put("kind", "list").put("inspectOnly", true)
+            val res = liveRpc?.performLiveViewRpc(null, "device_settings", JSONObject().put("request", req), "crq-${UUID.randomUUID()}")
+                ?: CoreValueResult.Failure("Live view host is unavailable.", isUnavailable = true)
+            if (res is CoreValueResult.Failure) error(res.message)
         }
     }
 
@@ -181,13 +297,8 @@ private class LiveDevicePreviewSource(
     }
 
     override fun connect(threadId: String, viewModel: DevicePreviewViewModel): AutoCloseable {
-        val parsed = HostScopedThreadId.parse(threadId)
-        liveRpc?.subscribeLiveViewTopic(
-            scopeId = "preview:device:${parsed.compositeId}",
-            environmentId = parsed.environmentId.ifBlank { null },
-            topic = "subscribe_preview_frames",
-            params = JSONObject().put("threadId", parsed.threadId).put("surface", "device"),
-        )
+        // Device previews use `device_settings` polling (`phoneFrame`), never `subscribe_preview_frames`
+        // (which only accepts `surface: "desktop" | "browser"`).
         return AutoCloseable {}
     }
 }

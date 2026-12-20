@@ -21,4 +21,9 @@ internal interface LiveViewHostRpc {
         topic: String,
         params: JSONObject?,
     ): Boolean
+
+    fun unsubscribeLiveViewTopic(
+        environmentId: String?,
+        subId: String,
+    )
 }

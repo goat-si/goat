@@ -59,7 +59,7 @@ internal class LiveGitHostCalls(
             put("cwd", resolveCwd(environmentId, threadId))
             if (rawTid.isNotEmpty()) put("threadId", rawTid)
             cursor?.let { put("cursor", it) }
-            put("limit", limit.coerceIn(1, 500))
+            put("limit", limit.coerceIn(1, 200))
             put(
                 "refKind",
                 when (refKind) {

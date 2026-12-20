@@ -25,19 +25,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.SharingStarted
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.SubagentRunStatus
 import si.goat.mobile.features.agentawareness.SubagentEntry
 import si.goat.mobile.features.agentawareness.SubagentStatus
-import si.goat.mobile.features.agentawareness.registerThreadAgentsDestination
+import si.goat.mobile.features.agentawareness.ThreadAgentsSheetContent
 import si.goat.mobile.features.diffviewer.DiffViewerScreen
 import si.goat.mobile.features.settingssuite.SettingsRoute
 import si.goat.mobile.features.settingssuite.SettingsSubScreen
@@ -47,6 +40,7 @@ import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatThreadRef
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
 
@@ -90,49 +84,67 @@ internal fun GoatDestinationRegistry.registerThreadSheetDestinations(coreClient:
 
 /**
  * Registers `GoatRouteName.ThreadAgents` backed by [GoatCoreClient.observeThread] and
- * [GoatCoreClient.stopThreadRun].
+ * [GoatCoreClient.stopThreadRun], scoped strictly to the composable lifecycle (zero leaked
+ * background scopes or collectors across recompositions).
  */
 internal fun GoatDestinationRegistry.registerThreadAgentsForClient(coreClient: GoatCoreClient) {
-    val adapterScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    registerThreadAgentsDestination(
-        subagentsFor = { ref: GoatThreadRef ->
-            val key = coreClient.threadKey(ref.environmentId, ref.threadId)
-            coreClient.observeThread(key).map { snap ->
-                snap?.items.orEmpty().mapNotNull { item ->
-                    val sub = item.subagent ?: return@mapNotNull null
-                    val status = when (sub.status) {
-                        SubagentRunStatus.PENDING -> SubagentStatus.PENDING
-                        SubagentRunStatus.RUNNING -> SubagentStatus.RUNNING
-                        SubagentRunStatus.WAITING -> SubagentStatus.WAITING
-                        SubagentRunStatus.IDLE -> SubagentStatus.IDLE
-                        SubagentRunStatus.COMPLETED -> SubagentStatus.COMPLETED
-                        SubagentRunStatus.FAILED -> SubagentStatus.FAILED
-                        SubagentRunStatus.CANCELLED -> SubagentStatus.CANCELLED
-                        SubagentRunStatus.INTERRUPTED -> SubagentStatus.INTERRUPTED
-                    }
-                    val ts = sub.startedAtEpochMs ?: item.createdAtEpochMs ?: 0L
-                    SubagentEntry(
-                        id = sub.subagentId,
-                        label = sub.title,
-                        runId = item.runId,
-                        status = status,
-                        startedAtMs = sub.startedAtEpochMs ?: item.createdAtEpochMs,
-                        updatedAtMs = ts,
-                        childThreadId = sub.childThreadId,
-                        completedAtMs = sub.completedAtEpochMs,
-                        providerName = sub.providerId,
-                        modelLabel = sub.modelLabel,
-                        detail = sub.detail,
-                    )
+    register(GoatRouteName.ThreadAgents) { route ->
+        val agentsRoute = route as GoatRoute.ThreadAgents
+        val navigator = LocalGoatNavigator.current
+        val scope = rememberCoroutineScope()
+        val key = remember(coreClient, agentsRoute.ref) {
+            coreClient.threadKey(agentsRoute.ref.environmentId, agentsRoute.ref.threadId)
+        }
+        val thread by coreClient.observeThread(key).collectAsStateWithLifecycle()
+        val subagents = remember(thread) {
+            thread?.items.orEmpty().mapNotNull { item ->
+                val sub = item.subagent ?: return@mapNotNull null
+                val status = when (sub.status) {
+                    SubagentRunStatus.PENDING -> SubagentStatus.PENDING
+                    SubagentRunStatus.RUNNING -> SubagentStatus.RUNNING
+                    SubagentRunStatus.WAITING -> SubagentStatus.WAITING
+                    SubagentRunStatus.IDLE -> SubagentStatus.IDLE
+                    SubagentRunStatus.COMPLETED -> SubagentStatus.COMPLETED
+                    SubagentRunStatus.FAILED -> SubagentStatus.FAILED
+                    SubagentRunStatus.CANCELLED -> SubagentStatus.CANCELLED
+                    SubagentRunStatus.INTERRUPTED -> SubagentStatus.INTERRUPTED
                 }
-            }.stateIn(adapterScope, SharingStarted.Eagerly, emptyList())
-        },
-        onStopSubagent = { ref, entry ->
-            val targetId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: ref.threadId
-            val key = coreClient.threadKey(ref.environmentId, targetId)
-            adapterScope.launch { coreClient.stopThreadRun(key) }
-        },
-    )
+                val ts = sub.startedAtEpochMs ?: item.createdAtEpochMs ?: 0L
+                SubagentEntry(
+                    id = sub.subagentId,
+                    label = sub.title,
+                    runId = item.runId,
+                    status = status,
+                    startedAtMs = sub.startedAtEpochMs ?: item.createdAtEpochMs,
+                    updatedAtMs = ts,
+                    childThreadId = sub.childThreadId,
+                    completedAtMs = sub.completedAtEpochMs,
+                    providerName = sub.providerId,
+                    modelLabel = sub.modelLabel,
+                    detail = sub.detail,
+                )
+            }
+        }
+        ThreadAgentsSheetContent(
+            subagents = subagents,
+            onClose = { navigator.goBack() },
+            onOpenChildThread = { childThreadId ->
+                navigator.goBack()
+                navigator.navigate(
+                    GoatRoute.Thread(
+                        GoatThreadTarget.Existing(
+                            GoatThreadRef(agentsRoute.ref.environmentId, childThreadId),
+                        ),
+                    ),
+                )
+            },
+            onStopSubagent = { entry ->
+                val targetId = entry.childThreadId?.takeIf { it.isNotBlank() } ?: agentsRoute.ref.threadId
+                val targetKey = coreClient.threadKey(agentsRoute.ref.environmentId, targetId)
+                scope.launch { coreClient.stopThreadRun(targetKey) }
+            },
+        )
+    }
 }
 
 /**
@@ -162,8 +174,10 @@ private fun ThreadModelOrSettingsRoute(ref: GoatThreadRef, coreClient: GoatCoreC
         models = models,
         selection = selection,
         onSelect = { next ->
-            scope.launch { coreClient.updateComposerSelection(key, next) }
-            navigator.goBack()
+            scope.launch {
+                coreClient.updateComposerSelection(key, next)
+                navigator.goBack()
+            }
         },
         onDismiss = { navigator.goBack() },
     )

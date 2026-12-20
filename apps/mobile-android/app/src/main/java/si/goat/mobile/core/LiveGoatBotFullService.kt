@@ -236,7 +236,7 @@ internal class LiveGoatBotFullService(
         }
 
     override suspend fun openNewChat(): M4CResult<GoatBotFullSnapshot> {
-        val params = JSONObject().put("botId", resolvedBotId()).put("action", "open")
+        val params = JSONObject().put("botId", resolvedBotId()).put("action", JSONObject().put("op", "open"))
         return when (val res = runtime.performCanonicalRpc(targetEnvId(), "bot_chat_tab", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -244,7 +244,7 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> {
-        val params = JSONObject().put("botId", resolvedBotId()).put("action", "reopen")
+        val params = JSONObject().put("botId", resolvedBotId()).put("action", JSONObject().put("op", "reopen"))
         return when (val res = runtime.performCanonicalRpc(targetEnvId(), "bot_chat_tab", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -268,10 +268,12 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun createRoutine(prompt: String): M4CResult<GoatBotFullSnapshot> {
-        val params = JSONObject()
-            .put("prompt", prompt.trim())
-            .put("title", prompt.trim().take(48))
-            .put("schedule", JSONObject().put("kind", "fixed_time").put("timeOfDay", "09:00"))
+        val trimmed = prompt.trim()
+        val params = JSONObject().apply {
+            put("prompt", trimmed.ifEmpty { "Scheduled check-in" })
+            trimmed.take(48).takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            put("schedule", JSONObject().put("type", "fixed_time").put("timeOfDay", "09:00"))
+        }
         return when (val res = runtime.performCanonicalRpc(targetEnvId(), "create_scheduled_task", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -279,10 +281,13 @@ internal class LiveGoatBotFullService(
     }
 
     override suspend fun selectModel(selection: ComposerSelection): M4CResult<GoatBotFullSnapshot> {
+        val inst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
+            ?: targetEnvId()?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, selection.modelId) }
+            ?: ""
         val params = JSONObject().put("botId", resolvedBotId()).put(
             "defaultModelSelection",
             JSONObject()
-                .put("providerInstanceId", selection.providerInstanceId ?: "")
+                .put("instanceId", inst)
                 .put("model", selection.modelId),
         )
         return when (val res = runtime.performCanonicalRpc(targetEnvId(), "update_bot", params, freshCid())) {
@@ -297,16 +302,8 @@ internal class LiveGoatBotFullService(
         return M4CResult.Success(GoatBotHomeWorkLogic.filterTasks(tasks, query))
     }
 
-    override suspend fun stopFollowingThread(environmentId: String, threadId: String): M4CResult<GoatBotFullSnapshot> {
-        val params = JSONObject().put(
-            "request",
-            JSONObject().put("op", "stop_following_thread").put("threadId", threadId),
-        )
-        return when (val res = runtime.performCanonicalRpc(environmentId, "bot_api", params, freshCid())) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> loadSnapshot()
-        }
-    }
+    override suspend fun stopFollowingThread(environmentId: String, threadId: String): M4CResult<GoatBotFullSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Stopping followed channel threads is not supported by this host."))
 
     override suspend fun hideSuggestion(suggestionId: GoatBotSuggestionId): M4CResult<GoatBotFullSnapshot> {
         hiddenSuggestions.add(suggestionId)

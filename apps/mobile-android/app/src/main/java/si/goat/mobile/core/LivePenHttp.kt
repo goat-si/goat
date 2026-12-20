@@ -32,12 +32,26 @@ internal class LivePenHttp(
 
     suspend fun get(
         id: String, path: String, expectedSocket: String? = socketFor(id),
-    ): Pair<Int, String> {
-        val result = request(id, path, null, expectedSocket) {
-            put("method", "GET")
-            put("headers", JSONObject().put("Accept", "application/json"))
+        maxBytes: Long = MAX_JSON_BYTES,
+    ): Pair<Int, String> = withContext(Dispatchers.IO) {
+        val file = File.createTempFile("pen-http-", ".json")
+        try {
+            val result = request(id, path, null, expectedSocket) {
+                put("method", "GET")
+                put("headers", JSONObject().put("Accept", "application/json"))
+                put("sinkPath", file.absolutePath)
+                put("maxBytes", maxBytes)
+            }
+            val status = result.optInt("status", 0)
+            val body = if (file.exists() && file.length() in 0L..maxBytes) {
+                file.readText(Charsets.UTF_8)
+            } else {
+                ""
+            }
+            status to body
+        } finally {
+            file.delete()
         }
-        return result.optInt("status", 0) to result.optString("body")
     }
 
     suspend fun send(
@@ -125,6 +139,7 @@ internal class LivePenHttp(
 
     companion object {
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
+        const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
     }
 }

@@ -35,7 +35,7 @@ internal class LiveRichContentHost(
                     snap.connectionState is CoreConnectionState.Connecting -> EnvironmentLinkPhase.CONNECTING
                     else -> EnvironmentLinkPhase.DISCONNECTED
                 }
-            }.stateIn(runtime.scope, SharingStarted.Eagerly, EnvironmentLinkPhase.DISCONNECTED)
+            }.stateIn(runtime.scope, SharingStarted.WhileSubscribed(5_000L), EnvironmentLinkPhase.DISCONNECTED)
         }
 
     override suspend fun openArtifactCache(environmentId: String): HostCallResult<ArtifactKeyValueStore> {
@@ -188,11 +188,15 @@ internal class LiveRichContentHost(
         itemId: String,
         revision: String?,
     ): HostCallResult<McpAppDocument> {
+        val uri = revision?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return HostCallResult.Failure(
+                HostCallError(code = null, message = "MCP app resource URI is unavailable for item '$itemId'."),
+            )
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
         val params = JSONObject()
             .put("threadId", rawTid)
             .put("itemId", itemId)
-            .put("request", JSONObject().put("method", "ui/initialize"))
+            .put("request", JSONObject().put("op", "read_resource").put("uri", uri))
         return rpcHost(environmentId, "mcp_app_request", params) { root ->
             val domainsArr = root.optJSONArray("frameDomains") ?: JSONArray()
             val domains = buildList(domainsArr.length()) {
@@ -217,15 +221,17 @@ internal class LiveRichContentHost(
         bridge: McpAppBridge,
     ): HostCallResult<McpAppSession> {
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
+        val rawConvTid = HostScopedThreadId.parse(conversationThreadId, environmentId).threadId.ifBlank { rawTid }
         val session = object : McpAppSession {
             @Volatile private var closed = false
             override fun receive(message: String, userActivated: Boolean) {
                 if (closed) return
                 val reqObj = runCatching { JSONObject(message) }.getOrNull() ?: return
+                val requestBody = normalizeMcpAppRequestBody(reqObj, rawConvTid) ?: return
                 val params = JSONObject()
                     .put("threadId", rawTid)
                     .put("itemId", itemId)
-                    .put("request", reqObj)
+                    .put("request", requestBody)
                 runtime.scope.launch {
                     val res = runtime.performCanonicalRpc(environmentId, "mcp_app_request", params, freshCid())
                     if (!closed && res is CoreValueResult.Success) {
@@ -241,12 +247,59 @@ internal class LiveRichContentHost(
         return HostCallResult.Success(session)
     }
 
+    private fun normalizeMcpAppRequestBody(raw: JSONObject, conversationThreadId: String): JSONObject? {
+        val op = raw.optString("op").trim()
+        if (op.isNotEmpty()) {
+            return when (op) {
+                "call_tool" -> {
+                    val name = raw.optString("name").trim()
+                    if (name.isEmpty()) null
+                    else JSONObject().put("op", "call_tool").put("name", name).put("arguments", raw.optJSONObject("arguments") ?: JSONObject())
+                }
+                "tool_info" -> {
+                    val name = raw.optString("name").trim()
+                    if (name.isEmpty()) null else JSONObject().put("op", "tool_info").put("name", name)
+                }
+                "read_resource" -> {
+                    val uri = raw.optString("uri").trim()
+                    if (uri.isEmpty()) null else JSONObject().put("op", "read_resource").put("uri", uri)
+                }
+                "update_model_context" -> JSONObject().apply {
+                    put("op", "update_model_context")
+                    put("conversationThreadId", raw.optString("conversationThreadId").ifBlank { conversationThreadId })
+                    raw.optJSONArray("content")?.let { put("content", it) }
+                    raw.optJSONObject("structuredContent")?.let { put("structuredContent", it) }
+                }
+                else -> null
+            }
+        }
+        val params = raw.optJSONObject("params") ?: JSONObject()
+        return when (raw.optString("method").trim()) {
+            "tools/call" -> {
+                val name = params.optString("name").trim()
+                if (name.isEmpty()) null
+                else JSONObject().put("op", "call_tool").put("name", name).put("arguments", params.optJSONObject("arguments") ?: JSONObject())
+            }
+            "resources/read" -> {
+                val uri = params.optString("uri").trim()
+                if (uri.isEmpty()) null else JSONObject().put("op", "read_resource").put("uri", uri)
+            }
+            "ui/update-model-context" -> JSONObject().apply {
+                put("op", "update_model_context")
+                put("conversationThreadId", conversationThreadId)
+                params.optJSONArray("content")?.let { put("content", it) }
+                params.optJSONObject("structuredContent")?.let { put("structuredContent", it) }
+            }
+            else -> null
+        }
+    }
+
     override fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> {
         val scoped = HostScopedThreadId.format(environmentId, HostScopedThreadId.parse(threadId, environmentId).threadId)
         return awaitingFlows.computeIfAbsent(scoped) { key ->
             runtime.workspaceFlow.map { snap ->
                 snap.inboxItems.any { it.requiresAction && (it.threadId == key || it.threadId == threadId) }
-            }.stateIn(runtime.scope, SharingStarted.Eagerly, false)
+            }.stateIn(runtime.scope, SharingStarted.WhileSubscribed(5_000L), false)
         }
     }
 

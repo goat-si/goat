@@ -40,6 +40,7 @@ internal class LiveCloudAndNewTaskCalls(
     private val lastProjectFlow = MutableStateFlow<NewTaskProjectRef?>(null)
     private val persistenceByThread = ConcurrentHashMap<String, Boolean>()
     private val pendingShares = ConcurrentHashMap<String, IncomingShareDraft>()
+    private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -169,16 +170,21 @@ internal class LiveCloudAndNewTaskCalls(
             put(
                 "workspaceStrategy",
                 JSONObject().apply {
-                    put("type", if (request.workspaceMode == NewTaskWorkspaceMode.WORKTREE) "worktree" else "local")
-                    request.branch?.takeIf { it.isNotBlank() }?.let { put("branch", it) }
-                    put("startFromOrigin", request.startFromOrigin)
+                    if (request.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
+                        put("type", "worktree")
+                        request.branch?.takeIf { it.isNotBlank() }?.let { put("branch", it) }
+                        put("startFromOrigin", request.startFromOrigin)
+                    } else {
+                        put("type", "root")
+                        request.branch?.takeIf { it.isNotBlank() }?.let { put("branch", it) }
+                    }
                 },
             )
             if (request.selection.modelId.isNotBlank()) {
                 val inst = request.selection.providerInstanceId
                     ?: runtime.frames.usageAndCatalog.providerInstanceId(request.environmentId, request.selection.modelId)
                 if (!inst.isNullOrBlank()) {
-                    put("modelSelection", JSONObject().put("providerInstanceId", inst).put("model", request.selection.modelId))
+                    put("modelSelection", JSONObject().put("instanceId", inst).put("model", request.selection.modelId))
                 }
             }
         }
@@ -194,8 +200,7 @@ internal class LiveCloudAndNewTaskCalls(
 
     suspend fun rememberNewTaskProject(ref: NewTaskProjectRef): CoreActionResult {
         lastProjectFlow.value = ref
-        val patch = JSONObject().put("lastThreadProject", JSONObject().put("environmentId", ref.environmentId).put("projectId", ref.projectId))
-        return actions.rpcToAction(ref.environmentId, "client_settings_update", JSONObject().put("patch", patch))
+        return CoreActionResult.Accepted
     }
 
     suspend fun findPullRequestThread(
@@ -261,7 +266,7 @@ internal class LiveCloudAndNewTaskCalls(
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
         val params = JSONObject().apply {
             put("kind", "user")
-            put("machine", request.machineEnvironmentId)
+            put("machine", runtime.machineRefJson(request.machineEnvironmentId))
             if (request.projectId.isNotBlank()) put("projectId", request.projectId)
             if (request.workspaceRoot.isNotBlank()) put("cwd", request.workspaceRoot)
             if (request.text.isNotBlank()) put("text", request.text.trim())
@@ -281,7 +286,7 @@ internal class LiveCloudAndNewTaskCalls(
     suspend fun reconnectNewTaskEnvironment(environmentId: String): CoreActionResult = reconnectHost(environmentId)
 
     suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String): CoreValueResult<Unit> {
-        val params = JSONObject().put("machine", machineEnvironmentId)
+        val params = JSONObject().put("machine", runtime.machineRefJson(machineEnvironmentId))
         return when (val res = runtime.performCanonicalRpc(transportEnvironmentId, LiveNotesHostCalls.METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> CoreValueResult.Success(Unit)
@@ -356,15 +361,15 @@ internal class LiveCloudAndNewTaskCalls(
             if (refresh) put("refresh", true)
             when (target) {
                 UsageScopedTarget.Fleet -> put("fleet", true)
-                is UsageScopedTarget.Machine -> put("machine", target.nodeId)
+                is UsageScopedTarget.Machine -> put("machine", runtime.machineRefJson(target.nodeId))
             }
         }
-        val envId = (target as? UsageScopedTarget.Machine)?.nodeId
-        return when (val res = runtime.performCanonicalRpc(envId, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
+        val directEnvId = (target as? UsageScopedTarget.Machine)?.nodeId?.takeIf { runtime.isConnected(it) }
+        return when (val res = runtime.performCanonicalRpc(directEnvId, LiveGoatCoreClient.METHOD_QUERY_USAGE, params, null)) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
                 val window = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
-                val summary = (loadUsageSummary(window, envId?.let { setOf(it) }, false) as? CoreValueResult.Success)
+                val summary = (loadUsageSummary(window, directEnvId?.let { setOf(it) }, false) as? CoreValueResult.Success)
                     ?.value?.environments?.firstOrNull()
                 val label = runtime.workspaceFlow.value.activeEnvironmentName ?: "Host"
                 CoreValueResult.Success(
@@ -419,14 +424,42 @@ internal class LiveCloudAndNewTaskCalls(
 
     suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val oldestSeq = runtime.latestSeqForThread(scoped.compositeId).coerceAtLeast(1L)
+        val beforeSeq = oldestLoadedSeqByThread[scoped.compositeId]
+            ?: runtime.latestSeqForThread(scoped.compositeId).takeIf { it > 0L }
+            ?: 9_007_199_254_740_991L
         val params = JSONObject()
             .put("threadId", scoped.threadId)
-            .put("before", oldestSeq)
+            .put("before", beforeSeq)
             .put("limit", 50)
         return when (val res = runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)) {
             is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message)
-            is CoreValueResult.Success -> CoreActionResult.Accepted
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
+                var minSeq = Long.MAX_VALUE
+                if (lines != null) {
+                    for (i in 0 until lines.length()) {
+                        val seq = lines.optJSONObject(i)?.optLong("seq", -1L) ?: -1L
+                        if (seq in 1L until minSeq) minSeq = seq
+                    }
+                }
+                if (minSeq < Long.MAX_VALUE) {
+                    oldestLoadedSeqByThread.merge(scoped.compositeId, minSeq, ::minOf)
+                }
+                val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
+                if (page.items.isNotEmpty()) {
+                    val flow = runtime.threadFlows.getOrPut(scoped.compositeId) {
+                        MutableStateFlow(runtime.defaultThreadSnapshot(scoped.compositeId))
+                    }
+                    val current = flow.value ?: runtime.defaultThreadSnapshot(scoped.compositeId)
+                    val existingIds = current.items.mapTo(HashSet()) { it.id }
+                    val olderUnique = page.items.filterNot { it.id in existingIds }
+                    if (olderUnique.isNotEmpty()) {
+                        flow.value = current.copy(items = olderUnique + current.items)
+                    }
+                }
+                CoreActionResult.Accepted
+            }
         }
     }
 

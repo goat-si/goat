@@ -51,6 +51,7 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
         val navigator = LocalGoatNavigator.current
         val scope = rememberCoroutineScope()
         var draft by remember { mutableStateOf("") }
+        var submitting by remember { mutableStateOf(false) }
         ReviewAddCommentSheetBody(
             target = null,
             commentText = draft,
@@ -58,11 +59,16 @@ fun GoatDestinationRegistry.registerDevToolsDestinations(coreClient: GoatCoreCli
             onDismiss = { navigator.goBack() },
             onSubmit = {
                 val trimmed = draft.trim()
-                if (trimmed.isNotEmpty()) {
+                if (trimmed.isEmpty()) {
+                    navigator.goBack()
+                } else if (!submitting) {
+                    submitting = true
                     val key = coreClient.threadKey(commentRoute.ref.environmentId, commentRoute.ref.threadId)
-                    scope.launch { coreClient.sendMessage(key, trimmed) }
+                    scope.launch {
+                        coreClient.sendMessage(key, trimmed)
+                        navigator.goBack()
+                    }
                 }
-                navigator.goBack()
             },
             showGrabber = false,
             modifier = Modifier

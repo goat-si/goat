@@ -258,13 +258,29 @@ private fun AddProjectFlowScreen(
                     }
                     scope.launch {
                         val method = if (mode == AddProjectMode.REPOSITORY) "clone_project" else "create_project"
+                        val trimmedPath = pathOrUrl.trim()
+                        val trimmedName = name.trim()
                         val params = if (mode == AddProjectMode.REPOSITORY) {
-                            JSONObject().put("remoteUrl", pathOrUrl.trim()).put("destinationPath", name.trim().ifBlank { "." })
+                            if (trimmedPath.isEmpty()) {
+                                statusMessage = "Enter a repository URL first."
+                                return@launch
+                            }
+                            JSONObject().apply {
+                                put("remoteUrl", trimmedPath)
+                                put("destinationPath", trimmedName.ifBlank { "." })
+                                if (trimmedName.isNotEmpty()) put("title", trimmedName)
+                            }
                         } else {
-                            JSONObject()
-                                .put("title", name.trim().ifBlank { pathOrUrl.trim().substringAfterLast('/') })
-                                .put("workspaceRoot", pathOrUrl.trim())
-                                .put("createWorkspaceRootIfMissing", mode == AddProjectMode.NEW)
+                            val resolvedTitle = trimmedName.ifBlank { trimmedPath.substringAfterLast('/') }
+                            if (resolvedTitle.isEmpty()) {
+                                statusMessage = "Enter a project title or folder path."
+                                return@launch
+                            }
+                            JSONObject().apply {
+                                put("title", resolvedTitle)
+                                if (trimmedPath.isNotEmpty()) put("workspaceRoot", trimmedPath)
+                                put("createWorkspaceRootIfMissing", mode == AddProjectMode.NEW)
+                            }
                         }
                         when (val res = rpc.performLiveViewRpc(environmentId, method, params, "crq-${UUID.randomUUID()}")) {
                             is si.goat.mobile.core.CoreValueResult.Success -> navigator.goBack()

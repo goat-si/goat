@@ -577,6 +577,37 @@ internal class LiveGoatCoreClientRuntime(
         workspaceFlow.update { it.copy(hosts = summaries) }
     }
 
+    fun machineRefJson(machineId: String): JSONObject {
+        val trimmed = machineId.trim()
+        val paired = hostLookup(trimmed)
+        val summary = workspaceFlow.value.hosts.firstOrNull { it.id == trimmed || it.name == trimmed }
+        val rawNodeId = paired?.nodeId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: summary?.id?.trim()?.takeIf { it.isNotEmpty() }
+            ?: trimmed
+        val safeNodeId = buildString(rawNodeId.length) {
+            for (ch in rawNodeId) {
+                val ok = ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch == '.' || ch == '_' || ch == '-'
+                append(if (ok) ch else '-')
+            }
+        }
+            .trimStart('.', '_', '-')
+            .ifEmpty { "host" }
+            .take(256)
+        val rawName = paired?.label?.trim()?.takeIf { it.isNotEmpty() }
+            ?: summary?.name?.trim()?.takeIf { it.isNotEmpty() }
+            ?: trimmed.ifEmpty { safeNodeId }
+        val safeName = buildString(rawName.length) {
+            for (ch in rawName) {
+                val disallowed = ch.isISOControl() || ch == '\u2028' || ch == '\u2029'
+                append(if (disallowed) ' ' else ch)
+            }
+        }
+            .trim()
+            .ifEmpty { safeNodeId }
+            .take(256)
+        return JSONObject().put("nodeId", safeNodeId).put("name", safeName)
+    }
+
     fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean {
         val attached = resolveAttachedSocket(environmentId) ?: return false
         return runCatching {
@@ -592,6 +623,11 @@ internal class LiveGoatCoreClientRuntime(
             )
             true
         }.getOrDefault(false)
+    }
+
+    fun unsubscribeOnHost(environmentId: String?, subId: String) {
+        if (subId.isBlank()) return
+        sendFireAndForgetFrame(environmentId, JSONObject().put("type", "unsubscribe").put("subId", subId))
     }
 
     suspend fun performCanonicalRpc(

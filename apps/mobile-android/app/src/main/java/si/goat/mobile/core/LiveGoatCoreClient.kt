@@ -644,6 +644,10 @@ class LiveGoatCoreClient private constructor(
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         runtime.subscribeOnHost(scopeId, environmentId, topic, params)
 
+    override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
+        runtime.unsubscribeOnHost(environmentId, subId)
+    }
+
     // ---- Dual-SQLite 0xdead10cc Lifecycle & Memory Trim ----
 
     override fun willResignActive() { runCatching { bridge.willResignActive(clockMs()) } }

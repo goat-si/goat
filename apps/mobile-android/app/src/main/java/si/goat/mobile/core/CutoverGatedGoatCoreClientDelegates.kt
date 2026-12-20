@@ -221,6 +221,10 @@ internal class CutoverGatedGoatCoreClientDelegates(
     override fun subscribeLiveViewTopic(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean =
         (currentClient() as? LiveViewHostRpc)?.subscribeLiveViewTopic(scopeId, environmentId, topic, params) == true
 
+    override fun unsubscribeLiveViewTopic(environmentId: String?, subId: String) {
+        (currentClient() as? LiveViewHostRpc)?.unsubscribeLiveViewTopic(environmentId, subId)
+    }
+
     // GitHostCalls
     override suspend fun loadGitStatus(environmentId: String, threadId: String, refresh: Boolean) = gatedValue { it.loadGitStatus(environmentId, threadId, refresh) }
     override suspend fun listGitBranches(environmentId: String, threadId: String, cursor: Int?, limit: Int, refKind: GitRefKind, refresh: Boolean) = gatedValue { it.listGitBranches(environmentId, threadId, cursor, limit, refKind, refresh) }
@@ -302,7 +306,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
                     if (isAllowed(state) && client != null) client.observeEnvironmentLink(envId)
                     else flowOf(EnvironmentLinkPhase.DISCONNECTED)
                 }
-                .stateIn(scope, SharingStarted.Eagerly, EnvironmentLinkPhase.DISCONNECTED)
+                .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), EnvironmentLinkPhase.DISCONNECTED)
         }
 
     override suspend fun openArtifactCache(environmentId: String) = gatedHost { it.openArtifactCache(environmentId) }
@@ -327,7 +331,7 @@ internal class CutoverGatedGoatCoreClientDelegates(
                     if (isAllowed(state) && client != null) client.observeAwaitingUser(environmentId, threadId)
                     else flowOf(false)
                 }
-                .stateIn(scope, SharingStarted.Eagerly, false)
+                .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), false)
         }
     override fun heldThreadRefs() = currentClient()?.heldThreadRefs().orEmpty()
 

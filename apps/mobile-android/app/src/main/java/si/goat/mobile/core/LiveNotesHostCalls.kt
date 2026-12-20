@@ -127,7 +127,7 @@ internal class LiveNotesHostCalls(
         environmentId: String,
         host: String,
     ): CoreValueResult<List<NoteRemoteProject>> {
-        val params = JSONObject().put("machine", host)
+        val params = JSONObject().put("machine", runtime.machineRefJson(host))
         return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_GET_MACHINE_NEW_THREAD_OPTIONS, params, freshCid())) {
             is CoreValueResult.Failure -> res
             is CoreValueResult.Success -> {
@@ -157,14 +157,14 @@ internal class LiveNotesHostCalls(
             when (val target = input.target) {
                 is NoteWorkTarget.Hub -> put("projectId", target.projectId)
                 is NoteWorkTarget.Host -> {
-                    put("machine", target.host)
+                    put("machine", runtime.machineRefJson(target.host))
                     put("cwd", target.projectPath)
                 }
             }
             input.modelSelection?.let { sel ->
                 put(
                     "modelSelection",
-                    JSONObject().put("providerInstanceId", sel.instanceId).put("model", sel.model),
+                    JSONObject().put("instanceId", sel.instanceId).put("model", sel.model),
                 )
             }
         }

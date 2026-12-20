@@ -55,10 +55,18 @@ internal class LiveInboxAndThreadsActions(
     }.stateIn(runtime.scope, SharingStarted.Eagerly, InboxQueueSnapshot())
 
     override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult {
+        val normalized = when (decision.trim()) {
+            "accept", "acceptForSession", "acceptAlways", "decline", "cancel" -> decision.trim()
+            "accept_for_session" -> "acceptForSession"
+            "accept_always" -> "acceptAlways"
+            "approve", "allow" -> "accept"
+            "deny", "reject" -> "decline"
+            else -> "decline"
+        }
         val params = JSONObject()
             .put("threadId", ref.threadId)
             .put("requestId", ref.requestId)
-            .put("outcome", decision)
+            .put("outcome", normalized)
         return actions.resolveRequestOrQueue(ref.environmentId, ref.threadId, params)
     }
 
@@ -105,12 +113,12 @@ internal class LiveInboxAndThreadsActions(
             return actions.rpcToAction(ref.environmentId, "handoff_take_over", params)
         }
         val outcome = when (action) {
-            InboxHandoffAction.COMPLETED -> "completed"
-            InboxHandoffAction.ALLOW_SESSION -> "accept_for_session"
-            InboxHandoffAction.ALLOW_ALWAYS -> "accept_always"
+            InboxHandoffAction.COMPLETED -> "accept"
+            InboxHandoffAction.ALLOW_SESSION -> "acceptForSession"
+            InboxHandoffAction.ALLOW_ALWAYS -> "acceptAlways"
             InboxHandoffAction.DECLINED -> "decline"
             InboxHandoffAction.CANCELLED -> "cancel"
-            InboxHandoffAction.OPENED -> "opened"
+            InboxHandoffAction.OPENED -> "accept"
         }
         val params = JSONObject()
             .put("threadId", ref.threadId)
@@ -125,8 +133,34 @@ internal class LiveInboxAndThreadsActions(
     }
 
     override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult {
-        val answerJson = JSONObject().put("kind", answer.kind).apply {
-            for ((k, v) in answer.fields) put(k, v)
+        val answerJson = when (answer.kind) {
+            "save" -> JSONObject()
+                .put("type", "save")
+                .put("secret", answer.fields["secret"].orEmpty())
+            "save_login" -> JSONObject().apply {
+                put("type", "save_login")
+                put("username", answer.fields["username"].orEmpty())
+                put("password", answer.fields["password"].orEmpty())
+                answer.fields["authenticatorSetupKey"]?.takeIf { it.isNotBlank() }?.let {
+                    put("authenticatorSetupKey", it)
+                }
+            }
+            "save_card" -> JSONObject()
+                .put("type", "save_card")
+                .put("number", answer.fields["number"].orEmpty())
+                .put("expiryMonth", answer.fields["expiryMonth"].orEmpty())
+                .put("expiryYear", answer.fields["expiryYear"].orEmpty())
+                .put("cvc", answer.fields["cvc"].orEmpty())
+                .put("name", answer.fields["name"].orEmpty())
+            "reference" -> JSONObject()
+                .put("type", "reference")
+                .put(
+                    "reference",
+                    JSONObject()
+                        .put("provider", answer.fields["provider"].orEmpty())
+                        .put("reference", answer.fields["reference"].orEmpty()),
+                )
+            else -> JSONObject().put("type", "decline")
         }
         val params = JSONObject()
             .put("threadId", ref.threadId)
@@ -261,7 +295,9 @@ internal class LiveInboxAndThreadsActions(
 
     override suspend fun forkThread(threadId: String, newWorktree: Boolean): Pair<CoreActionResult, String?> {
         val scoped = runtime.resolveScopedThreadId(threadId)
-        val params = JSONObject().put("threadId", scoped.threadId).put("worktree", newWorktree)
+        val params = JSONObject().put("threadId", scoped.threadId).apply {
+            if (newWorktree) put("worktree", JSONObject().put("includeUncommitted", true))
+        }
         val res = runtime.performCanonicalRpc(
             scoped.environmentId.ifBlank { null },
             "fork_thread",

@@ -125,7 +125,7 @@ internal class LivePullRequestCoreCalls(
             put("cwd", input.projectId?.let { projectCwd(environmentId, it) } ?: ".")
             put("state", input.state.wire)
             put("involvement", input.involvement?.wire ?: "all")
-            put("limit", (input.limit ?: 50).coerceIn(1, 200))
+            put("limit", (input.limit ?: 50).coerceIn(1, 50))
             input.host?.let { put("host", it) }
             input.query?.takeIf { it.isNotBlank() }?.let { put("query", it) }
             input.filters?.author?.let { put("author", it) }
@@ -381,7 +381,6 @@ internal class LivePullRequestCoreCalls(
                     JSONObject().apply {
                         put("path", change.path)
                         put("viewed", change.viewed)
-                        change.revision?.let { put("revision", it) }
                     },
                 )
             }
@@ -459,11 +458,19 @@ internal class LivePullRequestCoreCalls(
                     put("path", draft.path)
                     put("body", draft.body)
                     draft.oldPath?.let { put("oldPath", it) }
-                    when (val pos = draft.position) {
-                        is PullRequestReviewPosition.Added -> put("line", pos.newLine).put("side", "right")
-                        is PullRequestReviewPosition.Deleted -> put("line", pos.oldLine).put("side", "left")
-                        is PullRequestReviewPosition.Context -> put("line", pos.newLine).put("side", pos.side.wire)
+                    val positionObj = when (val pos = draft.position) {
+                        is PullRequestReviewPosition.Added ->
+                            JSONObject().put("kind", "added").put("newLine", pos.newLine)
+                        is PullRequestReviewPosition.Deleted ->
+                            JSONObject().put("kind", "deleted").put("oldLine", pos.oldLine)
+                        is PullRequestReviewPosition.Context ->
+                            JSONObject()
+                                .put("kind", "context")
+                                .put("oldLine", pos.oldLine)
+                                .put("newLine", pos.newLine)
+                                .put("side", pos.side.wire)
                     }
+                    put("position", positionObj)
                 },
             )
         }
@@ -573,7 +580,7 @@ internal class LivePullRequestCoreCalls(
         requested: Boolean,
     ): CoreValueResult<Unit> {
         val arr = JSONArray()
-        reviewers.forEach { r -> arr.put(JSONObject().put("id", r.id).put("kind", r.kind.wire).put("login", r.login)) }
+        reviewers.forEach { r -> arr.put(JSONObject().put("id", r.id).put("kind", r.kind.wire)) }
         return unitRpc(
             ref.environmentId,
             "pull_request_request_reviewers",

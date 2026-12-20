@@ -48,6 +48,12 @@ internal class LiveSettingsSuiteService(
     private val switchActiveHost: suspend (String) -> CoreActionResult,
 ) : SettingsSuiteService {
 
+    private val localPreferencesLock = Any()
+    private val localToggles = LinkedHashMap<String, Boolean>()
+    private val localChoices = LinkedHashMap<String, Int>()
+    private val localSteps = LinkedHashMap<String, Int>()
+    private val localTexts = LinkedHashMap<String, String>()
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
     private fun buildSnapshot(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
@@ -124,10 +130,8 @@ internal class LiveSettingsSuiteService(
 
     override suspend fun apply(mutation: SettingsMutation): M4CResult<SettingsSuiteSnapshot> {
         val envId = runtime.activeEnvironmentId
-        val (method, params) = when (mutation) {
+        val hostCall: Pair<String, JSONObject>? = when (mutation) {
             is SettingsMutation.Toggle -> when (mutation.id) {
-                SettingsControlIds.THREAD_USE_LAST_PROJECT ->
-                    "client_settings_update" to JSONObject().put("patch", JSONObject().put("useLastProjectForNewThreads", mutation.value))
                 SettingsControlIds.THREAD_RESUME_LIMITS ->
                     "update_settings" to JSONObject().put("autoResumeLimitedThreads", mutation.value)
                 SettingsControlIds.THREAD_SNOOZE ->
@@ -137,28 +141,55 @@ internal class LiveSettingsSuiteService(
                 SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS ->
                     "update_settings" to JSONObject().put("promptSuggestions", mutation.value)
                 SettingsControlIds.NOTIFICATIONS_BOT_ALERTS ->
-                    "update_settings" to JSONObject().put("goatBotAlerts", mutation.value)
-                else ->
-                    "client_settings_update" to JSONObject().put("patch", JSONObject().put(mutation.id, mutation.value))
+                    "update_settings" to JSONObject().put("goatBotAlerts", if (mutation.value) "needs_you" else "off")
+                SettingsControlIds.NOTIFICATIONS_NEEDS_YOU ->
+                    "update_settings" to JSONObject().put("notifications", JSONObject().put("muteExemptNeedsYou", mutation.value))
+                SettingsControlIds.NOTIFICATIONS_ONLY_AWAY ->
+                    "update_settings" to JSONObject().put("notifications", JSONObject().put("phoneOnlyWhenAway", mutation.value))
+                SettingsControlIds.SERVER_AWAKE ->
+                    "update_settings" to JSONObject().put("keepAwakeWhileAgentsWork", mutation.value)
+                SettingsControlIds.SERVER_UPDATES ->
+                    "update_settings" to JSONObject().put("automaticServerUpdates", mutation.value)
+                else -> {
+                    synchronized(localPreferencesLock) { localToggles[mutation.id] = mutation.value }
+                    null
+                }
             }
-            is SettingsMutation.Choose ->
-                "client_settings_update" to JSONObject().put("patch", JSONObject().put(mutation.id, mutation.index))
-            is SettingsMutation.Step ->
-                "client_settings_update" to JSONObject().put("patch", JSONObject().put(mutation.id, mutation.value))
-            is SettingsMutation.SubmitText ->
-                "client_settings_update" to JSONObject().put("patch", JSONObject().put(mutation.id, mutation.text))
-            is SettingsMutation.Act ->
-                "client_settings_update" to JSONObject().put("patch", JSONObject().put(mutation.id, true))
+            is SettingsMutation.Choose -> {
+                synchronized(localPreferencesLock) { localChoices[mutation.id] = mutation.index }
+                null
+            }
+            is SettingsMutation.Step -> {
+                synchronized(localPreferencesLock) { localSteps[mutation.id] = mutation.value }
+                null
+            }
+            is SettingsMutation.SubmitText -> {
+                synchronized(localPreferencesLock) { localTexts[mutation.id] = mutation.text }
+                null
+            }
+            is SettingsMutation.Act -> when (mutation.id) {
+                SettingsControlIds.APPEARANCE_AGENT_RESET ->
+                    "update_appearance" to JSONObject().put("themeAction", JSONObject().put("kind", "resetToDefault"))
+                else -> null
+            }
             is SettingsMutation.RunConfirmed ->
                 "run_storage_cleanup" to JSONObject()
             is SettingsMutation.UpdateBotProfile ->
                 "update_bot" to JSONObject().put("botId", "goat-bot").put("name", mutation.name).put("purpose", mutation.purpose)
             is SettingsMutation.SelectBotModel ->
                 "update_bot" to JSONObject().put("botId", "goat-bot")
-                    .put("defaultModelSelection", JSONObject().put("providerInstanceId", mutation.provider).put("model", mutation.model))
+                    .put("defaultModelSelection", JSONObject().put("instanceId", mutation.provider).put("model", mutation.model))
             is SettingsMutation.AddBackupModel ->
                 "update_bot" to JSONObject().put("botId", "goat-bot")
-                    .put("approvedFallbacks", JSONArray().put(JSONObject().put("providerInstanceId", mutation.provider).put("model", mutation.model)))
+                    .put(
+                        "approvedFallbacks",
+                        JSONArray().put(
+                            JSONObject().put(
+                                "selection",
+                                JSONObject().put("instanceId", mutation.provider).put("model", mutation.model),
+                            ),
+                        ),
+                    )
             is SettingsMutation.RemoveBackupModel ->
                 "update_bot" to JSONObject().put("botId", "goat-bot").put("approvedFallbacks", JSONArray())
             is SettingsMutation.SetConnectorAccess ->
@@ -170,6 +201,8 @@ internal class LiveSettingsSuiteService(
             is SettingsMutation.SetProjectArchived ->
                 "update_project" to JSONObject().put("projectId", mutation.projectKey).put("archived", mutation.archived)
         }
+        if (hostCall == null) return loadSnapshot()
+        val (method, params) = hostCall
         return when (val res = runtime.performCanonicalRpc(envId, method, params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -184,15 +217,20 @@ internal class LiveSettingsSuiteService(
     override suspend fun revokeAllWebSessions(): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
 
     override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> {
-        val params = JSONObject().put("patch", JSONObject().put("onboardingChecklistDismissed", dismissed))
-        return when (val res = runtime.performCanonicalRpc(runtime.activeEnvironmentId, "client_settings_update", params, freshCid())) {
-            is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> loadSnapshot()
+        synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = dismissed }
+        if (dismissed) {
+            val now = LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs())
+            val params = JSONObject().put("patch", JSONObject().put("onboardingCompletedAt", now))
+            val res = runtime.performCanonicalRpc(runtime.activeEnvironmentId, "client_settings_update", params, freshCid())
+            if (res is CoreValueResult.Failure) return res.toM4c()
         }
+        return loadSnapshot()
     }
 
     override suspend fun resetChecklistProgress(): M4CResult<SettingsSuiteSnapshot> {
-        val params = JSONObject().put("patch", JSONObject().put("onboardingCheckpointJson", JSONObject.NULL))
+        synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = false }
+        val now = LiveGoatCoreClientProjections.formatRfc3339Utc(runtime.clockMs())
+        val params = JSONObject().put("patch", JSONObject().put("onboardingStartedAt", now))
         return when (val res = runtime.performCanonicalRpc(runtime.activeEnvironmentId, "client_settings_update", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -207,7 +245,14 @@ internal class LiveSettingsSuiteService(
     override suspend fun refreshDecisions(includeClosed: Boolean): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
 
     override suspend fun resetHostAppearance(): M4CResult<SettingsSuiteSnapshot> =
-        when (val res = runtime.performCanonicalRpc(runtime.activeEnvironmentId, "update_appearance", JSONObject().put("themeAction", "resetToDefault"), freshCid())) {
+        when (
+            val res = runtime.performCanonicalRpc(
+                runtime.activeEnvironmentId,
+                "update_appearance",
+                JSONObject().put("themeAction", JSONObject().put("kind", "resetToDefault")),
+                freshCid(),
+            )
+        ) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
         }
@@ -222,7 +267,7 @@ internal class LiveSettingsSuiteService(
     override suspend fun sendTestNotification(): M4CResult<Unit> = M4CResult.Success(Unit)
 
     override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
-        val params = JSONObject().put("notifications", JSONObject().put("agentScope", scope.name.lowercase()))
+        val params = JSONObject().put("notifications", JSONObject().put("agentScope", scope.wire))
         return when (val res = runtime.performCanonicalRpc(runtime.activeEnvironmentId, "update_settings", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> loadSnapshot()
@@ -329,7 +374,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): M4CResult<EnvironmentDetailData> {
-        val params = JSONObject().put("machine", environmentId).put("enabled", enabled)
+        val params = JSONObject().put("machine", runtime.machineRefJson(environmentId)).put("enabled", enabled)
         return when (val res = runtime.performCanonicalRpc(environmentId, "set_machine_enabled", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
@@ -360,7 +405,7 @@ internal class LiveSettingsSuiteService(
             if (patch.hasWorktreeSnapshotDays) put("worktreeSnapshotDays", patch.worktreeSnapshotDays ?: JSONObject.NULL)
             patch.worktreeCleanupPreview?.let { put("worktreeCleanupPreview", it) }
         }
-        return when (val res = runtime.performCanonicalRpc(environmentId, "update_settings", JSONObject().put("worktreeCleanup", wc), freshCid())) {
+        return when (val res = runtime.performCanonicalRpc(environmentId, "update_settings", JSONObject().put("storageCleanup", wc), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> when (val detail = loadEnvironmentDetail(environmentId)) {
                 is M4CResult.Failure -> detail
@@ -505,12 +550,12 @@ internal class LiveSettingsSuiteService(
         val method = if (isUpdate) "update_scheduled_task" else "create_scheduled_task"
         val params = JSONObject().apply {
             if (isUpdate) put("scheduledTaskId", input.id)
-            put("title", input.title)
-            put("prompt", input.prompt)
+            input.title.trim().takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
+            put("prompt", input.prompt.trim().ifEmpty { input.title.trim().ifEmpty { "Scheduled task" } })
             put("enabled", input.enabled)
             if (input.projectId.isNotBlank()) put("projectId", input.projectId)
-            input.threadId?.let { put("boundThreadId", it) }
-            input.notificationPolicy?.let { put("notificationPolicy", it) }
+            input.threadId?.takeIf { it.isNotBlank() }?.let { put("boundThreadId", it) }
+            normalizeNotificationPolicy(input.notificationPolicy)?.let { put("notificationPolicy", it) }
             put("schedule", encodeSchedule(input.schedule))
         }
         return when (val res = runtime.performCanonicalRpc(environmentId, method, params, freshCid())) {
@@ -546,11 +591,11 @@ internal class LiveSettingsSuiteService(
         patch: SettingsTaskPatch,
     ): M4CResult<ScheduledTaskRecord> {
         val params = JSONObject().put("scheduledTaskId", id).apply {
-            patch.title?.let { put("title", it) }
-            patch.prompt?.let { put("prompt", it) }
+            patch.title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it.take(200)) }
+            patch.prompt?.trim()?.takeIf { it.isNotEmpty() }?.let { put("prompt", it) }
             patch.enabled?.let { put("enabled", it) }
             patch.schedule?.let { put("schedule", encodeSchedule(it)) }
-            patch.notificationPolicy?.let { put("notificationPolicy", it) }
+            normalizeNotificationPolicy(patch.notificationPolicy)?.let { put("notificationPolicy", it) }
         }
         return when (val res = runtime.performCanonicalRpc(environmentId, "update_scheduled_task", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
@@ -562,7 +607,7 @@ internal class LiveSettingsSuiteService(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskRecord> =
-        when (val res = runtime.performCanonicalRpc(environmentId, "update_scheduled_task", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
+        when (val res = runtime.performCanonicalRpc(environmentId, "rotate_webhook_token", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> M4CResult.Success(parseScheduledTaskRecord(environmentId, runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
         }
@@ -571,7 +616,7 @@ internal class LiveSettingsSuiteService(
         environmentId: String,
         taskId: String,
     ): M4CResult<ScheduledTaskWebhookSecretRotation> =
-        when (val res = runtime.performCanonicalRpc(environmentId, "update_scheduled_task", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
+        when (val res = runtime.performCanonicalRpc(environmentId, "rotate_webhook_token", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
                 val obj = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
@@ -584,15 +629,21 @@ internal class LiveSettingsSuiteService(
             }
         }
 
+    private fun normalizeNotificationPolicy(raw: String?): String? = when (raw?.trim()) {
+        "all_runs", "failed_runs_only", "important_updates" -> raw.trim()
+        else -> null
+    }
+
     private fun encodeSchedule(schedule: ScheduledTaskSchedule): JSONObject = when (schedule) {
-        is ScheduledTaskSchedule.FixedTime -> JSONObject()
-            .put("kind", "fixed_time")
-            .put("timeOfDay", schedule.timeOfDay)
-            .put("weekdays", JSONArray(schedule.weekdays))
+        is ScheduledTaskSchedule.FixedTime -> JSONObject().apply {
+            put("type", "fixed_time")
+            put("timeOfDay", schedule.timeOfDay)
+            schedule.weekdays?.takeIf { it.isNotEmpty() }?.let { put("weekdays", JSONArray(it)) }
+        }
         is ScheduledTaskSchedule.Interval -> JSONObject()
-            .put("kind", "interval")
-            .put("everyMs", schedule.everyMs)
-        is ScheduledTaskSchedule.Webhook -> JSONObject().put("kind", "webhook")
+            .put("type", "interval")
+            .put("everyMs", schedule.everyMs.coerceAtLeast(60_000L))
+        is ScheduledTaskSchedule.Webhook -> JSONObject().put("type", "webhook")
     }
 
     private fun parseScheduledTaskRecord(
