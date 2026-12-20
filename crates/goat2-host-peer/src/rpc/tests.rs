@@ -621,6 +621,47 @@ fn an_mcp_app_request_is_closed_and_never_quotes_its_arguments() {
 }
 
 #[test]
+fn clear_session_ui_thread_control_accepts_allowed_fields_and_rejects_machine() {
+    let valid = json!({
+        "reqId": "r-clear-1",
+        "body": {
+            "op": "ui_thread_control",
+            "frame": {
+                "type": "clear_session",
+                "reqId": "r-clear-1",
+                "clientRequestId": "cid-clear-1",
+                "threadId": "thr-bot-1",
+                "reason": "bot_session_reset"
+            }
+        }
+    });
+    let parsed: PeerRpcRequest = serde_json::from_value(valid).expect("valid clear_session");
+    assert!(matches!(
+        parsed.body,
+        PeerRpcBody::UiThreadControl {
+            frame: goat2_contracts::ClientFrame::ClearSession { machine: None, .. },
+            ..
+        }
+    ));
+
+    let with_machine = json!({
+        "reqId": "r-clear-2",
+        "body": {
+            "op": "ui_thread_control",
+            "frame": {
+                "type": "clear_session",
+                "reqId": "r-clear-2",
+                "clientRequestId": "cid-clear-2",
+                "threadId": "thr-bot-1",
+                "reason": "user_clear",
+                "machine": { "nodeId": "hub", "name": "Hub" }
+            }
+        }
+    });
+    assert!(serde_json::from_value::<PeerRpcRequest>(with_machine).is_err());
+}
+
+#[test]
 fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fields() {
     use goat2_contracts::{
         ChatAttachment, ChatAttachmentType, ClientFrame, ComposerContextRecord, MachineRef,

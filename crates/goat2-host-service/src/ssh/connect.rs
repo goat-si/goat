@@ -766,10 +766,7 @@ async fn remote_pen_node(
     alias: &str,
     windows: bool,
 ) -> Option<String> {
-    let mut args: Vec<String> = super::host_key::PROBE_FLOOR
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
+    let mut args = super::host_key::probe_floor_args(&runner.auth_mode());
     args.extend(["-o".into(), "StrictHostKeyChecking=yes".into()]);
     args.extend(options.iter().cloned());
     args.extend(["--".into(), alias.to_owned()]);
