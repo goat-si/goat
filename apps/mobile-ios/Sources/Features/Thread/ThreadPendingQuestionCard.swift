@@ -298,9 +298,13 @@ struct ThreadQuestionPrompt: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !question.header.isEmpty {
-                Text(question.header).font(.caption.weight(.medium)).foregroundStyle(palette.foregroundMuted.color)
+                Text(question.header)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(ThreadRNFeedStyle.footerSecondaryInk(for: palette).color)
             }
-            Text(question.question).font(.subheadline).foregroundStyle(palette.foreground.color)
+            Text(question.question)
+                .font(.system(size: 16))
+                .foregroundStyle(palette.foreground.color)
         }
         .questionTextTap(onCloseKeyboard)
     }
