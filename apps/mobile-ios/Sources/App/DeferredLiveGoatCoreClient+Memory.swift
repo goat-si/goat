@@ -74,4 +74,108 @@ extension DeferredLiveGoatCoreClient {
     func subscribeLegacyMemoryAccess(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryAccessSnapshot, any Error> {
         try await resolveForPenPairing().subscribeLegacyMemoryAccess(environmentID: environmentID)
     }
+
+    func loadLegacyMemoryHubSettings(environmentID: String) async throws -> GoatCoreLegacyMemoryHubSettingsView {
+        try await resolveForPenPairing().loadLegacyMemoryHubSettings(environmentID: environmentID)
+    }
+
+    func updateLegacyMemoryHubSettings(environmentID: String, input: GoatCoreLegacyMemoryHubUpdateInput) async throws -> GoatCoreLegacyMemoryHubUpdateResult {
+        try await resolveForPenPairing().updateLegacyMemoryHubSettings(environmentID: environmentID, input: input)
+    }
+
+    func importLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryImportInput) async throws -> GoatCoreLegacyMemoryImportResult {
+        try await resolveForPenPairing().importLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func listLegacyMemorySuggestions(environmentID: String, memorySpaceID: String) async throws -> [GoatCoreLegacyMemorySuggestion] {
+        try await resolveForPenPairing().listLegacyMemorySuggestions(environmentID: environmentID, memorySpaceID: memorySpaceID)
+    }
+
+    func acceptLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws -> GoatCoreLegacyMemorySuggestionAcceptResult {
+        try await resolveForPenPairing().acceptLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
+    }
+
+    func dismissLegacyMemorySuggestion(environmentID: String, memorySpaceID: String, suggestionID: String) async throws {
+        try await resolveForPenPairing().dismissLegacyMemorySuggestion(environmentID: environmentID, memorySpaceID: memorySpaceID, suggestionID: suggestionID)
+    }
+
+    func subscribeLegacyMemoryConversationSettings(environmentID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryConversationSettings, any Error> {
+        try await resolveForPenPairing().subscribeLegacyMemoryConversationSettings(environmentID: environmentID)
+    }
+
+    func updateLegacyMemoryConversationSettings(environmentID: String, patch: GoatCoreLegacyMemoryConversationPatch) async throws {
+        try await resolveForPenPairing().updateLegacyMemoryConversationSettings(environmentID: environmentID, patch: patch)
+    }
+
+    func loadLegacyMemoryOwnerPolicy(environmentID: String) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        try await resolveForPenPairing().loadLegacyMemoryOwnerPolicy(environmentID: environmentID)
+    }
+
+    func updateLegacyMemoryOwnerPolicy(environmentID: String, input: GoatCoreLegacyMemoryOwnerPolicyUpdateInput) async throws -> GoatCoreLegacyMemoryOwnerPolicyView {
+        try await resolveForPenPairing().updateLegacyMemoryOwnerPolicy(environmentID: environmentID, input: input)
+    }
+
+    func revertLegacyMemoryResolution(environmentID: String, input: GoatCoreLegacyMemoryRevertInput) async throws -> GoatCoreLegacyMemoryRevertResult {
+        try await resolveForPenPairing().revertLegacyMemoryResolution(environmentID: environmentID, input: input)
+    }
+
+    func readLegacyMemorySource(environmentID: String, input: GoatCoreLegacyMemoryReadSourceInput) async throws -> GoatCoreLegacyMemorySourcePage {
+        try await resolveForPenPairing().readLegacyMemorySource(environmentID: environmentID, input: input)
+    }
+
+    func loadLegacyMemoryHistory(environmentID: String, input: GoatCoreLegacyMemoryHistoryInput) async throws -> GoatCoreLegacyMemoryHistoryPage {
+        try await resolveForPenPairing().loadLegacyMemoryHistory(environmentID: environmentID, input: input)
+    }
+
+    func loadLegacyMemorySyncStatus(environmentID: String, input: GoatCoreLegacyMemorySyncStatusInput) async throws -> GoatCoreLegacyMemorySyncStatus {
+        try await resolveForPenPairing().loadLegacyMemorySyncStatus(environmentID: environmentID, input: input)
+    }
+
+    func subscribeLegacyMemoryChanges(environmentID: String, memorySpaceID: String) async throws -> AsyncThrowingStream<GoatCoreLegacyMemoryChangeSignal, any Error> {
+        try await resolveForPenPairing().subscribeLegacyMemoryChanges(environmentID: environmentID, memorySpaceID: memorySpaceID)
+    }
+
+    func loadLegacyMemoryHubDiagnostics(environmentID: String) async throws -> GoatCoreLegacyMemoryHubDiagnostics {
+        try await resolveForPenPairing().loadLegacyMemoryHubDiagnostics(environmentID: environmentID)
+    }
+
+    func reconcileLegacyMemoryHub(environmentID: String, input: GoatCoreLegacyMemoryHubReconcileInput) async throws -> GoatCoreLegacyMemoryHubReconcileResult {
+        try await resolveForPenPairing().reconcileLegacyMemoryHub(environmentID: environmentID, input: input)
+    }
+
+    func moveLegacyMemory(environmentID: String, request: GoatCoreLegacyMemoryMoveRequest) async throws -> GoatCoreLegacyMemoryMutationReceipt {
+        try await resolveForPenPairing().moveLegacyMemory(environmentID: environmentID, request: request)
+    }
+
+    func searchLegacyMemory(environmentID: String, input: GoatCoreLegacyMemorySearchInput) async throws -> GoatCoreLegacyMemoryPage {
+        try await resolveForPenPairing().searchLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func listLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryListInput) async throws -> GoatCoreLegacyMemoryPage {
+        try await resolveForPenPairing().listLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func readLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryReadInput) async throws -> GoatCoreLegacyMemoryItem {
+        try await resolveForPenPairing().readLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func upsertLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryUpsertInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
+        try await resolveForPenPairing().upsertLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func forgetLegacyMemory(environmentID: String, input: GoatCoreLegacyMemoryForgetInput) async throws -> GoatCoreLegacyMemoryMutationReceipt {
+        try await resolveForPenPairing().forgetLegacyMemory(environmentID: environmentID, input: input)
+    }
+
+    func loadLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingGetInput) async throws -> GoatCoreLegacyMemoryProjectBinding {
+        try await resolveForPenPairing().loadLegacyMemoryProjectBinding(environmentID: environmentID, input: input)
+    }
+
+    func updateLegacyMemoryProjectBinding(environmentID: String, input: GoatCoreLegacyMemoryProjectBindingUpdateInput) async throws -> GoatCoreLegacyMemoryProjectBindingUpdateResult {
+        try await resolveForPenPairing().updateLegacyMemoryProjectBinding(environmentID: environmentID, input: input)
+    }
+
+    func resetLegacyMemoryReportAttempts(environmentID: String, input: GoatCoreLegacyMemoryReportResetInput) async throws -> GoatCoreLegacyMemoryReportResetResult {
+        try await resolveForPenPairing().resetLegacyMemoryReportAttempts(environmentID: environmentID, input: input)
+    }
 }

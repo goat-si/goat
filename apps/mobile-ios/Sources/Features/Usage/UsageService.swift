@@ -17,19 +17,29 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
     }
 
     public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
-        _ = window
         let snapshot = try await client.loadWorkspaceSnapshot()
-        let environments: [UsageEnvironmentRecord] = snapshot.machines.map { machine in
+        let liveClient = try? await mobileLiveClient(client)
+        var environments: [UsageEnvironmentRecord] = []
+        for machine in snapshot.machines {
             let online = machine.status == .online || machine.status == .degraded
-            return UsageEnvironmentRecord(
-                id: machine.id,
-                label: machine.name,
-                enabled: true,
-                connected: online,
-                hubEnabled: false,
-                totals: .zero,
-                limits: []
-            )
+            if online, let liveClient,
+               let liveRecord = try? await liveClient.queryUsageLedgerRecord(
+                   environmentID: machine.id,
+                   label: machine.name,
+                   window: window
+               ) {
+                environments.append(liveRecord)
+            } else {
+                environments.append(UsageEnvironmentRecord(
+                    id: machine.id,
+                    label: machine.name,
+                    enabled: true,
+                    connected: online,
+                    hubEnabled: false,
+                    totals: .zero,
+                    limits: []
+                ))
+            }
         }
         let fleetMachines: [UsageFleetMachine] = snapshot.machines.map { machine in
             let online = machine.status == .online || machine.status == .degraded

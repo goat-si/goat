@@ -74,6 +74,15 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var proactiveDiscordConfigured: Bool?
         var fleetHomeNodeID: String?
         var modelChoices: [SettingsBotModelChoice] = []
+        /// Host notification & thread server settings parsed from `HostFrame::Settings`.
+        var hostNotificationSettings: HostNotificationSettings?
+        var threadServerSettings: SettingsThreadServerSettings?
+        /// Host OS/platform hint (`phone_hello` / `host_status`) and default execution machine setting.
+        var hostPlatformIsMac = true
+        var defaultExecutionMachineSetting: String?
+        /// Live fleet peers parsed from `HostFrame::Fleet` / `fleet_summary` / `fleet_delta`.
+        var fleetPeers: [LiveHubFleetNodeRecord] = []
+        var fleetReceived = false
         /// Live `BotProfile` JSON objects streamed over `subscribe_cards` (`bot_changed` / `bot_removed`).
         var botsByID: [String: String] = [:]
         var botsSnapshotReady = false
@@ -105,6 +114,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
     }
 
     private let lock = NSLock()
+    let terminalOutput = LiveTerminalOutputBroker()
+    let boardEvents = LiveBoardEventBroker()
+    let gitProgress = LiveGitProgressBroker()
     private var byEnv: [String: EnvironmentSnapshot] = [:]
     private var observedMaxHomeClaim: GoatBotHomeClaim?
     private var hostStatusWaitersByEnv: [String: [UUID: CheckedContinuation<Bool, Never>]] = [:]
@@ -382,6 +394,101 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
     }
 
+    func updateLocalHostNotificationSettings(environmentID: String, settings: HostNotificationSettings) {
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            entry.hostNotificationSettings = settings
+            byEnv[environmentID] = entry
+        }
+    }
+
+    func updateLocalThreadServerSettings(environmentID: String, settings: SettingsThreadServerSettings) {
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            entry.threadServerSettings = settings
+            byEnv[environmentID] = entry
+        }
+    }
+
+    static func parseHostNotificationSettings(_ obj: [String: Any]) -> HostNotificationSettings {
+        let mode = (obj["turnCompleteMode"] as? String).flatMap(TurnCompleteNotificationMode.init(rawValue:)) ?? .unfocused
+        let phoneOnly = (obj["phoneOnlyWhenAway"] as? Bool) ?? true
+        let awayAfter = (obj["awayAfterSecs"] as? Int) ?? 60
+        let heldEscalation = (obj["heldEscalationSecs"] as? Int) ?? 30
+        let muteExempt = (obj["muteExemptNeedsYou"] as? Bool) ?? true
+        let agentScope = (obj["agentScope"] as? String).flatMap(AgentNotificationScope.init(rawValue:))
+        let quietHours: HostQuietHours? = (obj["quietHours"] as? [String: Any]).map { q in
+            HostQuietHours(
+                enabled: (q["enabled"] as? Bool) ?? false,
+                start: (q["start"] as? String) ?? "22:00",
+                end: (q["end"] as? String) ?? "08:00",
+                timezone: (q["timezone"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            )
+        }
+        return HostNotificationSettings(
+            quietHours: quietHours,
+            turnCompleteMode: mode,
+            phoneOnlyWhenAway: phoneOnly,
+            awayAfterSecs: awayAfter,
+            heldEscalationSecs: heldEscalation,
+            muteExemptNeedsYou: muteExempt,
+            agentScope: agentScope
+        )
+    }
+
+    static func parseThreadServerSettings(_ obj: [String: Any], canWrite: Bool) -> SettingsThreadServerSettings {
+        let autoResume = (obj["autoResumeLimitedThreads"] as? Bool) ?? false
+        let snoozeLimited = (obj["snoozeLimitedThreads"] as? Bool) ?? false
+        let autoSettleOnMerge = (obj["sidebarAutoSettleOnMerge"] as? Bool) ?? true
+        let afterDays = (obj["sidebarAutoSettleAfterDays"] as? Int)
+            ?? (obj["autoSettleAfterDays"] as? Int)
+        return SettingsThreadServerSettings(
+            autoResumeLimitedThreads: autoResume,
+            snoozeLimitedThreads: snoozeLimited,
+            autoSettleOnMerge: autoSettleOnMerge,
+            autoSettleAfterDays: afterDays,
+            canWrite: canWrite
+        )
+    }
+
+    private static func parseFleetPeers(from root: [String: Any]) -> [LiveHubFleetNodeRecord]? {
+        let snapshotObj = (root["snapshot"] as? [String: Any]) ?? root
+        let rawMachines = (snapshotObj["machines"] as? [[String: Any]])
+            ?? (snapshotObj["nodes"] as? [[String: Any]])
+            ?? (snapshotObj["peers"] as? [[String: Any]])
+        guard let rawMachines else { return nil }
+        let homeID = nonEmpty(root["homeNodeId"]) ?? nonEmpty((snapshotObj["home"] as? [String: Any])?["nodeId"])
+        return rawMachines.compactMap { row -> LiveHubFleetNodeRecord? in
+            guard let id = nonEmpty(row["nodeId"]) ?? nonEmpty(row["id"]) else { return nil }
+            let name = nonEmpty(row["name"]) ?? nonEmpty(row["label"]) ?? id
+            let state = ((row["status"] as? String) ?? (row["state"] as? String) ?? "").lowercased()
+            let online = (row["online"] as? Bool) ?? (row["connected"] as? Bool) ?? (state == "online" || state == "connected")
+            let isHub = (row["isHub"] as? Bool) ?? (id == homeID)
+            let transport = nonEmpty(row["transport"]) ?? nonEmpty(row["routeKind"])
+            let routes = (row["routes"] as? [String]).flatMap { $0.isEmpty ? nil : $0.joined(separator: ", ") }
+            let lastSeen = nonEmpty(row["lastSeenAt"]) ?? nonEmpty(row["lastSeenText"])
+            let badges = (row["classes"] as? [String]) ?? (row["classBadges"] as? [String]) ?? []
+            let facts = (row["facts"] as? [String]) ?? []
+            let missing = (row["missingClis"] as? [String]) ?? (row["missingCLIs"] as? [String]) ?? []
+            let childOptIn = row["childOptIn"] as? Bool
+            let removable = (row["removable"] as? Bool) ?? !isHub
+            return LiveHubFleetNodeRecord(
+                nodeID: id,
+                name: name,
+                isOnline: online,
+                isHub: isHub,
+                transportSummary: transport,
+                routesSummary: routes,
+                lastSeenText: lastSeen,
+                classBadges: badges,
+                facts: facts,
+                missingCLIs: missing,
+                childOptIn: childOptIn,
+                removable: removable
+            )
+        }
+    }
+
     @discardableResult
     func handleFrame(_ frameType: String, root: [String: Any], environmentID: String) -> Bool {
         switch frameType {
@@ -401,6 +508,9 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 entry.helloBotModelPolicy = parsedCaps.botModelPolicy
                 entry.goatBotHomeCapability = parsedCaps.goatBotHome
                 entry.channelLedgerSupported = parsedCaps.channelLedger
+                if let platform = (root["platform"] as? String)?.lowercased() ?? (helloObj?["platform"] as? String)?.lowercased() {
+                    entry.hostPlatformIsMac = platform.contains("darwin") || platform.contains("mac")
+                }
                 byEnv[environmentID] = entry
             }
             return false
@@ -502,12 +612,22 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let parsedAlerts = (settingsObj?["goatBotAlerts"] as? String).flatMap(SettingsBotAlertChoice.init(rawValue:))
             let parsedProactive = (settingsObj?["proactiveBot"] as? [String: Any]).map(Self.parseProactiveSettings)
             let parsedHomeClaim = Self.parseGoatBotHomeClaim(settingsObj?["goatBotHome"])
+            let parsedNotifications = (settingsObj?["notifications"] as? [String: Any]).map(Self.parseHostNotificationSettings)
+            let parsedDefaultExec = Self.nonEmpty(settingsObj?["defaultExecutionMachine"])
             lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.settingsReceived = true
                 entry.settingsReadIssuePresent = hasReadIssue
                 if let parsedAlerts { entry.goatBotAlerts = parsedAlerts }
                 if let parsedProactive { entry.proactiveSettings = parsedProactive }
+                if let parsedNotifications { entry.hostNotificationSettings = parsedNotifications }
+                if let settingsObj {
+                    entry.threadServerSettings = Self.parseThreadServerSettings(
+                        settingsObj,
+                        canWrite: entry.canWriteSettings(connected: true)
+                    )
+                    entry.defaultExecutionMachineSetting = parsedDefaultExec
+                }
                 if settingsObj != nil { entry.goatBotHomeClaim = parsedHomeClaim }
                 if let parsedHomeClaim {
                     if let existing = observedMaxHomeClaim {
@@ -535,19 +655,49 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let homeObj = snapshotObj["home"] as? [String: Any]
             let hasExplicitHomeKey = root.keys.contains("homeNodeId")
             let homeNodeID = Self.nonEmpty(root["homeNodeId"]) ?? Self.nonEmpty(homeObj?["nodeId"])
-            if let homeNodeID {
-                lock.withLock {
-                    var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            let parsedPeers = Self.parseFleetPeers(from: root)
+            lock.withLock {
+                var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+                entry.fleetReceived = true
+                if let homeNodeID {
                     entry.fleetHomeNodeID = homeNodeID
-                    byEnv[environmentID] = entry
-                }
-            } else if hasExplicitHomeKey {
-                lock.withLock {
-                    var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+                } else if hasExplicitHomeKey {
                     entry.fleetHomeNodeID = nil
-                    byEnv[environmentID] = entry
                 }
+                if let parsedPeers {
+                    entry.fleetPeers = parsedPeers
+                }
+                byEnv[environmentID] = entry
             }
+            return false
+
+        case "terminal_output":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let reset = (root["reset"] as? Bool) ?? false
+                let data: Data
+                if let b64 = root["dataBase64"] as? String, let decoded = Data(base64Encoded: b64) {
+                    data = decoded
+                } else if let text = (root["data"] as? String) ?? (root["chunk"] as? String) {
+                    data = Data(text.utf8)
+                } else {
+                    data = Data()
+                }
+                terminalOutput.publishOutput(sessionID: termID, data: data, reset: reset)
+            }
+            return false
+
+        case "terminal_exited":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                terminalOutput.finishSession(sessionID: termID)
+            }
+            return false
+
+        case "board_snapshot", "board_event", "board_changed":
+            boardEvents.recordFrame(environmentID: environmentID, frameType: frameType, root: root)
+            return false
+
+        case "git_action_progress":
+            gitProgress.publish(environmentID: environmentID, root: root)
             return false
 
         case "providers":
