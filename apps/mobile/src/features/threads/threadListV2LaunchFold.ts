@@ -20,7 +20,7 @@ import type { EnvironmentId } from "@goat2/contracts";
 import { isSideChatThread } from "@goat2/contracts";
 
 import type { RustLauncherCardSummary } from "../../persistence/rustShellStore";
-import { threadMachineKey } from "../fleet/threadMachine";
+import { threadMachineKey } from "../../lib/fleetMachineKey";
 import { heldPriorityKeys } from "./threadListV2PriorityHolds";
 
 export { LAUNCH_GROUP_CHILD_LIMIT, threadHasUnseenCompletion, type LaunchLift };

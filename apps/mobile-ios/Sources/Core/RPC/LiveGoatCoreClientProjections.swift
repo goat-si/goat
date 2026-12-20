@@ -77,10 +77,11 @@ enum LiveGoatCoreClientProjections {
             return text
         }
         let parentObj = blob?["parent"] as? [String: Any]
+        let forkedFromObj = blob?["forkedFrom"] as? [String: Any]
         let launchedByObj = blob?["launchedBy"] as? [String: Any]
         let kindStr = (nonEmptyString(blob?["kind"]) ?? nonEmptyString(cardKind) ?? "").lowercased()
-        let botID = nonEmptyString(blob?["botId"])
-        let botSession: Bool? = (kindStr == "bot" || botID != nil) ? true : nil
+        // Matches `shellProjection.ts:393`, `card.rs:793`, and `LiveGoatCoreClientFrames.swift:515`: only `kind == "bot"` marks a bot session.
+        let botSession: Bool? = (kindStr == "bot") ? true : nil
         let botWorkKind = nonEmptyString(blob?["botWorkKind"])
         let launchedBy = nonEmptyString(launchedByObj?["kind"])
             ?? nonEmptyString(launchedByObj?["threadId"])
@@ -90,13 +91,16 @@ enum LiveGoatCoreClientProjections {
         let launchedByEnvironmentID = nonEmptyString(launchedByObj?["environmentId"])
             ?? nonEmptyString(blob?["launchedByEnvironmentId"])
         let parentThreadID = nonEmptyString(parentObj?["threadId"])
+        let forkedFromThreadID = nonEmptyString(forkedFromObj?["threadId"])
         let lineageParentThreadID = parentThreadID
+            ?? forkedFromThreadID
             ?? nonEmptyString(blob?["parentThreadId"])
             ?? nonEmptyString(launchedByObj?["threadId"])
         let lineageRelationship = nonEmptyString(parentObj?["relationship"])
             ?? nonEmptyString(parentObj?["kind"])
             ?? nonEmptyString(blob?["lineageRelationship"])
             ?? (parentThreadID != nil ? "subagent" : nil)
+            ?? (forkedFromThreadID != nil ? "fork" : nil)
             ?? nonEmptyString(launchedByObj?["kind"])
         let sideChatOfThreadID = nonEmptyString(blob?["sideChatOf"])
             ?? nonEmptyString(blob?["sideChatOfThreadId"])
