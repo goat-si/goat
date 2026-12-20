@@ -223,6 +223,7 @@ enum CachedResult {
 struct CacheState {
     entries: HashMap<PathBuf, (Instant, CachedResult)>,
     in_flight: HashSet<PathBuf>,
+    invalidated: HashSet<PathBuf>,
 }
 
 static CACHE: std::sync::LazyLock<(Mutex<CacheState>, Condvar)> =
@@ -278,28 +279,48 @@ pub fn cached(root: &Path) -> Option<Usage> {
 
 /// [measure], remembering a finished answer for [cached].
 pub fn measure_and_remember(root: &Path, limits: &Limits) -> Result<Usage, Incomplete> {
-    let requested_at = Instant::now();
+    let mut waited_for_another_walk = false;
     loop {
         let mut cache = cache_state();
         cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
         if let Some((at, result)) = cache.entries.get(root).copied()
             && at.elapsed() < CACHE_FOR
         {
-            if let Some(reason) = incomplete_is_sufficient(result, limits, Instant::now()) {
+            if waited_for_another_walk && let CachedResult::Complete(usage) = result {
+                return Ok(usage);
+            }
+            if at.elapsed() < CACHE_FOR
+                && let Some(reason) = incomplete_is_sufficient(result, limits, Instant::now())
+            {
                 return Err(reason);
             }
         }
         if cache.in_flight.insert(root.to_path_buf()) {
+            cache.invalidated.remove(root);
             break;
         }
 
-        cache = CACHE
-            .1
-            .wait(cache)
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        drop(cache);
+        if let Some(deadline) = limits.deadline {
+            let (next_cache, timed_out) = CACHE
+                .1
+                .wait_timeout(cache, deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache = next_cache;
+            drop(cache);
+            if timed_out.timed_out() {
+                return Err(Incomplete::OutOfTime);
+            }
+        } else {
+            cache = CACHE
+                .1
+                .wait(cache)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            drop(cache);
+        }
+        waited_for_another_walk = true;
     }
 
+    let walk_started = Instant::now();
     let result = measure(root, limits);
     let cached_result = match result {
         Ok(usage) => Some(CachedResult::Complete(usage)),
@@ -313,13 +334,15 @@ pub fn measure_and_remember(root: &Path, limits: &Limits) -> Result<Usage, Incom
             max_entries: limits.max_entries,
             budget: limits
                 .deadline
-                .map(|deadline| deadline.saturating_duration_since(requested_at)),
+                .map(|deadline| deadline.saturating_duration_since(walk_started)),
         }),
         Err(Incomplete::NotAFolder | Incomplete::Unreadable) => None,
     };
     let mut cache = cache_state();
     cache.in_flight.remove(root);
-    if let Some(cached_result) = cached_result {
+    if !cache.invalidated.remove(root)
+        && let Some(cached_result) = cached_result
+    {
         if cache.entries.len() >= CACHE_MAX {
             cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
             if cache.entries.len() >= CACHE_MAX {
@@ -336,7 +359,11 @@ pub fn measure_and_remember(root: &Path, limits: &Limits) -> Result<Usage, Incom
 
 /// Forgets `root` (it was removed).
 pub fn forget(root: &Path) {
-    cache_state().entries.remove(root);
+    let mut cache = cache_state();
+    cache.entries.remove(root);
+    if cache.in_flight.contains(root) {
+        cache.invalidated.insert(root.to_path_buf());
+    }
 }
 
 /// One worktree measured for a cleanup report (a removal or a planned one), off the async runtime:

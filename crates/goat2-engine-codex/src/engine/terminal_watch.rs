@@ -175,7 +175,7 @@ impl TerminalWatch {
     /// When to ask again.
     pub(super) fn deadline(&self) -> Option<Instant> {
         (self.checked && self.in_flight.is_none())
-            .then(|| self.recheck_at)
+            .then_some(self.recheck_at)
             .flatten()
     }
 }
@@ -186,6 +186,7 @@ mod tests {
     use crate::protocol::RpcError;
     use serde_json::json;
 
+    #[cfg(unix)]
     fn thread_cpu_time() -> Duration {
         let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
         // SAFETY: clock_gettime initializes the supplied timespec on success.
@@ -194,6 +195,11 @@ mod tests {
         assert_eq!(result, 0);
         let time = unsafe { time.assume_init() };
         Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+    }
+
+    #[cfg(not(unix))]
+    fn thread_cpu_time() -> Duration {
+        Duration::ZERO
     }
 
     fn page(data: Value, cursor: Value) -> Result<Value, CallError> {
