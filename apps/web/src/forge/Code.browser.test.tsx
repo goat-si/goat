@@ -136,11 +136,11 @@ it("renders paged PR diffs and switches to a commit", async () => {
   expect(getPullRequestDiff).toHaveBeenCalledWith(expect.objectContaining({ cursor: "page2", revision }));
   await expect.element(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
   await page.getByRole("button", { name: "Show file tree" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "b.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^b\.ts(?:,|$)/ })).toBeVisible();
   await page.getByRole("button", { name: "Split diff view" }).click();
   await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
   await page.getByRole("menuitemradio", { name: /One commit/ }).click();
-  await expect.element(page.getByRole("treeitem", { name: "commit.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^commit\.ts(?:,|$)/ })).toBeVisible();
   await expect.element(page.getByText("commit change")).toBeVisible();
   expect(getPullRequestDiff).toHaveBeenCalledWith(expect.objectContaining({ commit: "abc12345" }));
 });
@@ -183,11 +183,11 @@ it("sends the selected commit through a real host client frame", async () => {
   onState?.("open");
   mount(createHostForgePort(client));
   await page.getByRole("button", { name: "Load more files" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "b.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^b\.ts(?:,|$)/ })).toBeVisible();
   expect(sent.some((frame) => frame.type === "pull_request_diff" && frame.cursor === "page2" && frame.revision?.headSha === revision.headSha)).toBe(true);
   await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
   await page.getByRole("menuitemradio", { name: /One commit/ }).click();
-  await expect.element(page.getByRole("treeitem", { name: "commit.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^commit\.ts(?:,|$)/ })).toBeVisible();
   expect(sent.some((frame) => frame.type === "pull_request_diff" && frame.commit === "abc12345" && frame.threadId === "t1")).toBe(true);
 });
 it("expands unchanged context using PR file contents", async () => {

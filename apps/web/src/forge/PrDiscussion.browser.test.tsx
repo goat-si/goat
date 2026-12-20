@@ -89,7 +89,7 @@ it("places review conversations in the Code diff and permits replies and resolut
   root.render(<HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}><ThreadMode ui={{ ...DEFAULT_UI, mode: "threads", threadId: "t-billing" }} setUi={() => {}} rail={null} lights={null} stamp={null} toggleSidebar={() => {}} /></HostProvider>);
   useRightPanelStore.getState().openPullRequest(rightPanelThreadRef("t-billing"), { projectId: "forge", host: PR_OPEN.host, repository: PR_OPEN.repository, number: PR_OPEN.number, url: PR_OPEN.url });
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   const expand = document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]');
   expand?.click();
   await expect.element(page.getByText("Code review thread"), { timeout: 3000 }).toBeVisible();
@@ -120,7 +120,7 @@ it("refreshes a posted thread reply across Timeline and Code", async () => {
   await page.getByRole("button", { name: "Send reply" }).click();
   await expect.element(page.getByText("New authoritative reply")).toBeVisible();
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await expect.element(page.getByText("New authoritative reply")).toBeVisible();
 });
@@ -159,7 +159,7 @@ it("preserves an uncertain thread reply across Timeline and Code without resendi
   await page.getByRole("button", { name: "Send reply" }).click();
   await expect.element(page.getByText(/may have applied.*Check the PR/i)).toBeVisible();
   await page.getByRole("tab", { name: "Code" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "a.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^a\.ts(?:,|$)/ })).toBeVisible();
   document.querySelector<HTMLButtonElement>('[aria-label="Expand all files"]')?.click();
   await page.getByRole("button", { name: "Reply to thread" }).click();
   await expect.element(page.getByLabelText("Reply to review thread")).toHaveValue("Uncertain reply");
