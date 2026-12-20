@@ -23,6 +23,9 @@ fn with_image(fixture: &Fixture) -> (MuseFactory, Vec<EngineInput>) {
         mime_type: "image/png".into(),
         size_bytes: path.metadata().unwrap().len(),
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     });
     (
         MuseFactory::new().with_attachment_resolver(Arc::new(move |_, _| Some(path.clone()))),

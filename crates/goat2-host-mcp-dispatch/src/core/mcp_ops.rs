@@ -1562,6 +1562,15 @@ impl McpHost for McpSurface {
             entry["attachmentId"] = json!(upload.attachment_id);
             entry["expiresAt"] = json!(upload.expires_at);
             entry["uploaded"] = json!(upload.uploaded);
+            if let Some(duration_ms) = upload.duration_ms {
+                entry["durationMs"] = json!(duration_ms);
+            }
+            if let Some(width) = upload.width {
+                entry["width"] = json!(width);
+            }
+            if let Some(height) = upload.height {
+                entry["height"] = json!(height);
+            }
             entries.push(entry);
         }
         SurfaceResult::ok(json!({ "uploads": entries }))

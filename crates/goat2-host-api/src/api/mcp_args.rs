@@ -1049,6 +1049,18 @@ pub struct McpAttachmentInput {
     pub size_bytes: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blob: Option<goat2_contracts::BlobRef>,
+    /// Optional echoed video metadata from upload/pending responses; ignored in favor of the
+    /// host's own sniffed upload record.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "goat2_contracts::serde_util::safe_u64_opt"
+    )]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
@@ -1060,6 +1072,9 @@ impl From<McpAttachmentInput> for goat2_contracts::ChatAttachment {
             mime_type: v.mime_type,
             size_bytes: v.size_bytes,
             blob: v.blob,
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 }
