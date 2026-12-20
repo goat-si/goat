@@ -608,3 +608,116 @@ it.each(["local", "remote", "offline"])("restores and revalidates an explicit %s
     expect(restored.querySelector("select")?.value).toBe(kind === "local" ? "this-machine" : "studio");
   }
 });
+
+describe("NewBotDialog Auto-Hub targeting (#6827)", () => {
+  const HUB = { nodeId: "linux-hub", name: "Linux Hub" };
+  const LOCAL = { nodeId: "win-peer", name: "Windows Peer" };
+  const READY_OWNER = {
+    v: 1,
+    clusterId: "cluster-1",
+    nodeId: HUB.nodeId,
+    generation: "2",
+    rosterRevision: "3",
+    phase: "ready",
+    roster: { "linux-hub/goat": "goat" },
+  };
+
+  function autoHubDialog(opts: {
+    status: Record<string, unknown> | null;
+    hubOnline?: boolean;
+    remoteBots?: boolean;
+  }) {
+    const { client, command } = makeClient(
+      vi.fn().mockResolvedValue({ ok: true, value: { botId: "bot-hub", threadId: "thr-hub" } }),
+    );
+    const hubCatalog = multiProviderEntries().filter((e) => e.instanceId === "antigravity");
+    const watchMachineProviders = vi.fn((_machine, emit) => {
+      emit(hubCatalog);
+      return () => {};
+    });
+    Object.assign(client, {
+      watchSettings(cb: (value: unknown) => void) {
+        cb({ defaultExecutionMachine: "last" });
+        return () => {};
+      },
+      watchFleet(cb: (value: unknown) => void) {
+        cb({
+          snapshot: {
+            machines: [
+              { status: { machine: LOCAL, state: "online", path: null } },
+              { status: { machine: HUB, state: opts.hubOnline === false ? "offline" : "online", path: "direct" } },
+            ],
+          },
+        });
+        return () => {};
+      },
+      watchHostCapability(_field: string, emit: (value: boolean) => void) {
+        emit(opts.remoteBots ?? true);
+        return () => {};
+      },
+      watchHostStatus(cb: (status: unknown, event: string) => void) {
+        cb(opts.status, opts.status ? "status" : "reset");
+        return () => {};
+      },
+      watchMachineProviders,
+      onMachineProvidersRefused: () => () => {},
+      watchMachineProviderState: () => () => {},
+    });
+    const onCreated = vi.fn();
+    const { port } = makePort([]);
+    const host = render(
+      <HostProvider value={{ client, now: () => new Date(), desktop: false, build: null }}>
+        <ProvidersProvider port={port}>
+          <NewBotDialog onClose={vi.fn()} onCreated={onCreated} />
+        </ProvidersProvider>
+      </HostProvider>,
+    );
+    return { host, command, onCreated, watchMachineProviders };
+  }
+
+  it("targets the remote Fleet Hub on a non-Hub peer even when defaultExecutionMachine is last", async () => {
+    const key = "goat2:last-execution-machine:v1";
+    localStorage.removeItem(key);
+    const { host, command, onCreated, watchMachineProviders } = autoHubDialog({
+      status: {
+        type: "host_status",
+        subId: "s1",
+        remoteBots: true,
+        poolOwner: READY_OWNER,
+        poolMain: { nodeId: HUB.nodeId, botId: "goat" },
+      },
+    });
+    expect(host.querySelector('select[aria-label="Runs on"]')).toBeNull();
+    expect(watchMachineProviders).toHaveBeenCalledWith(HUB, expect.any(Function));
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "HubBot"));
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
+    expect(command).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "create_bot",
+        name: "HubBot",
+        machine: HUB,
+        modelSelection: expect.objectContaining({ instanceId: "antigravity", model: "gemini-3.5-pro" }),
+      }),
+    );
+    expect(onCreated).toHaveBeenCalledWith("bot-hub", HUB, "thr-hub");
+    expect(localStorage.getItem(key)).toBeNull();
+  });
+
+  it("blocks creation without local fallback when the Fleet Hub is offline or preparing", async () => {
+    const { host, command } = autoHubDialog({
+      status: {
+        type: "host_status",
+        subId: "s1",
+        remoteBots: true,
+        poolOwner: READY_OWNER,
+        poolMain: { nodeId: HUB.nodeId, botId: "goat" },
+      },
+      hubOnline: false,
+    });
+    expect(host.textContent).toContain("Linux Hub is offline.");
+    expect(host.textContent).not.toContain("Use this machine");
+    act(() => setInputValue(host.querySelector<HTMLInputElement>('input[aria-label="Name"]')!, "HubBot"));
+    await act(async () => host.querySelector<HTMLElement>('[aria-label="Create bot"]')!.click());
+    expect(command).not.toHaveBeenCalled();
+  });
+});

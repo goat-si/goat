@@ -34,6 +34,8 @@ use crate::ws::peer::{
 };
 use crate::ws::{Sub, Tx, WsHost, error, send};
 
+#[cfg(test)]
+mod create_bot_hub_tests;
 pub(crate) mod hub_bot;
 mod stream;
 use self::stream::{StreamKind, forward_settings_stream};
@@ -266,6 +268,29 @@ pub(in crate::ws) fn is_settings_frame(frame: &ClientFrame) -> bool {
     ) || is_provider_flow_frame(frame)
 }
 
+/// Ready remote Fleet Hub owner for auto-forwarding an unaddressed local UI `CreateBot` (#6827).
+fn remote_hub_for_create_bot(host: &dyn WsHost) -> Option<MachineRef> {
+    let status = host.host_status()?;
+    let owner = status.pool_owner?;
+    let (owner, _) = crate::ws::phone::roster::remote_owner(host, &owner.node_id)?;
+    let name = host
+        .fleet()
+        .and_then(Result::ok)
+        .and_then(|snapshot| {
+            snapshot
+                .machines
+                .into_iter()
+                .find(|m| m.status.machine.node_id == owner.node_id)
+                .map(|m| m.status.machine.name)
+        })
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| owner.node_id.clone());
+    Some(MachineRef {
+        node_id: owner.node_id,
+        name,
+    })
+}
+
 /// Intercepts remote-addressed settings and provider frames on the UI socket.
 /// Returns `None` if handled, or `Some(frame)` for local processing.
 #[inline(never)]
@@ -301,6 +326,11 @@ pub(in crate::ws) fn handle_ui_frame(
     let Some(machine) = settings_machine(&frame)
         .or_else(|| provider_flow_machine(&frame))
         .cloned()
+        .or_else(|| {
+            (local_ui && matches!(frame, ClientFrame::CreateBot { machine: None, .. }))
+                .then(|| remote_hub_for_create_bot(&**host))
+                .flatten()
+        })
     else {
         clear_reused_local_sub(conn, &frame);
         return Some(frame);

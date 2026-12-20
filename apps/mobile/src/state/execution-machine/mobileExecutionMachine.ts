@@ -78,3 +78,48 @@ export function botCreationTarget(target: ReturnType<typeof resolveMobileMachine
     ? target.environmentId
     : null;
 }
+
+export type PoolBotCreationTarget =
+  | { readonly kind: "standalone" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "direct"; readonly environmentId: EnvironmentId }
+  | { readonly kind: "offline"; readonly name: string }
+  | { readonly kind: "unpaired"; readonly name: string };
+
+/** In an Auto-Hub fleet, bot creation must target the directly paired Hub owner (#6827). */
+export function resolvePoolBotCreationTarget(
+  catalog: ReturnType<typeof mobileExecutionMachines>,
+  poolReadings: ReadonlyMap<
+    string,
+    {
+      readonly value:
+        | { readonly owner: { readonly nodeId: string } }
+        | null
+        | undefined;
+    }
+  >,
+): PoolBotCreationTarget {
+  const primaryEntry =
+    catalog.primary !== null ? poolReadings.get(catalog.primary) : undefined;
+  const pooled =
+    primaryEntry !== undefined
+      ? primaryEntry.value
+      : [...poolReadings.values()].find((entry) => entry.value !== undefined)?.value;
+  if (pooled === undefined) return { kind: "standalone" };
+  if (pooled === null) return { kind: "waiting" };
+  const hubNodeId = pooled.owner.nodeId;
+  const directHub = catalog.machines.find(
+    (m) => m.nodeId === hubNodeId && !parseRemoteMachineKey(m.environmentId),
+  );
+  if (directHub) {
+    if (!directHub.available) return { kind: "offline", name: directHub.name };
+    const hubReading = poolReadings.get(directHub.environmentId)?.value;
+    if (hubReading === null) return { kind: "waiting" };
+    if (hubReading !== undefined && hubReading.owner.nodeId !== hubNodeId) {
+      return { kind: "waiting" };
+    }
+    return { kind: "direct", environmentId: directHub.environmentId };
+  }
+  const listedHub = catalog.machines.find((m) => m.nodeId === hubNodeId);
+  return { kind: "unpaired", name: listedHub?.name ?? hubNodeId };
+}
