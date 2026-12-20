@@ -296,4 +296,25 @@
     <string name="rich_thread_link_unavailable_title">스레드 사용 불가</string>
     <string name="rich_thread_link_ambiguous">이 ID의 스레드가 있는 머신이 여러 대예요.</string>
     <string name="rich_thread_link_unplaced">이 스레드가 어느 머신에서 실행되는지 앱에서 알 수 없어요.</string>
+    <string name="bot_profile_face">얼굴</string>
+    <string name="bot_profile_generate_ai">AI로 생성</string>
+    <string name="bot_profile_upload">업로드</string>
+    <string name="bot_profile_color">색상</string>
+    <string name="bot_profile_neutral">중립</string>
+    <string name="bot_profile_model">모델</string>
+    <string name="bot_profile_inherit_model">%1$s와 동일</string>
+    <string name="bot_profile_describe">봇 얼굴 설명</string>
+    <string name="bot_profile_describe_hint">캐릭터나 초상화를 설명해 주세요…</string>
+    <string name="bot_profile_style_minimal">미니멀 마스코트</string>
+    <string name="bot_profile_style_soft">소프트 3D</string>
+    <string name="bot_profile_style_pixel">픽셀 아트</string>
+    <string name="bot_profile_style_ink">잉크 라인</string>
+    <string name="bot_profile_style_watercolor">수채화</string>
+    <string name="bot_profile_generate">생성</string>
+    <string name="bot_profile_apply">봇 얼굴로 적용</string>
+    <string name="bot_profile_discard">삭제</string>
+    <string name="bot_profile_regenerate">다시 생성</string>
+    <string name="bot_profile_choose_image">이미지 선택</string>
+    <string name="bot_profile_use_face">애니메이션 얼굴 사용</string>
+    <string name="bot_profile_image_unavailable">이미지를 사용할 수 없어요</string>
 </resources>

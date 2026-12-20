@@ -13,6 +13,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
@@ -47,9 +48,26 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
     }
     register(GoatRouteName.SettingsDiagnostics) {
         val context = LocalContext.current
+        val liveStreams = remember(coreClient) {
+            SettingsStreamDiagnosticsSource {
+                for (thread in coreClient.workspace.value.threads.take(20)) {
+                    val env = thread.environmentId.ifBlank { "local" }
+                    val status = when {
+                        thread.isRunning -> "running"
+                        thread.isArchived -> "archived"
+                        else -> "idle"
+                    }
+                    SettingsThreadStreamDiagnosticsRegistry.record(
+                        thread.id,
+                        "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
+                    )
+                }
+                SettingsThreadStreamDiagnosticsRegistry.lines()
+            }
+        }
         SettingsDiagnosticsScreen(
             crashes = remember(context) { AndroidExitInfoCrashLogSource(context.applicationContext) },
-            streams = SettingsThreadStreamDiagnosticsRegistry,
+            streams = liveStreams,
             version = BuildConfig.VERSION_NAME,
             build = BuildConfig.VERSION_CODE.toString(),
             actions = rememberSettingsActions(),
@@ -151,7 +169,9 @@ fun rememberSettingsSuiteViewModel(coreClient: GoatCoreClient): SettingsSuiteVie
     val appContext = activity.applicationContext
     // The navigation host gives each stack entry its own store; the shared model lives in the activity's.
     val holder: SettingsSuiteViewModelHolder = viewModel(viewModelStoreOwner = activity, key = HOLDER_KEY)
-    return remember(holder, coreClient) { holder.forClient(coreClient, appContext) }
+    return remember(holder, coreClient) {
+        holder.forClient(coreClient, appContext) { activity.recreate() }
+    }
 }
 
 private const val HOLDER_KEY = "goat-settings-suite"
@@ -165,13 +185,20 @@ class SettingsSuiteViewModelHolder : ViewModel() {
     private var store = ViewModelStore()
     private var current: SettingsSuiteViewModel? = null
 
-    fun forClient(coreClient: GoatCoreClient, appContext: Context? = null): SettingsSuiteViewModel {
+    fun forClient(
+        coreClient: GoatCoreClient,
+        appContext: Context? = null,
+        onLegacyLocaleChanged: ((SettingsLocale) -> Unit)? = null,
+    ): SettingsSuiteViewModel {
+        LiveSettingsSuiteRuntimeBindings.attach(appContext, coreClient)
         current?.takeIf { client === coreClient }?.let { return it }
         store.clear()
         store = ViewModelStore()
         client = coreClient
         val undoStore = appContext?.let(::SharedPreferencesMemoryUndoNoticeStore) ?: InMemoryUndoNoticeStore()
-        val localeStore = appContext?.let(::AndroidSettingsAppLocaleStore)
+        val localeStore = appContext?.let { ctx ->
+            AndroidSettingsAppLocaleStore(ctx, onLegacyLocaleChanged = onLegacyLocaleChanged)
+        }
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // The factory builds only SettingsSuiteViewModel for this private store.
             override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsSuiteViewModel(

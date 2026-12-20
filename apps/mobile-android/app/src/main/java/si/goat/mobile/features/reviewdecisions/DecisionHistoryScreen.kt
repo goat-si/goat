@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -53,6 +54,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -87,11 +89,11 @@ fun DecisionHistoryScreen(
         ) {
             GoatHeaderCircleButton(
                 icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                contentDescription = "Back",
+                contentDescription = stringResource(R.string.review_decisions_back),
                 onClick = onBack,
             )
             Text(
-                DecisionHistoryFormat.SCREEN_TITLE,
+                stringResource(R.string.review_decisions_title),
                 style = MaterialTheme.typography.titleLarge.copy(
                     fontSize = 18.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -118,26 +120,29 @@ fun DecisionHistoryScreen(
             if (history.sections.isEmpty()) {
                 if (history.environments.isEmpty()) {
                     Text(
-                        "Pair a machine to see the decisions its agents ask for.",
+                        stringResource(R.string.review_decisions_pair_prompt),
                         fontSize = 16.sp, color = colors.foregroundMuted,
                     )
-                    HistoryButton("Pair a machine", onClick = onPairMachine)
+                    HistoryButton(stringResource(R.string.review_decisions_pair_action), onClick = onPairMachine)
                 } else {
                     Text(
-                        "Decisions show here when a paired machine is connected.",
+                        stringResource(R.string.review_decisions_connect_prompt),
                         fontSize = 16.sp, color = colors.foregroundMuted,
                     )
                 }
                 return@content
             }
             Text(
-                DecisionHistoryFormat.INTRO,
+                stringResource(R.string.review_decisions_intro),
                 fontSize = 14.sp,
                 lineHeight = 20.sp,
                 color = colors.foregroundMuted,
             )
             HistoryButton(
-                label = DecisionHistoryFormat.toggleLabel(history.includeClosed),
+                label = stringResource(
+                    if (history.includeClosed) R.string.review_decisions_show_open_only
+                    else R.string.review_decisions_show_answered_expired,
+                ),
                 onClick = { viewModel.setIncludeClosed(!history.includeClosed) },
             )
             history.sections.forEach { section ->
@@ -162,11 +167,11 @@ private fun EnvironmentFilter(
     Box {
         GoatHeaderCircleButton(
             icon = Icons.Outlined.FilterList,
-            contentDescription = "Filter settings environments and projects",
+            contentDescription = stringResource(R.string.review_decisions_filter_a11y),
             onClick = { expanded = true },
         )
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = colors.card) {
-            EnvironmentItem("All connected environments", history.selectedIds == null) {
+            EnvironmentItem(stringResource(R.string.review_decisions_all_connected), history.selectedIds == null) {
                 expanded = false
                 onSelectAll()
             }
@@ -216,7 +221,7 @@ private fun EnvironmentDecisions(section: DecisionHistorySection, includeClosed:
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            HistoryButton(label = "Refresh", onClick = onRefresh, enabled = !section.loading)
+            HistoryButton(label = stringResource(R.string.review_decisions_refresh), onClick = onRefresh, enabled = !section.loading)
             section.error?.let { HistoryAlert(it) }
             page?.unavailableHosts?.forEach { HistoryAlert("${it.host}: ${it.message}") }
             if (page == null) {
@@ -240,7 +245,7 @@ private fun EnvironmentDecisions(section: DecisionHistorySection, includeClosed:
                                 .background(colors.secondarySurface),
                         )
                         Text(
-                            "Loading decisions…", fontSize = 14.sp, color = colors.foregroundMuted,
+                            stringResource(R.string.review_decisions_loading), fontSize = 14.sp, color = colors.foregroundMuted,
                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
@@ -248,12 +253,22 @@ private fun EnvironmentDecisions(section: DecisionHistorySection, includeClosed:
             } else if (page.items.isEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        DecisionHistoryFormat.emptyTitle(includeClosed),
+                        stringResource(
+                            if (includeClosed) R.string.review_decisions_empty_all_title
+                            else R.string.review_decisions_empty_open_title,
+                        ),
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Medium,
                         color = colors.foreground,
                     )
-                    Text(DecisionHistoryFormat.emptyBody(includeClosed), fontSize = 14.sp, color = colors.foregroundMuted)
+                    Text(
+                        stringResource(
+                            if (includeClosed) R.string.review_decisions_empty_all_body
+                            else R.string.review_decisions_empty_open_body,
+                        ),
+                        fontSize = 14.sp,
+                        color = colors.foregroundMuted,
+                    )
                 }
             } else {
                 page.items.forEach { record ->
@@ -264,7 +279,7 @@ private fun EnvironmentDecisions(section: DecisionHistorySection, includeClosed:
                 }
             }
             if (page?.truncated == true) {
-                Text("Some decisions are not shown.", fontSize = 14.sp, color = colors.foregroundMuted)
+                Text(stringResource(R.string.review_decisions_some_hidden), fontSize = 14.sp, color = colors.foregroundMuted)
             }
         }
     }
@@ -284,7 +299,7 @@ fun DecisionHistoryClockButton(onClick: () -> Unit, modifier: Modifier = Modifie
     IconButton(onClick = onClick, modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)) {
         Icon(
             imageVector = Icons.Outlined.Schedule,
-            contentDescription = DecisionHistoryFormat.CLOCK_ACCESSIBILITY_LABEL,
+            contentDescription = stringResource(R.string.review_decisions_history_a11y),
             tint = colors.foreground,
         )
     }

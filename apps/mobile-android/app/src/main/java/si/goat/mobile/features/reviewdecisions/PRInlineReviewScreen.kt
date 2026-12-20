@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -62,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import si.goat.mobile.R
 import si.goat.mobile.ui.components.GoatSheetGrabber
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
@@ -307,11 +309,12 @@ private fun RangeAction(state: ReviewDecisionsUiState, onOpenComposer: () -> Uni
             Text(label, fontSize = 14.sp)
         }
     } else if (state.pendingRange != null) {
+        val selectRangeEnd = stringResource(R.string.review_inline_select_range_end)
         Text(
-            text = "Select range end",
+            text = selectRangeEnd,
             fontSize = 14.sp,
             color = colors.foregroundMuted,
-            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Select range end" },
+            modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = selectRangeEnd },
         )
     }
 }
@@ -349,12 +352,13 @@ private fun CommentSheet(
                     .heightIn(min = GoatLayout.MinTouchTarget),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val closeLabel = stringResource(R.string.review_inline_close)
                 Box(
                     modifier = Modifier
                         .size(GoatLayout.MinTouchTarget)
                         .clip(CircleShape)
                         .clickable(role = Role.Button, onClick = onDismiss)
-                        .semantics { contentDescription = "Close" },
+                        .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -373,7 +377,7 @@ private fun CommentSheet(
                     }
                 }
                 Text(
-                    text = "Add Comment",
+                    text = stringResource(R.string.review_inline_add_comment),
                     style = GoatType.HeaderTitle,
                     color = colors.foreground,
                     textAlign = TextAlign.Center,
@@ -399,7 +403,7 @@ private fun CommentSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Text(
-                            text = "No selection",
+                            text = stringResource(R.string.review_inline_no_selection),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -407,7 +411,7 @@ private fun CommentSheet(
                             color = colors.foreground,
                         )
                         Text(
-                            text = "Select a diff line or range first.",
+                            text = stringResource(R.string.review_inline_select_line_first),
                             style = MaterialTheme.typography.bodyMedium,
                             color = colors.foregroundMuted,
                         )
@@ -491,9 +495,10 @@ private fun CommentSheet(
                     }
                 }
 
+                val commentLabel = stringResource(R.string.review_inline_comment)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Comment",
+                        text = commentLabel,
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                     )
@@ -502,7 +507,7 @@ private fun CommentSheet(
                         onValueChange = onCommentChange,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 132.dp),
                         shape = RoundedCornerShape(20.dp),
-                        placeholder = { Text("Leave a comment...", fontSize = 16.sp, color = colors.foregroundMuted) },
+                        placeholder = { Text(stringResource(R.string.review_inline_comment_placeholder), fontSize = 16.sp, color = colors.foregroundMuted) },
                         textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedBorderColor = colors.focus,
@@ -522,7 +527,7 @@ private fun CommentSheet(
                     Button(
                         onClick = onSubmit,
                         enabled = state.canSubmitComment,
-                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Comment" },
+                        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = commentLabel },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.primary,
@@ -531,7 +536,7 @@ private fun CommentSheet(
                             disabledContentColor = colors.foregroundMuted,
                         ),
                     ) {
-                        Text("Comment", fontSize = 14.sp)
+                        Text(commentLabel, fontSize = 14.sp)
                     }
                 }
             }
