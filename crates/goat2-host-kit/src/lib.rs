@@ -52,6 +52,7 @@ pub mod process_bg;
 // Next-prompt suggestions: the silence filter, the background prompt and its run context.
 pub mod prompt_suggestion;
 pub mod push;
+pub mod safe_delete;
 pub mod scan_loop;
 pub mod settings;
 pub mod sleep_monitor;
