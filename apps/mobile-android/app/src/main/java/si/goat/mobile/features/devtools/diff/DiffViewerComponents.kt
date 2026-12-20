@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.diff
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
@@ -533,7 +536,7 @@ fun DiffReviewCommentCard(
             }
             if (!comment.resolved) {
                 Text(
-                    text = "Open",
+                    text = stringResource(R.string.action_open),
                     style = MaterialTheme.typography.labelMedium,
                     color = colors.foregroundMuted,
                 )
@@ -648,7 +651,7 @@ fun ReviewScreenHeader(
     ) {
         GoatHeaderCircleButton(
             icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-            contentDescription = "Back",
+            contentDescription = stringResource(R.string.library_rn_d894f6cb29f7a3ea),
             onClick = onBack,
         )
 
@@ -762,7 +765,7 @@ fun ReviewEmptyChangesBanner(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "No changes",
+                text = stringResource(R.string.diff_no_changes),
                 style = MaterialTheme.typography.titleMedium.copy(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.SemiBold,

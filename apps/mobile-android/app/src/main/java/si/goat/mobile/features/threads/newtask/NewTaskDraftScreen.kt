@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -142,7 +145,7 @@ fun NewTaskDraftScreen(
 
     Column(Modifier.fillMaxSize().background(draftCanvas).navigationBarsPadding().imePadding()) {
         NewTaskScreenHeader(
-            title = "New thread",
+            title = stringResource(R.string.action_new_thread),
             containerColor = draftCanvas,
             onBack = { if (!state.submitting) navigator.goBack() },
             trailing = if (project != null) {
@@ -151,14 +154,14 @@ fun NewTaskDraftScreen(
                         actions = listOf(
                             NewTaskHeaderPillItem(
                                 icon = Icons.Outlined.Terminal,
-                                label = "Terminal",
+                                label = stringResource(R.string.terminal_title),
                                 enabled = !state.submitting,
                                 muted = true,
                                 onClick = requiresSavedThread,
                             ),
                             NewTaskHeaderPillItem(
                                 icon = Icons.Outlined.Folder,
-                                label = "Files",
+                                label = stringResource(R.string.library_rn_cba3e832ece50257),
                                 enabled = !state.submitting && canOpenFiles,
                                 muted = !canOpenFiles,
                                 onClick = {
@@ -208,7 +211,7 @@ fun NewTaskDraftScreen(
             return@Column
         }
         val environment = catalog.environment(project.environmentId)
-        val environmentLabel = environment?.label ?: "Environment"
+        val environmentLabel = environment?.label ?: stringResource(R.string.palette_hint_environment)
         // A fleet machine uses its relaying host's connection, and reads as offline while it cannot be picked.
         val connected = catalog.connectionOf(environment)?.phase == NewTaskConnectionPhase.CONNECTED &&
             environment?.fleet?.status?.selectable != false
@@ -248,7 +251,7 @@ fun NewTaskDraftScreen(
                     Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(horizontal = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val label = if (project.isScratch) "No project" else project.title
+                    val label = if (project.isScratch) stringResource(R.string.threads_no_project) else project.title
                     NewTaskInlineControl(
                         label = label,
                         accessibilityLabel = label,
@@ -320,7 +323,8 @@ private fun DraftHero(project: NewTaskProject, enabled: Boolean, onChooseProject
         if (project.isScratch) {
             Text("What should we work on?", style = heroStyle, color = colors.foreground, textAlign = TextAlign.Center)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                NewTaskInlineControl(label = "No project", accessibilityLabel = "No project", icon = Icons.Outlined.Folder, enabled = enabled, onClick = onChooseProject)
+                val noProjectLabel = stringResource(R.string.threads_no_project)
+                NewTaskInlineControl(label = noProjectLabel, accessibilityLabel = noProjectLabel, icon = Icons.Outlined.Folder, enabled = enabled, onClick = onChooseProject)
                 environmentControl()
             }
         } else {
@@ -371,7 +375,7 @@ private fun WorkspaceControls(
     val loading = connected && state.branches is NewTaskLoad.Loading && state.availableBranches.isEmpty()
     val branch = state.effectiveBranch
     val branchLabel = when {
-        loading -> "Loading branches..."
+        loading -> stringResource(R.string.a8_git_loading_branches)
         branch == null -> "Choose branch"
         else -> newTaskBranchLabel(branch, state.startFromOrigin, state.workspaceMode, state.pullRequestReference)
     }
