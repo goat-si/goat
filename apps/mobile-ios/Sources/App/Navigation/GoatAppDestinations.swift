@@ -16,6 +16,7 @@ import SwiftUI
 @MainActor
 public enum GoatAppDestinations {
     public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        ComposerDictationEngine.registerClientProvider { [weak workspace] in workspace?.client }
         LiveSurfaceDestinations.register(
             into: registry,
             navigator: workspace.navigator,
@@ -35,12 +36,13 @@ public enum GoatAppDestinations {
                 (workspace?.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: SettingsHubMachine(summary: $0)) }
             },
             // RN's Machines pill opens FleetSwitcherSheet (SettingsEnvironmentsRouteScreen.tsx:392-406): a pick opens
-            // that machine's Settings detail, Pair opens Add Environment, and the hub is selected. No hub store exists
-            // yet, so the hub is the first machine (as on the page) and Set as Hub stays off (no onSetHub).
+            // that machine's Settings detail, Pair opens Add Environment, and Set as Hub persists the chosen hub (`P1-27`).
             fleetSheet: { [weak workspace] after in
                 guard let workspace else { return AnyView(EmptyView()) }
                 let machines = workspace.snapshot?.machines ?? []
-                let hubID = machines.first?.id
+                let overrides = SettingsMachineDeviceOverridesStore.shared
+                let persistedHub = overrides.selectedHubID
+                let hubID = machines.first(where: { $0.id == persistedHub })?.id ?? machines.first?.id
                 let navigator = workspace.navigator
                 let fleetUI = workspace.fleetUI
                 return AnyView(FleetSwitcherSheetView(
@@ -52,6 +54,9 @@ public enum GoatAppDestinations {
                     onSelectMachine: { id in
                         guard let id else { return }
                         after { openFleetPick(id, in: navigator) }
+                    },
+                    onSetHub: { id in
+                        overrides.setSelectedHubID(id)
                     },
                     onTogglePin: { fleetUI.togglePin($0) },
                     onPairMachine: { after { openFleetPair(in: navigator) } }
@@ -277,13 +282,51 @@ public enum GoatAppDestinations {
            AddEnvironmentRoute(settingsParams: active.route.settingsParams) == route {
             active.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
             if active.accountCard == nil { active.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient) }
+            if active.makeApprovalViewModel == nil {
+                active.makeApprovalViewModel = makeApprovalViewModelFactory(workspace: workspace, model: active)
+            }
             return active
         }
         let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
         model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
         // RN's account card above the scan card (ConnectionsNewRouteScreen.tsx:900), when the client has account calls.
         model.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient)
+        model.makeApprovalViewModel = makeApprovalViewModelFactory(workspace: workspace, model: model)
         return model
+    }
+
+    /// Wires 12C's `QrApprovalSheetView` onto `AddEnvironmentView` (`P0-19`, RN `ConnectionsNewRouteScreen.tsx:993`).
+    static func makeApprovalViewModelFactory(
+        workspace: WorkspaceViewModel,
+        model: PairingViewModel,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    ) -> @MainActor (String) -> QrApprovalViewModel? {
+        { [weak workspace, weak model] raw in
+            guard let workspace else { return nil }
+            guard let approvalClient = workspace.qrApprovalClient
+                ?? (workspace.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient() else {
+                return nil
+            }
+            guard case .approval(let request) = classifyQrApprovalScan(raw, nowMs: nowMs()) else {
+                return nil
+            }
+            let snapshotMachines = workspace.snapshot?.machines ?? []
+            let machines = snapshotMachines.isEmpty ? (model?.machines ?? []) : snapshotMachines
+            let hosts = machines.map { machine in
+                QrApprovalHostOption(
+                    id: machine.id,
+                    label: machine.name,
+                    connected: machine.status == .online || machine.status == .degraded
+                )
+            }
+            return QrApprovalViewModel(
+                request: request,
+                hosts: hosts,
+                client: approvalClient,
+                authorizer: workspace.biometricAuthorizer,
+                now: nowMs
+            )
+        }
     }
 
     // MARK: - Add Environment (RN `SettingsEnvironmentNew`, lane S1b)

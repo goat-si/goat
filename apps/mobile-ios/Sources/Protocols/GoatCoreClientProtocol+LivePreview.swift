@@ -61,6 +61,12 @@ public protocol GoatCoreLivePreviewCalling: Sendable {
         surface: RemoteBrowserSurface,
         reason: String
     ) async throws
+    func liveViewStopComputerUse(
+        environmentID: String?,
+        surface: RemoteBrowserSurface,
+        threadID: String?,
+        reason: String
+    ) async throws
 
     // MARK: - Device Preview
 
@@ -208,6 +214,16 @@ public final class LiveRemoteBrowserService: EnvironmentScopingRemoteBrowserServ
         try await client.liveViewStopComputerUse(
             environmentID: environmentID,
             surface: surface,
+            threadID: nil,
+            reason: reason
+        )
+    }
+
+    public func stopBrowserControl(surface: RemoteBrowserSurface, threadId: String, reason: String) async throws {
+        try await client.liveViewStopComputerUse(
+            environmentID: environmentID,
+            surface: surface,
+            threadID: threadId,
             reason: reason
         )
     }
@@ -443,8 +459,27 @@ extension CutoverGatedGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
         surface: RemoteBrowserSurface,
         reason: String
     ) async throws {
+        try await liveViewStopComputerUse(
+            environmentID: environmentID,
+            surface: surface,
+            threadID: nil,
+            reason: reason
+        )
+    }
+
+    public func liveViewStopComputerUse(
+        environmentID: String?,
+        surface: RemoteBrowserSurface,
+        threadID: String?,
+        reason: String
+    ) async throws {
         try await requireLivePreviewUnderlying(operation: "stopping computer use")
-            .liveViewStopComputerUse(environmentID: environmentID, surface: surface, reason: reason)
+            .liveViewStopComputerUse(
+                environmentID: environmentID,
+                surface: surface,
+                threadID: threadID,
+                reason: reason
+            )
     }
 
     public func devicePreviewLoadSnapshot(environmentID: String?, threadID: String) async throws -> DeviceServiceSnapshot {
@@ -666,8 +701,27 @@ extension DeferredLiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLive
         surface: RemoteBrowserSurface,
         reason: String
     ) async throws {
+        try await liveViewStopComputerUse(
+            environmentID: environmentID,
+            surface: surface,
+            threadID: nil,
+            reason: reason
+        )
+    }
+
+    func liveViewStopComputerUse(
+        environmentID: String?,
+        surface: RemoteBrowserSurface,
+        threadID: String?,
+        reason: String
+    ) async throws {
         try await requireResolvedLivePreview(operation: "liveViewStopComputerUse")
-            .liveViewStopComputerUse(environmentID: environmentID, surface: surface, reason: reason)
+            .liveViewStopComputerUse(
+                environmentID: environmentID,
+                surface: surface,
+                threadID: threadID,
+                reason: reason
+            )
     }
 
     func devicePreviewLoadSnapshot(environmentID: String?, threadID: String) async throws -> DeviceServiceSnapshot {

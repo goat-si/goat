@@ -119,10 +119,32 @@ final class LiveSettingsAccountService: SettingsAccountServing {
     func loadMeshDevices(machineID: String) async throws -> [SettingsMeshDevice] {
         let (live, socket) = try await authorized(machineID)
         let phones = try await live.accountPhones(machineID, socket: socket)
-        let peers = live.frames.catalog.liveFleetPeers().filter { $0.transportEnvironmentID == machineID }
-        let rows = phones + peers.map {
-            SettingsMeshDevice(id: "node:" + $0.nodeID, name: $0.label, kind: .computer, connected: $0.isOnline)
+        let selfNodeID = live.lock.withLock { live.pairedMachines[machineID]?.nodeID }
+        var seenNodes: Set<String> = []
+        var computerRows: [SettingsMeshDevice] = []
+        let catalogPeers = live.frames.catalog.liveFleetPeers().filter { $0.transportEnvironmentID == machineID }
+        for peer in catalogPeers {
+            let nodeID = peer.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nodeID.isEmpty, nodeID != selfNodeID, seenNodes.insert(nodeID).inserted else { continue }
+            computerRows.append(SettingsMeshDevice(
+                id: "node:" + nodeID,
+                name: peer.label,
+                kind: .computer,
+                connected: peer.isOnline
+            ))
         }
+        let fleetPeers = live.frames.botSettings.snapshot(for: machineID).fleetPeers
+        for peer in fleetPeers {
+            let nodeID = peer.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !nodeID.isEmpty, nodeID != selfNodeID, seenNodes.insert(nodeID).inserted else { continue }
+            computerRows.append(SettingsMeshDevice(
+                id: "node:" + nodeID,
+                name: peer.name,
+                kind: .computer,
+                connected: peer.isOnline
+            ))
+        }
+        let rows = computerRows + phones
         devices[machineID] = (socket, Set(rows.map(\.id)))
         return rows
     }
@@ -133,8 +155,10 @@ final class LiveSettingsAccountService: SettingsAccountServing {
             throw CancellationError()
         }
         let phone = deviceID.hasPrefix("phone:")
-        let (_, result) = try await request(machineID, "devices/revoke",
-            body: [phone ? "phoneId" : "nodeId": String(deviceID.dropFirst(phone ? 6 : 5))], expectedSocket: socket)
+        let body: [String: Any] = phone
+            ? ["phoneId": String(deviceID.dropFirst(6))]
+            : ["nodeId": String(deviceID.dropFirst(5)), "compromised": true]
+        let (_, result) = try await request(machineID, "devices/revoke", body: body, expectedSocket: socket)
         guard result["revoked"] as? Bool == true else { throw GoatCoreError.rpcFailure(message: "Could not revoke device.") }
         devices[machineID]?.ids.remove(deviceID)
     }
