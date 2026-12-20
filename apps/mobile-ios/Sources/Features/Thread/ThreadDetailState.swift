@@ -1249,6 +1249,52 @@ public enum InlineMarkdownParser {
     }
 }
 
+/// Bounded thread-safe LRU cache storing GFM column alignments keyed by `(headers, rows)`
+/// so `precomputedBlocks` surfaces (streaming replies, GOAT Bot, Files previews) preserve column alignment.
+private final class MarkdownTableAlignmentCache: @unchecked Sendable {
+    private struct Key: Hashable {
+        let headers: [String]
+        let rows: [[String]]
+    }
+
+    private let lock = NSLock()
+    private let capacity: Int
+    private var storage: [Key: (value: [MarkdownTableAlignment], stamp: UInt64)] = [:]
+    private var clock: UInt64 = 0
+
+    init(capacity: Int = 256) {
+        self.capacity = max(32, capacity)
+    }
+
+    func get(headers: [String], rows: [[String]]) -> [MarkdownTableAlignment]? {
+        let key = Key(headers: headers, rows: rows)
+        return lock.withLock {
+            guard let entry = storage[key] else { return nil }
+            clock &+= 1
+            storage[key] = (value: entry.value, stamp: clock)
+            return entry.value
+        }
+    }
+
+    func set(headers: [String], rows: [[String]], alignments: [MarkdownTableAlignment]) {
+        let key = Key(headers: headers, rows: rows)
+        lock.withLock {
+            clock &+= 1
+            storage[key] = (value: alignments, stamp: clock)
+            if storage.count > capacity, let evicted = storage.min(by: { $0.value.stamp < $1.value.stamp })?.key {
+                storage.removeValue(forKey: evicted)
+            }
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            storage.removeAll()
+            clock = 0
+        }
+    }
+}
+
 /// Bounded thread-safe LRU cache eliminating redundant O(N) markdown block reparsing on `@MainActor`.
 private final class MarkdownBlockLRUCache: @unchecked Sendable {
     private let lock = NSLock()
@@ -1328,6 +1374,7 @@ public enum MarkdownBlockParser {
     public static let maxTableTotalCells: Int = 2_000
 
     private static let cache = MarkdownBlockLRUCache(capacity: 128)
+    private static let tableAlignmentCache = MarkdownTableAlignmentCache(capacity: 256)
 
     public static func parse(_ source: String) -> [MarkdownBlock] {
         parse(source, startingBlockID: 0)
@@ -1351,6 +1398,15 @@ public enum MarkdownBlockParser {
         return parsed
     }
 
+    /// Looks up GFM column alignments recorded when this table was parsed (works on both direct markdown
+    /// and `precomputedBlocks` surfaces such as streaming replies, GOAT Bot, and Files previews).
+    public static func cachedTableAlignments(
+        headers: [String],
+        rows: [[String]]
+    ) -> [MarkdownTableAlignment]? {
+        tableAlignmentCache.get(headers: headers, rows: rows)
+    }
+
     /// Primes the block cache (used when a streaming turn finalizes so the completed message transition is 0ms).
     public static func primeCache(source: String, blocks: [MarkdownBlock]) {
         guard !source.isEmpty else { return }
@@ -1363,20 +1419,24 @@ public enum MarkdownBlockParser {
 
     internal static func resetCacheForTesting() {
         cache.reset()
+        tableAlignmentCache.reset()
     }
 
     public static func trimMemory() {
         cache.trimMemory()
+        tableAlignmentCache.reset()
     }
 
     /// Splits a markdown buffer into a stable completed prefix (all blocks before the last blank-line
-    /// boundary outside open code fences) and the active trailing tail.
+    /// boundary outside open code fences, `<details>`, and display-math blocks) and the active trailing tail.
     public static func splitStablePrefixAndTail(_ source: String) -> (stablePrefix: String, tail: String) {
         guard !source.isEmpty else { return ("", "") }
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         var openFenceChar: Character?
         var openFenceLen: Int = 0
+        var openDetailsDepth: Int = 0
+        var openMathCloser: String?
         var lastSafeSplitLineIndex: Int?
 
         for (i, rawLine) in lines.enumerated() {
@@ -1388,9 +1448,39 @@ public enum MarkdownBlockParser {
                 }
                 continue
             }
+            if let mathCloser = openMathCloser {
+                if trimmed.hasSuffix(mathCloser) {
+                    openMathCloser = nil
+                }
+                continue
+            }
             if let fence = parseOpeningFence(rawLine) {
                 openFenceChar = fence.char
                 openFenceLen = fence.length
+                continue
+            }
+            let lower = trimmed.lowercased()
+            if openDetailsDepth > 0 || isDetailsOpenLine(trimmed) {
+                if lower.contains("<details>") || lower.contains("<details ") {
+                    openDetailsDepth += 1
+                }
+                if lower.contains("</details>") {
+                    openDetailsDepth = max(0, openDetailsDepth - 1)
+                }
+                continue
+            }
+            if trimmed.hasPrefix("$$") {
+                let after = trimmed.dropFirst(2)
+                if !after.contains("$$") {
+                    openMathCloser = "$$"
+                }
+                continue
+            }
+            if trimmed.hasPrefix("\\[") {
+                let after = trimmed.dropFirst(2)
+                if !after.contains("\\]") {
+                    openMathCloser = "\\]"
+                }
                 continue
             }
             if trimmed.isEmpty && i + 1 < lines.count {
@@ -1460,10 +1550,21 @@ public enum MarkdownBlockParser {
     }
 
     public static func parse(_ source: String, startingBlockID: Int, preserveSoftBreaks: Bool = true) -> [MarkdownBlock] {
-        guard !source.isEmpty else { return [] }
+        parseWithTableAlignments(source, startingBlockID: startingBlockID, preserveSoftBreaks: preserveSoftBreaks).blocks
+    }
+
+    /// Single-pass parser returning both `[MarkdownBlock]` and per-block GFM table alignments (keyed by block ID),
+    /// skipping `<details>` bodies, fenced code blocks, and budget-exceeded tables identically to `parse(...)`.
+    public static func parseWithTableAlignments(
+        _ source: String,
+        startingBlockID: Int = 0,
+        preserveSoftBreaks: Bool = true
+    ) -> (blocks: [MarkdownBlock], alignmentsByBlockID: [Int: [MarkdownTableAlignment]]) {
+        guard !source.isEmpty else { return ([], [:]) }
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
         let lines = normalized.components(separatedBy: "\n")
         var blocks: [MarkdownBlock] = []
+        var alignmentsByBlockID: [Int: [MarkdownTableAlignment]] = [:]
         var nextID = startingBlockID
         var index = 0
 
@@ -1579,7 +1680,10 @@ public enum MarkdownBlockParser {
                     let rawText = lines[tableStartIndex..<index].joined(separator: "\n")
                     blocks.append(.paragraph(id: makeID(), text: rawText))
                 } else {
-                    blocks.append(.table(id: makeID(), headers: headers, rows: rawRows))
+                    let tableID = makeID()
+                    blocks.append(.table(id: tableID, headers: headers, rows: rawRows))
+                    alignmentsByBlockID[tableID] = parsedHeader.alignments
+                    tableAlignmentCache.set(headers: headers, rows: rawRows, alignments: parsedHeader.alignments)
                 }
                 continue
             }
@@ -1645,27 +1749,30 @@ public enum MarkdownBlockParser {
                 continue
             }
 
-            // 8. Paragraph (preserves single line breaks)
+            // 8. Paragraph (preserves single line breaks; always consumes at least one line so unclosed
+            // `<details>` / `$$` / `\[` during streaming or truncation can NEVER infinite-loop).
             var paragraphLines: [String] = []
             while index < lines.count {
                 let candidate = lines[index]
                 let t = candidate.trimmingCharacters(in: .whitespaces)
-                if t.isEmpty
-                    || parseOpeningFence(candidate) != nil
-                    || isDetailsOpenLine(t)
-                    || isDisplayMathStartLine(t)
-                    || parseATXHeading(t) != nil
-                    || isHorizontalRule(t)
-                    || t.hasPrefix(">")
-                    || parseBulletListItem(candidate) != nil
-                    || parseOrderedListItem(candidate) != nil
-                {
-                    break
-                }
-                if index + 1 < lines.count,
-                   parseTableHeader(headerLine: candidate, delimiterLine: lines[index + 1]) != nil
-                {
-                    break
+                if !paragraphLines.isEmpty {
+                    if t.isEmpty
+                        || parseOpeningFence(candidate) != nil
+                        || (isDetailsOpenLine(t) && parseDetailsBlock(lines: lines, startIndex: index) != nil)
+                        || (isDisplayMathStartLine(t) && parseDisplayMathBlock(lines: lines, startIndex: index) != nil)
+                        || parseATXHeading(t) != nil
+                        || isHorizontalRule(t)
+                        || t.hasPrefix(">")
+                        || parseBulletListItem(candidate) != nil
+                        || parseOrderedListItem(candidate) != nil
+                    {
+                        break
+                    }
+                    if index + 1 < lines.count,
+                       parseTableHeader(headerLine: candidate, delimiterLine: lines[index + 1]) != nil
+                    {
+                        break
+                    }
                 }
                 paragraphLines.append(candidate)
                 index += 1
@@ -1673,7 +1780,7 @@ public enum MarkdownBlockParser {
             blocks.append(.paragraph(id: makeID(), text: joinParagraph(paragraphLines, preserveSoftBreaks: preserveSoftBreaks)))
         }
 
-        return blocks
+        return (blocks, alignmentsByBlockID)
     }
 
     /// A paragraph's lines: kept apart, or joined with a space except after a hard break (two trailing spaces or a backslash).
@@ -1880,42 +1987,16 @@ public enum MarkdownBlockParser {
         return nil
     }
 
-    /// Extracts GFM column alignments (`:---`, `:---:`, `---:`) for every valid table in `source`,
-    /// in document order, skipping fenced code blocks (`P0-05`).
+    /// Extracts GFM column alignments (`:---`, `:---:`, `---:`) for every valid emitted `.table` block in `source`,
+    /// in document order, reusing `parseWithTableAlignments` so `<details>` bodies, fenced code blocks, and
+    /// budget-exceeded tables never cause off-by-one alignment shifts (`C-Gate P1`).
     public static func parseTableAlignments(in source: String) -> [[MarkdownTableAlignment]] {
         guard source.contains("|") else { return [] }
-        let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
-        let lines = normalized.components(separatedBy: "\n")
-        var result: [[MarkdownTableAlignment]] = []
-        var openFenceChar: Character?
-        var openFenceLen = 0
-        var i = 0
-        while i < lines.count {
-            let rawLine = lines[i]
-            if let fenceChar = openFenceChar {
-                if isClosingFence(rawLine, char: fenceChar, minLength: openFenceLen) {
-                    openFenceChar = nil
-                    openFenceLen = 0
-                }
-                i += 1
-                continue
-            }
-            if let fence = parseOpeningFence(rawLine) {
-                openFenceChar = fence.char
-                openFenceLen = fence.length
-                i += 1
-                continue
-            }
-            if i + 1 < lines.count,
-               let parsed = parseTableHeaderWithAlignments(headerLine: rawLine, delimiterLine: lines[i + 1])
-            {
-                result.append(parsed.alignments)
-                i += 2
-                continue
-            }
-            i += 1
+        let parsed = parseWithTableAlignments(source)
+        return parsed.blocks.compactMap { block in
+            guard case .table(let id, _, _) = block else { return nil }
+            return parsed.alignmentsByBlockID[id]
         }
-        return result
     }
 
     private static func parseTableHeader(headerLine: String, delimiterLine: String) -> [String]? {

@@ -517,4 +517,116 @@ final class BlindSpot1ImeThemeMarkdownTests: XCTestCase {
         XCTAssertFalse(sharedSource.contains(".background(dotColor.opacity(0.14))"))
         XCTAssertTrue(sharedSource.contains("prLabelBadgeBackground"))
     }
+
+    // MARK: - 7. C-Gate Round 1 Regression Proofs (Streaming Unclosed Blocks, Prefilled Drafts, Bridge & Table Cache)
+
+    func testCGateUnclosedDetailsAndDisplayMathNeverHangAndSplitPrefixStaysBalanced() {
+        // Every unclosed/malformed starter must terminate cleanly as plain paragraph(s) without infinite looping.
+        let unclosedCases = [
+            "<details>\n<summary>Streaming...</summary>\npartial body",
+            "<details open\nunclosed tag",
+            "$$\nE = mc^2",
+            "\\[\n\\sum i",
+            "$$$$",
+            "\\[\\]",
+            "$$100 budget",
+            "Intro line\n<details>\nunclosed",
+        ]
+        for sample in unclosedCases {
+            let blocks = MarkdownBlockParser.parse(sample)
+            XCTAssertFalse(blocks.isEmpty, "Unclosed sample must parse cleanly into fallback block(s): \(sample)")
+        }
+
+        // splitStablePrefixAndTail must NOT split on blank lines inside open <details> or $$ blocks.
+        let multiParagraphDetails = """
+        Intro
+
+        <details>
+        <summary>Logs</summary>
+        First paragraph
+
+        Second paragraph
+        </details>
+        """
+        let split = MarkdownBlockParser.splitStablePrefixAndTail(multiParagraphDetails)
+        XCTAssertFalse(
+            split.stablePrefix.contains("<details>") && !split.stablePrefix.contains("</details>"),
+            "splitStablePrefixAndTail must never split inside an open <details> block: prefix=\(split.stablePrefix)"
+        )
+
+        let multiLineMath = "Intro\n\n$$\na = 1\n\nb = 2\n$$"
+        let mathSplit = MarkdownBlockParser.splitStablePrefixAndTail(multiLineMath)
+        XCTAssertFalse(
+            mathSplit.stablePrefix.contains("$$") && mathSplit.stablePrefix.components(separatedBy: "$$").count == 2,
+            "splitStablePrefixAndTail must never split inside an open $$ math block"
+        )
+    }
+
+    func testCGateComposerPrefilledDraftPopulatesOnMount() throws {
+        // Even if lastSyncedText == bindingText, an unpopulated UITextView ("") with hasMarkedText == false
+        // must receive `.setText(bindingText)` so prefilled/restored drafts are never wiped blank.
+        let mountAction = ComposerIMESyncEngine.resolveExternalTextUpdate(
+            bindingText: "Fix failing checks",
+            viewText: "",
+            lastSyncedText: "Fix failing checks",
+            hasMarkedText: false
+        )
+        XCTAssertEqual(mountAction, .setText("Fix failing checks"))
+
+        let source = try readSource("Features/Thread/ComposerTextEditor.swift")
+        XCTAssertTrue(source.contains("view.text = text"), "makeUIView must initialize view.text from binding")
+    }
+
+    func testCGateLiveHtmlSendPromptParsingAndCrossWorldDelegation() {
+        let parsed = LiveHtmlSecurityPolicy.parseMcpAppMessage([
+            "jsonrpc": "2.0",
+            "method": "goat/send-prompt",
+            "params": ["prompt": "  Explain this chart  "],
+        ])
+        XCTAssertEqual(parsed, .sendPrompt("Explain this chart"))
+
+        let emptyPrompt = LiveHtmlSecurityPolicy.parseMcpAppMessage([
+            "jsonrpc": "2.0",
+            "method": "goat/send-prompt",
+            "params": ["prompt": "   "],
+        ])
+        XCTAssertNil(emptyPrompt)
+
+        let bridgeScript = LiveHtmlDocumentBuilder.buildGoatBridgeScript(colorScheme: .dark)
+        XCTAssertTrue(bridgeScript.contains("getAttribute(\"data-theme\")"), "window.goat.theme must read DOM attribute across worlds")
+        XCTAssertTrue(bridgeScript.contains("document.addEventListener(\"click\""), "Tab switching must be document-delegated across worlds")
+    }
+
+    func testCGateTableAlignmentsWorkWithPrecomputedBlocksAndAfterDetailsOrCappedTables() {
+        let md = """
+        <details>
+        <summary>Hidden table</summary>
+
+        | Inner | Col |
+        | :---: | ---: |
+        | a | 1 |
+
+        </details>
+
+        | Metric | Score |
+        | :--- | ---: |
+        | Latency | 12ms |
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        let alignments = MarkdownBlockParser.parseTableAlignments(in: md)
+        XCTAssertEqual(alignments, [[.leading, .trailing]], "Table inside <details> must not shift outer table alignment ordinal")
+
+        // Precomputed-blocks surface lookup via cachedTableAlignments
+        let outerTable = blocks.compactMap { block -> ([String], [[String]])? in
+            if case .table(_, let h, let r) = block { return (h, r) }
+            return nil
+        }.first
+        XCTAssertNotNil(outerTable)
+        if let (headers, rows) = outerTable {
+            XCTAssertEqual(
+                MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows),
+                [.leading, .trailing]
+            )
+        }
+    }
 }

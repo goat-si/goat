@@ -37,14 +37,26 @@ public enum LiveHtmlDocumentBuilder {
         return html.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
     }
 
-    /// Page-world `window.goat` bridge + `[data-tab-target]` / `[data-tooltip]` wiring (`P0-06`).
-    /// Communicates strictly via `window.postMessage` (zero `bridgeSecret` or `webkit.messageHandlers` exposure).
+    /// Page-world `window.goat` bridge + document-delegated `[data-tab-target]` / `[data-tooltip]` wiring (`P0-06`).
+    /// Reads theme directly from DOM attributes (`data-theme` / `.dark`, shared across WKContentWorlds so WebKit
+    /// cross-world `CustomEvent.detail` scrubbing never causes stale `window.goat.theme`), delegates tab clicks at
+    /// `document` level so patched `#goat-viz-root` nodes work across worlds, and communicates strictly via
+    /// `window.postMessage` (zero `bridgeSecret` or `webkit.messageHandlers` exposure).
     public static func buildGoatBridgeScript(colorScheme: ColorScheme) -> String {
         let initialTheme = colorScheme == .dark ? "dark" : "light"
         return """
         (function(){"use strict";
-        var currentTheme="\(initialTheme)";
+        var fallbackTheme="\(initialTheme)";
         var widgetState=null;
+        function readDomTheme(){
+          var root=document.documentElement;
+          if(!root)return fallbackTheme;
+          var attr=root.getAttribute("data-theme");
+          if(attr==="dark"||attr==="light")return attr;
+          if(root.classList&&root.classList.contains("dark"))return "dark";
+          if(root.classList&&root.classList.contains("light"))return "light";
+          return fallbackTheme;
+        }
         function post(type,extra){
           var payload={__goatBridge:true,type:type};
           if(extra&&typeof extra==="object"){
@@ -53,12 +65,8 @@ public enum LiveHtmlDocumentBuilder {
           }
           try{window.postMessage(payload,"*");}catch(_e){}
         }
-        window.addEventListener("themechange",function(ev){
-          var m=ev&&ev.detail&&ev.detail.mode;
-          if(m==="dark"||m==="light"){currentTheme=m;}
-        });
         var goatApi={
-          get theme(){return currentTheme;},
+          get theme(){return readDomTheme();},
           sendPrompt:function(prompt){
             var text=String(prompt==null?"":prompt).trim();
             if(!text)return false;
@@ -79,28 +87,22 @@ public enum LiveHtmlDocumentBuilder {
           reportError:function(msg){post("goat/error",{message:String(msg||"Render error").slice(0,500)});}
         };
         try{Object.defineProperty(window,"goat",{value:Object.freeze(goatApi),writable:false,configurable:false,enumerable:true});}catch(_e){window.goat=goatApi;}
-        function initTabsAndTooltips(root){
-          if(!root||!root.querySelectorAll)return;
-          var btns=root.querySelectorAll("[data-tab-target]");
-          for(var i=0;i<btns.length;i++){
-            var btn=btns[i];
-            if(btn.getAttribute("data-goat-tab-bound")==="1")continue;
-            btn.setAttribute("data-goat-tab-bound","1");
-            btn.addEventListener("click",function(ev){
-              var b=ev.currentTarget,tid=b.getAttribute("data-tab-target"),grp=b.closest(".nav,.viz-tabs")||root;
-              var sibs=grp.querySelectorAll("[data-tab-target]");
-              for(var s=0;s<sibs.length;s++){
-                var sb=sibs[s],sel=sb===b;
-                sb.setAttribute("aria-selected",sel?"true":"false");
-                sb.classList.toggle("active",sel);
-                var pid=sb.getAttribute("data-tab-target"),p=pid?root.querySelector('[data-tab-panel="'+pid+'"]'):null;
-                if(p)p.hidden=!sel;
-              }
-              if(tid){var ap=root.querySelector('[data-tab-panel="'+tid+'"]');if(ap)ap.hidden=false;}
-            });
+        document.addEventListener("click",function(ev){
+          var b=ev.target&&ev.target.closest?ev.target.closest("[data-tab-target]"):null;
+          if(!b)return;
+          var root=document.getElementById("goat-viz-root")||document.body;
+          var tid=b.getAttribute("data-tab-target");
+          var grp=b.closest(".nav,.viz-tabs")||root;
+          var sibs=grp.querySelectorAll("[data-tab-target]");
+          for(var s=0;s<sibs.length;s++){
+            var sb=sibs[s],sel=sb===b;
+            sb.setAttribute("aria-selected",sel?"true":"false");
+            sb.classList.toggle("active",sel);
+            var pid=sb.getAttribute("data-tab-target"),p=pid?root.querySelector('[data-tab-panel="'+pid+'"]'):null;
+            if(p)p.hidden=!sel;
           }
-        }
-        window.__goatInitInteractive=initTabsAndTooltips;
+          if(tid){var ap=root.querySelector('[data-tab-panel="'+tid+'"]');if(ap)ap.hidden=false;}
+        },true);
         var tipEl=null;
         function showTip(tg){
           var tx=tg&&tg.getAttribute?tg.getAttribute("data-tooltip"):null;
@@ -114,7 +116,6 @@ public enum LiveHtmlDocumentBuilder {
         function hideTip(){if(tipEl)tipEl.style.display="none";}
         document.addEventListener("pointerover",function(e){var t=e.target&&e.target.closest?e.target.closest("[data-tooltip]"):null;if(t)showTip(t);},true);
         document.addEventListener("pointerout",function(e){var t=e.target&&e.target.closest?e.target.closest("[data-tooltip]"):null;if(t)hideTip();},true);
-        document.addEventListener("DOMContentLoaded",function(){initTabsAndTooltips(document.getElementById("goat-viz-root")||document.body);});
         })();
         """
     }
@@ -483,7 +484,6 @@ public enum LiveHtmlDocumentBuilder {
               ex.textContent=en.text;
               root.appendChild(ex);
             }
-            if(typeof window.__goatInitInteractive==="function"){try{window.__goatInitInteractive(root);}catch(_e){}}
           }
         })();
         """

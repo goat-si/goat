@@ -105,17 +105,7 @@ public struct ThreadMarkdownRendererView: View {
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
         let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = {
             guard precomputedBlocks == nil, markdown.contains("|") else { return [:] }
-            let parsedAlignments = MarkdownBlockParser.parseTableAlignments(in: markdown)
-            guard !parsedAlignments.isEmpty else { return [:] }
-            var map: [Int: [MarkdownTableAlignment]] = [:]
-            var tableOrdinal = 0
-            for block in blocks {
-                if case .table(let id, _, _) = block, tableOrdinal < parsedAlignments.count {
-                    map[id] = parsedAlignments[tableOrdinal]
-                    tableOrdinal += 1
-                }
-            }
-            return map
+            return MarkdownBlockParser.parseWithTableAlignments(markdown, preserveSoftBreaks: preserveSoftBreaks).alignmentsByBlockID
         }()
 
         VStack(alignment: .leading, spacing: 8) {
@@ -288,9 +278,12 @@ public struct ThreadMarkdownRendererView: View {
                     }
 
                 case .table(let id, let headers, let rows):
+                    let resolvedAlignments = tableAlignmentsByBlockID[id]
+                        ?? MarkdownBlockParser.cachedTableAlignments(headers: headers, rows: rows)
+                        ?? Array(repeating: .leading, count: headers.count)
                     ThreadMarkdownTableView(
                         headers: headers,
-                        alignments: tableAlignmentsByBlockID[id] ?? Array(repeating: .leading, count: headers.count),
+                        alignments: resolvedAlignments,
                         rows: rows,
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference

@@ -82,19 +82,20 @@ public enum ComposerIMESyncEngine {
     }
 
     /// Decides whether an incoming SwiftUI `bindingText` update should touch `UITextView.text`.
-    /// - If `bindingText == lastSyncedText`, returns `.noop` so active IME composition is never clobbered.
-    /// - If an external reset (such as Send clearing `draftText = ""`) arrives while `hasMarkedText == true`,
-    ///   returns `.unmarkAndSetText` so the editor clears cleanly instead of keeping stale Hangul text.
+    /// - When `hasMarkedText == false` and `viewText != bindingText`, always returns `.setText(bindingText)` so
+    ///   prefilled/restored drafts populate even on initial mount (`C-Gate P1`).
+    /// - When `hasMarkedText == true` and `bindingText == lastSyncedText`, returns `.noop` so active Korean/CJK IME
+    ///   composition is never clobbered by SwiftUI re-renders.
+    /// - When `hasMarkedText == true` and an external reset clears `bindingText` to `""` (e.g. Send), returns
+    ///   `.unmarkAndSetText("")` so stale Hangul text clears cleanly.
     public static func resolveExternalTextUpdate(
         bindingText: String,
         viewText: String,
         lastSyncedText: String,
         hasMarkedText: Bool
     ) -> ExternalTextAction {
-        guard bindingText != lastSyncedText else {
-            return .noop
-        }
         if hasMarkedText {
+            guard bindingText != lastSyncedText else { return .noop }
             return bindingText.isEmpty ? .unmarkAndSetText(bindingText) : .noop
         }
         return viewText != bindingText ? .setText(bindingText) : .noop
@@ -158,6 +159,12 @@ struct ComposerTextEditor: UIViewRepresentable {
         view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         view.addSubview(view.placeholderLabel)
         view.placeholderLabel.font = Self.font
+        view.text = text
+        view.placeholderLabel.isHidden = ComposerIMESyncEngine.shouldHidePlaceholder(
+            viewText: text,
+            bindingText: text,
+            hasMarkedText: false
+        )
         // Requests made before this view existed are not for it.
         context.coordinator.lastBlurRequests = blurRequests
         context.coordinator.lastSyncedText = text
