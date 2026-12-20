@@ -67,41 +67,18 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Host returned an invalid workspace media target.")
         }
 
-        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
-              canReadWorkspaceMedia(environmentID: env) else {
-            throw GoatCoreError.environmentOffline(environmentID: env)
-        }
-
-        let identity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore)
-        let relays = LiveGoatCoreClientPairing.resolvedRelays(
-            relays: machine.relays,
-            direct: machine.direct,
-            compiledRelays: bridge.compiledRelays()
-        ).relays
-        let req = PenHttpRequest(
-            requestID: "pen-ws-media-\(UUID().uuidString)",
-            nodeID: machine.nodeID,
-            remoteNoisePubB64: machine.remoteNoisePubB64,
-            localNoiseKeyB64: identity.noiseKeyB64,
-            relays: relays,
-            direct: machine.direct,
-            path: assetPath
+        let data = try await fetchPinnedPenHttpBytes(
+            environmentID: env,
+            machine: machine,
+            socket: socket,
+            requestIDPrefix: "pen-ws-media-",
+            path: assetPath,
+            errorLabel: "workspace media",
+            canAccess: { canReadWorkspaceMedia(environmentID: env) }
         )
-        let response = try await bridge.penHttpFetchData(request: req, maxBytes: Self.maxSentAttachmentBytes)
-        try Task.checkCancellation()
-
-        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
-              canReadWorkspaceMedia(environmentID: env) else {
-            throw GoatCoreError.environmentOffline(environmentID: env)
-        }
-        guard (200..<300).contains(response.status),
-              !response.data.isEmpty,
-              UInt64(response.data.count) <= Self.maxSentAttachmentBytes else {
-            throw GoatCoreError.rpcFailure(message: "Could not load workspace media (HTTP \(response.status)).")
-        }
 
         return try Self.writeCachedWorkspaceMedia(
-            data: response.data,
+            data: data,
             cacheKey: "\(env)\u{0000}\(target.threadEnvironmentID)\u{0000}\(rawThreadID)\u{0000}\(trimmedPath)",
             originalPath: trimmedPath,
             assetPath: assetPath
@@ -120,46 +97,29 @@ extension LiveGoatCoreClient {
         threadEnvironmentID: String,
         rawThreadID: String
     ) -> String? {
-        func nonEmpty(_ raw: String?) -> String? {
-            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
-                return nil
+        let envIDs = [threadEnvironmentID, transportEnvironmentID]
+        func resolveRoot(workspaceRoot: String?, projectID: String?) -> String? {
+            if let root = Self.nonEmptyTrimmedMedia(workspaceRoot) { return root }
+            if let projectID = Self.nonEmptyTrimmedMedia(projectID) {
+                return projectWorkspaceRoot(projectID: projectID, environmentIDs: envIDs)
             }
-            return trimmed
+            return nil
         }
 
-        // Direct local thread card indexed under cardsByEnv[transportEnv][transportEnv::rawThreadID].
         if threadEnvironmentID == transportEnvironmentID,
-           let meta = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: rawThreadID) {
-            if let root = nonEmpty(meta.workspaceRoot) {
-                return root
-            }
-            if let projectID = nonEmpty(meta.projectID),
-               let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
-                return projectRoot
-            }
+           let meta = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: rawThreadID),
+           let root = resolveRoot(workspaceRoot: meta.workspaceRoot, projectID: meta.projectID) {
+            return root
         }
 
-        // Fleet-relayed cards (and fallback) live in cardsByEnv[transportEnv] keyed by threadEnv::rawThreadID.
         let scoped = HostScopedThreadID.format(environmentID: threadEnvironmentID, threadID: rawThreadID)
         let summary = frames.liveThreads(environmentID: transportEnvironmentID).first(where: { $0.id == scoped })
         if summary != nil,
-           let meta = frames.liveCardMetadataByRawID(environmentID: transportEnvironmentID)[rawThreadID] {
-            if let root = nonEmpty(meta.workspaceRoot) {
-                return root
-            }
-            if let projectID = nonEmpty(meta.projectID),
-               let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
-                return projectRoot
-            }
-        }
-        if let root = nonEmpty(summary?.projectWorkspaceRoot) {
+           let meta = frames.liveCardMetadataByRawID(environmentID: transportEnvironmentID)[rawThreadID],
+           let root = resolveRoot(workspaceRoot: meta.workspaceRoot, projectID: meta.projectID) {
             return root
         }
-        if let projectID = nonEmpty(summary?.projectID),
-           let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
-            return projectRoot
-        }
-        return nil
+        return resolveRoot(workspaceRoot: summary?.projectWorkspaceRoot, projectID: summary?.projectID)
     }
 
     private func projectWorkspaceRoot(projectID: String, environmentIDs: [String]) -> String? {
