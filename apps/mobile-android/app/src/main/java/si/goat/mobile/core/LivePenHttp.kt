@@ -83,12 +83,19 @@ internal class LivePenHttp(
         }
     }
 
-    suspend fun image(id: String, path: String): ByteArray = withContext(Dispatchers.IO) {
+    suspend fun image(id: String, path: String, machineNodeId: String? = null): ByteArray = withContext(Dispatchers.IO) {
         require(avatarPath.matches(path)) { "Invalid bot avatar." }
+        val requestPath = if (machineNodeId != null) {
+            val trimmed = machineNodeId.trim()
+            require(MACHINE_NODE_ID_PATTERN.matches(trimmed)) { "Invalid bot avatar machine." }
+            "$path?machine=${java.net.URLEncoder.encode(trimmed, "UTF-8")}"
+        } else {
+            path
+        }
         // Android's java.io.tmpdir is the private application cache.
         val file = File.createTempFile("bot-avatar-", ".image")
         try {
-            val response = request(id, path, null) {
+            val response = request(id, requestPath, null) {
                 put("sinkPath", file.absolutePath)
                 put("maxBytes", MAX_AVATAR_BYTES)
             }
@@ -141,6 +148,7 @@ internal class LivePenHttp(
         const val MAX_AVATAR_BYTES = 5 * 1024 * 1024
         const val MAX_JSON_BYTES = 16L * 1024L * 1024L
         const val MAX_MEDIA_BYTES = 50L * 1024L * 1024L
+        private val MACHINE_NODE_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$")
     }
 }
 

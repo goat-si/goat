@@ -18,6 +18,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -57,6 +58,7 @@ import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
 import si.goat.mobile.features.goatbotfull.resolveBotComposerModelOption
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.ui.components.GoatProviderKind
+import si.goat.mobile.ui.features.thread.ModelPickerState
 import si.goat.mobile.ui.theme.GoatNativeTheme
 
 /**
@@ -879,5 +881,347 @@ class LiveTF3AndroidGoatBotParityTest {
         cutover.value = CutoverMigrationState.NoLegacyData
         runCurrent()
         assertTrue(gated.goatBotFull(null, null).loadSnapshot() is M4CResult.Success)
+    }
+
+    @Test
+    fun r1_directPoolHubUpdateBotAndResetOmitExpectedPoolOwnerWhileSendInputIncludesIt() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
+                "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
+                "list_scheduled_tasks" -> true to JSONObject().put("tasks", JSONArray()).toString()
+                "send_input" -> true to JSONObject().put("inputId", "inp-direct-pool-1").toString()
+                "bot_chat_tab" -> true to JSONObject().put("threadId", "thr-bot-tab-2").toString()
+                "reset_bot_memory" -> true to JSONObject().put("ok", true).toString()
+                "update_bot" -> true to JSONObject().put(
+                    "bot",
+                    JSONObject()
+                        .put("botId", "goat")
+                        .put("role", "main")
+                        .put("name", "GOAT")
+                        .put("purpose", "Main assistant")
+                        .put("sessionThreadId", "thr-bot-main")
+                        .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+                        .put("defaultModelSelection", JSONObject(rpc.paramsJson).getJSONObject("defaultModelSelection")),
+                ).toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveHub(bridge, dispatcher, envId = "env-hub-1")
+        emitBotRosterAndProviders(bridge, envId = "env-hub-1", socketId = "pen-env-hub-1-1")
+        // Directly-paired Pool Hub emits host_status where poolOwner.nodeId == env-hub-1.
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("v", 1)
+                        .put("clusterId", "cls-direct-1")
+                        .put("generation", "7")
+                        .put("rosterRevision", "12")
+                        .put("nodeId", "env-hub-1")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("env-hub-1/goat", "goat")),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        val svc = live.goatBotFull(botId = null, rosterEnvironmentId = "env-hub-1")
+        svc.loadSnapshot()
+
+        // 1. Direct Pool Hub send_input MUST include expectedPoolOwner (and omit machine).
+        assertTrue(svc.sendMessage("direct pool send") is M4CResult.Success)
+        val sendParams = JSONObject(bridge.sentRpcs.last { it.method == "send_input" }.paramsJson)
+        assertFalse("Direct Pool Hub send_input must omit machine", sendParams.has("machine"))
+        assertEquals("cls-direct-1", sendParams.getJSONObject("expectedPoolOwner").getString("clusterId"))
+
+        // 2. Direct Pool Hub update_bot MUST omit expectedPoolOwner (avoid host stray_expected_owner).
+        assertTrue(svc.selectModel(ComposerSelection(modelId = "gpt-5", modelLabel = "GPT-5", effort = "High", providerInstanceId = "codex")) is M4CResult.Success)
+        val updateParams = JSONObject(bridge.sentRpcs.last { it.method == "update_bot" }.paramsJson)
+        assertFalse("Direct Pool Hub update_bot must omit machine", updateParams.has("machine"))
+        assertFalse("Direct Pool Hub update_bot must omit expectedPoolOwner", updateParams.has("expectedPoolOwner"))
+
+        // 3. Direct Pool Hub reset_bot_memory and bot_chat_tab MUST omit expectedPoolOwner.
+        assertTrue(svc.resetBotMemory() is M4CResult.Success)
+        val resetParams = JSONObject(bridge.sentRpcs.last { it.method == "reset_bot_memory" }.paramsJson)
+        assertFalse("Direct Pool Hub reset_bot_memory must omit expectedPoolOwner", resetParams.has("expectedPoolOwner"))
+
+        assertTrue(svc.openNewChat() is M4CResult.Success)
+        val tabParams = JSONObject(bridge.sentRpcs.last { it.method == "bot_chat_tab" }.paramsJson)
+        assertFalse("Direct Pool Hub bot_chat_tab must omit expectedPoolOwner", tabParams.has("expectedPoolOwner"))
+    }
+
+    @Test
+    fun r1_crossProviderModelPickerSwitchResolvesNewProviderAndNeverRevertsAfterBotChanged() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "read_page" -> true to JSONObject().put(
+                    "lines",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("seq", 1L)
+                            .put("type", "thread.created")
+                            .put(
+                                "engine",
+                                JSONObject().put(
+                                    "modelSelection",
+                                    JSONObject().put("instanceId", "claude").put("model", "claude-opus-4"),
+                                ),
+                            ),
+                    ),
+                ).toString()
+                "list_bot_notes" -> true to JSONObject().put("notes", JSONArray()).toString()
+                "list_bot_work" -> true to JSONObject().put("tasks", JSONArray()).toString()
+                "list_scheduled_tasks" -> true to JSONObject().put("tasks", JSONArray()).toString()
+                "update_bot" -> true to JSONObject().put(
+                    "bot",
+                    JSONObject()
+                        .put("botId", "goat")
+                        .put("role", "main")
+                        .put("name", "GOAT")
+                        .put("purpose", "Main assistant")
+                        .put("sessionThreadId", "thr-bot-main")
+                        .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+                        .put("defaultModelSelection", JSONObject(rpc.paramsJson).getJSONObject("defaultModelSelection")),
+                ).toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveHub(bridge, dispatcher)
+        emitBotRosterAndProviders(bridge)
+        runCurrent()
+
+        val svc = live.goatBotFull(botId = null, rosterEnvironmentId = "env-hub-1")
+        val initial = (svc.loadSnapshot() as M4CResult.Success).value
+        assertEquals("claude", initial.selectedModel?.providerInstanceId)
+        assertEquals("claude-opus-4", initial.selectedModel?.modelId)
+
+        // Drive real ModelPickerState across providers (Claude -> Codex): chooseModel leaves stale providerInstanceId="claude".
+        val codexOption = initial.availableModels.first { it.id == "gpt-5" }
+        val pickerSelection = ModelPickerState(original = initial.selectedModel!!, draft = initial.selectedModel!!)
+            .chooseModel(codexOption)
+            .committedSelection()!!
+        assertEquals("Repro: ModelPickerState retains old providerInstanceId", "claude", pickerSelection.providerInstanceId)
+        assertEquals("gpt-5", pickerSelection.modelId)
+
+        val updated = svc.selectModel(pickerSelection) as M4CResult.Success
+        val sentModel = JSONObject(bridge.sentRpcs.last { it.method == "update_bot" }.paramsJson)
+            .getJSONObject("defaultModelSelection")
+        assertEquals("Cross-provider switch MUST resolve owning providerInstanceId='codex'", "codex", sentModel.getString("instanceId"))
+        assertEquals("gpt-5", sentModel.getString("model"))
+        assertEquals("codex", updated.value.selectedModel?.providerInstanceId)
+
+        // Host emits matching bot_changed -> clears localModelOverride; MUST NOT revert to stale thread.created claude-opus-4!
+        bridge.emitInboundFrame(
+            "env-hub-1",
+            "pen-env-hub-1-1",
+            JSONObject()
+                .put("type", "bot_changed")
+                .put("subId", "cards-1")
+                .put(
+                    "bot",
+                    JSONObject()
+                        .put("botId", "goat")
+                        .put("role", "main")
+                        .put("name", "GOAT")
+                        .put("purpose", "Main assistant")
+                        .put("sessionThreadId", "thr-bot-main")
+                        .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+                        .put(
+                            "defaultModelSelection",
+                            JSONObject()
+                                .put("instanceId", "codex")
+                                .put("model", "gpt-5")
+                                .put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", "high"))),
+                        ),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        val afterBotChanged = (svc.refreshFromLocalState() as M4CResult.Success).value
+        assertEquals("Model must stay gpt-5 after bot_changed clears localModelOverride", "gpt-5", afterBotChanged.selectedModel?.modelId)
+        assertEquals("Provider must stay codex after bot_changed", "codex", afterBotChanged.selectedModel?.providerInstanceId)
+    }
+
+    @Test
+    fun r1_remotePoolHubRoutesLiveThreadEventsStreamingDeltasReconnectAndAvoidsForbiddenMachineOnClosedRpcs() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "list_bots" -> true to JSONObject().put(
+                    "bots",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("botId", "goat")
+                            .put("role", "main")
+                            .put("name", "Pool GOAT")
+                            .put("purpose", "Pooled main bot")
+                            .put("sessionThreadId", "thr-pool-main")
+                            .put("face", JSONObject().put("shape", "goat").put("color", "#64748B").put("goat", true))
+                            .put("defaultModelSelection", JSONObject().put("instanceId", "claude").put("model", "claude-opus-4")),
+                    ),
+                ).toString()
+                "read_page" -> true to JSONObject().put("lines", JSONArray()).toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val secClient = attachLiveHub(bridge, dispatcher, envId = "env-sec", label = "MacBook Air")
+        bridge.emitInboundFrame(
+            "env-sec",
+            "pen-env-sec-1",
+            JSONObject()
+                .put("type", "host_status")
+                .put("contractsVersion", 2)
+                .put(
+                    "poolOwner",
+                    JSONObject()
+                        .put("v", 1)
+                        .put("clusterId", "cls-pool-1")
+                        .put("generation", "4")
+                        .put("rosterRevision", "9")
+                        .put("nodeId", "hub-mac-studio")
+                        .put("phase", "ready")
+                        .put("roster", JSONObject().put("hub-mac-studio/goat", "goat")),
+                )
+                .put("poolMain", JSONObject().put("botId", "goat").put("nodeId", "hub-mac-studio"))
+                .toString(),
+        )
+        runCurrent()
+
+        val remoteSvc = secClient.goatBotFull(botId = null, rosterEnvironmentId = "hub-mac-studio")
+        var observedUpdates = 0
+        val collector = backgroundScope.launch(dispatcher) {
+            remoteSvc.observeUpdates().collect { observedUpdates += 1 }
+        }
+        runCurrent()
+
+        remoteSvc.loadSnapshot()
+        runCurrent()
+
+        // Closed-schema RPCs (list_scheduled_tasks / list_bot_notes / list_bot_work) MUST NOT be sent with machine!
+        assertFalse("Must never send list_scheduled_tasks on remote Hub", bridge.sentRpcs.any { it.method == "list_scheduled_tasks" })
+        assertFalse("Must never send list_bot_notes on remote Hub", bridge.sentRpcs.any { it.method == "list_bot_notes" })
+        assertFalse("Must never send list_bot_work on remote Hub", bridge.sentRpcs.any { it.method == "list_bot_work" })
+        assertTrue("Remote Hub load must subscribe_providers for target nodeId", bridge.sentSubscriptions.any {
+            it.topic == "subscribe_providers" &&
+                it.paramsJson?.let { raw -> JSONObject(raw).optJSONObject("machine")?.optString("nodeId") } == "hub-mac-studio"
+        })
+
+        // 1. Forwarded remote Pool Hub thread_event with `machine: { nodeId: "hub-mac-studio" }` must land in hub-mac-studio::thr-pool-main and fire observeUpdates().
+        val beforeEventUpdates = observedUpdates
+        bridge.emitInboundFrame(
+            "env-sec",
+            "pen-env-sec-1",
+            JSONObject()
+                .put("type", "thread_event")
+                .put("threadId", "thr-pool-main")
+                .put("machine", JSONObject().put("nodeId", "hub-mac-studio"))
+                .put(
+                    "line",
+                    JSONObject()
+                        .put("seq", 40L)
+                        .put("type", "item.completed")
+                        .put("at", "2026-12-20T09:00:00Z")
+                        .put(
+                            "item",
+                            JSONObject()
+                                .put("id", "msg-pool-reply-1")
+                                .put("type", "assistant_message")
+                                .put("text", "**Remote Pool Hub reply** delivered!"),
+                        ),
+                )
+                .toString(),
+        )
+        runCurrent()
+
+        assertTrue("observeUpdates() must emit on remote Pool Hub thread_event", observedUpdates > beforeEventUpdates)
+        val afterEvent = (remoteSvc.refreshFromLocalState() as M4CResult.Success).value
+        assertEquals(1, afterEvent.entries.filterIsInstance<GoatBotEntry.Bot>().size)
+        assertEquals("**Remote Pool Hub reply** delivered!", afterEvent.entries.filterIsInstance<GoatBotEntry.Bot>().single().text)
+
+        // 2. Streaming delta (VISIBLE_THREAD_DELTA) must also trigger observeUpdates() even though streamingDeltaFlows started empty!
+        val beforeDeltaUpdates = observedUpdates
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 2L,
+                kind = NativeChangeKind.VISIBLE_THREAD_DELTA,
+                environmentId = "hub-mac-studio",
+                threadId = "thr-pool-main",
+                itemId = "stream-item-1",
+                text = "Streaming chunk...",
+                isFinal = false,
+            ),
+        )
+        runCurrent()
+        assertTrue("observeUpdates() must emit on lazily-created streamingDeltaFlows", observedUpdates > beforeDeltaUpdates)
+        val afterDelta = (remoteSvc.refreshFromLocalState() as M4CResult.Success).value
+        assertTrue(afterDelta.entries.filterIsInstance<GoatBotEntry.Bot>().any { it.text.contains("Streaming chunk...") })
+
+        // 3. Reconnect with a new socketId must re-subscribe subscribe_thread and re-fetch read_page.
+        val subsBeforeReconnect = bridge.sentSubscriptions.count { it.topic == "subscribe_thread" }
+        val pagesBeforeReconnect = bridge.sentRpcs.count { it.method == "read_page" }
+        bridge.emitChange(
+            NativeClientChange(
+                revision = 3L,
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "env-sec",
+                socketId = "pen-env-sec-2",
+                attachmentEpoch = 2L,
+                connected = true,
+            ),
+        )
+        runCurrent()
+        remoteSvc.loadSnapshot()
+        runCurrent()
+        assertTrue("Reconnect must re-subscribe remote subscribe_thread", bridge.sentSubscriptions.count { it.topic == "subscribe_thread" } > subsBeforeReconnect)
+        assertTrue("Reconnect must re-fetch remote read_page", bridge.sentRpcs.count { it.method == "read_page" } > pagesBeforeReconnect)
+
+        collector.cancel()
+    }
+
+    @Test
+    fun r1_remotePoolHubAvatarFetchAppendsMachineQueryParam() = runTest {
+        val png = samplePngBytes()
+        val host = PersistedPairedHost(
+            environmentId = "env-sec",
+            label = "MacBook Air",
+            nodeId = "node-sec",
+            remoteNoisePubB64 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            deviceId = "dev-phone-1",
+            relays = listOf("wss://relay.example.test"),
+            direct = emptyList(),
+            routeKind = ConnectionRouteKind.PEN_RELAY,
+        )
+        val identity = PenPhoneIdentityRecord("phone", "p", "s", "k")
+        val requestedPaths = mutableListOf<String>()
+        val http = LivePenHttp(
+            channel = PenChannel.DEV,
+            hostFor = { if (it == "env-sec") host else null },
+            identityFor = { identity },
+            socketFor = { if (it == "env-sec") "sock-sec" else null },
+            execute = { req, _ ->
+                requestedPaths.add(req.getString("path"))
+                File(req.getString("sinkPath")).writeBytes(png)
+                JSONObject().put("status", 200).put("bytesWritten", png.size.toLong())
+            },
+        )
+        val fetched = http.image("env-sec", sampleAvatarPath, machineNodeId = "hub-mac-studio")
+        assertArrayEquals(png, fetched)
+        assertEquals(
+            "$sampleAvatarPath?machine=hub-mac-studio",
+            requestedPaths.single(),
+        )
     }
 }

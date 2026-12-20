@@ -48,8 +48,9 @@ internal class LiveGoatBotFullService(
 
     private val hiddenSuggestions = linkedSetOf<GoatBotSuggestionId>()
     private val remoteProfilesByKey = ConcurrentHashMap<String, List<LiveBotProfile>>()
-    private val subscribedRemoteThreads = ConcurrentHashMap.newKeySet<String>()
-    private val loadedPageThreads = ConcurrentHashMap.newKeySet<String>()
+    private val subscribedRemoteThreadSockets = ConcurrentHashMap<String, String>()
+    private val loadedPageThreadSockets = ConcurrentHashMap<String, String>()
+    private val subscribedRemoteProviderSockets = ConcurrentHashMap<String, String>()
     private val uploadedAttachments = ConcurrentHashMap<String, JSONObject>()
     private val optimisticMessages = ArrayList<OptimisticBotMessage>()
     private val activeScopedThreadFlow = MutableStateFlow<String?>(null)
@@ -144,23 +145,26 @@ internal class LiveGoatBotFullService(
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
 
     private suspend fun ensureThreadLoaded(route: BotTargetRoute, rawTid: String, forceReadPage: Boolean) {
-        val transport = route.transportEnvId ?: return
-        if (!runtime.isConnected(transport)) return
         val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         activeScopedThreadFlow.value = scopedKey
+        val transport = route.transportEnvId ?: return
+        if (!runtime.isConnected(transport)) return
+        val socketId = runtime.resolveAttachedSocket(transport)?.socketId ?: return
         if (!route.isRemoteHub) {
             runtime.ensureThreadSubscribed(HostScopedThreadId(transport, rawTid))
-        } else if (subscribedRemoteThreads.add(scopedKey)) {
+        } else if (subscribedRemoteThreadSockets.put(scopedKey, socketId) != socketId) {
             val subParams = JSONObject().put("threadId", rawTid).withRoute(route, runtime, includeExpectedPoolOwner = false)
             runtime.subscribeOnHost("bot-thread:$scopedKey", transport, LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD, subParams)
         }
-        if (forceReadPage || loadedPageThreads.add(scopedKey)) {
-            fetchReadPageIntoFlow(route, rawTid, scopedKey)
+        if (forceReadPage || loadedPageThreadSockets.put(scopedKey, socketId) != socketId) {
+            if (!fetchReadPageIntoFlow(route, rawTid, scopedKey)) {
+                loadedPageThreadSockets.remove(scopedKey, socketId)
+            }
         }
     }
 
-    private suspend fun fetchReadPageIntoFlow(route: BotTargetRoute, rawTid: String, scopedKey: String) {
-        val transport = route.transportEnvId ?: return
+    private suspend fun fetchReadPageIntoFlow(route: BotTargetRoute, rawTid: String, scopedKey: String): Boolean {
+        val transport = route.transportEnvId ?: return false
         val params = JSONObject()
             .put("threadId", rawTid)
             .put("before", MAX_SAFE_WIRE_INTEGER)
@@ -188,7 +192,9 @@ internal class LiveGoatBotFullService(
                     isOffline = !runtime.isConnected(transport),
                 )
             }
+            return true
         }
+        return false
     }
 
     private fun resolveAvailableModels(route: BotTargetRoute): List<ComposerModelOption> {
@@ -212,32 +218,57 @@ internal class LiveGoatBotFullService(
         val profile = resolveProfile(route, refreshRemote = route.isRemoteHub && connected)
         val botKey = resolvedBotId(route, profile)
         val rawTid = activeRawThreadId(route, profile)
+        if (rawTid != null) {
+            activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
+        }
         if (connected && rawTid != null) {
             ensureThreadLoaded(route, rawTid, forceReadPage = forceReadPage)
         }
         if (connected) {
             val activeTransport = transport!!
-            val notesRes = runtime.performCanonicalRpc(
-                activeTransport,
-                "list_bot_notes",
-                JSONObject().put("botId", botKey).withRoute(route, runtime, includeExpectedPoolOwner = false),
-                freshCid(),
-            )
-            if (notesRes is CoreValueResult.Success) cachedNotes = LiveGoatBotFullSupport.parseNotes(notesRes.value)
-            val workRes = runtime.performCanonicalRpc(
-                activeTransport,
-                "list_bot_work",
-                JSONObject().put("botId", botKey).withRoute(route, runtime, includeExpectedPoolOwner = false),
-                freshCid(),
-            )
-            if (workRes is CoreValueResult.Success) cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(workRes.value)
-            val schedRes = runtime.performCanonicalRpc(
-                activeTransport,
-                "list_scheduled_tasks",
-                JSONObject().withRoute(route, runtime, includeExpectedPoolOwner = false),
-                freshCid(),
-            )
-            if (schedRes is CoreValueResult.Success) cachedRoutines = LiveGoatBotFullSupport.parseRoutines(schedRes.value)
+            if (route.isRemoteHub) {
+                // Closed-schema metadata RPCs (`list_scheduled_tasks`, `list_bot_notes`, `list_bot_work`)
+                // do not accept `machine`; avoid querying the secondary's local metadata for a remote Hub bot.
+                cachedNotes = emptyList()
+                cachedWorkTasks = emptyList()
+                cachedRoutines = emptyList()
+                val targetNode = route.targetNodeId?.takeIf { it.isNotBlank() }
+                val socketId = runtime.resolveAttachedSocket(activeTransport)?.socketId
+                if (targetNode != null && socketId != null) {
+                    val providerKey = "$activeTransport|$targetNode"
+                    if (subscribedRemoteProviderSockets.put(providerKey, socketId) != socketId) {
+                        val subParams = JSONObject().put("machine", runtime.machineRefJson(targetNode))
+                        runtime.subscribeOnHost(
+                            "bot-providers:$providerKey",
+                            activeTransport,
+                            LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS,
+                            subParams,
+                        )
+                    }
+                }
+            } else {
+                val notesRes = runtime.performCanonicalRpc(
+                    activeTransport,
+                    "list_bot_notes",
+                    JSONObject().put("botId", botKey),
+                    freshCid(),
+                )
+                if (notesRes is CoreValueResult.Success) cachedNotes = LiveGoatBotFullSupport.parseNotes(notesRes.value)
+                val workRes = runtime.performCanonicalRpc(
+                    activeTransport,
+                    "list_bot_work",
+                    JSONObject().put("botId", botKey),
+                    freshCid(),
+                )
+                if (workRes is CoreValueResult.Success) cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(workRes.value)
+                val schedRes = runtime.performCanonicalRpc(
+                    activeTransport,
+                    "list_scheduled_tasks",
+                    JSONObject(),
+                    freshCid(),
+                )
+                if (schedRes is CoreValueResult.Success) cachedRoutines = LiveGoatBotFullSupport.parseRoutines(schedRes.value)
+            }
         }
         return M4CResult.Success(buildSnapshot(route, profile))
     }
@@ -252,9 +283,13 @@ internal class LiveGoatBotFullService(
         val online = connected || host?.isOnline == true
         val rawTid = activeRawThreadId(route, profile)
         val scopedKey = rawTid?.let { HostScopedThreadId.format(route.effectiveEnvId, it) }
+        if (scopedKey != null) activeScopedThreadFlow.value = scopedKey
         val availableModels = resolveAvailableModels(route)
+        val primarySessionTid = profile?.session?.takeIf { it.isNotBlank() }?.let(LiveGoatBotFullSupport::stripRawThreadId)
+        val isPrimarySessionThread = rawTid == null || primarySessionTid == null || rawTid == primarySessionTid
         val selectedModel = LiveGoatBotFullSupport.resolveSelectedModel(
             scopedKey = scopedKey,
+            isPrimarySessionThread = isPrimarySessionThread,
             profile = profile,
             availableModels = availableModels,
             runtime = runtime,
@@ -431,8 +466,10 @@ internal class LiveGoatBotFullService(
 
     override suspend fun resolveProposal(proposalId: String, accept: Boolean): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
+        if (route.isRemoteHub) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Resolving bot proposals requires connecting directly to the Hub computer."))
+        }
         val params = JSONObject().put("proposalId", proposalId).put("accept", accept)
-            .withRoute(route, runtime, includeExpectedPoolOwner = false)
         return rpcThenSnapshot(route.transportEnvId, "resolve_bot_proposal", params)
     }
 
@@ -483,7 +520,7 @@ internal class LiveGoatBotFullService(
         val profile = resolveProfile(route, refreshRemote = false)
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
             .put("action", JSONObject().put("op", op))
-            .withRoute(route, runtime, includeExpectedPoolOwner = true)
+            .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
         return when (val res = runtime.performCanonicalRpc(route.transportEnvId, "bot_chat_tab", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
@@ -500,7 +537,7 @@ internal class LiveGoatBotFullService(
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = false)
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
-            .withRoute(route, runtime, includeExpectedPoolOwner = true)
+            .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
         return rpcThenSnapshot(route.transportEnvId, "reset_bot_memory", params)
     }
 
@@ -514,12 +551,15 @@ internal class LiveGoatBotFullService(
 
     override suspend fun createRoutine(prompt: String): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
+        if (route.isRemoteHub) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Creating routines requires connecting directly to the Hub computer."))
+        }
         val trimmed = prompt.trim()
         val params = JSONObject().apply {
             put("prompt", trimmed.ifEmpty { "Scheduled check-in" })
             trimmed.take(48).takeIf { it.isNotEmpty() }?.let { put("title", it) }
             put("schedule", JSONObject().put("type", "fixed_time").put("timeOfDay", "09:00"))
-        }.withRoute(route, runtime, includeExpectedPoolOwner = false)
+        }
         return rpcThenSnapshot(route.transportEnvId, "create_scheduled_task", params)
     }
 
@@ -530,7 +570,18 @@ internal class LiveGoatBotFullService(
         val profile = resolveProfile(route, refreshRemote = false)
         val modelId = selection.modelId.trim()
         if (modelId.isEmpty()) return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model."))
-        val inst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
+        val available = resolveAvailableModels(route)
+        val matchingOptions = available.filter { it.id == modelId }
+        val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
+        // ComposerModelPickerSheet retains the previous providerInstanceId when switching across
+        // providers; prefer an option in the catalog that actually owns `modelId`.
+        val inst = when {
+            matchingOptions.isNotEmpty() -> {
+                matchingOptions.firstOrNull { it.providerInstanceId == requestedInst }?.providerInstanceId
+                    ?: matchingOptions.firstOrNull { !it.providerInstanceId.isNullOrBlank() }?.providerInstanceId
+            }
+            else -> requestedInst
+        }
             ?: route.targetNodeId?.let { runtime.frames.usageAndCatalog.providerInstanceId(it, modelId) }
             ?: runtime.frames.usageAndCatalog.providerInstanceId(transport, modelId)
             ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Choose an available model on this computer."))
@@ -540,9 +591,10 @@ internal class LiveGoatBotFullService(
                 put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", wireEffort)))
             }
         }
+        // Direct Pool Hub rejects `expectedPoolOwner` without `machine` (`stray_expected_owner`).
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
             .put("defaultModelSelection", modelObj)
-            .withRoute(route, runtime, includeExpectedPoolOwner = true)
+            .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
         return when (val res = runtime.performCanonicalRpc(transport, "update_bot", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
@@ -558,6 +610,11 @@ internal class LiveGoatBotFullService(
                     )
                 } else {
                     selection.copy(providerInstanceId = inst)
+                }
+                val activeTid = activeRawThreadId(route, parsedBot ?: profile)
+                if (activeTid != null) {
+                    val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, activeTid)
+                    runtime.frames.threadModels.apply(scopedKey, JSONObject().put("modelSelection", modelObj))
                 }
                 if (route.isRemoteHub && parsedBot != null && !route.targetNodeId.isNullOrBlank()) {
                     val key = "$transport|${route.targetNodeId}"
@@ -592,8 +649,12 @@ internal class LiveGoatBotFullService(
         val route = resolveRoute()
         val transport = route.transportEnvId ?: return null
         if (!runtime.isConnected(transport)) return null
+        val machineNodeId = route.targetNodeId?.takeIf { route.isRemoteHub && it.isNotBlank() }
+        val cacheEnvId = route.effectiveEnvId ?: transport
         return try {
-            avatarCache.getOrFetch(transport, url) { http.image(transport, url) }
+            avatarCache.getOrFetch(cacheEnvId, url) {
+                http.image(transport, url, machineNodeId = machineNodeId)
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -605,10 +666,17 @@ internal class LiveGoatBotFullService(
     override fun observeUpdates(): Flow<Unit> = activeScopedThreadFlow.flatMapLatest { scopedKey ->
         val baseFlows = mutableListOf<Flow<Unit>>(
             runtime.frames.botRoster.machines.drop(1).map { Unit },
+            runtime.frames.usageAndCatalog.providersVersion.drop(1).map { Unit },
         )
         if (scopedKey != null) {
-            runtime.threadFlows[scopedKey]?.let { baseFlows.add(it.drop(1).map { Unit }) }
-            runtime.streamingDeltaFlows[scopedKey]?.let { baseFlows.add(it.drop(1).map { Unit }) }
+            val threadFlow = runtime.threadFlows.getOrPut(scopedKey) {
+                MutableStateFlow(runtime.defaultThreadSnapshot(scopedKey))
+            }
+            val deltaFlow = runtime.streamingDeltaFlows.getOrPut(scopedKey) {
+                MutableStateFlow("")
+            }
+            baseFlows.add(threadFlow.drop(1).map { Unit })
+            baseFlows.add(deltaFlow.drop(1).map { Unit })
         }
         merge(*baseFlows.toTypedArray())
     }

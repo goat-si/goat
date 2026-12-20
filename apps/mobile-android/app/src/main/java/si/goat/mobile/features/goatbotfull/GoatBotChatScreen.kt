@@ -303,84 +303,89 @@ private fun GoatBotChatHeader(
                 tint = colors.foreground,
             )
         }
-        Box(
-            modifier = Modifier
-                .weight(1f, fill = false)
-                .heightIn(min = GoatTokens.MinTouchTarget)
-                .clickable(role = Role.Button, onClick = onOpenHome)
-                .semantics {
-                    contentDescription = botName
-                    stateDescription = "Opens $botName's home"
-                },
-            contentAlignment = Alignment.CenterStart,
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = colors.groupedCard,
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    GoatBotFaceMark(
-                        size = 26.dp,
-                        botName = botName,
-                        isMember = isMember,
-                        avatar = avatar,
-                        avatarColor = avatarColor,
-                        avatarImageUrl = avatarImageUrl,
-                        avatarCrop = avatarCrop,
-                        loadAvatarImage = loadAvatarImage,
-                    )
-                    Text(
-                        text = botName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.foreground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.widthIn(max = 172.dp),
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
-        }
-        if (visibility.showNewChat) {
             Box(
                 modifier = Modifier
-                    .size(GoatTokens.MinTouchTarget)
-                    .alpha(if (switchingChat) 0.5f else 1f)
-                    .clickable(enabled = !switchingChat, role = Role.Button, onClick = onNewChat)
-                    .semantics { contentDescription = "New chat" },
-                contentAlignment = Alignment.Center,
+                    .weight(1f, fill = false)
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .clickable(role = Role.Button, onClick = onOpenHome)
+                    .semantics {
+                        contentDescription = botName
+                        stateDescription = "Opens $botName's home"
+                    },
+                contentAlignment = Alignment.CenterStart,
             ) {
                 Surface(
-                    modifier = Modifier.size(36.dp),
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(50),
                     color = colors.groupedCard,
                     tonalElevation = 0.dp,
                     shadowElevation = 0.dp,
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
+                    Row(
+                        modifier = Modifier.padding(start = 6.dp, end = 12.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        GoatBotFaceMark(
+                            size = 26.dp,
+                            botName = botName,
+                            isMember = isMember,
+                            avatar = avatar,
+                            avatarColor = avatarColor,
+                            avatarImageUrl = avatarImageUrl,
+                            avatarCrop = avatarCrop,
+                            loadAvatarImage = loadAvatarImage,
+                        )
+                        Text(
+                            text = botName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.foreground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 188.dp),
+                        )
                         Icon(
-                            imageVector = Icons.Rounded.Add,
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
                             contentDescription = null,
-                            tint = colors.foreground,
-                            modifier = Modifier.size(18.dp),
+                            tint = colors.foregroundMuted,
+                            modifier = Modifier.size(16.dp),
                         )
                     }
                 }
             }
+            if (visibility.showNewChat) {
+                Box(
+                    modifier = Modifier
+                        .size(GoatTokens.MinTouchTarget)
+                        .alpha(if (switchingChat) 0.5f else 1f)
+                        .clickable(enabled = !switchingChat, role = Role.Button, onClick = onNewChat)
+                        .semantics { contentDescription = "New chat" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Surface(
+                        modifier = Modifier.size(36.dp),
+                        shape = CircleShape,
+                        color = colors.groupedCard,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = colors.foreground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
         }
-        Spacer(modifier = Modifier.weight(1f))
         if (visibility.showReopen) {
             IconButton(
                 onClick = onReopenChat,

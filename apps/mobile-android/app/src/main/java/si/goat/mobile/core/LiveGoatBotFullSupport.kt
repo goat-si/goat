@@ -129,6 +129,7 @@ internal object LiveGoatBotFullSupport {
 
     fun resolveSelectedModel(
         scopedKey: String?,
+        isPrimarySessionThread: Boolean,
         profile: LiveBotProfile?,
         availableModels: List<ComposerModelOption>,
         runtime: LiveGoatCoreClientRuntime,
@@ -145,16 +146,21 @@ internal object LiveGoatBotFullSupport {
         }
         val threadModel = scopedKey?.let { runtime.frames.threadModels.current(it) }
             ?.takeIf { it.modelId.isNotBlank() }
+        val profileSelection = profileModel?.let {
+            ComposerSelection(
+                modelId = it.modelId,
+                modelLabel = it.modelId,
+                effort = it.reasoningEffort,
+                providerInstanceId = it.instanceId,
+            )
+        }
+        val authoritative = if (isPrimarySessionThread) {
+            profileSelection ?: threadModel
+        } else {
+            threadModel ?: profileSelection
+        }
         val base = localOverride
-            ?: threadModel
-            ?: profileModel?.let {
-                ComposerSelection(
-                    modelId = it.modelId,
-                    modelLabel = it.modelId,
-                    effort = it.reasoningEffort,
-                    providerInstanceId = it.instanceId,
-                )
-            }
+            ?: authoritative
             ?: availableModels.firstOrNull()?.let {
                 ComposerSelection(
                     modelId = it.id,
