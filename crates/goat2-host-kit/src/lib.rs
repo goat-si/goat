@@ -59,6 +59,9 @@ pub mod staging;
 pub mod stall;
 pub mod startup;
 pub mod stranded_queue;
+pub mod stream_retry_recovery;
+#[cfg(test)]
+mod stream_retry_recovery_tests;
 pub mod swap_exchange;
 pub mod thermal;
 pub mod title_messages;

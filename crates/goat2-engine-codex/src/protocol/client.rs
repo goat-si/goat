@@ -510,6 +510,8 @@ pub struct ThreadOptions {
     /// The Codex version from `initialize`'s user agent; None leaves out the subagent keys older
     /// Codex rejects.
     pub codex_version: Option<String>,
+    /// Native background pre-compaction config overrides (`crate::compaction`).
+    pub async_compaction_config: Map<String, Value>,
     /// Strict MCP-only sandbox mode (used by Agentic Dreaming): disables all user MCP servers,
     /// shell/plugin/hook/app features, `goat-direct`, and restricts `mcp_servers.goat` strictly
     /// to these tool names.
@@ -641,6 +643,7 @@ impl ThreadOptions {
             )
             .config,
         );
+        config.extend(self.async_compaction_config.clone());
         // Expose the active GOAT thread id to Codex shell commands without legacy env names.
         if let Some(thread_id) = self.thread_id.as_deref().filter(|id| !id.trim().is_empty()) {
             config.insert(

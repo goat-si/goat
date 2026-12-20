@@ -122,7 +122,7 @@ impl Actor {
         let fence = self.host.fence_lock(&self.id);
         let fenced = fence.lock_owned().await;
         self.host.inner.screen.supervisor().cancel(self.id.as_str());
-        let Phase::Running(run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
+        let Phase::Running(mut run) = std::mem::replace(&mut self.phase, Phase::Idle) else {
             return;
         };
         // The host stopped the turn because the provider did not recover: the run failed.
@@ -213,6 +213,9 @@ impl Actor {
         // Text the run streamed for an item that never completed (Stop, failure, engine exit) is
         // kept in the run as an interrupted item, as v1 keeps the cut-off text in the interrupted
         // turn; otherwise it would vanish on reload (deltas are never stored).
+        for redundant in run.retry_recovery.unfinished_retirements() {
+            self.host.stream_done(&self.id, &redundant);
+        }
         let now = crate::util::now_rfc3339();
         let cut: Vec<ItemCompleted> = self
             .host
@@ -638,7 +641,7 @@ impl Actor {
         }
         self.host.forget_wait_mode(&run.run_id);
         let run_id = run.run_id.clone();
-        let steers = run.steers.clone();
+        let steers = (*run.steers).clone();
         drop(run);
         let status = match outcome {
             RunOutcome::Completed => ChildResultStatus::Completed,
