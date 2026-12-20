@@ -89,7 +89,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     var cachedPullRequests: [String: PrSummaryItem] = [:]
     var cachedReviewCommentsList: [PrReviewCommentItem] = []
     var outboxEmptyConfirmedEnvs: Set<String> = []
-    var outboxDirtyEnvs: Set<String> = []
+    var outboxGenerationByEnv: [String: UInt64] = [:]
+    var botHydrationGraceNanoseconds: UInt64 = 250_000_000
     var drainBatchActive: Bool = false
     var drainPendingWorkspaceNotification: Bool = false
     var drainPendingTerminalsNotification: Bool = false
@@ -212,19 +213,41 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             _ = try? connectMachineSocket(machine)
         }
 
-        let shellCards: [NativeShellCardRecord]
-        if frames.hasLiveThreads() {
-            shellCards = []
-        } else {
-            lock.withLock { perfShellCardsQueryCount &+= 1 }
-            shellCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
-        }
-
         // Hydrate bots asynchronously in bounded background tasks so `loadWorkspaceSnapshot()`
-        // returns immediately (<5ms) on steady state instead of stalling across 19+ machines.
+        // returns promptly (<=250ms grace window for LAN/tests, <1ms once cached) instead of stalling across 19+ machines.
         await scheduleBackgroundBotHydrationIfNeeded()
 
-        return buildWorkspaceSnapshot(shellCards: shellCards)
+        return buildWorkspaceSnapshot(shellCards: nil)
+    }
+
+    private final class SingleShotSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var signaled = false
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        func signal() {
+            let cont: CheckedContinuation<Void, Never>? = lock.withLock {
+                guard !signaled else { return nil }
+                signaled = true
+                let pending = continuation
+                continuation = nil
+                return pending
+            }
+            cont?.resume()
+        }
+
+        func wait() async {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                let shouldResumeNow = lock.withLock { () -> Bool in
+                    if signaled { return true }
+                    continuation = cont
+                    return false
+                }
+                if shouldResumeNow {
+                    cont.resume()
+                }
+            }
+        }
     }
 
     private func scheduleBackgroundBotHydrationIfNeeded() async {
@@ -336,17 +359,28 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         if !hydrationTasks.isEmpty {
             let pendingTasks = hydrationTasks
-            // Single shared 250ms grace window so fast/LAN/test responses appear in the first snapshot
-            // while slow 19-machine WAN networks finish in the background and post notifyWorkspaceChanged().
-            await withTaskGroup(of: Void.self) { group in
-                group.addTask {
-                    for task in pendingTasks {
-                        await task.value
-                    }
+            let graceNs = lock.withLock { botHydrationGraceNanoseconds }
+            let signal = SingleShotSignal()
+            // True non-blocking race: returns as soon as either all fast/LAN hydration tasks finish
+            // or the grace timer expires, while slow WAN RPCs continue in background and notify on completion.
+            let timerTask = Task.detached(priority: .utility) {
+                if graceNs > 0 {
+                    try? await Task.sleep(nanoseconds: graceNs)
                 }
-                group.addTask { try? await Task.sleep(nanoseconds: 250_000_000) }
-                _ = await group.next()
-                group.cancelAll()
+                signal.signal()
+            }
+            Task.detached(priority: .utility) {
+                for task in pendingTasks {
+                    await task.value
+                }
+                timerTask.cancel()
+                signal.signal()
+            }
+            await withTaskCancellationHandler {
+                await signal.wait()
+            } onCancel: {
+                timerTask.cancel()
+                signal.signal()
             }
         }
     }
@@ -413,7 +447,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             reconnectAttemptByEnv.removeValue(forKey: id)
             revokedEnvIDs.remove(id)
             outboxEmptyConfirmedEnvs.remove(id)
-            outboxDirtyEnvs.remove(id)
+            outboxGenerationByEnv[id] = (outboxGenerationByEnv[id] ?? 0) &+ 1
             if activeMachineID == id { activeMachineID = machineOrder.first }
             if lastConnectorsEnvironmentID == id { lastConnectorsEnvironmentID = nil }
             var socks: [String] = []

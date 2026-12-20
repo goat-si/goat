@@ -16,6 +16,7 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         private var _shellSummaryCalls = 0
         private var _listOutboxCalls = 0
         private var _rpcCountsByMethod: [String: Int] = [:]
+        private var _capturedRPCRequests: [(environmentID: String, method: String, requestID: String)] = []
         private var _inboundHandler: (@Sendable (String, String, String) -> Void)?
         private var _wakeCallbacks: [UInt64: @Sendable () -> Void] = [:]
         private var _nextWakeToken: UInt64 = 1
@@ -25,6 +26,9 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         var shellSummaryCalls: Int { lock.withLock { _shellSummaryCalls } }
         var listOutboxCalls: Int { lock.withLock { _listOutboxCalls } }
         func rpcCalls(for method: String) -> Int { lock.withLock { _rpcCountsByMethod[method] ?? 0 } }
+        var capturedRPCRequests: [(environmentID: String, method: String, requestID: String)] {
+            lock.withLock { _capturedRPCRequests }
+        }
 
         func resetCounts() {
             lock.withLock {
@@ -32,6 +36,7 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
                 _shellSummaryCalls = 0
                 _listOutboxCalls = 0
                 _rpcCountsByMethod.removeAll()
+                _capturedRPCRequests.removeAll()
             }
         }
 
@@ -79,8 +84,11 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         func closeManagedSocket(socketID: String, reason: String) { inner.closeManagedSocket(socketID: socketID, reason: reason) }
         func sendRawText(socketID: String, text: String) throws { try inner.sendRawText(socketID: socketID, text: text) }
         func sendRpcRequest(socketID: String, environmentID: String, method: String, paramsJSON: String, clientRequestID: String?, timeoutMs: UInt64?) throws -> String {
-            lock.withLock { _rpcCountsByMethod[method, default: 0] += 1 }
             let reqID = try inner.sendRpcRequest(socketID: socketID, environmentID: environmentID, method: method, paramsJSON: paramsJSON, clientRequestID: clientRequestID, timeoutMs: timeoutMs)
+            lock.withLock {
+                _rpcCountsByMethod[method, default: 0] += 1
+                _capturedRPCRequests.append((environmentID: environmentID, method: method, requestID: reqID))
+            }
             if method == "thread_pull_request" {
                 enqueueChangeBatch([.rpcResponseReceived(
                     environmentID: environmentID,
@@ -619,5 +627,137 @@ final class LiveTF5iOSPerfOptTests: XCTestCase {
         XCTAssertEqual(InlineMarkdownParser.cacheStats().count, 0)
         XCTAssertEqual(MarkdownBlockParser.cacheStats().count, 0)
         XCTAssertEqual(BotStatusLinePlainLineCache.count, 0)
+    }
+
+    // MARK: - 7. C-Gate R1 Regressions (Non-Blocking Bot Grace, Outbox Generation ABA, Bot Markdown Ink)
+
+    func testStalledBotHydrationRPCDoesNotBlockWorkspaceSnapshotBeyondGraceWindow() async throws {
+        let bridge = CountingPerfBridge()
+        let store = NativePairedMachineStore(backend: InMemoryKeychainForRealHub())
+        let envID = "env-slow-wan"
+        store.savePairedMachines([
+            PersistedPairedMachineRecord(
+                environmentID: envID,
+                nodeID: "node-slow-wan",
+                displayName: "Slow WAN Mac",
+                remoteNoisePubB64: Data(repeating: 0x33, count: 32).base64EncodedString(),
+                relays: ["https://relay.example"],
+                direct: [],
+                hostAddress: "100.64.0.99",
+                routeKindRaw: "pen_relay"
+            ),
+        ])
+        let client = LiveGoatCoreClient(
+            bridge: bridge,
+            identity: .preview,
+            machineStore: store,
+            enableNetworkMonitor: false
+        )
+        client.lock.withLock {
+            client.socketIDByEnv[envID] = "sock-slow-wan"
+            client.connectionStatusByEnv[envID] = .online
+            client.botHydrationGraceNanoseconds = 10_000_000
+        }
+
+        // `CountingPerfBridge` does NOT auto-reply to `list_bots`, simulating a stalled 3s WAN RPC.
+        // With the SingleShotSignal race, `loadWorkspaceSnapshot()` MUST return while `list_bots` is still pending.
+        let snapBeforeReply = try await client.loadWorkspaceSnapshot()
+        XCTAssertTrue(snapBeforeReply.bots.isEmpty, "Initial snapshot returns promptly while slow list_bots is still in flight")
+        let listBotsReqs = bridge.capturedRPCRequests.filter { $0.method == "list_bots" }
+        XCTAssertEqual(listBotsReqs.count, 1, "Background list_bots RPC must have been dispatched")
+        let pendingStillInFlight = client.lock.withLock { client.pendingRPCs[listBotsReqs[0].requestID] != nil }
+        XCTAssertTrue(
+            pendingStillInFlight,
+            "loadWorkspaceSnapshot must return BEFORE the 3s list_bots RPC times out or completes"
+        )
+
+        // When the stalled RPC eventually responds in the background, it updates the cache and notifies workspace.
+        let notifBefore = client.lock.withLock { client.perfWorkspaceNotificationCount }
+        let workspaceNotified = XCTNSNotificationExpectation(name: .goatLiveWorkspaceDidChange)
+        bridge.enqueueChangeBatch([.rpcResponseReceived(
+            environmentID: envID,
+            requestID: listBotsReqs[0].requestID,
+            ok: true,
+            resultJSON: #"{"bots":[{"botId":"bot-wan","name":"WAN Bot","role":"main","purpose":"Remote"}]}"#,
+            errorCode: nil,
+            errorMessage: nil
+        )])
+        await fulfillment(of: [workspaceNotified], timeout: 2.0)
+        let notifAfter = client.lock.withLock { client.perfWorkspaceNotificationCount }
+        XCTAssertGreaterThan(notifAfter, notifBefore, "Late background bot hydration must post workspace notification")
+        let snapAfterReply = try await client.loadWorkspaceSnapshot()
+        XCTAssertEqual(snapAfterReply.bots.map(\.id), ["bot-wan"])
+    }
+
+    func testOutboxGenerationPreventsABARaceAndInvalidatesOnNewThreadEnqueue() async throws {
+        let (client, bridge, envIDs) = make19MachineClient()
+        let envID = envIDs[0]
+        let threadIDs = [HostScopedThreadID.format(environmentID: envID, threadID: "thr-0")]
+
+        // Confirm all 19 machines empty.
+        bridge.resetCounts()
+        _ = try await client.loadThreadListLifecycle(threadIDs: threadIDs)
+        XCTAssertEqual(bridge.listOutboxCalls, 19)
+
+        // Offline new-thread enqueue must invalidate `outboxEmptyConfirmedEnvs` for that environment.
+        client.lock.withLock {
+            client.socketIDByEnv.removeValue(forKey: envID)
+            client.connectionStatusByEnv[envID] = .offline
+        }
+        _ = try await client.enqueueNewThread(
+            NewTaskEnqueueRequest(
+                threadId: "thr-offline-new",
+                commandId: "cmd-offline-1",
+                messageId: "msg-offline-1",
+                createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+                environmentId: envID,
+                projectId: "proj-1",
+                cwd: "/tmp/repo",
+                workspace: NewTaskWorkspaceSelection(mode: .local),
+                currentCheckoutBranch: nil,
+                configuration: ComposerConfiguration(),
+                text: "Start offline task",
+                attachments: []
+            )
+        )
+
+        bridge.resetCounts()
+        let lifecycle = try await client.loadThreadListLifecycle(
+            threadIDs: [HostScopedThreadID.format(environmentID: envID, threadID: "thr-offline-new")]
+        )
+        XCTAssertEqual(bridge.listOutboxCalls, 1, "Offline new-thread enqueue must invalidate outbox cache for that environment")
+        let scopedNew = HostScopedThreadID.format(environmentID: envID, threadID: "thr-offline-new")
+        XCTAssertEqual(lifecycle.lifecycles[scopedNew]?.hasQueuedSend, true)
+
+        // Monotonic generation check: invalidating increments generation even across multiple invalidations.
+        let gen1 = client.lock.withLock { client.outboxGenerationByEnv[envID] ?? 0 }
+        client.invalidateOutboxEmptyCache(for: envID)
+        let gen2 = client.lock.withLock { client.outboxGenerationByEnv[envID] ?? 0 }
+        XCTAssertGreaterThan(gen2, gen1)
+    }
+
+    func testGoatBotInlineMarkdownPreservesHeadingBlockquoteAndCustomInkAttributes() {
+        ThreadInlineMarkdownRenderer.resetAttributedCacheForTesting()
+        let headingFont: Font = .title3.weight(.semibold)
+        let customInk = Color.orange
+        let headingAttr = goatBotInlineMarkdown("Hello", palette: .light, baseFont: headingFont, baseColor: customInk)
+        let bodyAttr = goatBotInlineMarkdown("Hello", palette: .light, baseFont: .callout, baseColor: GoatColorPalette.light.foreground.color)
+        let quoteAttr = goatBotInlineMarkdown(
+            "Hello",
+            palette: .light,
+            baseFont: .callout.italic(),
+            baseColor: GoatColorPalette.light.foregroundMuted.color
+        )
+
+        let headingRun = headingAttr.runs.first
+        let bodyRun = bodyAttr.runs.first
+        let quoteRun = quoteAttr.runs.first
+        XCTAssertEqual(headingRun?.font, headingFont)
+        XCTAssertEqual(headingRun?.foregroundColor, customInk)
+        XCTAssertEqual(bodyRun?.font, .callout)
+        XCTAssertEqual(quoteRun?.font, .callout.italic())
+        XCTAssertEqual(quoteRun?.foregroundColor, GoatColorPalette.light.foregroundMuted.color)
+        XCTAssertNotEqual(headingRun?.font, bodyRun?.font)
+        XCTAssertNotEqual(headingRun?.foregroundColor, bodyRun?.foregroundColor)
     }
 }

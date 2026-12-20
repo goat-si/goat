@@ -20,10 +20,11 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
     public func loadThreadListLifecycle(threadIDs: [String]) async throws -> ThreadListLifecycleSnapshot {
         let now = Date()
         let (envIDs, connectedEnvs, fallbackActiveEnv, envsToQueryOutbox) = lock.withLock {
-            () -> ([String], Set<String>, String?, [String]) in
+            () -> ([String], Set<String>, String?, [(envID: String, generation: UInt64)]) in
             let envs = machineOrder
-            let toQuery = envs.filter { envID in
-                !outboxEmptyConfirmedEnvs.contains(envID)
+            let toQuery = envs.compactMap { envID -> (String, UInt64)? in
+                guard !outboxEmptyConfirmedEnvs.contains(envID) else { return nil }
+                return (envID, outboxGenerationByEnv[envID] ?? 0)
             }
             return (envs, Set(socketIDByEnv.keys), activeMachineID ?? machineOrder.first, toQuery)
         }
@@ -31,8 +32,9 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
         // Snapshot pending local `.threadMessage` outbox sends only for environments that haven't been
         // confirmed empty since the last outbox enqueue/change (eliminating 19× SQLite FFI calls per tick).
         var queuedScopedKeys = Set<String>()
-        var confirmedEmpty: [String] = []
-        for envID in envsToQueryOutbox {
+        var confirmedEmpty: [(envID: String, generation: UInt64)] = []
+        for item in envsToQueryOutbox {
+            let envID = item.envID
             let entries = (try? bridge.listOutbox(environmentID: envID, scopeID: "")) ?? []
             var envHasPending = false
             for entry in entries where entry.kind == .threadMessage
@@ -44,19 +46,17 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
                 envHasPending = true
             }
             if !envHasPending {
-                confirmedEmpty.append(envID)
+                confirmedEmpty.append(item)
             }
         }
         if !confirmedEmpty.isEmpty {
             lock.withLock {
-                for envID in confirmedEmpty {
-                    // Only mark empty if no concurrent enqueue invalidated this env while we queried.
-                    if !outboxDirtyEnvs.contains(envID) {
-                        outboxEmptyConfirmedEnvs.insert(envID)
+                for item in confirmedEmpty {
+                    // Monotonic generation check prevents concurrent-reader ABA races: only mark empty
+                    // if no outbox mutation bumped this environment's generation while we queried SQLite.
+                    if (outboxGenerationByEnv[item.envID] ?? 0) == item.generation {
+                        outboxEmptyConfirmedEnvs.insert(item.envID)
                     }
-                }
-                for envID in confirmedEmpty {
-                    outboxDirtyEnvs.remove(envID)
                 }
             }
         }

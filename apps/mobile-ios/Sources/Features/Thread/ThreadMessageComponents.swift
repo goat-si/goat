@@ -110,6 +110,7 @@ public struct ThreadMessageCardView: View, Equatable {
     public let onAnswerAsk: (String, String) -> Void
     /// Retries a queued message by its outbox id (RN offers Retry under a failed upload); nil hides Retry.
     public let onRetryQueued: ((String) -> Void)?
+    private let hasRetryQueued: Bool
 
     public nonisolated static func == (lhs: ThreadMessageCardView, rhs: ThreadMessageCardView) -> Bool {
         guard lhs.message.askRequest == nil && rhs.message.askRequest == nil else {
@@ -120,6 +121,7 @@ public struct ThreadMessageCardView: View, Equatable {
             && lhs.isDecisionInFlight == rhs.isDecisionInFlight
             && lhs.showsAssistantMeta == rhs.showsAssistantMeta
             && lhs.canReadResponse == rhs.canReadResponse
+            && lhs.hasRetryQueued == rhs.hasRetryQueued
     }
 
     public init(
@@ -142,6 +144,7 @@ public struct ThreadMessageCardView: View, Equatable {
         self.onResolveApproval = onResolveApproval
         self.onAnswerAsk = onAnswerAsk
         self.onRetryQueued = onRetryQueued
+        self.hasRetryQueued = (onRetryQueued != nil)
     }
 
     public var body: some View {

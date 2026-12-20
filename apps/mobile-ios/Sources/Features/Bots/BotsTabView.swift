@@ -136,8 +136,8 @@ public struct BotsTabView: View {
                             machines: machines,
                             loadAvatar: avatarLoader,
                             onOpen: { open($0) },
-                            onPin: { viewModel.pin(botID: $0.id, in: bots) },
-                            onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },
+                            onPin: { viewModel.pin(botID: $0.id, in: workspace.snapshot?.bots ?? []) },
+                            onUnpin: { viewModel.unpin(botID: $0.id, in: workspace.snapshot?.bots ?? []) },
                             onToggleMore: { viewModel.toggleShowAll() }
                         )
                     }

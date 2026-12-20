@@ -223,6 +223,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 return (cached.byMachineAndRaw, cached.metadataByEnvAndRaw)
             }
             var byMachine: [String: [String: ThreadSummary]] = [:]
+            var bestUpdatedMsByMachine: [String: [String: Int64]] = [:]
             var metaByEnv: [String: [String: LiveThreadCardMetadata]] = [:]
             for (envID, envCards) in cardsByEnv {
                 var envMeta: [String: LiveThreadCardMetadata] = [:]
@@ -232,15 +233,35 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     envMeta[raw] = entry.metadata
                     let machineKey = entry.summary.machineID.isEmpty ? envID : entry.summary.machineID
                     var machineMap = byMachine[machineKey] ?? [:]
-                    if machineMap[raw] == nil {
+                    var machineMs = bestUpdatedMsByMachine[machineKey] ?? [:]
+                    if let prevMs = machineMs[raw] {
+                        if entry.updatedMs > prevMs {
+                            machineMap[raw] = entry.summary
+                            machineMs[raw] = entry.updatedMs
+                            byMachine[machineKey] = machineMap
+                            bestUpdatedMsByMachine[machineKey] = machineMs
+                        }
+                    } else {
                         machineMap[raw] = entry.summary
+                        machineMs[raw] = entry.updatedMs
                         byMachine[machineKey] = machineMap
+                        bestUpdatedMsByMachine[machineKey] = machineMs
                     }
                     if machineKey != envID {
                         var transportMap = byMachine[envID] ?? [:]
-                        if transportMap[raw] == nil {
+                        var transportMs = bestUpdatedMsByMachine[envID] ?? [:]
+                        if let prevMs = transportMs[raw] {
+                            if entry.updatedMs > prevMs {
+                                transportMap[raw] = entry.summary
+                                transportMs[raw] = entry.updatedMs
+                                byMachine[envID] = transportMap
+                                bestUpdatedMsByMachine[envID] = transportMs
+                            }
+                        } else {
                             transportMap[raw] = entry.summary
+                            transportMs[raw] = entry.updatedMs
                             byMachine[envID] = transportMap
+                            bestUpdatedMsByMachine[envID] = transportMs
                         }
                     }
                 }

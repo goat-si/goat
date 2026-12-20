@@ -233,11 +233,12 @@ extension LiveGoatCoreClient {
         lock.withLock {
             if let environmentID, !environmentID.isEmpty {
                 outboxEmptyConfirmedEnvs.remove(environmentID)
-                outboxDirtyEnvs.insert(environmentID)
+                outboxGenerationByEnv[environmentID] = (outboxGenerationByEnv[environmentID] ?? 0) &+ 1
             } else {
                 outboxEmptyConfirmedEnvs.removeAll()
-                for envID in machineOrder {
-                    outboxDirtyEnvs.insert(envID)
+                let allKeys = Set(machineOrder).union(outboxGenerationByEnv.keys)
+                for envID in allKeys {
+                    outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
                 }
             }
         }
@@ -265,6 +266,10 @@ extension LiveGoatCoreClient {
                 uploadedAttachmentsByKey.removeAll()
             }
             outboxEmptyConfirmedEnvs.removeAll()
+            let allKeys = Set(machineOrder).union(outboxGenerationByEnv.keys)
+            for envID in allKeys {
+                outboxGenerationByEnv[envID] = (outboxGenerationByEnv[envID] ?? 0) &+ 1
+            }
         }
         fileTreeCache.trimMemory()
         historyPages.clearAll()
@@ -711,13 +716,21 @@ extension LiveGoatCoreClient {
     }
 
     func buildWorkspaceSnapshot(
-        shellCards: [NativeShellCardRecord]
+        shellCards: [NativeShellCardRecord]? = nil
     ) -> WorkspaceSnapshot {
         let liveThreads = frames.liveThreads()
-        let threads: [ThreadSummary] = if !liveThreads.isEmpty {
-            liveThreads
+        let threads: [ThreadSummary]
+        if !liveThreads.isEmpty {
+            threads = liveThreads
         } else {
-            shellCards.map { card in
+            let fallbackCards: [NativeShellCardRecord]
+            if let provided = shellCards {
+                fallbackCards = provided
+            } else {
+                lock.withLock { perfShellCardsQueryCount &+= 1 }
+                fallbackCards = (try? bridge.queryShellCards(environmentID: nil, limit: 200)) ?? []
+            }
+            threads = fallbackCards.map { card in
                 LiveGoatCoreClientProjections.projectThreadSummary(from: card, machineNameLookup: machineDisplayName(for:))
             }
         }

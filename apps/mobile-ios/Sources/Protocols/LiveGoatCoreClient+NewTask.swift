@@ -240,6 +240,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             payloadJSON: payloadJSON,
             attachmentPaths: []
         )
+        invalidateOutboxEmptyCache(for: envID)
         let ref = GoatThreadRef(environmentId: envID, threadId: request.threadId)
         let scoped = HostScopedThreadID.format(environmentID: envID, threadID: request.threadId)
         let models = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []

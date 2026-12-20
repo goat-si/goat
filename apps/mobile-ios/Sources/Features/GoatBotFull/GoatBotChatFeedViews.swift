@@ -191,11 +191,12 @@ struct GoatBotMarkdownBlocksView: View {
             ForEach(blocks) { block in
                 switch block {
                 case .heading(_, let level, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
-                        .font(level == 1 ? .title3.weight(.semibold) : .headline)
+                    let headingFont: Font = level == 1 ? .title3.weight(.semibold) : .headline
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: headingFont, baseColor: ink))
+                        .font(headingFont)
                         .foregroundStyle(ink)
                 case .paragraph(_, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
+                    Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
                         .font(.callout)
                         .lineSpacing(7)
                         .foregroundStyle(ink)
@@ -207,13 +208,19 @@ struct GoatBotMarkdownBlocksView: View {
                         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                             HStack(alignment: .firstTextBaseline, spacing: 8) {
                                 Text("•").foregroundStyle(palette.foregroundMuted.color)
-                                Text(goatBotInlineMarkdown(item, palette: palette)).foregroundStyle(ink)
+                                Text(goatBotInlineMarkdown(item, palette: palette, baseFont: .callout, baseColor: ink))
+                                    .foregroundStyle(ink)
                             }
                             .font(.callout)
                         }
                     }
                 case .blockquote(_, let text):
-                    Text(goatBotInlineMarkdown(text, palette: palette))
+                    Text(goatBotInlineMarkdown(
+                        text,
+                        palette: palette,
+                        baseFont: .callout.italic(),
+                        baseColor: palette.foregroundMuted.color
+                    ))
                         .font(.callout)
                         .italic()
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -247,7 +254,8 @@ struct GoatBotMarkdownBlocksView: View {
     private func listRow(marker: String, text: String, indentLevel: Int) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(marker).foregroundStyle(palette.foregroundMuted.color)
-            Text(goatBotInlineMarkdown(text, palette: palette)).foregroundStyle(ink)
+            Text(goatBotInlineMarkdown(text, palette: palette, baseFont: .callout, baseColor: ink))
+                .foregroundStyle(ink)
         }
         .font(.callout)
         .padding(.leading, CGFloat(min(indentLevel, 4)) * 14)
@@ -281,11 +289,17 @@ struct GoatBotCodeBlockView: View {
 
 /// Inline markdown runs routed through the O(1) bounded `ThreadInlineMarkdownRenderer` LRU cache
 /// so 120Hz bot-chat scrolling never re-parses `AttributedString(markdown:)` on `@MainActor`.
-func goatBotInlineMarkdown(_ text: String, palette: GoatColorPalette = .light) -> AttributedString {
+func goatBotInlineMarkdown(
+    _ text: String,
+    palette: GoatColorPalette = .light,
+    baseFont: Font = .callout,
+    baseColor: Color? = nil
+) -> AttributedString {
     ThreadInlineMarkdownRenderer.attributedString(
         for: text,
         palette: palette,
-        baseFont: .callout
+        baseFont: baseFont,
+        baseColor: baseColor
     )
 }
 
