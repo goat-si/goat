@@ -9,6 +9,7 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
@@ -18,11 +19,14 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.BotLibraryContent
 import si.goat.mobile.core.BotLibraryFile
 import si.goat.mobile.core.BotLibraryListing
 import si.goat.mobile.core.GoatBotLibraryClient
+import si.goat.mobile.features.media.decodeBoundedMediaBitmap
 import si.goat.mobile.ui.components.GoatFilterPill
 import si.goat.mobile.ui.components.GoatLibraryRow
 import si.goat.mobile.ui.components.GoatLibrarySectionHeader
@@ -115,8 +119,23 @@ internal fun BotLibrary(client: GoatBotLibraryClient, environmentId: String, con
             Column {
                 Row { TextButton(onClick = { preview = null }) { Text(libraryText("Close")) }
                     TextButton(onClick = { try { shareBotLibraryFile(context, file.relativePath, content) } catch (_: Exception) { message = "Could not open the share sheet. Try again." } }) { Text(libraryText("Share")) } }
-                val bitmap = remember(content) { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size) }
-                if (bitmap == null) Text(libraryText("Image unavailable")) else Image(bitmap.asImageBitmap(), contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
+                var decoded by remember(content) { mutableStateOf<ImageBitmap?>(null) }
+                var decodeFinished by remember(content) { mutableStateOf(false) }
+                LaunchedEffect(content) {
+                    decoded = null
+                    decodeFinished = false
+                    decoded = withContext(Dispatchers.Default) {
+                        decodeBoundedMediaBitmap(content.bytes, targetWidthPx = 2048)?.image
+                            ?: runCatching { BitmapFactory.decodeByteArray(content.bytes, 0, content.bytes.size)?.asImageBitmap() }.getOrNull()
+                    }
+                    decodeFinished = true
+                }
+                val image = decoded
+                when {
+                    image != null -> Image(image, contentDescription = file.relativePath.substringAfterLast('/'), modifier = Modifier.fillMaxWidth())
+                    decodeFinished -> Text(libraryText("Image unavailable"))
+                    else -> CircularProgressIndicator(modifier = Modifier.padding(16.dp).size(24.dp), strokeWidth = 2.dp)
+                }
             }
         }
     }

@@ -1,6 +1,5 @@
 package si.goat.mobile.features.goatbotfull
 
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -41,13 +40,16 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -64,6 +66,10 @@ import si.goat.mobile.core.BotAvatarChoice
 import si.goat.mobile.core.BotRosterEntry
 import si.goat.mobile.core.botAvatarChoice
 import si.goat.mobile.core.botAvatarColor
+import si.goat.mobile.features.media.CachedDecodedMedia
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.botAvatarBitmapCacheKey
+import si.goat.mobile.features.media.decodeBoundedMediaBitmap
 import si.goat.mobile.ui.features.bots.BotAvatar
 import si.goat.mobile.ui.features.bots.botAvatarArt
 import si.goat.mobile.ui.theme.GoatTheme
@@ -90,14 +96,31 @@ internal fun GoatBotFaceMark(
     loadAvatarImage: (suspend (String) -> ByteArray?)? = null,
 ) {
     val colors = GoatTheme.colors
-    val photo by produceState<Bitmap?>(null, avatarImageUrl, loadAvatarImage) {
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
+    val cacheKey = remember(avatarImageUrl, loadAvatarImage) {
+        val url = avatarImageUrl?.takeIf { it.isNotBlank() }
+        if (url != null && loadAvatarImage != null) {
+            "${loadAvatarImage.hashCode()}:${botAvatarBitmapCacheKey(null, url)}"
+        } else null
+    }
+    val cached = remember(cacheKey) {
+        (cacheKey?.let { UnifiedMediaCache.getMemory(it) } as? CachedDecodedMedia.Raster)?.imageBitmap
+    }
+    val photo by produceState<ImageBitmap?>(cached, cacheKey, targetPx) {
+        if (cached != null) { value = cached; return@produceState }
         value = null
         val url = avatarImageUrl?.takeIf { it.isNotBlank() } ?: return@produceState
         val loader = loadAvatarImage ?: return@produceState
+        val key = cacheKey ?: return@produceState
         value = withContext(Dispatchers.IO) {
             try {
                 val bytes = loader(url) ?: return@withContext null
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                val img = decodeBoundedMediaBitmap(bytes, targetWidthPx = targetPx)
+                    ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                        si.goat.mobile.features.media.CachedMediaBitmap(bmp.asImageBitmap(), bmp.allocationByteCount.coerceAtLeast(1))
+                    } ?: return@withContext null
+                UnifiedMediaCache.putMemory(key, CachedDecodedMedia.Raster(null, img.image, img.byteCount))
+                img.image
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -112,7 +135,7 @@ internal fun GoatBotFaceMark(
             else -> CircleShape
         }
         Image(
-            bitmap = photo!!.asImageBitmap(),
+            bitmap = photo!!,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier

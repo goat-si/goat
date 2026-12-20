@@ -8,8 +8,26 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+
+/** Optional fast-path implemented by live hosts to stream Pen HTTP media directly into a disk cache sink file. */
+internal interface DirectDiskRichMediaHost {
+    suspend fun fetchThreadImageToFile(
+        environmentId: String,
+        threadId: String?,
+        source: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>>
+
+    suspend fun fetchThreadAttachmentToFile(
+        environmentId: String,
+        threadId: String?,
+        attachmentId: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>>
+}
 
 /**
  * Live [GoatRichContentHost] implementation over canonical GOAT 2 `artifact_*`, `mcp_app_request`,
@@ -18,7 +36,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal class LiveRichContentHost(
     private val runtime: LiveGoatCoreClientRuntime,
     private val penHttp: LivePenHttp,
-) : GoatRichContentHost {
+) : GoatRichContentHost, DirectDiskRichMediaHost {
 
     private val caches = ConcurrentHashMap<String, ArtifactKeyValueStore>()
     private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
@@ -268,6 +286,65 @@ internal class LiveRichContentHost(
         }
     }
 
+    override suspend fun fetchThreadImageToFile(
+        environmentId: String,
+        threadId: String?,
+        source: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> {
+        val path = resolveAssetUrl(environmentId, threadId, source)
+            ?: return HostCallResult.Failure(
+                HostCallError(code = HostCallError.NOT_CONNECTED, message = "Could not resolve host image asset URL."),
+            )
+        return fetchMediaToFile(environmentId, path, sinkFile)
+    }
+
+    override suspend fun fetchThreadAttachmentToFile(
+        environmentId: String,
+        threadId: String?,
+        attachmentId: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> {
+        val cleanAttachmentId = attachmentId.trim()
+        val optimistic = getOptimisticAttachment(environmentId, cleanAttachmentId)
+        val rawTid = threadId?.takeIf { it.isNotBlank() }?.let { HostScopedThreadId.parse(it, environmentId).threadId }
+            ?: attachmentThreadByKey["${environmentId.trim()}::$cleanAttachmentId"]
+            ?: runtime.workspaceFlow.value.threads.firstOrNull { it.environmentId == environmentId }
+                ?.let { HostScopedThreadId.parse(it.id, environmentId).threadId }
+        if (cleanAttachmentId.isEmpty() || rawTid.isNullOrBlank()) {
+            return if (optimistic != null) {
+                sinkFile.writeBytes(optimistic.bytes)
+                HostCallResult.Success(optimistic.name to optimistic.mimeType)
+            } else {
+                HostCallResult.Failure(
+                    HostCallError(code = HostCallError.NOT_CONNECTED, message = "Thread context is unavailable for attachment."),
+                )
+            }
+        }
+        val params = JSONObject()
+            .put("threadId", rawTid)
+            .put("attachmentId", cleanAttachmentId)
+        val minted = runtime.performCanonicalRpc(environmentId, "create_asset_url", params, freshCid())
+        val relativeUrl = (minted as? CoreValueResult.Success)?.let { ok ->
+            extractValidatedAssetPath(ok.value)
+        }
+        if (relativeUrl == null) {
+            if (optimistic != null) {
+                sinkFile.writeBytes(optimistic.bytes)
+                return HostCallResult.Success(optimistic.name to optimistic.mimeType)
+            }
+            val errMsg = (minted as? CoreValueResult.Failure)?.message ?: "Host returned an invalid attachment asset URL."
+            return HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = errMsg))
+        }
+        val fetched = fetchMediaToFile(environmentId, relativeUrl, sinkFile)
+        return if (fetched is HostCallResult.Failure && optimistic != null) {
+            sinkFile.writeBytes(optimistic.bytes)
+            HostCallResult.Success(optimistic.name to optimistic.mimeType)
+        } else {
+            fetched
+        }
+    }
+
     override suspend fun resolveMcpApp(
         environmentId: String,
         threadId: String,
@@ -437,6 +514,20 @@ internal class LiveRichContentHost(
         private const val MAX_OPTIMISTIC_ENTRIES: Int = 24
         private const val MAX_OPTIMISTIC_ENTRY_BYTES: Long = 10L * 1024L * 1024L
         private const val MAX_OPTIMISTIC_TOTAL_BYTES: Long = 24L * 1024L * 1024L
+    }
+
+    private suspend fun fetchMediaToFile(
+        environmentId: String,
+        path: String,
+        sinkFile: File,
+    ): HostCallResult<Pair<String, String>> = try {
+        val mime = penHttp.fetchToFile(environmentId, path, sinkFile)
+        val name = path.substringAfterLast('/').ifBlank { "asset" }
+        HostCallResult.Success(name to mime)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Throwable) {
+        HostCallResult.Failure(HostCallError(code = HostCallError.NOT_CONNECTED, message = error.message))
     }
 
     private suspend fun fetchMedia(environmentId: String, path: String): HostCallResult<HostMediaPayload> = try {

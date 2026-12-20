@@ -44,7 +44,11 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.R
+import si.goat.mobile.core.DirectDiskRichMediaHost
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.markdownImageCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -104,22 +108,40 @@ fun RichMarkdownImage(
     }
     val reference = remember(image.source) { resolveMediaReference(image.source) }
 
-    var retryRevision by remember(scope.environmentId, threadId, image.source) { mutableIntStateOf(0) }
-    var loading by remember(scope.environmentId, threadId, image.source) { mutableStateOf(true) }
-    var decoded by remember(scope.environmentId, threadId, image.source) {
-        mutableStateOf<DecodedMedia?>(null)
+    val cacheKey = remember(scope.host, scope.environmentId, threadId, image.source) {
+        UnifiedMediaCache.initCacheDir(context.applicationContext.cacheDir)
+        "${richMediaHostScopeTag(scope.host)}:${markdownImageCacheKey(scope.environmentId, threadId, image.source)}"
     }
+    var retryRevision by remember(cacheKey) { mutableIntStateOf(0) }
+    var decoded by remember(cacheKey) {
+        mutableStateOf<DecodedMedia?>(lookupUnifiedDecodedMedia(cacheKey))
+    }
+    var loading by remember(cacheKey) { mutableStateOf(decoded == null) }
     var galleryOpen by remember { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var busyAction by remember { mutableStateOf<MediaActionId?>(null) }
     var actionError by remember { mutableStateOf<MediaActionError?>(null) }
 
-    LaunchedEffect(scope.environmentId, threadId, image.source, retryRevision) {
+    LaunchedEffect(cacheKey, retryRevision) {
+        if (retryRevision == 0) {
+            val hit = lookupUnifiedDecodedMedia(cacheKey)
+            if (hit != null) {
+                decoded = hit
+                loading = false
+                return@LaunchedEffect
+            }
+        }
         loading = true
-        decoded = loadAndDecodeMedia(
+        val directHost = scope.host as? DirectDiskRichMediaHost
+        decoded = loadAndDecodeCachedMedia(
+            cacheKey = cacheKey,
             fallbackName = fallbackLabel,
             fallbackMimeType = defaultMimeType,
             dispatcher = decodeDispatcher,
+            bypassCache = retryRevision > 0,
+            directDiskFetch = directHost?.let { host ->
+                { sink -> host.fetchThreadImageToFile(scope.environmentId, threadId, image.source, sink) }
+            },
             load = { scope.host.loadThreadImage(scope.environmentId, threadId, image.source) },
         )
         loading = false
@@ -160,17 +182,27 @@ fun RichMarkdownImage(
                         reference = reference,
                         resolveMedia = {
                             val current = decoded
-                            if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
+                            val ready = if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
                                 current
                             } else {
-                                loadAndDecodeMedia(
+                                val directHost = scope.host as? DirectDiskRichMediaHost
+                                loadAndDecodeCachedMedia(
+                                    cacheKey = cacheKey,
                                     fallbackName = fallbackLabel,
                                     fallbackMimeType = defaultMimeType,
                                     dispatcher = decodeDispatcher,
+                                    directDiskFetch = directHost?.let { host ->
+                                        { sink -> host.fetchThreadImageToFile(scope.environmentId, threadId, image.source, sink) }
+                                    },
                                     load = {
                                         scope.host.loadThreadImage(scope.environmentId, threadId, image.source)
                                     },
                                 ).also { decoded = it }
+                            }
+                            if (ready is DecodedMedia.Raster) {
+                                withContext(decodeDispatcher) { ready.withMaterializedBytes() }
+                            } else {
+                                ready
                             }
                         },
                         io = decodeDispatcher,
@@ -424,7 +456,9 @@ fun RichMarkdownImage(
                 keyOf = { it.source },
             )
         }
-        val entries = remember(dedupedRefs, scope.environmentId, threadId, defaultImageLabel) {
+        val entries = remember(dedupedRefs, scope.host, scope.environmentId, threadId, defaultImageLabel) {
+            val hostTag = richMediaHostScopeTag(scope.host)
+            val directHost = scope.host as? DirectDiskRichMediaHost
             dedupedRefs.map { ref ->
                 val label = markdownImageFallbackLabel(ref, defaultImageLabel)
                 GalleryEntry(
@@ -434,6 +468,10 @@ fun RichMarkdownImage(
                     mimeType = if (isSvgImageSource(ref.source)) "image/svg+xml" else "image/png",
                     fallbackName = label,
                     reference = resolveMediaReference(ref.source),
+                    cacheKey = "$hostTag:${markdownImageCacheKey(scope.environmentId, threadId, ref.source)}",
+                    directDiskFetch = directHost?.let { host ->
+                        { sink -> host.fetchThreadImageToFile(scope.environmentId, threadId, ref.source, sink) }
+                    },
                     load = { scope.host.loadThreadImage(scope.environmentId, threadId, ref.source) },
                 )
             }

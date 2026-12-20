@@ -36,13 +36,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -54,6 +57,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import kotlin.math.max
 import kotlin.math.roundToInt
 import si.goat.mobile.R
@@ -250,7 +257,7 @@ internal fun MediaLibraryEmptyView(
 @Composable
 internal fun PendingJobTile(
     job: MediaPendingJob,
-    nowMs: Long,
+    nowMs: Long? = null,
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onDismiss: () -> Unit,
@@ -258,9 +265,9 @@ internal fun PendingJobTile(
 ) {
     val colors = GoatTheme.colors
     val running = job.status == MediaPendingStatus.RUNNING
-    val elapsedSeconds = max(0L, (nowMs - job.startedAtMs) / 1000L)
     val aspect = remember(job.aspectRatio) { mediaAspect(job.aspectRatio) }
-    val shimmerAlpha = if (running) rememberShimmerAlpha() else 0f
+    val shimmerAlphaState = if (running) rememberShimmerAlphaState() else null
+    val shimmerColor = colors.card
 
     Box(
         modifier = modifier
@@ -269,11 +276,13 @@ internal fun PendingJobTile(
             .background(colors.groupedCard)
             .border(1.dp, colors.border, RoundedCornerShape(12.dp)),
     ) {
-        if (running) {
+        if (shimmerAlphaState != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(colors.card.copy(alpha = shimmerAlpha)),
+                    .drawBehind {
+                        drawRect(color = shimmerColor, alpha = shimmerAlphaState.value)
+                    },
             )
         }
         Column(
@@ -316,11 +325,7 @@ internal fun PendingJobTile(
             }
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (running) {
-                    Text(
-                        text = stringResource(R.string.a8_media_seconds, elapsedSeconds.toInt()),
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.foreground,
-                    )
+                    PendingElapsedLabel(startedAtMs = job.startedAtMs, overrideNowMs = nowMs)
                     Text(
                         text = job.prompt,
                         style = MaterialTheme.typography.bodySmall,
@@ -355,6 +360,31 @@ internal fun PendingJobTile(
 }
 
 @Composable
+private fun PendingElapsedLabel(startedAtMs: Long, overrideNowMs: Long?) {
+    val colors = GoatTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var liveNowMs by remember(startedAtMs) { mutableLongStateOf(overrideNowMs ?: System.currentTimeMillis()) }
+    LaunchedEffect(startedAtMs, overrideNowMs, lifecycleOwner) {
+        if (overrideNowMs != null) {
+            liveNowMs = overrideNowMs
+            return@LaunchedEffect
+        }
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                liveNowMs = System.currentTimeMillis()
+                delay(1_000L)
+            }
+        }
+    }
+    val elapsedSeconds = max(0L, ((overrideNowMs ?: liveNowMs) - startedAtMs) / 1000L)
+    Text(
+        text = stringResource(R.string.a8_media_seconds, elapsedSeconds.toInt()),
+        style = MaterialTheme.typography.titleMedium,
+        color = colors.foreground,
+    )
+}
+
+@Composable
 private fun PendingActionChip(label: String, onClick: () -> Unit) {
     val colors = GoatTheme.colors
     Surface(
@@ -377,39 +407,46 @@ private fun PendingActionChip(label: String, onClick: () -> Unit) {
 @Composable
 internal fun StudioSkeletonGrid() {
     val colors = GoatTheme.colors
-    val shimmerAlpha = rememberShimmerAlpha()
+    val shimmerAlphaState = rememberShimmerAlphaState()
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SkeletonBox(192, colors.groupedCard, colors.card.copy(alpha = shimmerAlpha))
-            SkeletonBox(144, colors.groupedCard, colors.card.copy(alpha = shimmerAlpha))
+            SkeletonBox(192, colors.groupedCard, colors.card, shimmerAlphaState)
+            SkeletonBox(144, colors.groupedCard, colors.card, shimmerAlphaState)
         }
         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            SkeletonBox(144, colors.groupedCard, colors.card.copy(alpha = shimmerAlpha))
-            SkeletonBox(192, colors.groupedCard, colors.card.copy(alpha = shimmerAlpha))
+            SkeletonBox(144, colors.groupedCard, colors.card, shimmerAlphaState)
+            SkeletonBox(192, colors.groupedCard, colors.card, shimmerAlphaState)
         }
     }
 }
 
 @Composable
-private fun SkeletonBox(heightDp: Int, base: Color, overlay: Color) {
+private fun SkeletonBox(
+    heightDp: Int,
+    base: Color,
+    shimmerColor: Color,
+    shimmerAlphaState: State<Float>,
+) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(heightDp.dp)
             .clip(RoundedCornerShape(12.dp))
-            .background(base),
-    ) {
-        Box(modifier = Modifier.fillMaxSize().background(overlay))
-    }
+            .background(base)
+            .drawBehind {
+                drawRect(color = shimmerColor, alpha = shimmerAlphaState.value)
+            },
+    )
 }
 
+/** Returns animated shimmer alpha as a [State] so callers read it strictly in draw phase (`drawBehind`). */
 @Composable
-private fun rememberShimmerAlpha(): Float {
+private fun rememberShimmerAlphaState(): State<Float> {
     val transition = rememberInfiniteTransition(label = "media-shimmer")
-    val alpha by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = MediaStudioMotion.SHIMMER_MIN_OPACITY,
         targetValue = MediaStudioMotion.SHIMMER_MAX_OPACITY,
         animationSpec = infiniteRepeatable(
@@ -418,5 +455,4 @@ private fun rememberShimmerAlpha(): Float {
         ),
         label = "shimmer-alpha",
     )
-    return alpha
 }

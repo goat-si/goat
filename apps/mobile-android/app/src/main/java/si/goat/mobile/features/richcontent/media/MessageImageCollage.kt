@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -40,7 +41,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
+import si.goat.mobile.core.DirectDiskRichMediaHost
 import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
@@ -246,21 +250,56 @@ private fun MessageAttachmentImageTile(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    val context = LocalContext.current
     val decodeDispatcher = LocalMediaDecodeDispatcher.current
+    val cacheKey = remember(scope?.host, scope?.environmentId, scope?.threadId, attachment.attachmentId) {
+        scope?.let {
+            UnifiedMediaCache.initCacheDir(context.applicationContext.cacheDir)
+            "${richMediaHostScopeTag(it.host)}:${attachmentMediaCacheKey(it.environmentId, it.threadId, attachment.attachmentId)}"
+        }
+    }
     var retryRevision by remember(attachment.attachmentId) { mutableIntStateOf(0) }
-    var loading by remember(attachment.attachmentId, scope?.environmentId) { mutableStateOf(scope != null) }
-    val decoded = decodedTiles[attachment.attachmentId]
+    val cachedOnMount = remember(cacheKey) {
+        cacheKey?.let(::lookupUnifiedDecodedMedia)?.also { hit ->
+            decodedTiles[attachment.attachmentId] = hit
+        }
+    }
+    var loading by remember(attachment.attachmentId, scope?.environmentId, cacheKey) {
+        mutableStateOf(scope != null && cachedOnMount == null)
+    }
+    val decoded = decodedTiles[attachment.attachmentId] ?: cachedOnMount
 
-    LaunchedEffect(attachment.attachmentId, scope?.environmentId, scope?.threadId, retryRevision) {
-        if (scope == null) {
+    LaunchedEffect(attachment.attachmentId, scope?.environmentId, scope?.threadId, cacheKey, retryRevision) {
+        if (scope == null || cacheKey == null) {
             loading = false
             return@LaunchedEffect
         }
+        if (retryRevision == 0) {
+            val hit = lookupUnifiedDecodedMedia(cacheKey)
+            if (hit != null) {
+                decodedTiles[attachment.attachmentId] = hit
+                loading = false
+                return@LaunchedEffect
+            }
+        }
         loading = true
-        val loaded = loadAndDecodeMedia(
+        val directHost = scope.host as? DirectDiskRichMediaHost
+        val loaded = loadAndDecodeCachedMedia(
+            cacheKey = cacheKey,
             fallbackName = attachment.name,
             fallbackMimeType = attachment.mimeType.ifBlank { "image/png" },
             dispatcher = decodeDispatcher,
+            bypassCache = retryRevision > 0,
+            directDiskFetch = directHost?.let { host ->
+                { sink ->
+                    host.fetchThreadAttachmentToFile(
+                        scope.environmentId,
+                        scope.threadId,
+                        attachment.attachmentId,
+                        sink,
+                    )
+                }
+            },
             load = {
                 scope.host.loadThreadAttachment(
                     scope.environmentId,

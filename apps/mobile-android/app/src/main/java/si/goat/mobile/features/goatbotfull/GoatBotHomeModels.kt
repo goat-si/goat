@@ -1,5 +1,6 @@
 package si.goat.mobile.features.goatbotfull
 
+import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import si.goat.mobile.core.pairing.ConnectHubIntent
@@ -473,11 +474,71 @@ data class GoatBotFullUiState(
         get() = (loadState as? GoatBotLoadState.Loaded)?.snapshot
 }
 
+/** Isolated transcript slice excluding composer text, streaming token deltas, and sub-minute clock churn. */
+data class GoatBotTranscriptState(
+    val settledRows: List<GoatBotChatRow> = emptyList(),
+    val hasStreaming: Boolean = false,
+    val streamingId: String? = null,
+    val hasMoreHistory: Boolean = false,
+    val isLoadingOlderHistory: Boolean = false,
+    val canAnswer: Boolean = false,
+    val isMember: Boolean = false,
+    val avatar: String = "",
+    val avatarColor: String? = null,
+    val avatarImageUrl: String? = null,
+    val avatarCrop: String? = null,
+    val answeringMessageIds: Set<String> = emptySet(),
+    val respondingApprovalId: String? = null,
+    val closedApprovalIds: Set<String> = emptySet(),
+    val settledProposals: Map<String, GoatBotProposalStatus> = emptyMap(),
+    val savingProposalIds: Set<String> = emptySet(),
+    val proposalNowMillis: Long = 0L,
+) {
+    val hasAnyRows: Boolean get() = settledRows.isNotEmpty() || hasStreaming
+
+    internal fun toEntryBodyState(botName: String): GoatBotFullUiState = GoatBotFullUiState(
+        loadState = GoatBotLoadState.Loaded(
+            GoatBotFullSnapshot(
+                botName = botName, machineName = "", isOnline = canAnswer, entries = emptyList(),
+                routines = emptyList(), isMember = isMember, avatar = avatar,
+                avatarColor = avatarColor, avatarImageUrl = avatarImageUrl, avatarCrop = avatarCrop,
+            ),
+        ),
+        answeringMessageIds = answeringMessageIds, respondingApprovalId = respondingApprovalId,
+        closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
+        savingProposalIds = savingProposalIds, nowMillis = proposalNowMillis,
+    )
+}
+
+internal fun GoatBotFullUiState.extractStreamingEntry(): GoatBotEntry.Bot? =
+    ((rows.lastOrNull() as? GoatBotChatRow.Item)?.entry as? GoatBotEntry.Bot)?.takeIf { it.id.startsWith("streaming-") }
+
+internal fun GoatBotFullUiState.toTranscriptState(): GoatBotTranscriptState {
+    val snap = snapshot
+    val streaming = extractStreamingEntry()
+    val settled = if (streaming != null) rows.dropLast(1) else rows
+    val hasProposal = settled.any { it is GoatBotChatRow.Item && it.entry is GoatBotEntry.Proposal }
+    return GoatBotTranscriptState(
+        settledRows = settled, hasStreaming = streaming != null, streamingId = streaming?.id,
+        hasMoreHistory = snap?.hasMoreHistory == true, isLoadingOlderHistory = isLoadingOlderHistory,
+        canAnswer = snap?.isOnline == true, isMember = snap?.isMember == true,
+        avatar = snap?.avatar.orEmpty(), avatarColor = snap?.avatarColor,
+        avatarImageUrl = snap?.avatarImageUrl, avatarCrop = snap?.avatarCrop,
+        answeringMessageIds = answeringMessageIds, respondingApprovalId = respondingApprovalId,
+        closedApprovalIds = closedApprovalIds, settledProposals = settledProposals,
+        savingProposalIds = savingProposalIds, proposalNowMillis = if (hasProposal) (nowMillis / 60_000L) * 60_000L else 0L,
+    )
+}
+
+internal fun localDayEpoch(nowMillis: Long, zone: ZoneId): Long =
+    Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().toEpochDay()
+
 internal fun renderGoatBotUiState(
     state: GoatBotFullUiState,
     now: Long,
     zone: ZoneId,
     locale: Locale,
+    reusableRows: List<GoatBotChatRow>? = null,
 ): GoatBotFullUiState {
     val snap = (state.loadState as? GoatBotLoadState.Loaded)?.snapshot
     val sorted = GoatBotRoutineFormat.sort(snap?.routines.orEmpty())
@@ -496,8 +557,9 @@ internal fun renderGoatBotUiState(
     val chatReady = snap?.isOnline == true &&
         snap.refusedBy == null &&
         snap.availability == GoatBotAvailability.READY
+    val nextRows = reusableRows ?: GoatBotTimeline.build(snap?.entries.orEmpty(), zone, now, locale)
     return state.copy(
-        rows = GoatBotTimeline.build(snap?.entries.orEmpty(), zone, now, locale),
+        rows = nextRows,
         nowMillis = now,
         canSubmit = chatReady &&
             GoatBotComposerRules.canSubmit(state.composerText, state.attachments.size, true),
