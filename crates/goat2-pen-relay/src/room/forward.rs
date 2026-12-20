@@ -16,6 +16,7 @@ use crate::contract::{
     LIGHT_SESSION, MESSAGE_MAX, SOCKET_WINDOW,
 };
 use crate::hooks::{ReadKind, Role};
+use crate::policy::route_auth::equal_route_token_digest;
 use crate::transport::noise_session_kind;
 use crate::tunnel::{self, EndedBy};
 
@@ -96,6 +97,13 @@ impl Room {
             .on_read(&self.node_id, k.role, text, len, sid, kind);
     }
 
+    /// Returns the route token digest bound to this room's active uplink, if any.
+    pub(crate) fn active_route_token_hash(&self) -> Option<[u8; 32]> {
+        let st = self.lock();
+        let up = st.uplink?;
+        st.members.get(&up)?.sock.route_token_hash
+    }
+
     /// An uplink's challenge answer (`authenticate`).
     fn authenticate(self: &Arc<Self>, st: &mut RoomState, k: SockId, answer: &[u8]) {
         let ok = st.members.get(&k).is_some_and(|m| {
@@ -117,6 +125,23 @@ impl Room {
         }
         if !self.arm_entitlement_expiry(st, k) {
             return;
+        }
+        // Stage 2 atomic route preimage guard under room lock: prevents a concurrent handshake race
+        // from evicting an active publisher that bound an rt-* route token hash.
+        if let Some(old_hash) = st
+            .uplink
+            .and_then(|old| st.members.get(&old))
+            .and_then(|m| m.sock.route_token_hash)
+        {
+            let matched = st
+                .members
+                .get(&k)
+                .and_then(|m| m.sock.route_token_hash)
+                .is_some_and(|got| equal_route_token_digest(&got, &old_hash));
+            if !matched {
+                self.fail(st, k, RELAY_AUTH);
+                return;
+            }
         }
         if let Some(old) = st.uplink {
             self.drop_uplink(st, old, REPLACED);
