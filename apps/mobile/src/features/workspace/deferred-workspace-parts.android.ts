@@ -14,3 +14,9 @@ const loadNewTerminalSheet = () =>
 export const DeferredNewTerminalSheet = deferredScreen(
   () => loadNewTerminalSheet().NewTerminalSheet,
 );
+
+const loadSplitBotsEmptyDetail = () =>
+  require("./SplitBotsEmptyDetail") as typeof import("./SplitBotsEmptyDetail");
+export const DeferredSplitBotsEmptyDetail = deferredScreen(
+  () => loadSplitBotsEmptyDetail().SplitBotsEmptyDetail,
+);

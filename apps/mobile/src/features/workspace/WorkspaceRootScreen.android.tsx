@@ -5,6 +5,7 @@ import { useEnabledNavigationTabs } from "./navigation-tabs";
 import { NAVIGATION_TAB_ORDER } from "./navigation-tab-order";
 import {
   DeferredNewTerminalSheet,
+  DeferredSplitBotsEmptyDetail,
   DeferredWorkspaceExtraTab,
 } from "./deferred-workspace-parts.android";
 import { useNavigation } from "@react-navigation/native";
@@ -22,7 +23,6 @@ import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { HomeRouteScreen } from "../home/deferredHomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
-import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
@@ -111,7 +111,7 @@ export function WorkspaceRootScreen(props: {
           prewarm={prewarmTabs}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
-              <WorkspaceEmptyDetail tab="bots" />
+              <DeferredSplitBotsEmptyDetail />
             ) : currentTab === "threads" ? (
               <HomeRouteScreen />
             ) : (

@@ -107,12 +107,9 @@ vi.mock("../home/deferredHomeRouteScreen", () => ({
   ),
 }));
 
-vi.mock("../layout/WorkspaceEmptyDetail", () => ({
-  WorkspaceEmptyDetail: ({ tab }: { tab?: string }) => (
-    <div data-testid="workspace-empty-detail" data-tab={tab ?? ""} />
-  ),
-}));
 vi.mock("./deferred-workspace-parts.android", () => ({
+  DeferredSplitBotsEmptyDetail: () =>
+    createElement("div", { "data-testid": "workspace-empty-detail", "data-tab": "bots" }),
   DeferredWorkspaceExtraTab: () => null,
   DeferredNewTerminalSheet: () => createElement("div", { "data-testid": "new-terminal-sheet" }),
 }));
