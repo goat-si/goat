@@ -76,6 +76,22 @@ public struct AddEnvironmentView: View {
             // 12C's approval sheet covers this screen without ending the pairing attempt.
             if !viewModel.approvalSheetOpen { viewModel.teardown() }
         }
+        .sheet(
+            isPresented: Binding(
+                get: { viewModel.activeApprovalViewModel != nil },
+                set: { presented in
+                    if !presented { viewModel.approvalSheetClosed() }
+                }
+            )
+        ) {
+            if let approvalViewModel = viewModel.activeApprovalViewModel {
+                QrApprovalSheetView(
+                    viewModel: approvalViewModel,
+                    onDismiss: { viewModel.approvalSheetClosed() },
+                    onApproved: { kind in viewModel.approvalDidComplete(kind: kind) }
+                )
+            }
+        }
         .presentationDetents(presentation == .formSheet ? [.fraction(0.72), .large] : [.large])
         .presentationDragIndicator(presentation == .formSheet ? .visible : .hidden)
     }

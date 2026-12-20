@@ -463,11 +463,20 @@ public enum DecisionHistoryScreenState: Sendable, Equatable {
 @Observable
 @MainActor
 public final class DecisionHistoryViewModel {
+    private struct CacheKey: Hashable {
+        let environmentID: String
+        let includeClosed: Bool
+    }
+
+    private static let maxConcurrentHostLoads = 4
+    private static let cacheTTLSeconds: TimeInterval = 30.0
+
     public let service: any DecisionHistoryService
     public private(set) var targets: DecisionHistoryTargets?
     public private(set) var includeClosed = false
     public private(set) var sections: [String: DecisionHistorySectionState] = [:]
-    private var generations: [String: UInt64] = [:]
+    @ObservationIgnored private var generations: [String: UInt64] = [:]
+    @ObservationIgnored private var pageCache: [CacheKey: (fetchedAt: Date, page: DecisionHistoryPage)] = [:]
 
     public init(service: any DecisionHistoryService) {
         self.service = service
@@ -489,35 +498,59 @@ public final class DecisionHistoryViewModel {
     public func load() async {
         let next = await service.loadTargets()
         targets = next
-        await loadAll(environments: next.environments)
+        await loadAll(environments: next.environments, forceRefresh: false)
     }
 
     /// RN 'Refresh' refetches the same query and keeps its last data until the answer arrives.
     public func refresh(environmentID: String) async {
         guard targets?.environments.contains(where: { $0.id == environmentID }) == true else { return }
-        await fetch(environmentID: environmentID, includeClosed: includeClosed)
+        await fetch(environmentID: environmentID, includeClosed: includeClosed, forceRefresh: true)
     }
 
-    /// RN toggle (SettingsDecisionInboxRouteScreen.tsx:107-110). The query key changes, so each section starts over.
+    /// RN toggle (SettingsDecisionInboxRouteScreen.tsx:107-110). Reuses fresh cached pages when
+    /// toggling back within TTL, avoiding redundant 21-host storms.
     public func toggleIncludeClosed() async {
         includeClosed.toggle()
         let environments = targets?.environments ?? []
+        let now = Date()
         for environment in environments {
-            sections[environment.id] = DecisionHistorySectionState(isPending: true)
+            let key = CacheKey(environmentID: environment.id, includeClosed: includeClosed)
+            if let hit = pageCache[key], now.timeIntervalSince(hit.fetchedAt) < Self.cacheTTLSeconds {
+                sections[environment.id] = DecisionHistorySectionState(page: hit.page, errorMessage: nil, isPending: false)
+            } else {
+                sections[environment.id] = DecisionHistorySectionState(isPending: true)
+            }
         }
-        await loadAll(environments: environments)
+        await loadAll(environments: environments, forceRefresh: false)
     }
 
-    private func loadAll(environments: [DecisionHistoryEnvironment]) async {
+    private func loadAll(environments: [DecisionHistoryEnvironment], forceRefresh: Bool) async {
         let includeClosed = includeClosed
+        guard !environments.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
-            for environment in environments {
-                group.addTask { await self.fetch(environmentID: environment.id, includeClosed: includeClosed) }
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < environments.count else { return }
+                let environment = environments[nextIdx]
+                nextIdx += 1
+                group.addTask { await self.fetch(environmentID: environment.id, includeClosed: includeClosed, forceRefresh: forceRefresh) }
+            }
+            for _ in 0..<min(Self.maxConcurrentHostLoads, environments.count) { enqueue() }
+            for await _ in group {
+                enqueue()
             }
         }
     }
 
-    private func fetch(environmentID: String, includeClosed: Bool) async {
+    private func fetch(environmentID: String, includeClosed: Bool, forceRefresh: Bool) async {
+        let key = CacheKey(environmentID: environmentID, includeClosed: includeClosed)
+        if !forceRefresh,
+           let hit = pageCache[key],
+           Date().timeIntervalSince(hit.fetchedAt) < Self.cacheTTLSeconds {
+            generations[environmentID] = (generations[environmentID] ?? 0) &+ 1
+            sections[environmentID] = DecisionHistorySectionState(page: hit.page, errorMessage: nil, isPending: false)
+            return
+        }
         let generation = (generations[environmentID] ?? 0) &+ 1
         generations[environmentID] = generation
         var state = sections[environmentID] ?? DecisionHistorySectionState()
@@ -530,6 +563,7 @@ public final class DecisionHistoryViewModel {
                 limit: DecisionHistoryRules.pageLimit
             )
             guard generations[environmentID] == generation else { return }
+            pageCache[key] = (fetchedAt: Date(), page: page)
             sections[environmentID] = DecisionHistorySectionState(page: page, errorMessage: nil, isPending: false)
         } catch {
             guard generations[environmentID] == generation else { return }

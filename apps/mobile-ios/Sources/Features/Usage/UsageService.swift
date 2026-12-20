@@ -4,69 +4,118 @@ import Foundation
 public protocol UsageServiceProtocol: Sendable {
     /// Usage for the selected range window (RN useUsage(window), UsageRouteScreen.tsx:133-136).
     func loadUsage(window: UsageWindow) async throws -> UsageSnapshot
+    /// Usage for the selected range window with explicit cache-reuse vs forced refresh control.
+    func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot
     func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome
+}
+
+public extension UsageServiceProtocol {
+    func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot {
+        try await loadUsage(window: window)
+    }
 }
 
 /// Live client-backed Usage service adapting the paired workspace snapshot so Usage always reflects
 /// paired environments, top-right filter menu, and RN empty/populated limit states.
 public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable {
+    private static let snapshotCacheTTLSeconds: TimeInterval = 60.0
+    private static let maxConcurrentHostQueries = 4
+
     private let client: any GoatCoreClientProtocol
+    private let cacheLock = NSLock()
+    private var cachedWorkspace: (fetchedAt: Date, snapshot: WorkspaceSnapshot)?
 
     public init(client: any GoatCoreClientProtocol) {
         self.client = client
     }
 
     public func loadUsage(window: UsageWindow) async throws -> UsageSnapshot {
-        let snapshot = try await client.loadWorkspaceSnapshot()
+        try await loadUsage(window: window, forceRefresh: true)
+    }
+
+    public func loadUsage(window: UsageWindow, forceRefresh: Bool) async throws -> UsageSnapshot {
+        let now = Date()
+        let snapshot: WorkspaceSnapshot
+        if !forceRefresh,
+           let cached = cacheLock.withLock({ cachedWorkspace }),
+           now.timeIntervalSince(cached.fetchedAt) < Self.snapshotCacheTTLSeconds {
+            snapshot = cached.snapshot
+        } else {
+            let fresh = try await client.loadWorkspaceSnapshot()
+            cacheLock.withLock {
+                cachedWorkspace = (fetchedAt: Date(), snapshot: fresh)
+            }
+            snapshot = fresh
+        }
+
         let liveClient = try? await mobileLiveClient(client)
-        var environments: [UsageEnvironmentRecord] = []
-        for machine in snapshot.machines {
-            let online = machine.status == .online || machine.status == .degraded
-            if online, let liveClient {
-                do {
-                    let liveRecord = try await liveClient.queryUsageLedgerRecord(
-                        environmentID: machine.id,
-                        label: machine.name,
-                        window: window
-                    )
-                    environments.append(liveRecord)
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    let msg = error.localizedDescription
-                    let lower = msg.lowercased()
-                    let missingScope = lower.contains("diagnostics")
-                        || lower.contains("permission")
-                        || lower.contains("scope")
-                        || lower.contains("denied")
-                        || lower.contains("forbidden")
-                    environments.append(UsageEnvironmentRecord(
-                        id: machine.id,
-                        label: machine.name,
-                        enabled: true,
-                        connected: true,
-                        hubEnabled: false,
-                        canReadDiagnostics: !missingScope,
-                        error: msg,
-                        hasSummary: false,
-                        totals: .zero,
-                        limits: []
-                    ))
+        let machines = snapshot.machines
+        var orderedRecords = Array<UsageEnvironmentRecord?>(repeating: nil, count: machines.count)
+
+        try await withThrowingTaskGroup(of: (Int, UsageEnvironmentRecord).self) { group in
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < machines.count else { return }
+                let idx = nextIdx
+                let machine = machines[idx]
+                nextIdx += 1
+                group.addTask {
+                    let online = machine.status == .online || machine.status == .degraded
+                    if online, let liveClient {
+                        do {
+                            let liveRecord = try await liveClient.queryUsageLedgerRecord(
+                                environmentID: machine.id,
+                                label: machine.name,
+                                window: window,
+                                forceRefresh: forceRefresh
+                            )
+                            return (idx, liveRecord)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            let msg = error.localizedDescription
+                            let lower = msg.lowercased()
+                            let missingScope = lower.contains("diagnostics")
+                                || lower.contains("permission")
+                                || lower.contains("scope")
+                                || lower.contains("denied")
+                                || lower.contains("forbidden")
+                            return (idx, UsageEnvironmentRecord(
+                                id: machine.id,
+                                label: machine.name,
+                                enabled: true,
+                                connected: true,
+                                hubEnabled: false,
+                                canReadDiagnostics: !missingScope,
+                                error: msg,
+                                hasSummary: false,
+                                totals: .zero,
+                                limits: []
+                            ))
+                        }
+                    } else {
+                        return (idx, UsageEnvironmentRecord(
+                            id: machine.id,
+                            label: machine.name,
+                            enabled: true,
+                            connected: online,
+                            hubEnabled: false,
+                            hasSummary: false,
+                            totals: .zero,
+                            limits: []
+                        ))
+                    }
                 }
-            } else {
-                environments.append(UsageEnvironmentRecord(
-                    id: machine.id,
-                    label: machine.name,
-                    enabled: true,
-                    connected: online,
-                    hubEnabled: false,
-                    hasSummary: false,
-                    totals: .zero,
-                    limits: []
-                ))
+            }
+            for _ in 0..<min(Self.maxConcurrentHostQueries, machines.count) { enqueue() }
+            for try await (idx, record) in group {
+                orderedRecords[idx] = record
+                enqueue()
             }
         }
-        let fleetMachines: [UsageFleetMachine] = snapshot.machines.map { machine in
+
+        let environments = orderedRecords.compactMap { $0 }
+        let fleetMachines: [UsageFleetMachine] = machines.map { machine in
             let online = machine.status == .online || machine.status == .degraded
             return UsageFleetMachine(
                 id: machine.id,
@@ -84,7 +133,9 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
 
     public func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome {
         _ = accountID
-        throw GoatCoreError.coreBindingNotAttached(operation: "consumeResetCredit")
+        throw GoatCoreError.rpcFailure(
+            message: "Reset credits can only be redeemed from GOAT on desktop."
+        )
     }
 }
 

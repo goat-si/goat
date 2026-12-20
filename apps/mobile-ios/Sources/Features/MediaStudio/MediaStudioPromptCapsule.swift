@@ -1,7 +1,8 @@
+import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 #if canImport(PhotosUI) && os(iOS)
 import PhotosUI
-import UIKit
 #endif
 
 /// Recessed Precision prompt capsule matching RN `MobileMediaPromptCapsule` (`MobileMediaPromptCapsule.tsx:89-292`).
@@ -116,6 +117,7 @@ public struct MediaStudioPromptCapsule: View {
                     urlString: reference.previewUrl,
                     contentMode: .fill,
                     urlGeneration: viewModel.mediaURLGeneration,
+                    maxPixelDimension: 128,
                     resolveURL: { path in await viewModel.resolveFileURL(path: path) }
                 )
                 .frame(width: 32, height: 32)
@@ -299,16 +301,23 @@ public struct MediaStudioPromptCapsule: View {
     #if canImport(PhotosUI) && os(iOS)
     private func handlePickedPhotos(_ items: [PhotosPickerItem]) {
         _ = viewModel.enqueueReferenceUploads(items) { item in
-            guard let rawData = try await item.loadTransferable(type: Data.self),
-                  let normalized = Self.normalizeImageData(rawData)
-            else {
+            guard let rawData = try await item.loadTransferable(type: Data.self) else {
                 return nil
             }
+            let normalized = await Task.detached(priority: .userInitiated) {
+                Self.normalizeImageData(rawData)
+            }.value
+            guard let normalized else { return nil }
             return MediaStudioPickedImage(data: normalized.data, mimeType: normalized.mimeType)
         }
     }
+    #endif
 
-    private nonisolated static func normalizeImageData(_ data: Data) -> (data: Data, mimeType: String)? {
+    /// Cross-platform off-main ImageIO normalization (replaces full-res synchronous UIKit transcoding).
+    nonisolated static func normalizeImageData(
+        _ data: Data,
+        maxPixelDimension: Int = 2048
+    ) -> (data: Data, mimeType: String)? {
         let bytes = [UInt8](data.prefix(12))
         if bytes.count >= 4, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 {
             return (data, "image/png")
@@ -325,12 +334,31 @@ public struct MediaStudioPromptCapsule: View {
         {
             return (data, "image/webp")
         }
-        if let uiImage = UIImage(data: data), let jpeg = uiImage.jpegData(compressionQuality: 0.9) {
-            return (jpeg, "image/jpeg")
+        guard let source = CGImageSourceCreateWithData(
+            data as CFData,
+            [kCGImageSourceShouldCache: false] as CFDictionary
+        ) else {
+            return nil
         }
-        return nil
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, maxPixelDimension),
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+            ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+        else {
+            return nil
+        }
+        let out = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(out, UTType.jpeg.identifier as CFString, 1, nil) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary)
+        guard CGImageDestinationFinalize(dest), out.length > 0 else { return nil }
+        return (out as Data, "image/jpeg")
     }
-    #endif
 }
 
 /// Pure inline-wrap geometry matching RN `flex-row flex-wrap items-center gap-1` with a trailing `min-w-[120px] flex-1`

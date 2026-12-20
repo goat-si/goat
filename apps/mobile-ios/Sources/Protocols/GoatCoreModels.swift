@@ -126,6 +126,60 @@ public enum BotActivityState: String, Sendable, Equatable, Codable {
     case offline
 }
 
+/// Decoded wire `BotFace` (`crates/goat2-contracts/src/bot.rs:193-213`): preset shape / emoji,
+/// accent color, GOAT mark flag, and optional host-managed custom avatar image (`/api/bots/avatars/...`).
+public struct BotFaceDescriptor: Sendable, Equatable, Hashable, Codable {
+    public let shape: String
+    public let color: String
+    public let isGoat: Bool
+    public let imageURL: String?
+    public let imageCrop: String?
+
+    public init(
+        shape: String,
+        color: String,
+        isGoat: Bool,
+        imageURL: String? = nil,
+        imageCrop: String? = nil
+    ) {
+        self.shape = shape
+        self.color = color
+        self.isGoat = isGoat
+        self.imageURL = imageURL
+        self.imageCrop = imageCrop
+    }
+
+    public static func decode(from raw: [String: Any]?, isMain: Bool) -> BotFaceDescriptor? {
+        guard let raw else { return nil }
+        let shape = (raw["shape"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let color = (raw["color"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let isGoat = (raw["goat"] as? Bool) ?? (isMain && shape.isEmpty)
+        let imageURL = (raw["imageUrl"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .flatMapNonEmpty
+        let imageCrop = (raw["imageCrop"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .flatMapNonEmpty
+        guard !shape.isEmpty || !color.isEmpty || imageURL != nil || raw["goat"] != nil else {
+            return nil
+        }
+        return BotFaceDescriptor(
+            shape: shape,
+            color: color,
+            isGoat: isGoat,
+            imageURL: imageURL,
+            imageCrop: imageCrop
+        )
+    }
+}
+
+private extension String {
+    var flatMapNonEmpty: String? { isEmpty ? nil : self }
+}
+
 public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
@@ -144,6 +198,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
     public let workingStartedAt: Date?
     /// The latest answer in the bot's conversation, as markdown (RN `source.latestAnswerExcerpt`).
     public let latestAnswerExcerpt: String?
+    /// The bot's configured face preset, color, emoji, or custom avatar image (`BotProfile.face`).
+    public let face: BotFaceDescriptor?
 
     public init(
         id: String,
@@ -157,7 +213,8 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         isOwnedAgent: Bool = true,
         ownedAskCount: Int = 0,
         workingStartedAt: Date? = nil,
-        latestAnswerExcerpt: String? = nil
+        latestAnswerExcerpt: String? = nil,
+        face: BotFaceDescriptor? = nil
     ) {
         self.id = id
         self.name = name
@@ -171,6 +228,7 @@ public struct BotRosterItem: Identifiable, Sendable, Equatable, Hashable {
         self.ownedAskCount = ownedAskCount
         self.workingStartedAt = workingStartedAt
         self.latestAnswerExcerpt = latestAnswerExcerpt
+        self.face = face
     }
 }
 
@@ -250,6 +308,14 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
     public let lineageRelationship: String?
     /// Main thread id for a side chat (`sideChatOf`), nil when not a side chat.
     public let sideChatOfThreadID: String?
+    /// Direct parent thread id from `ThreadCard.parent.threadId` (local `task.create` / `thread.start`, never `forkedFrom`).
+    public let parentThreadID: String?
+    /// Full structured launch lineage from `ThreadCard.launchedBy` (same-machine and cross-machine).
+    public let launchOrigin: ThreadLaunchOrigin?
+    /// Manual sidebar organization override from `ThreadCard.organizedParentThreadId`.
+    public let organizedParent: ThreadOrganizedParentOverride
+    /// Host-projected child counts from `ThreadCard.children` (`running`, `total`, `needsYou`, `failed`, `done`).
+    public let childCounts: ThreadChildCounts
 
     public var runState: ThreadRunState { status.runState }
 
@@ -275,6 +341,47 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         return copy
     }
 
+    /// Returns a copy updating selected metadata fields while preserving lineage, launch, and child-count fields.
+    public func copying(
+        projectName: String? = nil,
+        unreadCount: Int? = nil,
+        isPinned: Bool? = nil,
+        isArchived: Bool? = nil,
+        projectTitle: String?? = nil,
+        projectWorkspaceRoot: String?? = nil,
+        providerID: String?? = nil
+    ) -> ThreadSummary {
+        ThreadSummary(
+            id: id,
+            title: title,
+            projectName: projectName ?? self.projectName,
+            machineName: machineName,
+            previewText: previewText,
+            runState: runState,
+            unreadCount: unreadCount ?? self.unreadCount,
+            isPinned: isPinned ?? self.isPinned,
+            isArchived: isArchived ?? self.isArchived,
+            isOwnedAgent: isOwnedAgent,
+            machineID: machineID,
+            status: status,
+            projectID: projectID,
+            projectTitle: projectTitle ?? self.projectTitle,
+            projectWorkspaceRoot: projectWorkspaceRoot ?? self.projectWorkspaceRoot,
+            updatedAt: updatedAt,
+            providerID: providerID ?? self.providerID,
+            botSession: botSession,
+            botWorkKind: botWorkKind,
+            launchedBy: launchedBy,
+            lineageParentThreadID: lineageParentThreadID,
+            lineageRelationship: lineageRelationship,
+            sideChatOfThreadID: sideChatOfThreadID,
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            organizedParent: organizedParent,
+            childCounts: childCounts
+        )
+    }
+
     public init(
         id: String,
         title: String,
@@ -298,7 +405,11 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         launchedBy: String? = nil,
         lineageParentThreadID: String? = nil,
         lineageRelationship: String? = nil,
-        sideChatOfThreadID: String? = nil
+        sideChatOfThreadID: String? = nil,
+        parentThreadID: String? = nil,
+        launchOrigin: ThreadLaunchOrigin? = nil,
+        organizedParent: ThreadOrganizedParentOverride = .unspecified,
+        childCounts: ThreadChildCounts = .zero
     ) {
         self.id = id
         self.title = title
@@ -322,6 +433,10 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         self.lineageParentThreadID = lineageParentThreadID
         self.lineageRelationship = lineageRelationship
         self.sideChatOfThreadID = sideChatOfThreadID
+        self.parentThreadID = parentThreadID
+        self.launchOrigin = launchOrigin
+        self.organizedParent = organizedParent
+        self.childCounts = childCounts
     }
 }
 

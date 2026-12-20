@@ -1,6 +1,75 @@
 import Foundation
 import CoreFoundation
 
+/// Complete Pool Owner snapshot parsed from `HostFrame::HostStatus.poolOwner` (`crates/goat2-contracts/src/pool_owner.rs`).
+/// Preserves exact decimal counter strings for `ExpectedPoolOwner` on `send_input` and `update_bot`.
+struct LiveBotPoolOwner: Equatable, Sendable {
+    let clusterID: String
+    let nodeID: String
+    let generation: String
+    let rosterRevision: String
+    let roster: [String: String]
+    let poolMainNodeID: String?
+    let poolMainBotID: String?
+
+    var isRemoteHub: Bool { poolMainNodeID != nil }
+
+    var wireExpectedPoolOwner: [String: Any] {
+        [
+            "clusterId": clusterID,
+            "nodeId": nodeID,
+            "generation": generation,
+            "rosterRevision": rosterRevision,
+        ]
+    }
+
+    func contains(botID: String) -> Bool {
+        roster.values.contains(botID)
+    }
+
+    static func parse(from hostStatusRoot: [String: Any]) -> LiveBotPoolOwner? {
+        guard let ownerObj = hostStatusRoot["poolOwner"] as? [String: Any],
+              let phase = (ownerObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              phase == "ready",
+              let clusterID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["clusterId"]),
+              let nodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["nodeId"]),
+              let generation = parsePositiveCounterString(ownerObj["generation"]),
+              let rosterRevision = parsePositiveCounterString(ownerObj["rosterRevision"]) else {
+            return nil
+        }
+        if let vNum = ownerObj["v"] as? NSNumber, vNum.intValue != 1 { return nil }
+        let roster = (ownerObj["roster"] as? [String: String]) ?? [:]
+        let mainObj = hostStatusRoot["poolMain"] as? [String: Any]
+        let poolMainNodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["nodeId"])
+        let poolMainBotID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["botId"])
+        if let poolMainNodeID, poolMainNodeID != nodeID {
+            return nil
+        }
+        return LiveBotPoolOwner(
+            clusterID: clusterID,
+            nodeID: nodeID,
+            generation: generation,
+            rosterRevision: rosterRevision,
+            roster: roster,
+            poolMainNodeID: poolMainNodeID,
+            poolMainBotID: poolMainBotID
+        )
+    }
+
+    private static func parsePositiveCounterString(_ raw: Any?) -> String? {
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let val = UInt64(trimmed), val > 0, String(val) == trimmed else { return nil }
+            return trimmed
+        }
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            let val = num.uint64Value
+            return val > 0 ? String(val) : nil
+        }
+        return nil
+    }
+}
+
 /// Logical-clock home claim matching `packages/contracts/src/settings.ts` (`GoatBotHomeClaim`).
 struct GoatBotHomeClaim: Equatable, Sendable {
     let environmentID: String
@@ -67,6 +136,12 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var poolBrainPrimarySetNodeID: String?
         var poolBrainPrimaryNodeID: String?
         var poolBrainAnsweringNodeID: String?
+        /// Complete `host_status.poolOwner` (+ optional `poolMain`) for Pool-managed `send_input` & `update_bot`.
+        var poolOwner: LiveBotPoolOwner?
+        /// Cached remote Pool Hub bot profiles indexed by `(hubNodeID -> botID -> JSON)` when relaying via a secondary.
+        var remoteHubBotsByNodeID: [String: [String: String]] = [:]
+        /// Uploaded wire attachment JSON cached per `clientKey` so retries reuse identical attachment IDs.
+        var uploadedBotAttachmentsByClientKey: [String: String] = [:]
         var goatBotHomeClaim: GoatBotHomeClaim?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
@@ -115,6 +190,8 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
     private let lock = NSLock()
     let terminalOutput = LiveTerminalOutputBroker()
+    let terminalSessions = LiveTerminalSessionStore()
+    var onTerminalStateChanged: (@Sendable (_ environmentID: String, _ terminalID: String, _ status: TerminalStatus, _ exitCode: Int?) -> Void)?
     let boardEvents = LiveBoardEventBroker()
     let gitProgress = LiveGitProgressBroker()
     let runtimeStore = LiveThreadRuntimeStore()
@@ -171,6 +248,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             return (hs + st + bs + phones, allTasks, envs)
         }
         terminalOutput.finishAll()
+        terminalSessions.clearAll()
         for envID in envIDs {
             boardEvents.clearEnvironment(envID)
             gitProgress.clearEnvironment(envID)
@@ -369,6 +447,69 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         }
         for task in tasks { task.cancel() }
         for waiter in waiters { waiter.resume(returning: true) }
+    }
+
+    func replaceRemoteHubBotProfiles(
+        transportEnvironmentID: String,
+        hubNodeID: String,
+        botObjects: [[String: Any]]
+    ) {
+        var mapped: [String: String] = [:]
+        mapped.reserveCapacity(botObjects.count)
+        for botObj in botObjects {
+            guard let botID = Self.nonEmpty(botObj["botId"]) else { continue }
+            mapped[botID] = LiveGoatCoreClientProjections.encodeJSON(botObj)
+        }
+        lock.withLock {
+            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
+            entry.remoteHubBotsByNodeID[hubNodeID] = mapped
+            byEnv[transportEnvironmentID] = entry
+        }
+    }
+
+    func cachedUploadedBotAttachments(environmentID: String, clientKey: String) -> [[String: Any]]? {
+        guard let raw = lock.withLock({ byEnv[environmentID]?.uploadedBotAttachmentsByClientKey[clientKey] }) else {
+            return nil
+        }
+        return LiveGoatCoreClientProjections.parseJSONArray(raw)
+    }
+
+    func saveUploadedBotAttachments(environmentID: String, clientKey: String, attachments: [[String: Any]]) {
+        guard JSONSerialization.isValidJSONObject(attachments),
+              let data = try? JSONSerialization.data(withJSONObject: attachments, options: [.sortedKeys]),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return
+        }
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            if entry.uploadedBotAttachmentsByClientKey.count >= 64 {
+                entry.uploadedBotAttachmentsByClientKey.removeAll()
+            }
+            entry.uploadedBotAttachmentsByClientKey[clientKey] = encoded
+            byEnv[environmentID] = entry
+        }
+    }
+
+    func clearUploadedBotAttachments(environmentID: String, clientKey: String) {
+        lock.withLock {
+            _ = byEnv[environmentID]?.uploadedBotAttachmentsByClientKey.removeValue(forKey: clientKey)
+        }
+    }
+
+    func upsertRemoteHubBotProfile(
+        transportEnvironmentID: String,
+        hubNodeID: String,
+        botObject: [String: Any]
+    ) {
+        guard let botID = Self.nonEmpty(botObject["botId"]) else { return }
+        let json = LiveGoatCoreClientProjections.encodeJSON(botObject)
+        lock.withLock {
+            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
+            var hubMap = entry.remoteHubBotsByNodeID[hubNodeID] ?? [:]
+            hubMap[botID] = json
+            entry.remoteHubBotsByNodeID[hubNodeID] = hubMap
+            byEnv[transportEnvironmentID] = entry
+        }
     }
 
     func currentObservedMaxHomeClaim() -> GoatBotHomeClaim? {
@@ -639,6 +780,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let poolBrainPrimarySetNodeID = Self.parseNodeID(poolObj?["primarySet"])
             let poolBrainPrimaryNodeID = Self.parseNodeID(poolObj?["primary"])
             let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
+            let parsedPoolOwner = LiveBotPoolOwner.parse(from: root)
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.hostStatusReceived = true
@@ -651,6 +793,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
                 entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
                 entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
+                entry.poolOwner = parsedPoolOwner
                 byEnv[environmentID] = entry
                 return drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)
             }
@@ -778,7 +921,16 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
 
         case "terminal_output":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
                 let reset = (root["reset"] as? Bool) ?? false
+                let gap = (root["gap"] as? Bool) ?? false
+                let cursor: TerminalCursor? = (root["cursor"] as? [String: Any]).flatMap { c in
+                    guard let epoch = LiveGoatCoreClientProjections.uint64Value(c["epoch"]),
+                          let position = LiveGoatCoreClientProjections.uint64Value(c["position"]) else {
+                        return nil
+                    }
+                    return TerminalCursor(epoch: epoch, byteOffset: position)
+                }
                 let data: Data
                 if let b64 = root["dataBase64"] as? String, let decoded = Data(base64Encoded: b64) {
                     data = decoded
@@ -787,13 +939,221 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 } else {
                     data = Data()
                 }
-                terminalOutput.publishOutput(environmentID: environmentID, sessionID: termID, data: data, reset: reset)
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if let cursor {
+                    _ = terminalSessions.updateCursor(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                }
+                terminalOutput.publishOutput(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    data: data,
+                    reset: reset,
+                    gap: gap,
+                    cursor: cursor
+                )
+                // A `reset: true` replay after `signaled` / `core_disconnected` recovers a `.reconnecting`
+                // session back to `.running` (never reviving an already `.exited` session).
+                if reset,
+                   let existing = terminalSessions.lookupByWire(
+                       transportEnvironmentID: environmentID,
+                       remoteNodeID: remoteNodeID,
+                       rawTerminalID: termID
+                   ),
+                   existing.item.status == .reconnecting {
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .running,
+                        exitCode: nil
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .statusChanged(status: .running, exitCode: nil)
+                    )
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .running, nil)
+                }
             }
             return false
 
         case "terminal_exited":
             if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
-                terminalOutput.finishSession(environmentID: environmentID, sessionID: termID)
+                let subID = Self.nonEmpty(root["subId"])
+                let reason = (root["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "exited"
+                let exitCode = (root["exitCode"] as? NSNumber).map {
+                    CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
+                } ?? nil
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                // Per `crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs:156-168` & `terminal.rs:50-60`:
+                // `signaled` and `core_disconnected` keep the subscription open while herdr-core starts a new
+                // shell or reattaches (`terminal_output` with `reset: true`). Do NOT finish the stream or mark `.exited`.
+                if reason == "signaled" || reason == "core_disconnected" {
+                    terminalOutput.forgetCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    )
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .reconnecting,
+                        exitCode: nil
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .statusChanged(status: .reconnecting, exitCode: nil)
+                    )
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .reconnecting, nil)
+                } else {
+                    let updated = terminalSessions.updateStatus(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        status: .exited,
+                        exitCode: exitCode
+                    )
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .exited(reason: reason, exitCode: exitCode)
+                    )
+                    terminalOutput.finishSession(subID: subID, environmentID: environmentID, sessionID: termID)
+                    onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .exited, exitCode)
+                }
+            }
+            return false
+
+        case "terminal_resized":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]),
+               let cols = (root["cols"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }) ?? nil,
+               let rows = (root["rows"] as? NSNumber).map({ CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue }) ?? nil,
+               cols > 0, rows > 0 {
+                let subID = Self.nonEmpty(root["subId"])
+                let leads = root["leads"] as? Bool
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                _ = terminalSessions.updateDimensions(
+                    transportEnvironmentID: environmentID,
+                    remoteNodeID: remoteNodeID,
+                    rawTerminalID: termID,
+                    cols: cols,
+                    rows: rows
+                )
+                terminalOutput.publishLifecycle(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    event: .resized(cols: cols, rows: rows, leads: leads)
+                )
+            }
+            return false
+
+        case "terminal_resume":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
+                let resumed = (root["resumed"] as? Bool) ?? false
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if let cursorObj = root["cursor"] as? [String: Any],
+                   let epoch = LiveGoatCoreClientProjections.uint64Value(cursorObj["epoch"]),
+                   let position = LiveGoatCoreClientProjections.uint64Value(cursorObj["position"]) {
+                    let cursor = TerminalCursor(epoch: epoch, byteOffset: position)
+                    terminalOutput.recordCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                    _ = terminalSessions.updateCursor(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID,
+                        cursor: cursor
+                    )
+                    if let existing = terminalSessions.lookupByWire(
+                        transportEnvironmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    ), existing.item.status == .reconnecting {
+                        let updated = terminalSessions.updateStatus(
+                            transportEnvironmentID: environmentID,
+                            remoteNodeID: remoteNodeID,
+                            rawTerminalID: termID,
+                            status: .running,
+                            exitCode: nil
+                        )
+                        onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, .running, nil)
+                    }
+                    terminalOutput.publishLifecycle(
+                        subID: subID,
+                        environmentID: environmentID,
+                        sessionID: termID,
+                        event: .resumed(cursor: cursor, resumed: resumed)
+                    )
+                }
+            }
+            return false
+
+        case "terminal_status":
+            if let termID = Self.nonEmpty(root["terminalId"]) ?? Self.nonEmpty(root["id"]) {
+                let subID = Self.nonEmpty(root["subId"])
+                let rawStatus = (root["status"] as? String)?.lowercased()
+                let live = root["live"] as? Bool
+                let status: TerminalStatus
+                switch rawStatus {
+                case "error": status = .error
+                case "exited": status = .exited
+                case "starting": status = .starting
+                case "running": status = .running
+                default:
+                    status = (live == false) ? .exited : .running
+                }
+                let exitCode = (root["exitCode"] as? NSNumber).map {
+                    CFGetTypeID($0) == CFBooleanGetTypeID() ? nil : $0.intValue
+                } ?? nil
+                let remoteNodeID = terminalOutput.remoteNodeID(forSubID: subID)
+                if status == .exited {
+                    terminalOutput.forgetCursor(
+                        environmentID: environmentID,
+                        remoteNodeID: remoteNodeID,
+                        rawTerminalID: termID
+                    )
+                }
+                let updated = terminalSessions.updateStatus(
+                    transportEnvironmentID: environmentID,
+                    remoteNodeID: remoteNodeID,
+                    rawTerminalID: termID,
+                    status: status,
+                    exitCode: exitCode
+                )
+                terminalOutput.publishLifecycle(
+                    subID: subID,
+                    environmentID: environmentID,
+                    sessionID: termID,
+                    event: .statusChanged(status: status, exitCode: exitCode)
+                )
+                onTerminalStateChanged?(environmentID, updated?.item.sessionID ?? termID, status, exitCode)
+            }
+            return false
+
+        case "error":
+            if let subID = Self.nonEmpty(root["subId"]) {
+                let errorObj = root["error"] as? [String: Any]
+                let message = Self.nonEmpty(errorObj?["message"])
+                    ?? Self.nonEmpty(root["message"])
+                    ?? Self.nonEmpty(errorObj?["reason"])
+                    ?? "Terminal subscription failed."
+                terminalOutput.failSubscription(subID: subID, environmentID: environmentID, message: message)
             }
             return false
 

@@ -78,10 +78,24 @@ extension ThreadsViewModel {
         case .newThreadOnBranch:
             destinations.newThreadOnBranch?(thread)
         case .archive:
+            // RN `useThreadListActions.ts:192-198`: block archiving a working thread before sending RPC.
+            if thread.status == .working || thread.runState == .running {
+                alert = ThreadsAlert(
+                    title: "Could not archive thread",
+                    message: "This thread is working. Interrupt it first, then try again."
+                )
+                return
+            }
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not archive thread", refresh) { _ = try await client.setThreadArchived(threadID: thread.id, isArchived: true) }
         case .pin:
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not pin thread", refresh) { _ = try await client.setThreadPinned(threadID: thread.id, isPinned: true) }
         case .unpin:
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             if await run("Could not unpin thread", refresh, { _ = try await client.setThreadPinned(threadID: thread.id, isPinned: false) }) {
                 showUndo(ThreadsUndoNotice(kind: .unpinned, threadID: thread.id, restorePin: true, restoreSnooze: nil),
                          generation: generation, sequence: sequence)
@@ -90,6 +104,8 @@ extension ThreadsViewModel {
             await run("Stop thread", refresh) { _ = try await client.stopThreadRun(threadID: thread.id) }
         case .settle:
             guard let list else { return }
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             let snoozedUntil = row.lifecycle.snoozedUntil.flatMap { $0 > now() ? $0 : nil }
             if await run("Could not settle thread", refresh, { try await list.settleThread(threadID: thread.id) }) {
                 showUndo(ThreadsUndoNotice(kind: .settled, threadID: thread.id, restorePin: thread.isPinned,
@@ -97,11 +113,15 @@ extension ThreadsViewModel {
             }
         case .unsettle:
             guard let list else { return }
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not un-settle thread", refresh) { try await list.unsettleThread(threadID: thread.id) }
         case .snooze(let until):
             await snooze(thread, until: until, client: client, refresh: refresh, claim: (generation, sequence))
         case .unsnooze:
             guard let list else { return }
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not wake thread", refresh) { try await list.unsnoozeThread(threadID: thread.id) }
         case .markRead:
             // RN `handleMarkRemoteRead`: at the wake while it is still ahead of now, else now (`thread-list-v2-items.tsx:570-581`).
@@ -121,6 +141,8 @@ extension ThreadsViewModel {
             await run("Could not move thread", refresh) { try await list.moveThread(threadID: thread.id, direction: direction) }
         case .regenerateTitle:
             guard let list else { return }
+            guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+            defer { inFlightActionThreadIDs.remove(thread.id) }
             await run("Could not regenerate title", refresh) { try await list.regenerateThreadTitle(threadID: thread.id) }
         case .turnIntoProject:
             guard let list else { return }
@@ -142,6 +164,8 @@ extension ThreadsViewModel {
             alert = ThreadsAlert(title: "Could not snooze thread", message: "That snooze time has passed. Choose another time.")
             return
         }
+        guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+        defer { inFlightActionThreadIDs.remove(thread.id) }
         if await run("Could not snooze thread", refresh, { try await list.snoozeThread(threadID: thread.id, until: until) }) {
             showUndo(ThreadsUndoNotice(kind: .snoozed, threadID: thread.id, restorePin: false, restoreSnooze: nil),
                      generation: generation, sequence: sequence)
@@ -164,6 +188,8 @@ extension ThreadsViewModel {
     public func confirmDelete(client: any GoatCoreClientProtocol, refresh: @escaping @MainActor () async -> Void) async {
         guard let thread = deleteTarget, let list = ThreadListClientResolver.resolve(client) else { return }
         deleteTarget = nil
+        guard inFlightActionThreadIDs.insert(thread.id).inserted else { return }
+        defer { inFlightActionThreadIDs.remove(thread.id) }
         _ = beginAction(on: thread.id, .archive)
         await run("Could not delete thread", refresh) { try await list.deleteThread(threadID: thread.id) }
     }
@@ -176,11 +202,15 @@ extension ThreadsViewModel {
         await run("Could not undo thread action", refresh) {
             switch notice.kind {
             case .settled:
-                try await list?.unsettleThread(threadID: notice.threadID)
+                guard let list else { return }
+                try await list.unsettleThread(threadID: notice.threadID)
                 if notice.restorePin { _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true) }
-                if let until = notice.restoreSnooze { try await list?.snoozeThread(threadID: notice.threadID, until: until) }
+                if let until = notice.restoreSnooze, until > now() {
+                    try await list.snoozeThread(threadID: notice.threadID, until: until)
+                }
             case .snoozed:
-                try await list?.unsnoozeThread(threadID: notice.threadID)
+                guard let list else { return }
+                try await list.unsnoozeThread(threadID: notice.threadID)
             case .unpinned:
                 _ = try await client.setThreadPinned(threadID: notice.threadID, isPinned: true)
             }

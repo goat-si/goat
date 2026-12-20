@@ -67,8 +67,16 @@ extension SettingsPageDestinations {
     public static func live(_ context: SettingsPageContext) -> SettingsPageDestinations {
         let preferences = context.preferences
         var builders: [SettingsRouteName: Builder] = [
-            .settingsAppearance: { _, open in AnyView(SettingsStatefulPage(SettingsAppearancePageModel(preferences: preferences, onOpen: open)) {
-                SettingsAppearancePage(model: $0, onOpen: open)
+            .settingsAppearance: { _, open in AnyView(SettingsStatefulPage(SettingsAppearancePageModel(
+                preferences: preferences,
+                hostAppearanceServing: LiveHostAppearanceService(
+                    client: context.client,
+                    preferences: preferences,
+                    machines: context.machines
+                ),
+                onOpen: open
+            )) {
+                SettingsAppearanceSyncHostView(model: $0, onOpen: open)
             }) },
             .settingsLanguage: { _, open in AnyView(SettingsStatefulPage(SettingsLanguagePageModel(preferences: preferences, onOpen: open)) {
                 SettingsLanguagePage(model: $0, onOpen: open)
@@ -138,6 +146,7 @@ extension SettingsPageDestinations {
             }
         }
         for (name, builder) in scheduledTasksBuilders(context) { builders[name] = builder }
+        for (name, builder) in projectOverviewBuilders(context) { builders[name] = builder }
         // Settings > Memory only on a client that serves its calls (P16M-02 rule; RN SettingsMemoryEntryPoints.tsx).
         if context.client.canLoadMemory {
             for (name, builder) in memoryBuilders(context) { builders[name] = builder }
@@ -189,6 +198,7 @@ extension SettingsPageDestinations {
                 }
                 let model = SettingsMachinesViewModel(
                     client: GoatCoreMachinesClient(client: context.client),
+                    hostExecution: LiveHostExecutionMachineService(client: context.client, machines: context.machines),
                     // The routing choice is a device preference shared with the Environments sheet (lane S1b); mounted
                     // once a pull request feature reads it (`PullRequestRoutingSwitch`).
                     pullRequestRouting: PullRequestRoutingSwitch.showsSection(for: context.client)
@@ -209,8 +219,9 @@ extension SettingsPageDestinations {
     @MainActor
     static func machineDetailModel(_ context: SettingsPageContext, environmentID: String,
                                    open: @escaping @MainActor (SettingsRouteRequest) -> Void) -> SettingsMachineDetailViewModel {
-        SettingsMachineDetailViewModel(
-            environmentID: environmentID, client: GoatCoreMachinesClient(client: context.client),
+        let overrides = SettingsMachineDeviceOverridesStore.shared
+        return SettingsMachineDetailViewModel(
+            environmentID: environmentID, client: GoatCoreMachinesClient(client: context.client, overridesStore: overrides),
             canOpen: { name in
                 if name == .settingsProviderAccounts && !context.hostedByNavigator {
                     return context.client.canLoadProviderAccounts
@@ -218,7 +229,12 @@ extension SettingsPageDestinations {
                 return context.canOpenExternal(name)
             }, onOpen: open,
             onRemoved: { DevicePullRequestRoutingStore.forget(environmentID: $0) },
-            providerClient: context.client, scope: context.scope, scopeMachines: context.machines
+            onSetAsHub: { hubID in
+                overrides.setSelectedHubID(hubID)
+            },
+            memoryReachable: context.client.canLoadMemory,
+            providerClient: context.client, scope: context.scope, scopeMachines: context.machines,
+            overridesStore: overrides
         )
     }
 
@@ -229,6 +245,20 @@ extension SettingsPageDestinations {
                 SettingsMachineDetailPage(model: $0)
             })
         }
+    }
+}
+
+/// Re-syncs host appearance when the user turns "Sync computer theme" on (`P1-27`).
+private struct SettingsAppearanceSyncHostView: View {
+    @Bindable var model: SettingsAppearancePageModel
+    let onOpen: (SettingsRouteRequest) -> Void
+
+    var body: some View {
+        SettingsAppearancePage(model: model, onOpen: onOpen)
+            .onChange(of: model.syncHostTheme) { _, enabled in
+                guard enabled else { return }
+                Task { await model.loadHostAppearance() }
+            }
     }
 }
 

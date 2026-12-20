@@ -133,10 +133,6 @@ extension WorkspaceSnapshot {
 private extension ThreadSummary {
     /// The same thread with nothing unseen; every other field kept.
     var withNothingUnseen: ThreadSummary {
-        ThreadSummary(id: id, title: title, projectName: projectName, machineName: machineName, previewText: previewText,
-                      runState: runState, unreadCount: 0, isPinned: isPinned, isArchived: isArchived,
-                      isOwnedAgent: isOwnedAgent, machineID: machineID, status: status, projectID: projectID,
-                      projectTitle: projectTitle, projectWorkspaceRoot: projectWorkspaceRoot, updatedAt: updatedAt,
-                      providerID: providerID)
+        copying(unreadCount: 0)
     }
 }

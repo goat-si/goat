@@ -1,12 +1,24 @@
 import Foundation
 import Observation
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Thin presentation load state following UX-STATE-01 (explicit loading, loaded, and recoverable error states).
 public enum WorkspaceLoadState: Sendable, Equatable {
     case idle
     case loading
     case loaded(WorkspaceSnapshot)
+    case failed(String)
+}
+
+/// Fine-grained phase slice of `WorkspaceLoadState` so views that only care about idle/loading/loaded/failed
+/// do not re-render on every `.loaded -> .loaded` snapshot tick.
+public enum WorkspaceLoadPhase: Sendable, Equatable {
+    case idle
+    case loading
+    case loaded
     case failed(String)
 }
 
@@ -24,8 +36,12 @@ public final class WorkspaceViewModel {
     public let client: any GoatCoreClientProtocol
     /// The board service each thread screen gets, when the client reaches boards (`GoatThreadBoardProviding`).
     public let threadBoardService: (any ThreadBoardServiceProtocol)?
+    /// The live device & browser preview clients resolved for this workspace (zero pre-cutover I/O).
+    public let liveSurfaceClients: LiveSurfaceClients
     /// The GOAT account calls behind the pairing page's account card, when the client serves them (`GoatCloudAccountProviding`).
     public let cloudAccountClient: (any CloudAccountClient)?
+    /// Live host-backed QR approval client when the client serves it (`GoatQrApprovalProviding`).
+    public let qrApprovalClient: (any QrApprovalClient)?
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
@@ -104,7 +120,40 @@ public final class WorkspaceViewModel {
     public var pendingNewTaskDrafts: NewTaskPendingDraftList?
     /// Library's selected segment, kept here so it survives tab switches (RN keeps the tab mounted).
     public var librarySegment: LibrarySegment = .memory
-    public private(set) var loadState: WorkspaceLoadState = .idle
+
+    // MARK: - Domain-Sliced @Observable State (iOS-Perf-C)
+    public private(set) var loadPhase: WorkspaceLoadPhase = .idle
+    public private(set) var machines: [MachineSummary] = []
+    public private(set) var activeMachine: MachineSummary?
+    public private(set) var bots: [BotRosterItem] = []
+    public private(set) var threads: [ThreadSummary] = []
+    public private(set) var inboxItems: [InboxDecisionItem] = []
+    public private(set) var needsYouCount: Int = 0
+    public private(set) var librarySections: [LibrarySectionSummary] = []
+    /// Non-streaming thread title lookup updated ONLY when a thread's title changes (prevents Inbox re-renders on streaming ticks).
+    public private(set) var threadTitlesByID: [String: String] = [:]
+    private var snapshotRevision: UInt64 = 0
+    @ObservationIgnored private var _latestSnapshot: WorkspaceSnapshot?
+    /// True when `init` pre-hydrated cached hot-shell data from disk before the first `refresh()` dialed sockets.
+    @ObservationIgnored internal var didHydrateFromHotShell: Bool = false
+
+    public var loadState: WorkspaceLoadState {
+        _ = snapshotRevision
+        switch loadPhase {
+        case .idle:
+            return .idle
+        case .loading:
+            return .loading
+        case .loaded:
+            if let snap = _latestSnapshot {
+                return .loaded(snap)
+            }
+            return .idle
+        case .failed(let message):
+            return .failed(message)
+        }
+    }
+
     public private(set) var cutoverState: KeychainCutoverMigrationState = .idle
     /// Receives failures RN shows nowhere (see each call site); the default writes them to the system log. A
     /// failure with nothing loaded yet shows as `loadState = .failed` instead.
@@ -112,13 +161,22 @@ public final class WorkspaceViewModel {
         WorkspaceViewModel.logFailure
 
     private static let logger = Logger(subsystem: "app.goat.mobile", category: "workspace")
+    public static let maxCachedDetailViewModels = 10
 
     static func logFailure(_ operation: String, _ error: any Error) {
         logger.error("\(operation, privacy: .public) failed: \(error.localizedDescription)")
     }
 
-    private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
-    private var workspaceGeneration: UInt64 = 0
+    @ObservationIgnored private var detailViewModels: [ThreadDetailKey: ThreadDetailViewModel] = [:]
+    @ObservationIgnored private var detailAccessOrder: [ThreadDetailKey] = []
+    @ObservationIgnored private var workspaceGeneration: UInt64 = 0
+    @ObservationIgnored private let liveRefreshCoalescer = LiveRefreshCoalescer()
+    @ObservationIgnored private var liveWorkspaceObserver: LiveNotificationToken?
+    @ObservationIgnored private var memoryWarningObserver: LiveNotificationToken?
+    @ObservationIgnored private var backgroundObserver: LiveNotificationToken?
+    @ObservationIgnored private let coldStartHotShellStore: NativeHotShellSnapshotStore?
+    @ObservationIgnored internal var perfSnapshotApplyCount: Int = 0
+    @ObservationIgnored internal var perfSnapshotSkippedIdenticalCount: Int = 0
 
     public init(
         client: any GoatCoreClientProtocol,
@@ -128,18 +186,36 @@ public final class WorkspaceViewModel {
         migrator: LegacyExpoSecureStoreMigrator? = nil,
         biometricAuthorizer: (any BiometricApprovalAuthorizer)? = nil,
         navigator: GoatNavigator? = nil,
-        fleetUI: FleetUIStore? = nil
+        fleetUI: FleetUIStore? = nil,
+        hotShellStore: NativeHotShellSnapshotStore? = nil
     ) {
-        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        self.cutoverGate = resolvedGate
-        if let resolvedGate {
-            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: resolvedGate)
+        let explicitGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        if let existingGated = client as? CutoverGatedGoatCoreClient {
+            let finalGate = explicitGate ?? existingGated.cutoverGate
+            self.cutoverGate = finalGate
+            if existingGated.cutoverGate === finalGate {
+                self.client = existingGated
+            } else {
+                var unwrapped: any GoatCoreClientProtocol = existingGated.underlying
+                while let nested = unwrapped as? CutoverGatedGoatCoreClient { unwrapped = nested.underlying }
+                self.client = CutoverGatedGoatCoreClient(underlying: unwrapped, cutoverGate: finalGate)
+            }
+        } else if let explicitGate {
+            self.cutoverGate = explicitGate
+            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: explicitGate)
         } else {
+            self.cutoverGate = nil
             self.client = client
         }
-        self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
-        self.cloudAccountClient = (client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
+        self.threadBoardService = (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        self.liveSurfaceClients = LiveSurfaceClients.resolve(for: self.client)
+        self.cloudAccountClient = (self.client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
+        self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()
         self.identity = identity
+        self.coldStartHotShellStore = hotShellStore
+            ?? (Bundle.main.bundleURL.pathExtension == "app"
+                ? NativeHotShellSnapshotStore.liveDefault(bundleIdentifier: identity.bundleIdentifier)
+                : nil)
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())
         self.fleetUI = fleetUI ?? FleetUIStore()
@@ -150,6 +226,111 @@ public final class WorkspaceViewModel {
         #endif
         registerWorkspaceRoutes()
         newTerminalAction = { [weak self] in self?.isNewTerminalLauncherPresented = true }
+        if Self.observesLiveWorkspaceChanges(client) {
+            let token = NotificationCenter.default.addObserver(
+                forName: .goatLiveWorkspaceDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.scheduleLiveRefresh(debounceMs: 80)
+                }
+            }
+            self.liveWorkspaceObserver = LiveNotificationToken(token)
+        }
+        #if canImport(UIKit)
+        let memToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                _ = self?.evictInactiveDetails()
+            }
+        }
+        self.memoryWarningObserver = LiveNotificationToken(memToken)
+        let bgToken = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                _ = self?.evictInactiveDetails()
+            }
+        }
+        self.backgroundObserver = LiveNotificationToken(bgToken)
+        #endif
+
+        // Cold-start hot-shell hydration: if a persisted hot-shell snapshot exists and cutover allows
+        // client startup (or DeferredLiveGoatCoreClient wraps a returning post-cutover app cache),
+        // pre-populate domain slices synchronously without opening SQLite or Keychain so Frame 0
+        // renders cached machines, threads, and bots immediately instead of an offline empty state.
+        hydrateFromHotShellIfAvailable()
+    }
+
+    private func hydrateFromHotShellIfAvailable() {
+        guard !isBlockedByCutover, _latestSnapshot == nil else { return }
+        if let liveClient = Self.unwrapReadyLiveClient(self.client),
+           let cachedHotShell = liveClient.cachedHotShellWorkspaceSnapshot() {
+            applySnapshot(cachedHotShell, previousMachineID: nil)
+            didHydrateFromHotShell = true
+            return
+        }
+        if Self.isDeferredLiveClient(self.client),
+           let store = coldStartHotShellStore,
+           let cachedHotShell = store.readSync()?.toColdWorkspaceSnapshot() {
+            applySnapshot(cachedHotShell, previousMachineID: nil)
+            didHydrateFromHotShell = true
+        }
+    }
+
+    private static func unwrapReadyLiveClient(_ client: any GoatCoreClientProtocol) -> LiveGoatCoreClient? {
+        if let live = client as? LiveGoatCoreClient {
+            return live
+        }
+        if let deferred = client as? DeferredLiveGoatCoreClient {
+            return deferred.resolvedClientIfReady() as? LiveGoatCoreClient
+        }
+        if let gated = client as? CutoverGatedGoatCoreClient {
+            guard gated.cutoverGate.allowsClientStartupSync else { return nil }
+            return unwrapReadyLiveClient(gated.underlying)
+        }
+        return nil
+    }
+
+    private static func isDeferredLiveClient(_ client: any GoatCoreClientProtocol) -> Bool {
+        if client is DeferredLiveGoatCoreClient {
+            return true
+        }
+        if let gated = client as? CutoverGatedGoatCoreClient {
+            return isDeferredLiveClient(gated.underlying)
+        }
+        return false
+    }
+
+    private static func observesLiveWorkspaceChanges(_ client: any GoatCoreClientProtocol) -> Bool {
+        if let gated = client as? CutoverGatedGoatCoreClient {
+            return observesLiveWorkspaceChanges(gated.underlying)
+        }
+        return client is LiveGoatCoreClient || client is DeferredLiveGoatCoreClient
+    }
+
+    /// True when this view model already owns a live `.goatLiveWorkspaceDidChange` observer.
+    var autoObservesLiveWorkspaceChanges: Bool {
+        liveWorkspaceObserver != nil
+    }
+
+    /// Coalesces live workspace change notifications into a single serial `refresh()` on MainActor.
+    public func scheduleLiveRefresh(debounceMs: UInt64 = 80) {
+        guard !isBlockedByCutover else { return }
+        liveRefreshCoalescer.schedule(debounceMs: debounceMs) { [weak self] in
+            await self?.refresh()
+        }
+    }
+
+    /// Awaits any scheduled or in-flight live workspace refresh (deterministic test hook).
+    public func waitForLiveRefreshIdle() async {
+        await liveRefreshCoalescer.waitForIdle()
     }
 
     /// True only when a configured startup Keychain cutover gate cannot finish (U1-16).
@@ -160,14 +341,19 @@ public final class WorkspaceViewModel {
     }
 
     public var snapshot: WorkspaceSnapshot? {
-        if case .loaded(let snapshot) = loadState {
-            return snapshot
-        }
-        return nil
+        _ = snapshotRevision
+        guard case .loaded = loadPhase else { return nil }
+        return _latestSnapshot
     }
 
-    public var needsYouCount: Int {
-        snapshot?.needsYouCount ?? 0
+    /// Non-observing read of the latest threads array for fallback machine ordering in LibraryTabView
+    /// so Library never re-renders on streaming thread ticks.
+    var untrackedThreads: [ThreadSummary] {
+        _latestSnapshot?.threads ?? []
+    }
+
+    public func threadTitle(forID id: String) -> String? {
+        threadTitlesByID[id]
     }
 
     public var accountInitials: String {
@@ -176,15 +362,16 @@ public final class WorkspaceViewModel {
     }
 
     /// Returns a stable `ThreadDetailViewModel` scoped by the thread's owning machine + thread ID
-    /// so opening threads across multiple hosts (e.g., All Hosts filter) loads the right host,
-    /// while switching or removing machines never reuses stale thread context.
+    /// with an LRU cache capped at `maxCachedDetailViewModels` (10) so browsing 50+ threads never
+    /// retains unbounded conversation histories in memory.
     public func detailViewModel(for threadID: String, machineID explicitMachineID: String? = nil) -> ThreadDetailViewModel {
         let resolvedMachineID = explicitMachineID
             ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
-            ?? snapshot?.threads.first(where: { $0.id == threadID })?.machineID
-            ?? snapshot?.activeMachine?.id
+            ?? _latestSnapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? _latestSnapshot?.activeMachine?.id
         let key = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
         if let existing = detailViewModels[key] {
+            touchDetailAccessOrder(key)
             return existing
         }
         let created = ThreadDetailViewModel(
@@ -202,16 +389,114 @@ public final class WorkspaceViewModel {
             }
         )
         detailViewModels[key] = created
+        touchDetailAccessOrder(key)
+        trimDetailViewModelsToLRUCap()
         return created
+    }
+
+    /// Looks up an already-mounted `ThreadDetailViewModel` without ever minting an orphan cache entry
+    /// on background live-thread notifications.
+    public func existingDetailViewModel(
+        for threadID: String,
+        machineID explicitMachineID: String? = nil
+    ) -> ThreadDetailViewModel? {
+        let resolvedMachineID = explicitMachineID
+            ?? (selectedThreadID == threadID ? selectedThreadMachineID : nil)
+            ?? _latestSnapshot?.threads.first(where: { $0.id == threadID })?.machineID
+            ?? _latestSnapshot?.activeMachine?.id
+        let exactKey = ThreadDetailKey(machineID: resolvedMachineID, threadID: threadID)
+        if let exact = detailViewModels[exactKey] {
+            return exact
+        }
+        let targetRaw = HostScopedThreadID.rawThreadID(from: threadID)
+        return detailViewModels.values.first { vm in
+            let vmRaw = HostScopedThreadID.rawThreadID(from: vm.threadID)
+            guard vm.threadID == threadID || vmRaw == targetRaw else { return false }
+            if let explicitMachineID, !explicitMachineID.isEmpty,
+               let vmMachine = vm.machineID, !vmMachine.isEmpty
+            {
+                return vmMachine == explicitMachineID
+            }
+            return true
+        }
+    }
+
+    /// Evicts all inactive cached `ThreadDetailViewModel` entries (keeping only mounted routes in
+    /// `navigator.path` / `navigator.presentations` and VMs with active in-flight sends/decisions/attachments).
+    @discardableResult
+    public func evictInactiveDetails() -> Int {
+        let protected = protectedDetailKeys()
+        var evicted = 0
+        for key in Array(detailViewModels.keys) where !protected.contains(key) {
+            detailViewModels.removeValue(forKey: key)
+            evicted += 1
+        }
+        if evicted > 0 {
+            detailAccessOrder.removeAll { detailViewModels[$0] == nil }
+        }
+        return evicted
+    }
+
+    /// Enforces the LRU cache limit after routes pop off the navigation stack.
+    func trimDetailViewModelsToLRUCap() {
+        guard detailViewModels.count > Self.maxCachedDetailViewModels else { return }
+        let protected = protectedDetailKeys()
+        var idx = 0
+        while detailViewModels.count > Self.maxCachedDetailViewModels && idx < detailAccessOrder.count {
+            let candidate = detailAccessOrder[idx]
+            if protected.contains(candidate) {
+                idx += 1
+                continue
+            }
+            detailViewModels.removeValue(forKey: candidate)
+            detailAccessOrder.remove(at: idx)
+        }
+    }
+
+    private func touchDetailAccessOrder(_ key: ThreadDetailKey) {
+        detailAccessOrder.removeAll { $0 == key }
+        detailAccessOrder.append(key)
+    }
+
+    private func protectedDetailKeys() -> Set<ThreadDetailKey> {
+        var protected = Set<ThreadDetailKey>()
+        var mountedThreadIDs = Set<String>()
+        func collectRoute(_ route: GoatRoute) {
+            guard let ref = route.threadRef else { return }
+            mountedThreadIDs.insert(ref.threadId)
+            mountedThreadIDs.insert(HostScopedThreadID.rawThreadID(from: ref.threadId))
+            let envID = ref.environmentId.isEmpty ? nil : ref.environmentId
+            protected.insert(ThreadDetailKey(machineID: envID, threadID: ref.threadId))
+            if envID != nil {
+                protected.insert(ThreadDetailKey(machineID: nil, threadID: ref.threadId))
+            }
+        }
+        for route in navigator.path { collectRoute(route) }
+        for layer in navigator.presentations {
+            collectRoute(layer.root)
+            for route in layer.path { collectRoute(route) }
+        }
+        for (key, vm) in detailViewModels {
+            if mountedThreadIDs.contains(key.threadID)
+                || mountedThreadIDs.contains(HostScopedThreadID.rawThreadID(from: key.threadID))
+                || vm.isSending
+                || !vm.inFlightOutboxIDs.isEmpty
+                || !vm.inFlightDecisionIDs.isEmpty
+                || vm.isStagingAttachments
+                || !vm.pendingOptimisticMessages.isEmpty {
+                protected.insert(key)
+            }
+        }
+        return protected
     }
 
     public func refresh() async {
         workspaceGeneration &+= 1
         let requestGen = workspaceGeneration
-        let previousMachineID = snapshot?.activeMachine?.id
+        let previousMachineID = _latestSnapshot?.activeMachine?.id
 
-        if case .idle = loadState {
-            loadState = .loading
+        if loadPhase == .idle {
+            loadPhase = .loading
         }
         do {
             if let protectedDataGate {
@@ -225,33 +510,37 @@ public final class WorkspaceViewModel {
                 guard bootstrapState.allowsClientStartup else {
                     switch uiState {
                     case .waitingForDeviceUnlock:
-                        loadState = .failed("Unlock your iPhone to complete Keychain cutover migration.")
+                        setFailedPhase("Unlock your iPhone to complete Keychain cutover migration.")
                     case .postponed(let report):
-                        loadState = .failed(report.summaryText)
+                        setFailedPhase(report.summaryText)
                     case .failed(let message):
-                        loadState = .failed(message)
+                        setFailedPhase(message)
                     default:
-                        loadState = .failed("Keychain cutover migration must complete before connecting.")
+                        setFailedPhase("Keychain cutover migration must complete before connecting.")
                     }
                     return
                 }
             }
+            // If cutover just completed and we have no snapshot yet, hydrate synchronously from
+            // `hot-shell-v1.json` before `loadWorkspaceSnapshot()` begins socket connects/bot grace.
+            hydrateFromHotShellIfAvailable()
             let next = try await client.loadWorkspaceSnapshot()
             guard requestGen == workspaceGeneration else { return }
             applySnapshot(next, previousMachineID: previousMachineID)
+            didHydrateFromHotShell = false
         } catch is CancellationError {
-            if requestGen == workspaceGeneration, case .loading = loadState {
-                loadState = .idle
+            if requestGen == workspaceGeneration, loadPhase == .loading {
+                loadPhase = .idle
             }
             return
         } catch {
             guard requestGen == workspaceGeneration else { return }
-            if snapshot != nil {
+            if _latestSnapshot != nil {
                 // RN keeps the loaded lists and shows nothing for a failed refresh (use-environment-pull-refresh.ts:
                 // 125-134 drops the outcome); a lost connection shows through machine state in the status pill.
                 reportFailure("refresh", error)
             } else {
-                loadState = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
             }
         }
     }
@@ -264,7 +553,13 @@ public final class WorkspaceViewModel {
         if bootstrapState.allowsClientStartup {
             await refresh()
         } else if case .failed(let message) = uiState {
-            loadState = .failed(message)
+            setFailedPhase(message)
+        }
+    }
+
+    private func setFailedPhase(_ message: String) {
+        if loadPhase != .failed(message) {
+            loadPhase = .failed(message)
         }
     }
 
@@ -279,12 +574,12 @@ public final class WorkspaceViewModel {
             isMachinePickerPresented = false
         } catch {
             guard requestGen == workspaceGeneration else { return }
-            if snapshot != nil {
+            if _latestSnapshot != nil {
                 // RN's pick is local state and cannot fail (fleetModel.ts:739-769): the pick stands, the core's
                 // failure is logged.
                 reportFailure("selectMachine", error)
             } else {
-                loadState = .failed(error.localizedDescription)
+                setFailedPhase(error.localizedDescription)
             }
         }
     }
@@ -573,7 +868,31 @@ public final class WorkspaceViewModel {
     }
 
     private func applySnapshot(_ next: WorkspaceSnapshot, previousMachineID: String?) {
-        loadState = .loaded(next)
+        if loadPhase == .loaded, let existing = _latestSnapshot, existing == next {
+            perfSnapshotSkippedIdenticalCount &+= 1
+            return
+        }
+        perfSnapshotApplyCount &+= 1
+        _latestSnapshot = next
+        if loadPhase != .loaded { loadPhase = .loaded }
+        if machines != next.machines { machines = next.machines }
+        if activeMachine != next.activeMachine { activeMachine = next.activeMachine }
+        if bots != next.bots { bots = next.bots }
+        if threads != next.threads {
+            threads = next.threads
+            var nextTitles: [String: String] = [:]
+            nextTitles.reserveCapacity(next.threads.count)
+            for t in next.threads { nextTitles[t.id] = t.title }
+            if threadTitlesByID != nextTitles {
+                threadTitlesByID = nextTitles
+            }
+        }
+        if inboxItems != next.inboxItems { inboxItems = next.inboxItems }
+        let nextNeedsYou = next.needsYouCount
+        if needsYouCount != nextNeedsYou { needsYouCount = nextNeedsYou }
+        if librarySections != next.librarySections { librarySections = next.librarySections }
+        snapshotRevision &+= 1
+
         let validMachineIDs = Set(next.machines.map(\.id))
         let nextMachineID = next.activeMachine?.id
         if previousMachineID != nextMachineID {
@@ -587,5 +906,13 @@ public final class WorkspaceViewModel {
             guard let machineID = key.machineID else { return true }
             return validMachineIDs.contains(machineID)
         }
+        detailAccessOrder.removeAll { detailViewModels[$0] == nil }
     }
+}
+
+/// Auto-removing NotificationCenter observer wrapper compatible with Swift 6 nonisolated `deinit`.
+private final class LiveNotificationToken: @unchecked Sendable {
+    private let token: any NSObjectProtocol
+    init(_ token: any NSObjectProtocol) { self.token = token }
+    deinit { NotificationCenter.default.removeObserver(token) }
 }

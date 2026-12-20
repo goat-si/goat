@@ -201,10 +201,11 @@ extension LiveGoatCoreClient {
             bridge: bridge,
             store: machineStore
         )
-        let fallbackRelays = bridge.compiledRelays()
-        let relays = machine.relays.isEmpty
-            ? (fallbackRelays.isEmpty ? PairingLinkParser.defaultPenRelays : fallbackRelays)
-            : machine.relays
+        let relays = LiveGoatCoreClientPairing.resolvedRelays(
+            relays: machine.relays,
+            direct: machine.direct,
+            compiledRelays: bridge.compiledRelays()
+        ).relays
         let uploadReq = PenHttpUploadRequest(
             requestID: "attach-\(UUID().uuidString)",
             nodeID: machine.nodeID,
@@ -265,6 +266,9 @@ extension LiveGoatCoreClient {
         let previewData: Data? = (resolvedType == "image" && sizeBytes <= Self.maxImageUploadBytes)
             ? (try? Data(contentsOf: uploadURL))
             : nil
+        if let previewData {
+            cacheUploadedAttachmentPreview(environmentID: envID, attachmentID: resolvedID, data: previewData)
+        }
         return (transportEnvironmentID: envID, metadata: metadata, localPreviewData: previewData)
     }
 

@@ -36,9 +36,17 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             await viewModel.start()
         }
-        .onChange(of: viewModel.rows) { _, rows in
+        .onAppear {
+            guard !staticLayout else { return }
+            viewModel.resumeStreamingIfNeeded()
+        }
+        .onDisappear {
+            guard !staticLayout else { return }
+            viewModel.cancelAllTasks()
+        }
+        .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
-            syncFindEntries(rows)
+            syncFindEntries(viewModel.rows)
         }
         .confirmationDialog(
             GoatBotChatCopy.closeTitle,
@@ -67,6 +75,52 @@ public struct GoatBotChatView: View {
             item: Binding(get: { viewModel.attachmentAlert }, set: { if $0 == nil { viewModel.dismissAttachmentAlert() } })
         ) { alert in
             Alert(title: Text(alert.title), message: Text(alert.message))
+        }
+        .navigationTitle("")
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .toolbar { goatBotToolbar }
+        .sheet(isPresented: $viewModel.isModelPickerPresented) {
+            let state = viewModel.activeModelState ?? viewModel.bot?.modelState
+            let models = state?.availableModels ?? []
+            let config = state?.configuration ?? ComposerConfiguration()
+            ComposerModelPickerSheet(
+                models: models,
+                currentConfig: config,
+                initialStage: .effort,
+                canUpdateRuntime: state?.canUpdateRuntime ?? false,
+                mode: .twoStage
+            ) { nextConfig in
+                viewModel.updateModel(nextConfig)
+            }
+            .environment(\.goatPalette, palette)
+        }
+    }
+
+    private static var trailingToolbarPlacement: ToolbarItemPlacement {
+        #if os(iOS)
+        .topBarTrailing
+        #else
+        .primaryAction
+        #endif
+    }
+
+    @ToolbarContentBuilder
+    private var goatBotToolbar: some ToolbarContent {
+        if !staticLayout, viewModel.showsChatChrome {
+            ToolbarItem(placement: .principal) {
+                GoatBotToolbarTitleCluster(viewModel: viewModel)
+            }
+            ToolbarItem(placement: Self.trailingToolbarPlacement) {
+                Button(action: toggleFind) {
+                    Image(systemName: isFindOpen ? "xmark" : "magnifyingglass")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                }
+                .tint(palette.icon.color)
+                .accessibilityLabel(isFindOpen ? "Close find" : "Find in conversation")
+            }
         }
     }
 
@@ -133,7 +187,10 @@ public struct GoatBotChatView: View {
 
     @ViewBuilder
     private var chromeTop: some View {
-        if viewModel.showsChatChrome {
+        // Live iOS hosts the bot pill, New chat, and Find inside the unified native navigation bar toolbar
+        // (1:1 with RN StackHeader / GoatBotHeaderFace) so there is never a double-row header below `<`.
+        // Headless ImageRenderer snapshots have no NavigationStack, so they render the header inline.
+        if staticLayout, viewModel.showsChatChrome {
             GoatBotChatHeader(
                 viewModel: viewModel,
                 isFindOpen: isFindOpen,
@@ -220,6 +277,9 @@ public struct GoatBotChatView: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await viewModel.refreshCurrentChat()
+                }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { feedWidth = $0 }
             }
         }
@@ -237,7 +297,11 @@ public struct GoatBotChatView: View {
                     viewModel.applyStarterDraft(draft)
                 }
             } else {
-                GoatBotChatFeedContent(viewModel: viewModel, width: width - 2 * GoatBotFullMetrics.feedGutter)
+                GoatBotChatFeedContent(
+                    viewModel: viewModel,
+                    width: width - 2 * GoatBotFullMetrics.feedGutter,
+                    isLazy: !staticLayout
+                )
             }
             if let phase = viewModel.liveStatus {
                 GoatBotLiveStatusFooter(phase: phase)
@@ -286,8 +350,71 @@ public struct GoatBotChatView: View {
     }
 }
 
-/// RN GoatBotHeaderFace: the bot's face, name and chevron pill (opens Home), adjacent `+` New chat circle,
-/// and trailing Find button.
+/// Unified single-row navigation bar title cluster matching RN `GoatBotHeaderTitle`:
+/// bot's real face/avatar + name + chevron pill (opens Bot Home / Routines) + adjacent `+` New chat circle.
+struct GoatBotToolbarTitleCluster: View {
+    @Environment(\.goatPalette) private var palette
+    let viewModel: GoatBotFullViewModel
+
+    private var pillFill: Color {
+        RNWorkspaceSurfaces.isDark(palette)
+            ? palette.card.color
+            : GoatHexColor(hex: 0xEFF1F5).color
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button {
+                viewModel.navigation.openHome()
+            } label: {
+                HStack(spacing: 7) {
+                    BotFaceAvatarView(
+                        face: viewModel.bot?.face,
+                        botID: viewModel.bot?.id ?? "goat",
+                        isMain: viewModel.bot?.isMain ?? true,
+                        machineID: viewModel.bot?.machineID,
+                        size: 24,
+                        eyeColor: pillFill,
+                        loadAvatar: viewModel.loadAvatar
+                    )
+                    Text(viewModel.bot?.name ?? "")
+                        .font(.headline)
+                        .foregroundStyle(palette.foreground.color)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(palette.iconMuted.color)
+                        .accessibilityHidden(true)
+                }
+                .padding(.leading, 5)
+                .padding(.trailing, 10)
+                .padding(.vertical, 4)
+                .background(pillFill, in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(viewModel.bot?.name ?? "GOAT Bot")
+            .accessibilityHint("Opens \(viewModel.bot?.name ?? "GOAT Bot")'s home and routines")
+
+            if viewModel.canOpenNewChat {
+                Button {
+                    Task { await viewModel.newChat() }
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: 32, height: 32)
+                        .background(pillFill, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("New chat")
+            }
+        }
+    }
+}
+
+/// RN GoatBotHeaderFace (headless/static fallback when no NavigationStack toolbar is mounted).
 struct GoatBotChatHeader: View {
     @Environment(\.goatPalette) private var palette
     let viewModel: GoatBotFullViewModel
@@ -307,7 +434,15 @@ struct GoatBotChatHeader: View {
                     viewModel.navigation.openHome()
                 } label: {
                     HStack(spacing: 8) {
-                        GoatBotGlyphView(size: 28, inkColor: palette.icon.color, eyeColor: palette.card.color)
+                        BotFaceAvatarView(
+                            face: viewModel.bot?.face,
+                            botID: viewModel.bot?.id ?? "goat",
+                            isMain: viewModel.bot?.isMain ?? true,
+                            machineID: viewModel.bot?.machineID,
+                            size: 28,
+                            eyeColor: pillFill,
+                            loadAvatar: viewModel.loadAvatar
+                        )
                         Text(viewModel.bot?.name ?? "")
                             .font(.headline)
                             .foregroundStyle(palette.foreground.color)

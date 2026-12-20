@@ -158,18 +158,22 @@ let purifier: ReturnType<typeof DOMPurify> | null = null;
 // could navigate, run script, or fetch remote content.
 function sanitizeDiagramSvg(svg: string): Node {
   purifier ??= DOMPurify(window);
-  return purifier.sanitize(svg, {
+  const sanitized = purifier.sanitize(svg, {
     FORBID_ATTR: ["href", "xlink:href", "src", "srcset"],
     FORBID_TAGS: ["a", "image", "foreignObject", "style"],
     USE_PROFILES: { svg: true, svgFilters: true },
     RETURN_DOM_FRAGMENT: true,
   });
+  if (sanitized === null) {
+    throw new Error("Diagram SVG sanitization failed.");
+  }
+  return sanitized;
 }
 
 // Pele puts MathML labels in a <foreignObject> with an HTML <div> around them.
 function sanitizeMathDiagramSvg(svg: string): Node {
   purifier ??= DOMPurify(window);
-  return purifier.sanitize(svg, {
+  const sanitized = purifier.sanitize(svg, {
     // DOMPurify still only accepts <math> under an HTML parent and checks every
     // MathML child's namespace.
     ADD_TAGS: ["foreignObject", ...KATEX_MATHML_TAGS],
@@ -181,6 +185,10 @@ function sanitizeMathDiagramSvg(svg: string): Node {
     USE_PROFILES: { svg: true, svgFilters: true, html: true },
     RETURN_DOM_FRAGMENT: true,
   });
+  if (sanitized === null) {
+    throw new Error("Diagram SVG sanitization failed.");
+  }
+  return sanitized;
 }
 
 // Pele colors diagrams through these, which a standalone image cannot inherit.

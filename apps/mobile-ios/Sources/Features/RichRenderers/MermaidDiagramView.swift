@@ -586,21 +586,35 @@ public enum MermaidParser {
         return finishPart() ? parts : nil
     }
 
+    private static let nodeShapeRegexes: [(regex: NSRegularExpression, shape: MermaidNodeShape)] = [
+        (#"^([A-Za-z0-9_.-]+)\(\[([^\]]+)\]\)$"#, .stadium),
+        (#"^([A-Za-z0-9_.-]+)\(\(([^)]+)\)\)$"#, .circle),
+        (#"^([A-Za-z0-9_.-]+)\[([^\]]+)\]$"#, .rectangle),
+        (#"^([A-Za-z0-9_.-]+)\(([^)]+)\)$"#, .rounded),
+        (#"^([A-Za-z0-9_.-]+)\{([^}]+)\}$"#, .diamond),
+    ].compactMap { pattern, shape in
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+        return (regex, shape)
+    }
+
+    private static let stateTransitionRegex = try? NSRegularExpression(
+        pattern: #"^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$"#
+    )
+
+    private static let classRelationRegex = try? NSRegularExpression(
+        pattern: #"^([A-Za-z0-9_]+)\s*(<\|\-\-|\*\-\-|o\-\-|\-\->|\.\.>|\-\-)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$"#
+    )
+
+    private static let erRelationRegex = try? NSRegularExpression(
+        pattern: #"^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-\.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$"#
+    )
+
     private static func parseNodeToken(_ raw: String) -> MermaidNode {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: ";"))
 
-        let shapePatterns: [(String, MermaidNodeShape)] = [
-            (#"^([A-Za-z0-9_.-]+)\(\[([^\]]+)\]\)$"#, .stadium),
-            (#"^([A-Za-z0-9_.-]+)\(\(([^)]+)\)\)$"#, .circle),
-            (#"^([A-Za-z0-9_.-]+)\[([^\]]+)\]$"#, .rectangle),
-            (#"^([A-Za-z0-9_.-]+)\(([^)]+)\)$"#, .rounded),
-            (#"^([A-Za-z0-9_.-]+)\{([^}]+)\}$"#, .diamond),
-        ]
-
-        for (pattern, shape) in shapePatterns {
-            if let regex = try? NSRegularExpression(pattern: pattern),
-               let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
+        for (regex, shape) in nodeShapeRegexes {
+            if let match = regex.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)),
                let idRange = Range(match.range(at: 1), in: trimmed),
                let labelRange = Range(match.range(at: 2), in: trimmed) {
                 let id = String(trimmed[idRange])
@@ -677,8 +691,7 @@ public enum MermaidParser {
             return id
         }
 
-        let pattern = #"^(\[\*\]|[A-Za-z0-9_.-]+)\s*-->\s*(\[\*\]|[A-Za-z0-9_.-]+)(?:\s*:\s*(.+))?$"#
-        let regex = try? NSRegularExpression(pattern: pattern)
+        let regex = stateTransitionRegex
 
         for line in lines {
             if line.contains("{") {
@@ -714,8 +727,7 @@ public enum MermaidParser {
             order.append(trimmed)
         }
 
-        let relPattern = #"^([A-Za-z0-9_]+)\s*(<\|\-\-|\*\-\-|o\-\-|\-\->|\.\.>|\-\-)\s*([A-Za-z0-9_]+)(?:\s*:\s*(.+))?$"#
-        let relRegex = try? NSRegularExpression(pattern: relPattern)
+        let relRegex = classRelationRegex
 
         for line in lines {
             if let relRegex,
@@ -765,8 +777,7 @@ public enum MermaidParser {
             order.append(trimmed)
         }
 
-        let erPattern = #"^([A-Za-z0-9_-]+)\s+([|o}\]{]+[\-\.]+[|o}\]{]+)\s+([A-Za-z0-9_-]+)(?:\s*:\s*(.+))?$"#
-        let erRegex = try? NSRegularExpression(pattern: erPattern)
+        let erRegex = erRelationRegex
 
         for line in lines {
             if let erRegex,

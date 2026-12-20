@@ -28,10 +28,16 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
         return ThreadArtifactTemplate(kind: kind, displayName: name, galleryKind: gallery, skillDirectory: directory, skillName: skill)
     }
 
+    private static let windowsDriveDirectoryRegex = try? NSRegularExpression(pattern: #"^[A-Za-z]:[\\/]"#)
+    private static let uncDirectoryRegex = try? NSRegularExpression(pattern: #"^(?:\\\\[^\\]+\\[^\\]+|//[^/]+/[^/]+)"#)
+    private static let directiveRegex = try? NSRegularExpression(pattern: #"^::artifact-template(?:\[[^\]]*\])?\{(.*)\}$"#)
+
     private static func isAbsoluteDirectory(_ value: String) -> Bool {
-        (value.hasPrefix("/") && !value.hasPrefix("//"))
-            || value.range(of: #"^[A-Za-z]:[\\/]"#, options: .regularExpression) != nil
-            || value.range(of: #"^(?:\\\\[^\\]+\\[^\\]+|//[^/]+/[^/]+)"#, options: .regularExpression) != nil
+        if value.hasPrefix("/") && !value.hasPrefix("//") { return true }
+        let full = NSRange(value.startIndex..., in: value)
+        if let regex = windowsDriveDirectoryRegex, regex.firstMatch(in: value, range: full) != nil { return true }
+        if let regex = uncDirectoryRegex, regex.firstMatch(in: value, range: full) != nil { return true }
+        return false
     }
 
     /// RN `codexArtifactTemplatePresentationLabel`.
@@ -123,7 +129,7 @@ public struct ThreadArtifactTemplate: Equatable, Sendable {
     /// One `::artifact-template{…}` line (an optional `[label]` is ignored) resolved to a template.
     static func directive(_ line: String) -> ThreadArtifactTemplate? {
         let text = line.trimmingCharacters(in: .whitespaces)
-        guard let regex = try? NSRegularExpression(pattern: #"^::artifact-template(?:\[[^\]]*\])?\{(.*)\}$"#),
+        guard let regex = directiveRegex,
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
               let body = Range(match.range(at: 1), in: text) else { return nil }
         var attributes: [String: String] = [:]

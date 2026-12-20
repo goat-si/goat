@@ -15,6 +15,40 @@ struct LiveProjectDetail: Sendable, Equatable {
     let defaultModelID: String?
     let threadEnvMode: ProjectThreadEnvMode
     let submoduleMode: ProjectWorktreeSubmoduleMode
+    let hasCustomTitle: Bool
+    let repositoryActionsEnabled: Bool?
+
+    init(
+        id: String,
+        environmentID: String,
+        title: String,
+        workspaceRoot: String,
+        repositoryIdentity: String?,
+        isPinned: Bool,
+        isArchived: Bool,
+        isScratch: Bool,
+        isGitRepository: Bool,
+        defaultModelID: String?,
+        threadEnvMode: ProjectThreadEnvMode,
+        submoduleMode: ProjectWorktreeSubmoduleMode,
+        hasCustomTitle: Bool = false,
+        repositoryActionsEnabled: Bool? = nil
+    ) {
+        self.id = id
+        self.environmentID = environmentID
+        self.title = title
+        self.workspaceRoot = workspaceRoot
+        self.repositoryIdentity = repositoryIdentity
+        self.isPinned = isPinned
+        self.isArchived = isArchived
+        self.isScratch = isScratch
+        self.isGitRepository = isGitRepository
+        self.defaultModelID = defaultModelID
+        self.threadEnvMode = threadEnvMode
+        self.submoduleMode = submoduleMode
+        self.hasCustomTitle = hasCustomTitle
+        self.repositoryActionsEnabled = repositoryActionsEnabled
+    }
 }
 
 /// Remote fleet peer discovered via `HostFrame::Fleet` (`subscribe_fleet`), `HostFrame::FleetSummary`,
@@ -103,13 +137,16 @@ struct LivePoolOwnerRecord: Sendable, Equatable {
 final class LiveHostCatalogStore: @unchecked Sendable {
     private let lock = NSLock()
     private var projectsByEnv: [String: [LiveProjectDetail]] = [:]
+    private var openedFleetProjectsByNodeID: [String: [LiveProjectDetail]] = [:]
+    private var openedFleetProjectsOrder: [String] = []
+    private static let maxOpenedFleetProjectNodes = 8
     private var modelsByEnv: [String: NewTaskEnvironmentModels] = [:]
     private var providerInstanceByEnvAndModel: [String: [String: String]] = [:]
     private var fleetPeersByTransport: [String: [String: LiveFleetPeerRecord]] = [:]
     private var fleetSummarySeqByTransport: [String: UInt64] = [:]
     private var hasFleetSummaryByTransport: Set<String> = []
     private var fleetHomeNodeIDByTransport: [String: String] = [:]
-    private var localNodeIDByTransport: [String: String] = [:]
+    private var localNodeIDsByTransport: [String: Set<String>] = [:]
     private var poolOwnerByEnv: [String: LivePoolOwnerRecord] = [:]
     private var botChatTabsSupportedByEnv: [String: Bool] = [:]
     private var composerConfigBaselineByScopedThread: [String: LiveThreadEngineConfig] = [:]
@@ -124,10 +161,16 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             fleetSummarySeqByTransport.removeValue(forKey: environmentID)
             hasFleetSummaryByTransport.remove(environmentID)
             fleetHomeNodeIDByTransport.removeValue(forKey: environmentID)
-            localNodeIDByTransport.removeValue(forKey: environmentID)
+            localNodeIDsByTransport.removeValue(forKey: environmentID)
             poolOwnerByEnv.removeValue(forKey: environmentID)
             botChatTabsSupportedByEnv.removeValue(forKey: environmentID)
             composerConfigBaselineByScopedThread = composerConfigBaselineByScopedThread.filter { !$0.key.hasPrefix(scopedPrefix) }
+            // Prune cached fleet peer projects for nodes that are no longer known on any remaining transport.
+            let remainingPeerNodes = Set(fleetPeersByTransport.values.flatMap(\.keys))
+            for cachedNode in openedFleetProjectsOrder where !remainingPeerNodes.contains(cachedNode) {
+                openedFleetProjectsByNodeID.removeValue(forKey: cachedNode)
+            }
+            openedFleetProjectsOrder.removeAll { !remainingPeerNodes.contains($0) }
         }
     }
 
@@ -151,7 +194,24 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         lock.withLock {
-            localNodeIDByTransport[transportEnvironmentID] = trimmed
+            _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(trimmed)
+        }
+    }
+
+    func localNodeID(forTransport transportEnvironmentID: String) -> String? {
+        lock.withLock { localNodeIDsByTransport[transportEnvironmentID]?.sorted().first }
+    }
+
+    /// Resolves a Pen 2 node ID reported on a cross-machine `launchedBy.environmentId` back to the
+    /// paired host's transport `environmentID` when that node is a local paired host.
+    func transportEnvironmentID(forLocalNodeID nodeID: String) -> String? {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return lock.withLock {
+            for (transportEnv, localNodes) in localNodeIDsByTransport where localNodes.contains(trimmed) {
+                return transportEnv
+            }
+            return nil
         }
     }
 
@@ -204,6 +264,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             let isScratch = (obj["isScratch"] as? Bool) ?? (id == newTaskNoProjectStartLocationID)
             let isGit = (obj["isGitRepository"] as? Bool) ?? !isScratch
             let envMode = Self.parseThreadEnvMode(obj["defaultThreadEnvMode"] as? String)
+            let hasCustomTitle = (obj["hasCustomTitle"] as? Bool) ?? false
+            let repositoryActionsEnabled = obj["repositoryActionsEnabled"] as? Bool
             details.append(LiveProjectDetail(
                 id: id,
                 environmentID: environmentID,
@@ -216,7 +278,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 isGitRepository: isGit,
                 defaultModelID: defaultModelID,
                 threadEnvMode: envMode,
-                submoduleMode: .inherit
+                submoduleMode: .inherit,
+                hasCustomTitle: hasCustomTitle,
+                repositoryActionsEnabled: repositoryActionsEnabled
             ))
         }
         lock.withLock {
@@ -233,6 +297,38 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 list.append(detail)
             }
             projectsByEnv[detail.environmentID] = list
+        }
+    }
+
+    func updateProjectOverviewFields(
+        environmentID: String,
+        projectID: String,
+        title: String? = nil,
+        pinned: Bool? = nil,
+        archived: Bool? = nil,
+        repositoryActionsEnabled: Bool? = nil
+    ) {
+        lock.withLock {
+            guard var list = projectsByEnv[environmentID],
+                  let idx = list.firstIndex(where: { $0.id == projectID }) else { return }
+            let existing = list[idx]
+            list[idx] = LiveProjectDetail(
+                id: existing.id,
+                environmentID: existing.environmentID,
+                title: title ?? existing.title,
+                workspaceRoot: existing.workspaceRoot,
+                repositoryIdentity: existing.repositoryIdentity,
+                isPinned: pinned ?? existing.isPinned,
+                isArchived: archived ?? existing.isArchived,
+                isScratch: existing.isScratch,
+                isGitRepository: existing.isGitRepository,
+                defaultModelID: existing.defaultModelID,
+                threadEnvMode: existing.threadEnvMode,
+                submoduleMode: existing.submoduleMode,
+                hasCustomTitle: title != nil ? true : existing.hasCustomTitle,
+                repositoryActionsEnabled: repositoryActionsEnabled ?? existing.repositoryActionsEnabled
+            )
+            projectsByEnv[environmentID] = list
         }
     }
 
@@ -367,7 +463,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
         lock.withLock {
             if let detectedLocalNodeID {
-                localNodeIDByTransport[transportEnvironmentID] = detectedLocalNodeID
+                _ = localNodeIDsByTransport[transportEnvironmentID, default: []].insert(detectedLocalNodeID)
             }
             // Once `fleet_summary` + `fleet_delta` have answered for this transport, keep the
             // monotonic compact feed authoritative so independent `subscribe_fleet` frames never
@@ -468,12 +564,38 @@ final class LiveHostCatalogStore: @unchecked Sendable {
         }
     }
 
+    /// Records projects returned by `get_machine_new_thread_options` for an opened fleet peer,
+    /// keeping an LRU cache of at most 8 machines (RN `new-task-fleet-machines.ts:34-46`).
+    func recordOpenedFleetProjects(_ details: [LiveProjectDetail], forNodeID nodeID: String) {
+        let trimmed = nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.withLock {
+            openedFleetProjectsByNodeID[trimmed] = details
+            openedFleetProjectsOrder.removeAll { $0 == trimmed }
+            openedFleetProjectsOrder.append(trimmed)
+            while openedFleetProjectsOrder.count > Self.maxOpenedFleetProjectNodes {
+                let evicted = openedFleetProjectsOrder.removeFirst()
+                openedFleetProjectsByNodeID.removeValue(forKey: evicted)
+            }
+        }
+    }
+
     func liveProjects(environmentID: String? = nil) -> [LiveProjectDetail] {
         lock.withLock {
             if let environmentID {
-                return projectsByEnv[environmentID] ?? []
+                if let direct = projectsByEnv[environmentID] {
+                    return direct
+                }
+                return openedFleetProjectsByNodeID[environmentID] ?? []
             }
-            return projectsByEnv.values.flatMap { $0 }
+            var out: [LiveProjectDetail] = projectsByEnv.values.flatMap { $0 }
+            let pairedEnvs = Set(projectsByEnv.keys)
+            for nodeID in openedFleetProjectsOrder where !pairedEnvs.contains(nodeID) {
+                if let cached = openedFleetProjectsByNodeID[nodeID] {
+                    out.append(contentsOf: cached)
+                }
+            }
+            return out
         }
     }
 
@@ -495,11 +617,11 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             var merged: [String: LiveFleetPeerRecord] = [:]
             for transportEnv in fleetPeersByTransport.keys.sorted() {
                 guard let peers = fleetPeersByTransport[transportEnv] else { continue }
-                let localNodeID = localNodeIDByTransport[transportEnv]
+                let localNodeIDs = localNodeIDsByTransport[transportEnv] ?? []
                 for nodeID in peers.keys.sorted() {
                     guard let peer = peers[nodeID],
                           nodeID != transportEnv,
-                          nodeID != localNodeID,
+                          !localNodeIDs.contains(nodeID),
                           !peer.isHidden else { continue }
                     if let existing = merged[nodeID] {
                         if Self.shouldPreferFleetPeer(peer, over: existing, connectedTransports: connectedTransports) {
@@ -524,8 +646,8 @@ final class LiveHostCatalogStore: @unchecked Sendable {
             var best: LiveFleetPeerRecord?
             for transportEnv in fleetPeersByTransport.keys.sorted() {
                 guard let peers = fleetPeersByTransport[transportEnv] else { continue }
-                let localNodeID = localNodeIDByTransport[transportEnv]
-                guard nodeID != transportEnv, nodeID != localNodeID, let peer = peers[nodeID], !peer.isHidden else { continue }
+                let localNodeIDs = localNodeIDsByTransport[transportEnv] ?? []
+                guard nodeID != transportEnv, !localNodeIDs.contains(nodeID), let peer = peers[nodeID], !peer.isHidden else { continue }
                 if let current = best {
                     if Self.shouldPreferFleetPeer(peer, over: current, connectedTransports: connectedTransports) {
                         best = peer
@@ -559,7 +681,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     ) -> [String] {
         lock.withLock {
             guard let peers = fleetPeersByTransport[transportEnvironmentID] else { return [] }
-            let localNodeID = localNodeIDByTransport[transportEnvironmentID]
+            let localNodeIDs = localNodeIDsByTransport[transportEnvironmentID] ?? []
             let reachableElsewhere: Set<String> = Set(
                 fleetPeersByTransport
                     .filter { $0.key != transportEnvironmentID }
@@ -570,7 +692,7 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                 .filter { peer in
                     !peer.isHidden
                         && peer.nodeID != transportEnvironmentID
-                        && peer.nodeID != localNodeID
+                        && !localNodeIDs.contains(peer.nodeID)
                         && !excludingNodeIDs.contains(peer.nodeID)
                         && !reachableElsewhere.contains(peer.nodeID)
                 }
@@ -669,5 +791,85 @@ final class LiveHostCatalogStore: @unchecked Sendable {
     private static func parseRuntimeModes(_ capabilities: [String: Any]?) -> [ComposerRuntimeMode] {
         guard let rawModes = capabilities?["supportedRuntimeModes"] as? [String] else { return [] }
         return rawModes.compactMap { ComposerRuntimeMode(rawValue: $0) }
+    }
+}
+
+/// Decodes parent-child / launch-group wire fields from a `ThreadCard` JSON payload
+/// (`crates/goat2-contracts/src/card.rs`: `parent`, `launchedBy`, `organizedParentThreadId`, `children`).
+struct LiveThreadCardFoldMetadata: Sendable, Equatable {
+    let parentThreadID: String?
+    let launchOrigin: ThreadLaunchOrigin?
+    let organizedParent: ThreadOrganizedParentOverride
+    let childCounts: ThreadChildCounts
+
+    static func parse(
+        from obj: [String: Any],
+        catalog: LiveHostCatalogStore
+    ) -> LiveThreadCardFoldMetadata {
+        let parentObj = obj["parent"] as? [String: Any]
+        let parentThreadID = nonEmpty(parentObj?["threadId"])
+
+        let launchOrigin: ThreadLaunchOrigin?
+        if let launchedByObj = obj["launchedBy"] as? [String: Any],
+           let threadID = nonEmpty(launchedByObj["threadId"]) {
+            let kind = nonEmpty(launchedByObj["kind"]) ?? "launch"
+            let rawEnvID = nonEmpty(launchedByObj["environmentId"])
+            let resolvedEnvID = rawEnvID.map { catalog.transportEnvironmentID(forLocalNodeID: $0) ?? $0 }
+            let via = nonEmpty(launchedByObj["via"])
+            let workKind = nonEmpty(launchedByObj["workKind"])
+            launchOrigin = ThreadLaunchOrigin(
+                kind: kind,
+                threadID: threadID,
+                environmentID: resolvedEnvID,
+                via: via,
+                workKind: workKind
+            )
+        } else {
+            launchOrigin = nil
+        }
+
+        let organizedParent: ThreadOrganizedParentOverride
+        if obj.keys.contains("organizedParentThreadId") {
+            if let raw = nonEmpty(obj["organizedParentThreadId"]) {
+                organizedParent = .parent(raw)
+            } else {
+                organizedParent = .detached
+            }
+        } else {
+            organizedParent = .unspecified
+        }
+
+        let childCounts: ThreadChildCounts
+        if let childrenObj = obj["children"] as? [String: Any] {
+            childCounts = ThreadChildCounts(
+                running: intValue(childrenObj["running"]) ?? 0,
+                total: intValue(childrenObj["total"]) ?? 0,
+                needsYou: intValue(childrenObj["needsYou"]) ?? 0,
+                failed: intValue(childrenObj["failed"]) ?? 0,
+                done: intValue(childrenObj["done"]) ?? 0
+            )
+        } else {
+            childCounts = .zero
+        }
+
+        return LiveThreadCardFoldMetadata(
+            parentThreadID: parentThreadID,
+            launchOrigin: launchOrigin,
+            organizedParent: organizedParent,
+            childCounts: childCounts
+        )
+    }
+
+    private static func nonEmpty(_ raw: Any?) -> String? {
+        guard let str = raw as? String else { return nil }
+        let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func intValue(_ raw: Any?) -> Int? {
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            return num.intValue
+        }
+        return raw as? Int
     }
 }

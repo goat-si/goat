@@ -561,3 +561,171 @@ async fn a_timed_out_cold_query_still_finishes_and_persists_its_scan() {
     );
     svc.shutdown();
 }
+
+/// #6572: shutting down the service while a blocking usage-ledger scan is mid-flight
+/// cooperatively cancels the scan before later files run, rolls back uncommitted SQLite
+/// writes cleanly without corrupting persisted state, and never publishes a partial snapshot.
+#[tokio::test]
+async fn shutdown_cancels_in_progress_usage_ledger_scan_and_preserves_sqlite_state() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-0-initial", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    {
+        let seed = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+        let first = seed.query(true).await;
+        assert_eq!(first.all.totals.event_count, 1);
+        assert_eq!(first.all.totals.total_tokens, 500);
+        seed.shutdown();
+    }
+
+    // Add two new sessions after restart so the scan must visit multiple files.
+    write_codex_session(home.path(), "sess-1-mid", &now_ts, 200, 50);
+    write_codex_session(home.path(), "sess-2-after", &now_ts, 300, 100);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let visited_after = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let visited_after_hook = visited_after.clone();
+    let hook = super::super::scanner::scan_hook::install(home.path(), move |path| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "sess-1-mid.jsonl" {
+            let _ = entered_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recv_timeout(Duration::from_secs(10));
+        } else if name == "sess-2-after.jsonl" {
+            visited_after_hook.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    let mut scan_done_rx = svc.inner.scan_done_tx.subscribe();
+    let _rx = svc.subscribe();
+
+    // Wait deterministically until the blocking scan is actively inside sess-1-mid.jsonl.
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("background scan reached sess-1-mid.jsonl");
+
+    // Request shutdown mid-scan, then release the paused file step.
+    svc.shutdown();
+    release_tx.send(()).unwrap();
+
+    // Wait deterministically for the in-flight scan to unwind.
+    tokio::time::timeout(Duration::from_secs(10), scan_done_rx.changed())
+        .await
+        .expect("cancelled scan unwound promptly")
+        .unwrap();
+
+    assert_eq!(
+        visited_after.load(Ordering::SeqCst),
+        0,
+        "cancelled scan must stop before scanning subsequent files"
+    );
+    assert!(
+        !svc.has_scanned(),
+        "a cancelled scan must not mark the service as scanned"
+    );
+
+    // Persisted SQLite state must stay clean and rolled back to the prior committed scan.
+    let mut reopened = UsageLedger::open(cfg);
+    assert_eq!(reopened.events().len(), 1);
+    assert_eq!(reopened.snapshot().all.totals.total_tokens, 500);
+    // A subsequent full scan completes cleanly with all three sessions intact.
+    drop(hook);
+    reopened.scan().unwrap();
+    assert_eq!(reopened.events().len(), 3);
+    assert_eq!(reopened.snapshot().all.totals.total_tokens, 1150);
+}
+
+/// #6572: `shutdown_and_wait` cancels an in-progress blocking scan, waits asynchronously via
+/// `Notify` until the blocking worker exits, and drops the resident SQLite ledger cleanly.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_and_wait_cancels_scan_and_releases_ledger_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let data = tempfile::tempdir().unwrap();
+    let now_ts = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    write_codex_session(home.path(), "sess-0-initial", &now_ts, 400, 100);
+
+    let cfg = UsageLedgerConfig::new(home.path(), Some(data.path().to_path_buf()));
+    {
+        let seed = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+        assert_eq!(seed.query(true).await.all.totals.total_tokens, 500);
+        seed.shutdown_and_wait().await;
+    }
+
+    write_codex_session(home.path(), "sess-1-mid", &now_ts, 200, 50);
+    write_codex_session(home.path(), "sess-2-after", &now_ts, 300, 100);
+
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let release_rx = Arc::new(Mutex::new(release_rx));
+    let visited_after = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let visited_after_hook = visited_after.clone();
+    let hook = super::super::scanner::scan_hook::install(home.path(), move |path| {
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if name == "sess-1-mid.jsonl" {
+            let _ = entered_tx.send(());
+            let _ = release_rx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .recv_timeout(Duration::from_secs(10));
+        } else if name == "sess-2-after.jsonl" {
+            visited_after_hook.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let svc = UsageLedgerService::with_refresh_interval(cfg.clone(), Duration::from_secs(60));
+    let _rx = svc.subscribe();
+
+    tokio::task::spawn_blocking(move || entered_rx.recv_timeout(Duration::from_secs(10)))
+        .await
+        .unwrap()
+        .expect("background scan reached sess-1-mid.jsonl");
+
+    // Start `shutdown_and_wait` concurrently with releasing the paused scan step.
+    let shutdown_task = tokio::spawn({
+        let svc = svc.clone();
+        async move { svc.shutdown_and_wait().await }
+    });
+    // Wait until `shutdown_and_wait` has set the cancellation flag before releasing the file hook.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !svc.is_shutting_down() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("shutdown_and_wait signalled cancellation");
+    release_tx.send(()).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), shutdown_task)
+        .await
+        .expect("shutdown_and_wait returned promptly")
+        .unwrap();
+
+    assert_eq!(
+        svc.inner.active_blocking.load(Ordering::SeqCst),
+        0,
+        "all blocking workers unwound before shutdown_and_wait returned"
+    );
+    assert!(
+        !svc.ledger_resident(),
+        "resident SQLite ledger was cleanly released during shutdown"
+    );
+    assert_eq!(visited_after.load(Ordering::SeqCst), 0);
+    assert!(!svc.has_scanned());
+
+    drop(hook);
+    let mut reopened = UsageLedger::open(cfg);
+    assert_eq!(reopened.events().len(), 1);
+    assert_eq!(reopened.snapshot().all.totals.total_tokens, 500);
+    reopened.scan().unwrap();
+    assert_eq!(reopened.events().len(), 3);
+    assert_eq!(reopened.snapshot().all.totals.total_tokens, 1150);
+}

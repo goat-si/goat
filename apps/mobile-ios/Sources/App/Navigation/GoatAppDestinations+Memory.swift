@@ -66,4 +66,28 @@ extension GoatAppDestinations {
             }
         }
     }
+
+    /// Mirrors `registerLiveProviderAccounts` for `SettingsProjectOverview`: registers a lazy partial
+    /// destination pre-cutover (zero SQLite/Keychain I/O) so `Settings > Project overview` becomes
+    /// reachable immediately after cutover completes on live devices.
+    static func registerLiveProjectOverview(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
+        guard usesLiveMemory(workspace.client), !registry.isRegistered(.settingsProjectOverview) else { return }
+        registry.registerPartial(.settingsProjectOverview) { [weak workspace] route in
+            guard let workspace, workspace.client.canLoadProjectOverview,
+                  let request = SettingsRouteRequest(route: route) else { return nil }
+            let machines: @MainActor () -> [SettingsMachineRecord] = { [weak workspace] in
+                (workspace?.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: SettingsHubMachine(summary: $0)) }
+            }
+            let context = SettingsPageContext(
+                client: workspace.client, preferences: .app, identity: workspace.identity,
+                machines: machines, hostedByNavigator: true, canOpenExternal: { [weak workspace] name in
+                    guard let name = GoatRouteName(rawValue: name.rawValue) else { return false }
+                    return workspace?.navigator.canOpen(name) == true
+                }
+            )
+            return SettingsPageDestinations.projectOverviewBuilders(context)[.settingsProjectOverview]?(request) { [weak workspace] next in
+                if let workspace { openSettingsRoute(next, in: workspace.navigator) }
+            }
+        }
+    }
 }

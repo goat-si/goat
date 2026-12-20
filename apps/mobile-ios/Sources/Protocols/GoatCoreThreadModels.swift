@@ -1,5 +1,64 @@
 import Foundation
 
+/// Host-projected child counts from `ThreadCard.children` (`crates/goat2-contracts/src/card.rs:302`).
+public struct ThreadChildCounts: Sendable, Equatable, Hashable, Codable {
+    public let running: Int
+    public let total: Int
+    public let needsYou: Int
+    public let failed: Int
+    public let done: Int
+
+    public static let zero = ThreadChildCounts()
+
+    public init(
+        running: Int = 0,
+        total: Int = 0,
+        needsYou: Int = 0,
+        failed: Int = 0,
+        done: Int = 0
+    ) {
+        self.running = max(0, running)
+        self.total = max(0, total)
+        self.needsYou = max(0, needsYou)
+        self.failed = max(0, failed)
+        self.done = max(0, done)
+    }
+}
+
+/// Wire `ThreadCard.launchedBy` (`crates/goat2-contracts/src/mcp_ops/launch.rs:297`).
+public struct ThreadLaunchOrigin: Sendable, Equatable, Hashable, Codable {
+    public let kind: String
+    public let threadID: String
+    /// Launcher machine/environment ID when launched across machines; nil when on the same machine as the child.
+    public let environmentID: String?
+    public let via: String?
+    public let workKind: String?
+
+    public init(
+        kind: String,
+        threadID: String,
+        environmentID: String? = nil,
+        via: String? = nil,
+        workKind: String? = nil
+    ) {
+        self.kind = kind
+        self.threadID = threadID
+        self.environmentID = environmentID
+        self.via = via
+        self.workKind = workKind
+    }
+}
+
+/// Sidebar-only display parent override from `ThreadCard.organizedParentThreadId` (`card.rs:765`).
+public enum ThreadOrganizedParentOverride: Sendable, Equatable, Hashable, Codable {
+    /// Key omitted on wire: follow natural launch lineage.
+    case unspecified
+    /// Key explicitly `null` on wire: forced top-level row.
+    case detached
+    /// Key set to a raw thread ID on wire: grouped under that thread on the same machine.
+    case parent(String)
+}
+
 public enum ThreadMessageRole: String, Sendable, Equatable, Codable {
     case user
     case assistant

@@ -1,22 +1,125 @@
 import Foundation
 import CryptoKit
 import Security
-import AuthenticationServices
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
-enum MobileLoginError: LocalizedError {
+/// Secret-free diagnostic errors for native mobile Google/Cloud sign-in.
+/// Never carries raw JWTs, device codes, PKCE verifiers, handoff codes, assertions, or keys.
+enum MobileLoginError: LocalizedError, Equatable, Sendable {
+    case alreadyInProgress
+    case deviceStartFailed(detail: String?)
+    case invalidLoginChallenge(reason: String)
+    case browserPresentationUnavailable
+    case browserStartFailed
+    case browserSessionFailed(code: Int)
+    case callbackVerificationFailed(reason: String)
+    case handoffRejected(statusCode: Int)
+    case captivePortal
+    case networkUnreachable(stage: String)
+    case tokenPollFailed(detail: String?)
+    case tokenPollTimedOut
+    case accountMismatch
+    case keychainLocked
+    case keychainFailed(operation: String, status: OSStatus)
     case refused
-    var errorDescription: String? { "Could not complete account sign-in. Try again." }
+
+    var errorDescription: String? {
+        switch self {
+        case .alreadyInProgress:
+            return "Google sign-in is already in progress."
+        case .deviceStartFailed(let detail):
+            if let safe = Self.safeDetail(detail) {
+                return "Could not start Google sign-in: \(safe)"
+            }
+            return "Could not start Google sign-in. Check your connection and try again."
+        case .invalidLoginChallenge(let reason):
+            return "Could not prepare Google sign-in (\(Self.safeDetail(reason) ?? "invalid challenge"))."
+        case .browserPresentationUnavailable:
+            return "Could not open the sign-in window on this device. Bring GOAT to the foreground and try again."
+        case .browserStartFailed:
+            return "Could not open the system browser for Google sign-in. Try again."
+        case .browserSessionFailed(let code):
+            return "Browser sign-in could not be completed (session error \(code)). Try again."
+        case .callbackVerificationFailed(let reason):
+            return "Could not verify the Google sign-in callback (\(Self.safeDetail(reason) ?? "invalid response")). Try again."
+        case .handoffRejected(let statusCode):
+            return "Google sign-in handoff was rejected (HTTP \(statusCode)). Try again."
+        case .captivePortal:
+            return "Sign-in received a web page instead of GOAT Auth. Check your network connection and try again."
+        case .networkUnreachable(let stage):
+            return "Could not reach GOAT Auth during \(stage). Check your connection and try again."
+        case .tokenPollFailed(let detail):
+            if let safe = Self.safeDetail(detail) {
+                return "Could not finish Google sign-in: \(safe)"
+            }
+            return "Could not finish Google sign-in. Try again."
+        case .tokenPollTimedOut:
+            return "Google sign-in timed out before completing. Try again."
+        case .accountMismatch:
+            return "Signed-in Google account did not match the existing session."
+        case .keychainLocked:
+            return "Device is locked. Unlock your device and try again."
+        case .keychainFailed(let operation, let status):
+            return "Could not access Keychain during \(operation) (OSStatus \(status)). Try again."
+        case .refused:
+            return "Could not complete account sign-in. Try again."
+        }
+    }
+
+    private static func safeDetail(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return sanitizeCloudAccountError(trimmed)
+    }
+}
+
+/// Sentinel error indicating the user explicitly dismissed `ASWebAuthenticationSession` (Cancel button).
+struct MobileLoginBrowserUserCancelled: Error, Equatable, Sendable {}
+
+struct CloudOfferedComputer: Codable, Equatable, Sendable {
+    let nodeId: String
+    let name: String
+    let noisePub: String
+    let relays: [String]
+}
+
+struct CloudDeviceTokenPollResponse: Decodable, Equatable, Sendable {
+    let pending: Bool
+    let slowDown: Bool?
+    let accountId: String?
+    let sub: String?
+    let email: String?
+    let provider: String?
+    let assertionJson: String?
+    let entitlement: String?
+    let meshId: String?
+    let members: [CloudOfferedComputer]?
+
+    static func decode(_ raw: String) throws -> CloudDeviceTokenPollResponse {
+        do {
+            return try JSONDecoder().decode(CloudDeviceTokenPollResponse.self, from: Data(raw.utf8))
+        } catch {
+            throw MobileLoginError.tokenPollFailed(detail: "malformed sign-in response")
+        }
+    }
 }
 
 struct CloudMobileLogin: Sendable {
+    typealias RedeemTransport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
     static let origin = "https://auth.trygoat.ai"
+    static let allowedSchemes: Set<String> = [
+        "goat2",
+        "goat2-dev",
+        "goat2-native",
+        "goat2-native-dev",
+        "goat2-preview",
+    ]
+
+    let origin: String
     let verifier: String
     let state: String
+    let scheme: String
     let redirect: String
     let deviceCode: String
     let url: URL
@@ -28,24 +131,74 @@ struct CloudMobileLogin: Sendable {
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
     }
 
+    static func normalizedScheme(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let lhs = Array(a.utf8)
+        let rhs = Array(b.utf8)
+        guard lhs.count == rhs.count else { return false }
+        var diff: UInt8 = 0
+        for index in lhs.indices {
+            diff |= lhs[index] ^ rhs[index]
+        }
+        return diff == 0
+    }
+
     private static func random(_ count: Int) throws -> String {
         var bytes = [UInt8](repeating: 0, count: count)
-        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else { throw MobileLoginError.refused }
+        guard SecRandomCopyBytes(kSecRandomDefault, count, &bytes) == errSecSuccess else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "secure random unavailable")
+        }
         return encoded(Data(bytes))
     }
 
-    init(start: String, scheme: String) throws {
+    private static func validatedOrigin(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let parsed = URL(string: trimmed),
+              let scheme = parsed.scheme?.lowercased(),
+              let host = parsed.host?.lowercased(),
+              parsed.user == nil, parsed.password == nil else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "invalid auth origin")
+        }
+        let isLoopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+        guard scheme == "https" || (scheme == "http" && isLoopback) else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "auth origin must use HTTPS")
+        }
+        return trimmed
+    }
+
+    init(start: String, scheme: String, origin: String = CloudMobileLogin.origin) throws {
         struct Start: Decodable {
             let userCode, deviceCode: String
             let intervalSec, expiresInSec: Int
         }
-        let challenge = try JSONDecoder().decode(Start.self, from: Data(start.utf8))
-        guard !challenge.userCode.isEmpty, !challenge.deviceCode.isEmpty, (1...3600).contains(challenge.expiresInSec),
-              ["goat2", "goat2-dev", "goat2-native", "goat2-native-dev", "goat2-preview"].contains(scheme),
-              var url = URLComponents(string: Self.origin + "/v1/oauth/google/start") else { throw MobileLoginError.refused }
+        let challenge: Start
+        do {
+            challenge = try JSONDecoder().decode(Start.self, from: Data(start.utf8))
+        } catch {
+            throw MobileLoginError.invalidLoginChallenge(reason: "malformed start payload")
+        }
+        guard !challenge.userCode.isEmpty, !challenge.deviceCode.isEmpty else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "missing device challenge code")
+        }
+        guard (1...3600).contains(challenge.expiresInSec) else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "invalid challenge expiry")
+        }
+        let cleanScheme = Self.normalizedScheme(scheme)
+        guard Self.allowedSchemes.contains(cleanScheme) else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "unsupported app URL scheme")
+        }
+        let cleanOrigin = try Self.validatedOrigin(origin)
+        guard var url = URLComponents(string: cleanOrigin + "/v1/oauth/google/start") else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "invalid auth start URL")
+        }
+        self.origin = cleanOrigin
+        self.scheme = cleanScheme
         verifier = try Self.random(32)
         state = try Self.random(24)
-        redirect = scheme + "://oauth/callback"
+        redirect = cleanScheme + "://oauth/callback"
         deviceCode = challenge.deviceCode
         deadline = .now.advanced(by: .seconds(challenge.expiresInSec))
         interval = max(2, min(30, challenge.intervalSec))
@@ -57,23 +210,140 @@ struct CloudMobileLogin: Sendable {
             .init(name: "code", value: challenge.userCode),
             .init(name: "prompt", value: "select_account"),
         ]
-        guard let resolved = url.url else { throw MobileLoginError.refused }
+        guard let resolved = url.url else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "could not encode auth URL")
+        }
         self.url = resolved
     }
 
-    func redeem(_ handoff: String) async throws {
-        guard !handoff.isEmpty, ContinuousClock.now < deadline,
-              let url = URL(string: Self.origin + "/v1/device/complete-handoff") else { throw MobileLoginError.refused }
+    /// Pure-Swift mirror of `goat2_client_core::cloud_auth::validate_oauth_callback` for deterministic
+    /// verification and tests. Never echoes query parameters, state, or handoff codes in errors.
+    static func verifyCallbackURL(
+        _ callbackURL: String,
+        expectedRedirect: String,
+        expectedState: String
+    ) throws -> String {
+        guard expectedState.count >= 16,
+              let expected = URLComponents(string: expectedRedirect),
+              let expectedScheme = expected.scheme?.lowercased(),
+              Self.allowedSchemes.contains(expectedScheme),
+              expected.host?.lowercased() == "oauth",
+              expected.path == "/callback",
+              expected.user == nil, expected.password == nil, expected.port == nil,
+              expected.query == nil, expected.fragment == nil else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "invalid expected session parameters")
+        }
+        guard let parsed = URLComponents(string: callbackURL) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "malformed callback URL")
+        }
+        guard parsed.scheme?.lowercased() == expectedScheme,
+              parsed.host?.lowercased() == "oauth",
+              parsed.path == "/callback",
+              parsed.user == nil, parsed.password == nil, parsed.port == nil,
+              parsed.fragment == nil else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "redirect URI mismatch")
+        }
+        var returnedState: String?
+        var seenError = false
+        var returnedError = false
+        var handoff: String?
+        var code: String?
+        var handoffCode: String?
+        for item in parsed.queryItems ?? [] {
+            let value = item.value ?? ""
+            switch item.name {
+            case "state":
+                guard returnedState == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate state parameter")
+                }
+                returnedState = value
+            case "error":
+                guard !seenError else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate error parameter")
+                }
+                seenError = true
+                if !value.isEmpty { returnedError = true }
+            case "handoff":
+                guard handoff == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff parameter")
+                }
+                handoff = value
+            case "code":
+                guard code == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate code parameter")
+                }
+                code = value
+            case "handoff_code":
+                guard handoffCode == nil else {
+                    throw MobileLoginError.callbackVerificationFailed(reason: "duplicate handoff_code parameter")
+                }
+                handoffCode = value
+            default:
+                break
+            }
+        }
+        guard let returnedState, !returnedState.isEmpty else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "missing state parameter")
+        }
+        guard constantTimeEqual(returnedState, expectedState) else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "state mismatch")
+        }
+        guard !returnedError else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "sign-in was declined")
+        }
+        let resolved = (handoff ?? code ?? handoffCode ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !resolved.isEmpty else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "missing handoff code")
+        }
+        return resolved
+    }
+
+    func redeem(_ handoff: String, transport: RedeemTransport? = nil) async throws {
+        let cleanHandoff = handoff.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanHandoff.isEmpty else {
+            throw MobileLoginError.callbackVerificationFailed(reason: "missing handoff code")
+        }
+        guard ContinuousClock.now < deadline else {
+            throw MobileLoginError.tokenPollTimedOut
+        }
+        guard let url = URL(string: origin + "/v1/device/complete-handoff") else {
+            throw MobileLoginError.invalidLoginChallenge(reason: "invalid handoff endpoint")
+        }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = try JSONEncoder().encode(["deviceCode": deviceCode, "handoffCode": handoff, "codeVerifier": verifier])
-        let session = URLSession(configuration: .ephemeral, delegate: NoLoginRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-              http.url == url, !(http.mimeType ?? "").contains("html") else { throw MobileLoginError.refused }
+        request.httpBody = try JSONEncoder().encode([
+            "deviceCode": deviceCode,
+            "handoffCode": cleanHandoff,
+            "codeVerifier": verifier,
+        ])
+        let response: URLResponse
+        do {
+            if let transport {
+                (_, response) = try await transport(request)
+            } else {
+                let session = URLSession(configuration: .ephemeral, delegate: NoLoginRedirect(), delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
+                (_, response) = try await session.data(for: request)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw MobileLoginError.networkUnreachable(stage: "handoff")
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw MobileLoginError.networkUnreachable(stage: "handoff")
+        }
+        guard http.url == url else {
+            throw MobileLoginError.handoffRejected(statusCode: http.statusCode)
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            throw MobileLoginError.handoffRejected(statusCode: http.statusCode)
+        }
+        if (http.mimeType ?? "").lowercased().contains("html") {
+            throw MobileLoginError.captivePortal
+        }
     }
 }
 
@@ -82,50 +352,6 @@ private final class NoLoginRedirect: NSObject, URLSessionTaskDelegate {
         willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
         completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
-    }
-}
-
-@MainActor
-final class MobileLoginBrowser: NSObject, ASWebAuthenticationPresentationContextProviding {
-    private var session: ASWebAuthenticationSession?
-    private var pending: CheckedContinuation<URL, any Error>?
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        #if canImport(UIKit)
-        UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first ?? UIWindow(frame: .zero)
-        #else
-        NSApp.keyWindow ?? NSWindow()
-        #endif
-    }
-
-    func open(_ url: URL, scheme: String) async throws -> URL {
-        try Task.checkCancellation()
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                pending = continuation
-                let browser = ASWebAuthenticationSession(url: url, callbackURLScheme: scheme) { [weak self] result, _ in
-                    Task { @MainActor in self?.finish(result) }
-                }
-                browser.presentationContextProvider = self
-                session = browser
-                if !browser.start() { finish(nil) }
-            }
-        } onCancel: {
-            Task { @MainActor in self.cancel() }
-        }
-    }
-
-    func cancel() {
-        session?.cancel()
-        finish(nil)
-    }
-
-    private func finish(_ url: URL?) {
-        session = nil
-        let continuation = pending
-        pending = nil
-        if let url { continuation?.resume(returning: url) }
-        else { continuation?.resume(throwing: CancellationError()) }
     }
 }
 

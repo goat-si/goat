@@ -315,4 +315,5 @@ fn main() {
         tracing::info!(why, "shutting down");
         running.shutdown().await;
     });
+    runtime.shutdown_timeout(std::time::Duration::from_secs(2));
 }

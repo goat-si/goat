@@ -38,6 +38,7 @@ pub enum QuicError {
     Stream(String),
 }
 
+#[allow(deprecated)] // rustls 0.23.48+ deprecates ring::default_provider for lack of PQ; GOAT 2 pins ring.
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

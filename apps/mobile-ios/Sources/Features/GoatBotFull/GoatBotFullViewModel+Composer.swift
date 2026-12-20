@@ -63,6 +63,65 @@ extension GoatBotFullViewModel {
     /// RN canSend: the chat can take messages now (the bot's computer is connected).
     public var chatCanSend: Bool { bot?.isConnected == true && chatID != nil }
 
+    /// Active provider ID for the composer model pill glyph (e.g. `"codex"`, `"claude"`, `"gemini"`).
+    public var activeProviderID: String? {
+        activeModelState?.providerID ?? bot?.modelState?.providerID
+    }
+
+    public var activeModelLabel: String? {
+        let label = (activeModelState ?? bot?.modelState)?.configuration.modelLabel
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return label?.isEmpty == false ? label : nil
+    }
+
+    public var canOpenModelPicker: Bool {
+        guard chatCanSend else { return false }
+        if let state = activeModelState ?? bot?.modelState {
+            return state.canChange
+        }
+        return true
+    }
+
+    public func presentModelPicker() {
+        guard canOpenModelPicker else { return }
+        isModelPickerPresented = true
+    }
+
+    public func dismissModelPicker() {
+        isModelPickerPresented = false
+    }
+
+    public func updateModel(_ configuration: ComposerConfiguration) {
+        guard let bot, let chatID else { return }
+        let previous = activeModelState ?? bot.modelState
+        let models = previous?.availableModels ?? []
+        let matched = models.first(where: { $0.id == configuration.modelID })
+        activeModelState = GoatBotModelState(
+            providerID: matched?.providerLabel ?? previous?.providerID,
+            configuration: configuration,
+            availableModels: models,
+            canChange: previous?.canChange ?? true,
+            canUpdateRuntime: previous?.canUpdateRuntime ?? true
+        )
+        let captured = generation
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await self.service.updateModel(
+                    botID: bot.id,
+                    chatID: chatID,
+                    configuration: configuration
+                )
+                guard captured == self.generation else { return }
+                self.activeModelState = updated
+            } catch {
+                guard captured == self.generation, !(error is CancellationError) else { return }
+                self.activeModelState = previous
+                self.banner = Self.message(for: error)
+            }
+        }
+    }
+
     public var hasDraft: Bool {
         !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
@@ -117,7 +176,13 @@ extension GoatBotFullViewModel {
     func enqueueMessage(_ text: String, attachments sent: [ComposerAttachmentItem]) {
         guard chatCanSend, let bot, let chatID else { return }
         nextClientKey += 1
-        let key = "local-\(nextClientKey)"
+        let key = "local-\(UUID().uuidString)"
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baselineCount = rows.filter {
+            $0.kind == .user && !$0.id.hasPrefix("local-")
+                && $0.text.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
+        }.count
+        optimisticBaselineUserCountByKey[key] = baselineCount
         let row = GoatBotChatRow(id: key, kind: .user, text: text, createdAt: now(), delivery: .sending)
         var next = rows
         next.append(row)
@@ -132,12 +197,91 @@ extension GoatBotFullViewModel {
             guard let self else { return }
             do {
                 try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: key)
+                guard captured == self.generation else { return }
+                if let index = self.rowIndexByID[key], self.rows[index].delivery == .sending {
+                    self.rows[index].delivery = .sent
+                    self.refreshFeedRow(at: index)
+                }
             } catch {
                 guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
-                self.rows[index].delivery = .failed(rejection: nil, reason: nil)
+                let (rejection, reason) = Self.classifySendFailure(error)
+                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
                 self.refreshFeedRow(at: index)
             }
         }
+    }
+
+    static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
+        if case GoatCoreError.environmentOffline = error {
+            return (nil, .connection)
+        }
+        let lowered = Self.message(for: error).lowercased()
+        if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
+            return (.tooLarge, nil)
+        }
+        if lowered.contains("attachment expired") {
+            return (.attachmentExpired, nil)
+        }
+        if lowered.contains("offline") || lowered.contains("not connected") || lowered.contains("connection") || lowered.contains("socket") || lowered.contains("timed out") {
+            return (nil, .connection)
+        }
+        if lowered.contains("hub") || lowered.contains("pool") || lowered.contains("roster") || lowered.contains("getting ready") || lowered.contains("reopen") || lowered.contains("no longer available") {
+            return (nil, .preparing)
+        }
+        if lowered.contains("provider") {
+            return (nil, .provider)
+        }
+        return (nil, .rejected)
+    }
+
+    /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
+    /// stays available) while dropping any optimistic row only once the server snapshot echoes a NEW matching user
+    /// message beyond the baseline count present when the message was enqueued.
+    static func reconcileOptimisticRows(
+        existing: [GoatBotChatRow],
+        incoming: [GoatBotChatRow],
+        baselineCounts: [String: Int] = [:]
+    ) -> [GoatBotChatRow] {
+        let localOptimistic = existing.filter { row in
+            guard row.kind == .user, row.id.hasPrefix("local-") else { return false }
+            switch row.delivery {
+            case .sending, .queued, .waitingForConnection, .failed:
+                return true
+            case .sent, .delivered, .read:
+                return false
+            }
+        }
+        guard !localOptimistic.isEmpty else { return incoming }
+
+        let incomingIDs = Set(incoming.map(\.id))
+        var incomingCountByText: [String: Int] = [:]
+        for row in incoming where row.kind == .user {
+            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                incomingCountByText[trimmed, default: 0] += 1
+            }
+        }
+        var consumedNewByText: [String: Int] = [:]
+        var preserved: [GoatBotChatRow] = []
+        for row in localOptimistic {
+            if case .failed = row.delivery {
+                preserved.append(row)
+                continue
+            }
+            if incomingIDs.contains(row.id) {
+                continue
+            }
+            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let baseline = baselineCounts[row.id] ?? 0
+            let incomingTotal = incomingCountByText[trimmed, default: 0]
+            let alreadyConsumed = consumedNewByText[trimmed, default: 0]
+            if !trimmed.isEmpty, incomingTotal > baseline + alreadyConsumed {
+                consumedNewByText[trimmed, default: 0] = alreadyConsumed + 1
+                continue
+            }
+            preserved.append(row)
+        }
+        return preserved.isEmpty ? incoming : incoming + preserved
     }
 
     /// RN Retry: the same message again under its key.
@@ -158,6 +302,7 @@ extension GoatBotFullViewModel {
               (sentAttachmentsByKey[rowID] ?? []).isEmpty else { return }
         composerText = row.text
         sentAttachmentsByKey[rowID] = nil
+        optimisticBaselineUserCountByKey[rowID] = nil
         replaceRows(rows.filter { $0.id != rowID })
     }
 
@@ -169,6 +314,7 @@ extension GoatBotFullViewModel {
     public func discard(rowID: String) {
         guard rowIndexByID[rowID] != nil else { return }
         sentAttachmentsByKey[rowID] = nil
+        optimisticBaselineUserCountByKey[rowID] = nil
         replaceRows(rows.filter { $0.id != rowID })
     }
 
@@ -315,5 +461,62 @@ extension GoatBotFullViewModel {
     }
 
     public func dismissAlert() { alert = nil }
+
+    // MARK: - Artifacts and chats
+
+    public func openArtifact(_ artifact: GoatBotArtifactRef) {
+        // An artifact without its own machine is the open chat's (RN passes the chat's environmentId,
+        // GoatBotNativeFeed.tsx:690-697).
+        let owned = artifact.machineID != nil ? artifact : GoatBotArtifactRef(
+            artifactID: artifact.artifactID, title: artifact.title, version: artifact.version,
+            machineLabel: artifact.machineLabel, machineID: bot?.machineID
+        )
+        presentedArtifact = owned
+        navigation.openArtifact(owned)
+    }
+
+    public func dismissArtifact() { presentedArtifact = nil }
+
+    /// RN shows the tab strip only with two or more open chats on a supporting host.
+    public var showsChatSwitcher: Bool { bot?.chatTabsSupported == true && chats.count > 1 }
+
+    public var canOpenNewChat: Bool { bot?.chatTabsSupported == true && bot?.isConnected == true }
+
+    public func newChat() async {
+        guard canOpenNewChat, let bot else { return }
+        let captured = generation
+        do {
+            let chat = try await service.openChat(botID: bot.id)
+            guard captured == generation else { return }
+            chats.append(chat)
+            selectChat(chat.id)
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return }
+            banner = Self.message(for: error)
+        }
+    }
+
+    /// Long press on any tab but the first asks first (MobileBotChatSwitcher.tsx:176-181).
+    public func requestCloseChat(_ id: String) {
+        guard let first = chats.first, first.id != id, chats.contains(where: { $0.id == id }) else { return }
+        pendingCloseChatID = id
+    }
+
+    public func cancelCloseChat() { pendingCloseChatID = nil }
+
+    public func confirmCloseChat() async {
+        guard let id = pendingCloseChatID, let bot else { return }
+        pendingCloseChatID = nil
+        let captured = generation
+        do {
+            try await service.closeChat(botID: bot.id, chatID: id)
+            guard captured == generation else { return }
+            chats.removeAll { $0.id == id }
+            if chatID == id, let first = chats.first { switchChat(to: first.id, clearRows: true) }
+        } catch {
+            guard captured == generation, !(error is CancellationError) else { return }
+            banner = Self.message(for: error)
+        }
+    }
 }
 

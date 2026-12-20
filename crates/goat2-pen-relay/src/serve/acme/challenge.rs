@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn p3d_challenge_cert_carries_the_rfc8737_fields() {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = crate::serve::tls::provider();
         let key_auth = "token-abc.thumbprint-xyz";
         let digest = sha2::Sha256::digest(key_auth.as_bytes());
         let now = utc(2026, 10, 1);
@@ -269,7 +269,7 @@ mod tests {
 
     #[test]
     fn p3d_challenge_guard_clears_the_slot() {
-        let provider = rustls::crypto::ring::default_provider();
+        let provider = crate::serve::tls::provider();
         let slots = Slots::default();
         let cert = challenge_cert(HOST, &[7; 32], utc(2026, 10, 1), &provider).unwrap();
         {

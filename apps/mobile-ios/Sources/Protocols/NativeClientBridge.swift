@@ -51,7 +51,15 @@ public enum NativeClientSurface: Sendable, Equatable, Hashable {
 
 public enum NativeClientChange: Sendable, Equatable {
     case workspaceSnapshotChanged(revision: UInt64)
-    case threadDeltaAvailable(environmentID: String, threadID: String, revision: UInt64)
+    case threadDeltaAvailable(
+        environmentID: String,
+        threadID: String,
+        revision: UInt64,
+        itemID: String = "",
+        offsetUTF16: UInt64 = 0,
+        text: String = "",
+        isFinal: Bool = false
+    )
     case inboxSummaryUpdated(needsYouCount: UInt32)
     case outboxChanged(environmentID: String, scopeID: String)
     case rpcResponseReceived(
@@ -409,6 +417,7 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
         clientRequestID: String?,
         timeoutMs: UInt64?
     ) throws -> String
+    func cancelRpcRequest(requestID: String)
     func subscribeTopic(
         socketID: String,
         environmentID: String,
@@ -469,10 +478,30 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
     func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse
     func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse
     func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse
+    func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws
+    func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws
 }
 
 public extension NativeClientBridgeProtocol {
     var publishesPendingOutboxChanges: Bool { false }
+    func cancelRpcRequest(requestID: String) {}
     func compiledRelays() -> [String] { PairingLinkParser.defaultPenRelays }
     func shellSummary() -> NativeShellSummaryRecord? { nil }
     func setInboundFrameHandler(_ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?) {}
@@ -491,6 +520,29 @@ public extension NativeClientBridgeProtocol {
     }
     func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
         throw GoatCoreError.coreBindingNotAttached(operation: "penHttpFetchData")
+    }
+    func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "registerPushDevice")
+    }
+    func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "unregisterPushDevice")
     }
 }
 

@@ -74,7 +74,12 @@ final class ThreadScreenFocusState {
     }
 
     func appLeft() { returnLanding?.leave(.app) }
-    func appReturned() { returnLanding?.returned(.app) }
+    func appReturned(_ viewModel: ThreadDetailViewModel) {
+        returnLanding?.returned(.app)
+        if isFocused, viewModel.isDetailLoaded {
+            refreshOnReturn(viewModel)
+        }
+    }
     func shellChanged(_ viewModel: ThreadDetailViewModel) { visit?.shellChanged(Self.visitShell(viewModel)) }
     func tailChanged() { returnLanding?.tailChanged() }
     /// The reader scrolled or jumped to a find match: their own move wins over the return.
@@ -155,9 +160,23 @@ struct ThreadScreenFocusEffects: ViewModifier {
             .onChange(of: scenePhase) { _, phase in
                 switch phase {
                 case .background: focus.appLeft()
-                case .active: focus.appReturned()
+                case .active: focus.appReturned(viewModel)
                 default: break
                 }
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatLiveThreadDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
+                guard !isDraft else { return }
+                viewModel.handleLiveThreadNotification(notification.userInfo)
+            }
+            .onReceive(
+                NotificationCenter.default.publisher(for: .goatPendingOutboxDidChange)
+                    .receive(on: DispatchQueue.main)
+            ) { notification in
+                guard !isDraft else { return }
+                viewModel.handlePendingOutboxNotification(notification.userInfo)
             }
             .onChange(of: ThreadScreenFocusState.visitShell(viewModel)) { _, _ in focus.shellChanged(viewModel) }
             .onChange(of: ThreadFeedReturnTracker.tailSignature(viewModel)) { _, _ in focus.tailChanged() }

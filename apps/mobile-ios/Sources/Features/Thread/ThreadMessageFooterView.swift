@@ -5,11 +5,53 @@ import UIKit
 import AppKit
 #endif
 
-/// Quiet 1:1 RN `FeedMessageFooter` (`height: 30pt`): `13pt` icon-only actions (Copy) +
+private struct ThreadMessageForkActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+private struct ThreadMessageForkBusyKey: EnvironmentKey {
+    static let defaultValue: Bool = false
+}
+
+private struct ThreadMessageEditQueuedActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+private struct ThreadMessageCancelQueuedActionKey: EnvironmentKey {
+    static let defaultValue: (@MainActor @Sendable () -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var threadMessageForkAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessageForkActionKey.self] }
+        set { self[ThreadMessageForkActionKey.self] = newValue }
+    }
+
+    var threadMessageForkBusy: Bool {
+        get { self[ThreadMessageForkBusyKey.self] }
+        set { self[ThreadMessageForkBusyKey.self] = newValue }
+    }
+
+    var threadMessageEditQueuedAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessageEditQueuedActionKey.self] }
+        set { self[ThreadMessageEditQueuedActionKey.self] = newValue }
+    }
+
+    var threadMessageCancelQueuedAction: (@MainActor @Sendable () -> Void)? {
+        get { self[ThreadMessageCancelQueuedActionKey.self] }
+        set { self[ThreadMessageCancelQueuedActionKey.self] = newValue }
+    }
+}
+
+/// Quiet 1:1 RN `FeedMessageFooter` (`height: 30pt`): `13pt` icon-only actions (Copy, Fork, Read / Edit queued) +
 /// `12pt` medium `tabular-nums` timestamp in secondary ink, trailing for user and leading for assistant.
 struct ThreadMessageFooterView: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.goatHaptics) private var haptics
+    @Environment(\.threadMessageForkAction) private var forkAction
+    @Environment(\.threadMessageForkBusy) private var isForkBusy
+    @Environment(\.threadMessageEditQueuedAction) private var editQueuedAction
+    @Environment(\.threadMessageCancelQueuedAction) private var cancelQueuedAction
     let alignment: HorizontalAlignment
     let copyText: String
     let timestampLabel: String
@@ -27,7 +69,7 @@ struct ThreadMessageFooterView: View {
     }
 
     var body: some View {
-        if hasCopyableText || hasTimestamp {
+        if hasCopyableText || hasTimestamp || (alignment == .trailing && editQueuedAction != nil) || (alignment == .leading && forkAction != nil) {
             let iconColor = ThreadRNFeedStyle.footerIconSubtle(for: palette).color
             let metaColor = ThreadRNFeedStyle.footerSecondaryInk(for: palette).color
 
@@ -36,9 +78,32 @@ struct ThreadMessageFooterView: View {
                     Spacer(minLength: 0)
                 }
 
-                // RN user row reads time, then copy (`thread-feed/renderMessageEntry.tsx:527-583`).
+                // RN user row reads time, edit (when queued), then copy (`thread-feed/renderMessageEntry.tsx:527-583`).
                 if alignment == .trailing, hasTimestamp {
                     timestamp(metaColor)
+                }
+
+                if alignment == .trailing, let editQueuedAction {
+                    Button {
+                        haptics?.selectionTick()
+                        editQueuedAction()
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
+                            .foregroundStyle(iconColor)
+                            .frame(width: 28, height: ThreadRNFeedStyle.messageFooterHeight)
+                            .contentShape(Rectangle().inset(by: -7))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit pending message")
+                    .contextMenu {
+                        if let cancelQueuedAction {
+                            Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                                haptics?.selectionTick()
+                                cancelQueuedAction()
+                            }
+                        }
+                    }
                 }
 
                 if hasCopyableText {
@@ -65,10 +130,39 @@ struct ThreadMessageFooterView: View {
                                 haptics?.selectionTick()
                             }
                         }
+                        if alignment == .trailing, let cancelQueuedAction {
+                            Button("Cancel queued message", systemImage: "trash", role: .destructive) {
+                                haptics?.selectionTick()
+                                cancelQueuedAction()
+                            }
+                        }
                     }
                 }
 
                 // RN order: copy, fork, read, time (`renderMessageEntry.tsx:650-681`).
+                if alignment == .leading, let forkAction {
+                    Button {
+                        haptics?.selectionTick()
+                        forkAction()
+                    } label: {
+                        Group {
+                            if isForkBusy {
+                                ProgressView()
+                                    .controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.triangle.branch")
+                                    .font(.system(size: ThreadRNFeedStyle.messageFooterIconSize, weight: .regular))
+                                    .foregroundStyle(iconColor)
+                            }
+                        }
+                        .frame(width: 28, height: ThreadRNFeedStyle.messageFooterHeight)
+                        .contentShape(Rectangle().inset(by: -7))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isForkBusy)
+                    .accessibilityLabel("Fork from this response")
+                }
+
                 if let readText {
                     Button { isReading = true } label: {
                         Image(systemName: "book")

@@ -46,10 +46,18 @@ public enum ThreadQueuedMessages {
             messages: detail.messages + queued,
             activeModelLabel: detail.activeModelLabel,
             composerConfig: detail.composerConfig,
-            outboxEntries: detail.outboxEntries,
+            outboxEntries: entries,
             isStreamingActive: detail.isStreamingActive,
             runState: detail.runState
         )
+    }
+
+    /// Replaces a matching queued entry in place, preserving send order. Never re-inserts an entry
+    /// that was already drained or cancelled out of `entries`.
+    public static func replacingEntry(_ updated: OutboxMessageEntry, in entries: [OutboxMessageEntry]) -> [OutboxMessageEntry] {
+        entries.map { entry -> OutboxMessageEntry in
+            entry.id == updated.id ? updated : entry
+        }
     }
 }
 

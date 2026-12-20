@@ -46,6 +46,9 @@ public struct PullRequestAvatarView: View {
     public let avatarUrl: String?
     public let size: CGFloat
 
+    @State private var loadedImage: GoatCachedImage?
+    @State private var loadedKey: String?
+
     public init(login: String?, avatarUrl: String? = nil, size: CGFloat = 20) {
         self.login = login
         self.avatarUrl = avatarUrl
@@ -57,18 +60,20 @@ public struct PullRequestAvatarView: View {
         return trimmed.first.map { String($0).uppercased() } ?? "?"
     }
 
+    private var maxPixelDimension: Int {
+        max(48, Int(ceil(size * 3)))
+    }
+
     public var body: some View {
+        let url = avatarUrl.flatMap(URL.init(string:))
+        let cacheKey = url.map { GoatImageCache.urlCacheKey(for: $0, maxPixelDimension: maxPixelDimension) }
+        let cached = (cacheKey != nil && loadedKey == cacheKey ? loadedImage : nil)
+            ?? cacheKey.flatMap { GoatImageCache.shared.cachedImage(forKey: $0) }
         ZStack {
             Circle()
                 .fill(palette.groupedCard.color)
-            if let avatarUrl, let url = URL(string: avatarUrl) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        initialLabel
-                    }
-                }
+            if let cached {
+                cached.swiftUIImage.resizable().scaledToFill()
             } else {
                 initialLabel
             }
@@ -76,6 +81,26 @@ public struct PullRequestAvatarView: View {
         .frame(width: size, height: size)
         .clipShape(Circle())
         .accessibilityHidden(true)
+        .task(id: cacheKey) {
+            guard let url, let cacheKey else {
+                loadedKey = nil
+                loadedImage = nil
+                return
+            }
+            if let hit = GoatImageCache.shared.cachedImage(forKey: cacheKey) {
+                loadedKey = cacheKey
+                loadedImage = hit
+                return
+            }
+            let decoded = await GoatImageCache.shared.load(
+                url: url,
+                key: cacheKey,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            loadedKey = cacheKey
+            loadedImage = decoded
+        }
     }
 
     private var initialLabel: some View {

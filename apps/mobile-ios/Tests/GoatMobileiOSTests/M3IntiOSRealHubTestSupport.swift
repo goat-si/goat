@@ -26,6 +26,7 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
         var pairHttpCalls: [(method: String, path: String, body: String?)] = []
         var closedPairingHandles: [String] = []
         var rpcResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?))?
+        var rpcStructuredResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?))?
         var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)?
         var pairHttpByHandleResponder: (@Sendable (_ handleID: String, _ method: String, _ path: String, _ body: String?) throws -> PenPairingHttpResponse)?
         var pairOpenResponder: (@Sendable (_ request: PenPairingDialRequest, _ index: Int) throws -> PenPairingOpenedRecord)?
@@ -104,6 +105,10 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
     var rpcResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, error: String?))? {
         get { lock.withLock { state.rpcResponder } }
         set { lock.withLock { state.rpcResponder = newValue } }
+    }
+    var rpcStructuredResponder: (@Sendable (_ method: String, _ paramsJSON: String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?))? {
+        get { lock.withLock { state.rpcStructuredResponder } }
+        set { lock.withLock { state.rpcStructuredResponder = newValue } }
     }
     var pairHttpResponder: (@Sendable (_ method: String, _ path: String, _ body: String?) -> PenPairingHttpResponse)? {
         get { lock.withLock { state.pairHttpResponder } }
@@ -306,16 +311,32 @@ final class FakeNativeClientBridge: NativeClientBridgeProtocol, @unchecked Senda
                 throw GoatCoreError.rpcFailure(message: "params must not override reserved wire envelope field '\(reserved)'")
             }
         }
-        let (reqID, responder) = lock.withLock { () -> (String, (@Sendable (String, String) -> (ok: Bool, resultJSON: String?, error: String?))?) in
+        let (reqID, structuredResponder, responder) = lock.withLock {
+            () -> (
+                String,
+                (@Sendable (String, String) -> (ok: Bool, resultJSON: String?, errorCode: String?, error: String?))?,
+                (@Sendable (String, String) -> (ok: Bool, resultJSON: String?, error: String?))?
+            ) in
             state.nextReqSeq += 1
             let id = "req-\(state.nextReqSeq)"
             state.recordedRPCs.append(RecordedRPC(
                 environmentID: environmentID, socketID: socketID, method: method,
                 paramsJSON: paramsJSON, clientRequestID: clientRequestID
             ))
-            return (id, state.rpcResponder)
+            return (id, state.rpcStructuredResponder, state.rpcResponder)
         }
-        if let responder {
+        if let structuredResponder {
+            let reply = structuredResponder(method, paramsJSON)
+            triggerWake(with: NativeChangeBatch(
+                changes: [.rpcResponseReceived(
+                    environmentID: environmentID, requestID: reqID, ok: reply.ok,
+                    resultJSON: reply.resultJSON,
+                    errorCode: reply.ok ? nil : (reply.errorCode ?? "500"),
+                    errorMessage: reply.error
+                )],
+                hasMore: false
+            ))
+        } else if let responder {
             let reply = responder(method, paramsJSON)
             triggerWake(with: NativeChangeBatch(
                 changes: [.rpcResponseReceived(

@@ -73,10 +73,11 @@ extension LiveGoatCoreClient {
         }
 
         let identity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore)
-        let fallbackRelays = bridge.compiledRelays()
-        let relays = machine.relays.isEmpty
-            ? (fallbackRelays.isEmpty ? PairingLinkParser.defaultPenRelays : fallbackRelays)
-            : machine.relays
+        let relays = LiveGoatCoreClientPairing.resolvedRelays(
+            relays: machine.relays,
+            direct: machine.direct,
+            compiledRelays: bridge.compiledRelays()
+        ).relays
         let req = PenHttpRequest(
             requestID: "pen-ws-media-\(UUID().uuidString)",
             nodeID: machine.nodeID,

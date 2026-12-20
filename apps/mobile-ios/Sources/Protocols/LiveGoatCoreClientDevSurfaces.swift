@@ -12,10 +12,18 @@ extension LiveGoatCoreClient {
             "scope": Self.wireDiffScope(scope),
         ])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff", paramsJSON: params)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let filesArr = (root?["files"] as? [[String: Any]]) ?? []
+        let diffObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["diff"])
+        let fromRef = (diffObj?["from"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let toRef = (diffObj?["to"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if fromRef != nil || toRef != nil {
+            let refKey = "\(envID)::\(rawThreadID)::\(scope.rawValue)"
+            lock.withLock { cachedDiffRefsByKey[refKey] = (from: fromRef, to: toRef) }
+        }
+        let filesArr = (diffObj?["files"] as? [[String: Any]]) ?? []
         var totalAdd = 0
         var totalDel = 0
+        let reviewedSet = lock.withLock { reviewedDiffKeys }
+        var fileMetaUpdates: [String: (changeType: String, oldPath: String)] = [:]
         let files: [DiffFileSummaryItem] = filesArr.compactMap { dict in
             guard let path = (dict["path"] as? String) ?? (dict["newPath"] as? String), !path.isEmpty else {
                 return nil
@@ -24,90 +32,136 @@ extension LiveGoatCoreClient {
             let del = (dict["deletions"] as? Int) ?? 0
             totalAdd += add
             totalDel += del
-            let statusStr = ((dict["status"] as? String) ?? (dict["changeType"] as? String) ?? "modified").lowercased()
+            let rawChangeType = (dict["changeType"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let statusStr = ((dict["status"] as? String) ?? rawChangeType ?? "modified").lowercased()
             let status: DiffFileStatus
             switch statusStr {
-            case "added", "a": status = .added
+            case "added", "a", "new": status = .added
             case "deleted", "d": status = .deleted
-            case "renamed", "r": status = .renamed
+            case "renamed", "r", "rename-pure", "rename-changed": status = .renamed
             case "binary", "b": status = .binary
             default: status = .modified
             }
+            let wireChangeType: String = {
+                if let rawChangeType, ["change", "rename-pure", "rename-changed", "new", "deleted"].contains(rawChangeType) {
+                    return rawChangeType
+                }
+                switch status {
+                case .added: return "new"
+                case .deleted: return "deleted"
+                case .renamed: return "rename-changed"
+                case .modified, .binary: return "change"
+                }
+            }()
+            let oldPath = (dict["previousPath"] as? String) ?? (dict["oldPath"] as? String)
+            fileMetaUpdates["\(envID)::\(rawThreadID)::\(scope.rawValue)::\(path)"] = (
+                changeType: wireChangeType,
+                oldPath: oldPath ?? path
+            )
+            let isBinary = (dict["binary"] as? Bool) ?? (dict["isBinary"] as? Bool) ?? (status == .binary)
+            let reviewKey = "\(envID)::\(scope.rawValue)::\(path)"
+            let reviewed = (dict["reviewed"] as? Bool) ?? reviewedSet.contains(reviewKey)
             return DiffFileSummaryItem(
                 path: path,
-                oldPath: dict["oldPath"] as? String,
+                oldPath: oldPath,
                 status: status,
                 additions: add,
                 deletions: del,
-                isBinary: (dict["isBinary"] as? Bool) ?? (status == .binary),
+                isBinary: isBinary,
                 isTruncated: (dict["isTruncated"] as? Bool) ?? false,
-                reviewed: (dict["reviewed"] as? Bool) ?? false,
-                syntaxHint: (dict["syntaxHint"] as? String) ?? "text"
+                reviewed: reviewed,
+                syntaxHint: (dict["syntaxHint"] as? String) ?? URL(fileURLWithPath: path).pathExtension
             )
         }
+        if !fileMetaUpdates.isEmpty {
+            lock.withLock {
+                for (key, value) in fileMetaUpdates {
+                    cachedDiffFileMetaByKey[key] = value
+                }
+            }
+        }
+        let totalsObj = diffObj?["totals"] as? [String: Any]
         return DiffSnapshot(
             scope: scope,
-            revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
-            totalFiles: files.count,
+            revision: LiveGoatCoreClientProjections.uint64Value(diffObj?["revision"]) ?? 1,
+            totalFiles: (totalsObj?["count"] as? Int) ?? files.count,
             reviewedFiles: files.filter(\.reviewed).count,
-            totalAdditions: totalAdd,
-            totalDeletions: totalDel,
+            totalAdditions: (totalsObj?["additions"] as? Int) ?? totalAdd,
+            totalDeletions: (totalsObj?["deletions"] as? Int) ?? totalDel,
             files: files
         )
     }
 
     public func loadDiffFile(threadID: String?, scope: DiffScope, path: String) async throws -> DiffFileDetail {
         let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let fromRef = scope == .branchBase ? "merge-base" : (scope == .staged ? "HEAD" : "INDEX")
-        let toRef = scope == .staged ? "INDEX" : "WORKTREE"
+        let refKey = "\(envID)::\(rawThreadID)::\(scope.rawValue)"
+        let fileMetaKey = "\(refKey)::\(path)"
+        let (cachedRefs, cachedFileMeta) = lock.withLock {
+            (cachedDiffRefsByKey[refKey], cachedDiffFileMetaByKey[fileMetaKey])
+        }
+        let fromRef = cachedRefs?.from ?? (scope == .branchBase ? "merge-base" : (scope == .staged ? "HEAD" : "INDEX"))
+        let toRef = cachedRefs?.to ?? (scope == .staged ? "INDEX" : "WORKTREE")
         let params = LiveGoatCoreClientProjections.encodeJSON([
             "threadId": rawThreadID,
             "from": fromRef,
             "to": toRef,
-            "oldPath": path,
+            "oldPath": cachedFileMeta?.oldPath ?? path,
             "newPath": path,
-            "changeType": "change",
+            "changeType": cachedFileMeta?.changeType ?? "change",
         ])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "vcs_diff_file_contents", paramsJSON: params)
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let hunksArr = (root?["hunks"] as? [[String: Any]]) ?? []
-        let hunks: [DiffHunkItem] = hunksArr.enumerated().map { idx, hunk in
-            let lineDicts = (hunk["lines"] as? [[String: Any]]) ?? []
-            let lines = lineDicts.map { l -> DiffLineItem in
-                let kindStr = (l["kind"] as? String ?? "context").lowercased()
-                let kind: DiffLineKind
-                switch kindStr {
-                case "addition", "add", "+": kind = .addition
-                case "deletion", "del", "-": kind = .deletion
-                case "no_newline": kind = .noNewline
-                default: kind = .context
+        let contentsObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["contents"])
+        let hunksArr = (contentsObj?["hunks"] as? [[String: Any]]) ?? (root?["hunks"] as? [[String: Any]])
+        let hunks: [DiffHunkItem]
+        if let hunksArr, !hunksArr.isEmpty {
+            hunks = hunksArr.enumerated().map { idx, hunk in
+                let lineDicts = (hunk["lines"] as? [[String: Any]]) ?? []
+                let lines = lineDicts.map { l -> DiffLineItem in
+                    let kindStr = (l["kind"] as? String ?? "context").lowercased()
+                    let kind: DiffLineKind
+                    switch kindStr {
+                    case "addition", "add", "+": kind = .addition
+                    case "deletion", "del", "-": kind = .deletion
+                    case "no_newline": kind = .noNewline
+                    default: kind = .context
+                    }
+                    return DiffLineItem(
+                        kind: kind,
+                        oldLine: l["oldLine"] as? Int,
+                        newLine: l["newLine"] as? Int,
+                        content: (l["content"] as? String) ?? ""
+                    )
                 }
-                return DiffLineItem(
-                    kind: kind,
-                    oldLine: l["oldLine"] as? Int,
-                    newLine: l["newLine"] as? Int,
-                    content: (l["content"] as? String) ?? ""
+                return DiffHunkItem(
+                    header: (hunk["header"] as? String) ?? "@@ -\(idx + 1),1 +\(idx + 1),1 @@",
+                    heading: hunk["heading"] as? String,
+                    oldStart: (hunk["oldStart"] as? Int) ?? 1,
+                    oldCount: (hunk["oldCount"] as? Int) ?? lines.count,
+                    newStart: (hunk["newStart"] as? Int) ?? 1,
+                    newCount: (hunk["newCount"] as? Int) ?? lines.count,
+                    lines: lines
                 )
             }
-            return DiffHunkItem(
-                header: (hunk["header"] as? String) ?? "@@ -\(idx + 1),1 +\(idx + 1),1 @@",
-                heading: hunk["heading"] as? String,
-                oldStart: (hunk["oldStart"] as? Int) ?? 1,
-                oldCount: (hunk["oldCount"] as? Int) ?? lines.count,
-                newStart: (hunk["newStart"] as? Int) ?? 1,
-                newCount: (hunk["newCount"] as? Int) ?? lines.count,
-                lines: lines
-            )
+        } else if let oldText = contentsObj?["oldContents"] as? String,
+                  let newText = contentsObj?["newContents"] as? String {
+            hunks = LiveDevSurfacesCodec.buildUnifiedHunks(oldContents: oldText, newContents: newText)
+        } else {
+            hunks = []
         }
         let summary = DiffFileSummaryItem(
             path: path,
             status: .modified,
             additions: hunks.flatMap(\.lines).filter { $0.kind == .addition }.count,
             deletions: hunks.flatMap(\.lines).filter { $0.kind == .deletion }.count,
-            isBinary: (root?["isBinary"] as? Bool) ?? false,
-            isTruncated: (root?["truncated"] as? Bool) ?? false
+            isBinary: (contentsObj?["isBinary"] as? Bool) ?? (root?["isBinary"] as? Bool) ?? false,
+            isTruncated: (contentsObj?["truncated"] as? Bool) ?? (root?["truncated"] as? Bool) ?? false
         )
-        return DiffFileDetail(summary: summary, truncationReason: root?["truncationReason"] as? String, hunks: hunks)
+        return DiffFileDetail(
+            summary: summary,
+            truncationReason: (contentsObj?["truncationReason"] as? String) ?? (root?["truncationReason"] as? String),
+            hunks: hunks
+        )
     }
 
     public func toggleDiffFileReviewed(threadID: String?, scope: DiffScope, path: String) async throws -> Bool {
@@ -128,43 +182,15 @@ extension LiveGoatCoreClient {
     // MARK: - Files Browser
 
     public func loadFilesSnapshot(threadID: String?, dirPath: String) async throws -> FilesSnapshot {
-        let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let normalizedDir = dirPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["cwd": ".", "directoryPath": normalizedDir.isEmpty ? "." : normalizedDir])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_list_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let entriesArr = (root?["entries"] as? [[String: Any]]) ?? []
-        let items: [FileTreeEntryItem] = entriesArr.compactMap { dict in
-            guard let path = (dict["path"] as? String) ?? (dict["relativePath"] as? String), !path.isEmpty else {
-                return nil
-            }
-            let name = (dict["name"] as? String) ?? URL(fileURLWithPath: path).lastPathComponent
-            let kindStr = (dict["kind"] as? String ?? "file").lowercased()
-            let kind: FileEntryKind = kindStr == "directory" || kindStr == "dir"
-                ? .directory
-                : (kindStr == "symlink" ? .symlink : .file)
-            let depth = path.split(separator: "/").count - 1
-            return FileTreeEntryItem(
-                path: path,
-                name: name,
-                kind: kind,
-                depth: max(0, depth),
-                sizeBytes: LiveGoatCoreClientProjections.uint64Value(dict["sizeBytes"]),
-                ignored: (dict["ignored"] as? Bool) ?? false,
-                expanded: false,
-                loaded: true
-            )
-        }
-        return FilesSnapshot(
-            revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
-            cachedDirectoryCount: 1,
-            cachedPreviewCount: 0,
-            visibleEntries: items
-        )
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await loadFilesSnapshot(scope: scope, dirPath: dirPath)
     }
 
     public func setDirectoryExpanded(threadID: String?, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
-        try await loadFilesSnapshot(threadID: threadID, dirPath: expanded ? dirPath : ".")
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await setDirectoryExpanded(scope: scope, dirPath: dirPath, expanded: expanded)
     }
 
     public func loadFilePreview(
@@ -173,17 +199,28 @@ extension LiveGoatCoreClient {
         startLine: Int,
         endLine: Int
     ) async throws -> FilePreviewResult {
-        let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["cwd": ".", "relativePath": path])
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let cwd = (!rawThreadID.isEmpty ? frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)?.workspaceRoot : nil)
+            .flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 } ?? "."
+        var payload: [String: Any] = ["cwd": cwd, "relativePath": path]
+        if !rawThreadID.isEmpty { payload["threadId"] = rawThreadID }
+        let params = LiveGoatCoreClientProjections.encodeJSON(payload)
         let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_read_file", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let content = (root?["content"] as? String) ?? (root?["text"] as? String) ?? ""
-        let isBinary = (root?["isBinary"] as? Bool) ?? false
-        let totalBytes = LiveGoatCoreClientProjections.uint64Value(root?["totalBytes"]) ?? UInt64(content.utf8.count)
-        let allLines = content.components(separatedBy: "\n")
+        let fileObj = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceFile"])
+        let content = (fileObj?["contents"] as? String)
+            ?? (fileObj?["content"] as? String)
+            ?? (fileObj?["text"] as? String)
+            ?? ""
+        let textFormatEncoding = ((fileObj?["textFormat"] as? [String: Any])?["encoding"] as? String)?.lowercased()
+        let isBinary = (fileObj?["isBinary"] as? Bool) ?? (textFormatEncoding == "unsupported")
+        let totalBytes = LiveGoatCoreClientProjections.uint64Value(fileObj?["byteLength"])
+            ?? LiveGoatCoreClientProjections.uint64Value(fileObj?["totalBytes"])
+            ?? UInt64(content.utf8.count)
+        let serverTruncated = (fileObj?["truncated"] as? Bool) ?? false
+        let allLines = content.isEmpty ? [] : content.components(separatedBy: "\n")
         let lower = max(1, startLine)
-        let upper = min(allLines.count, max(lower, endLine))
-        let sliced: [FileLineItem] = isBinary || allLines.isEmpty ? [] : (lower...upper).map { idx in
+        let upper = allLines.isEmpty ? 0 : min(allLines.count, max(lower, endLine))
+        let sliced: [FileLineItem] = isBinary || allLines.isEmpty || lower > upper ? [] : (lower...upper).map { idx in
             FileLineItem(lineNumber: idx, text: allLines[idx - 1])
         }
         let meta = FilePreviewMetaItem(
@@ -191,7 +228,7 @@ extension LiveGoatCoreClient {
             totalBytes: totalBytes,
             totalLines: allLines.count,
             isBinary: isBinary,
-            truncated: upper < allLines.count
+            truncated: serverTruncated || upper < allLines.count
         )
         let slice = isBinary ? nil : FileLineSliceItem(
             path: path,
@@ -199,7 +236,7 @@ extension LiveGoatCoreClient {
             endLine: upper,
             totalLines: allLines.count,
             isBinary: false,
-            hasMore: upper < allLines.count,
+            hasMore: serverTruncated || upper < allLines.count,
             lines: sliced
         )
         return FilePreviewResult(meta: meta, slice: slice, syntaxHint: URL(fileURLWithPath: path).pathExtension)
@@ -209,8 +246,8 @@ extension LiveGoatCoreClient {
         let (envID, _) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
         let params = LiveGoatCoreClientProjections.encodeJSON(["input": ["cwd": ".", "query": query, "limit": max(1, limit)]])
         let raw = try await performCanonicalRPC(environmentID: envID, method: "workspace_search_entries", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let matches = (root?["entries"] as? [[String: Any]]) ?? (root?["matches"] as? [[String: Any]]) ?? []
+        let container = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceSearchEntries"])
+        let matches = (container?["entries"] as? [[String: Any]]) ?? (container?["matches"] as? [[String: Any]]) ?? []
         return matches.compactMap { dict in
             guard let path = (dict["path"] as? String) ?? (dict["relativePath"] as? String), !path.isEmpty else {
                 return nil
@@ -223,87 +260,292 @@ extension LiveGoatCoreClient {
     }
 
     public func invalidateFilePath(threadID: String?, path: String) async throws -> FilesSnapshot {
-        try await loadFilesSnapshot(threadID: threadID, dirPath: path)
+        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let scope = FilesScope(environmentId: envID, threadId: rawThreadID.isEmpty ? nil : HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID))
+        return try await invalidateFilePath(scope: scope, path: path)
     }
 
     // MARK: - Terminal
 
     public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
-        let raw = try await performCanonicalRPC(environmentID: envID, method: "terminal_list", paramsJSON: params, clientRequestID: UUID().uuidString)
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
-        let sessions = rawSessions.compactMap { Self.projectTerminalSession($0, envID: envID, threadID: rawThreadID) }
-        rememberTerminalSessions(sessions)
+        if let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let target = try resolveTerminalRouteTarget(
+                explicitEnvironmentID: nil,
+                scopedOrRawThreadID: threadID
+            )
+            var payload: [String: Any] = ["threadId": target.wireThreadID]
+            if let remoteMachine = target.remoteMachine {
+                payload["machine"] = remoteMachine.wireObject
+            }
+            let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+            let raw = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID,
+                method: "terminal_list",
+                paramsJSON: params,
+                clientRequestID: UUID().uuidString
+            )
+            let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
+            let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
+            let stored = rawSessions.compactMap { projectStoredTerminalSession($0, target: target) }
+            frames.botSettings.terminalSessions.reconcile(
+                transportEnvironmentID: target.transportEnvironmentID,
+                remoteNodeID: target.remoteMachine?.nodeID,
+                wireThreadID: target.wireThreadID,
+                entries: stored
+            )
+            let sessions = stored.map(\.item)
+            reconcileTerminalSessions(
+                environmentID: target.transportEnvironmentID,
+                rawThreadID: target.fullThreadID,
+                sessions: sessions
+            )
+            return TerminalSnapshot(
+                revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
+                activeSessionID: sessions.first?.sessionID,
+                sessions: sessions
+            )
+        }
+
+        // Global roster (Threads tab `Terminals` chip & list): strictly bounded + single-flight + cooldown
+        // so connecting 19+ machines never floods `rpc_pending_requests` with hundreds of `terminal_list` RPCs.
+        let connectedEnvs = connectedEnvironmentIDs()
+        guard !connectedEnvs.isEmpty else {
+            let pairedSet = lock.withLock { Set(pairedMachines.keys) }
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { pairedSet.contains($0.environmentID) }
+            return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
+        }
+
+        let now = Date()
+        let shouldScan: Bool = lock.withLock {
+            if terminalRosterScanInFlight { return false }
+            if let last = terminalRosterLastScanAt, now.timeIntervalSince(last) < 15.0 {
+                return false
+            }
+            terminalRosterScanInFlight = true
+            terminalRosterLastScanAt = now
+            return true
+        }
+        guard shouldScan else {
+            let connectedSet = Set(connectedEnvs)
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { connectedSet.contains($0.environmentID) }
+                .sorted { lhs, rhs in
+                    if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
+                    return lhs.sessionID < rhs.sessionID
+                }
+            return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
+        }
+        defer {
+            lock.withLock { terminalRosterScanInFlight = false }
+        }
+
+        var targets: [LiveTerminalRouteTarget] = []
+        var seenTargets = Set<String>()
+        let maxTotalTargets = 12
+        let storedEntries = frames.botSettings.terminalSessions.allEntries()
+        for entry in storedEntries where connectedEnvs.contains(entry.transportEnvironmentID) {
+            guard targets.count < maxTotalTargets else { break }
+            guard !entry.wireThreadID.isEmpty else { continue }
+            let key = "\(entry.transportEnvironmentID)::\(entry.remoteMachine?.nodeID ?? "")::\(entry.wireThreadID)"
+            if seenTargets.insert(key).inserted {
+                targets.append(LiveTerminalRouteTarget(
+                    transportEnvironmentID: entry.transportEnvironmentID,
+                    wireThreadID: entry.wireThreadID,
+                    fullThreadID: entry.fullThreadID,
+                    remoteMachine: entry.remoteMachine
+                ))
+            }
+        }
+        let activeEnv = lock.withLock { activeMachineID }
+        let orderedEnvs: [String] = if let activeEnv, connectedEnvs.contains(activeEnv) {
+            [activeEnv] + connectedEnvs.filter { $0 != activeEnv }
+        } else {
+            connectedEnvs
+        }
+        for envID in orderedEnvs {
+            guard targets.count < maxTotalTargets else { break }
+            let capForEnv = (envID == activeEnv) ? 4 : 1
+            var countForEnv = 0
+            let envThreads = frames.liveThreads(environmentID: envID)
+                .filter { !$0.isArchived && $0.machineID == envID }
+                .sorted { lhs, rhs in
+                    if lhs.runState == .running, rhs.runState != .running { return true }
+                    if lhs.runState != .running, rhs.runState == .running { return false }
+                    return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
+                }
+            for thread in envThreads {
+                guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }
+                guard let resolved = try? resolveTerminalRouteTarget(
+                    explicitEnvironmentID: envID,
+                    scopedOrRawThreadID: thread.id
+                ), !resolved.wireThreadID.isEmpty else { continue }
+                let key = "\(resolved.transportEnvironmentID)::\(resolved.remoteMachine?.nodeID ?? "")::\(resolved.wireThreadID)"
+                if seenTargets.insert(key).inserted {
+                    targets.append(resolved)
+                    countForEnv += 1
+                }
+            }
+        }
+
+        let maxConcurrentRPCs = 2
+        await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
+            var nextIndex = 0
+            func enqueueNext() {
+                guard nextIndex < targets.count else { return }
+                let target = targets[nextIndex]
+                nextIndex += 1
+                group.addTask {
+                    var payload: [String: Any] = ["threadId": target.wireThreadID]
+                    if let remoteMachine = target.remoteMachine {
+                        payload["machine"] = remoteMachine.wireObject
+                    }
+                    let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+                    guard let raw = try? await self.performCanonicalRPC(
+                        environmentID: target.transportEnvironmentID,
+                        method: "terminal_list",
+                        paramsJSON: params,
+                        clientRequestID: UUID().uuidString,
+                        timeoutMs: 3_000
+                    ) else {
+                        return (target, nil)
+                    }
+                    let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
+                    let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
+                    let projected = rawSessions.compactMap {
+                        self.projectStoredTerminalSession($0, target: target)
+                    }
+                    return (target, projected)
+                }
+            }
+            for _ in 0..<min(maxConcurrentRPCs, targets.count) {
+                enqueueNext()
+            }
+            for await (target, projected) in group {
+                if let projected {
+                    frames.botSettings.terminalSessions.reconcile(
+                        transportEnvironmentID: target.transportEnvironmentID,
+                        remoteNodeID: target.remoteMachine?.nodeID,
+                        wireThreadID: target.wireThreadID,
+                        entries: projected
+                    )
+                    reconcileTerminalSessions(
+                        environmentID: target.transportEnvironmentID,
+                        rawThreadID: target.fullThreadID,
+                        sessions: projected.map(\.item)
+                    )
+                }
+                enqueueNext()
+            }
+        }
+
+        let connectedSet = Set(connectedEnvs)
+        let merged = frames.botSettings.terminalSessions.allItems()
+            .filter { connectedSet.contains($0.environmentID) }
+            .sorted { lhs, rhs in
+                if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
+                return lhs.sessionID < rhs.sessionID
+            }
         return TerminalSnapshot(
-            revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
-            activeSessionID: sessions.first?.sessionID,
-            sessions: sessions
+            revision: 1,
+            activeSessionID: merged.first?.sessionID,
+            sessions: merged
         )
     }
 
     public func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
-        let envID = try resolveEnvironmentID(explicit: cachedTerminalSession(id: sessionID)?.environmentID)
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let envID = target.transportEnvironmentID
         let socketID = try requireAttachedSocket(for: envID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "terminalId": sessionID,
-            "cols": 80,
-            "rows": 24,
-        ])
+        var paramsObj: [String: Any] = [
+            "terminalId": target.rawTerminalID,
+            "cols": target.existing?.item.dimensions.cols ?? 80,
+            "rows": target.existing?.item.dimensions.rows ?? 24,
+        ]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            paramsObj["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            paramsObj["machine"] = remoteMachine.wireObject
+        }
         try? bridge.subscribeTopic(
             socketID: socketID,
             environmentID: envID,
             topic: "subscribe_terminal",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(paramsObj),
             cursor: nil
         )
-        let sessions = allCachedTerminalSessions()
-        return TerminalSnapshot(revision: 1, activeSessionID: sessionID, sessions: sessions)
+        let sessions = frames.botSettings.terminalSessions.allItems()
+        return TerminalSnapshot(
+            revision: 1,
+            activeSessionID: target.existing?.item.sessionID ?? sessionID,
+            sessions: sessions.isEmpty ? allCachedTerminalSessions() : sessions
+        )
     }
 
     public func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let target = try resolveTerminalRouteTarget(
+            explicitEnvironmentID: nil,
+            scopedOrRawThreadID: threadID
+        )
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.wireThreadID,
             "cols": 80,
             "rows": 24,
         ]
         if let cwd, !cwd.isEmpty { payload["cwd"] = cwd }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "terminal_open",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
-        let obj = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
-        let item = Self.projectTerminalSession(obj, envID: envID, threadID: rawThreadID)
-            ?? TerminalSessionItem(
-                sessionID: (obj["terminalId"] as? String) ?? UUID().uuidString,
-                environmentID: envID,
-                threadID: rawThreadID,
-                cwd: cwd ?? ".",
-                status: .running,
-                metadata: TerminalMetadata(title: title ?? "Terminal", scrollbackLines: 0)
-            )
-        rememberTerminalSessions([item])
-        return item
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let obj = (root["terminal"] as? [String: Any]) ?? root
+        guard let stored = projectStoredTerminalSession(
+            obj,
+            target: target,
+            fallbackID: UUID().uuidString,
+            fallbackCwd: cwd,
+            fallbackTitle: title ?? "Terminal"
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a terminal summary.")
+        }
+        frames.botSettings.terminalSessions.upsert(stored)
+        rememberTerminalSessions([stored.item])
+        notifyTerminalsChanged()
+        return stored.item
     }
 
     /// Fire-and-forget per `client_frame_forge_search.rs:701` (`terminal_input` has no `reqId`/response).
+    /// Splits large pastes into bounded `<= 65,536` UTF-16 code unit frames (`limits.rs:251`, P2-8).
     public func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let frame = LiveGoatCoreClientProjections.encodeJSON([
-            "type": "terminal_input",
-            "terminalId": sessionID,
-            "data": input,
-        ])
-        try sendFireAndForgetFrame(environmentID: envID, frameJSON: frame)
-        return existing ?? TerminalSessionItem(
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let chunks = LiveTerminalSessionID.splitInputUTF16(input)
+        for chunk in chunks {
+            var frameObj: [String: Any] = [
+                "type": "terminal_input",
+                "terminalId": target.rawTerminalID,
+                "data": chunk,
+            ]
+            if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+                frameObj["threadId"] = wireThreadID
+            }
+            if let remoteMachine = target.remoteMachine {
+                frameObj["machine"] = remoteMachine.wireObject
+            }
+            try sendFireAndForgetFrame(
+                environmentID: target.transportEnvironmentID,
+                frameJSON: LiveGoatCoreClientProjections.encodeJSON(frameObj)
+            )
+        }
+        return target.existing?.item ?? TerminalSessionItem(
             sessionID: sessionID,
-            environmentID: envID,
-            threadID: "",
+            environmentID: target.transportEnvironmentID,
+            threadID: target.fullThreadID,
             cwd: ".",
             status: .running,
             metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0)
@@ -311,28 +553,128 @@ extension LiveGoatCoreClient {
     }
 
     public func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_clear", paramsJSON: params, clientRequestID: UUID().uuidString)
-        return existing ?? TerminalSessionItem(sessionID: sessionID, environmentID: envID, threadID: "", cwd: ".", status: .running, metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0))
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        var payload: [String: Any] = ["terminalId": target.rawTerminalID]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_clear",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        return target.existing?.item ?? TerminalSessionItem(
+            sessionID: sessionID,
+            environmentID: target.transportEnvironmentID,
+            threadID: target.fullThreadID,
+            cwd: ".",
+            status: .running,
+            metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0)
+        )
     }
 
     public func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID, "cols": existing?.dimensions.cols ?? 80, "rows": existing?.dimensions.rows ?? 24])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_restart", paramsJSON: params, clientRequestID: UUID().uuidString)
-        return existing ?? TerminalSessionItem(sessionID: sessionID, environmentID: envID, threadID: "", cwd: ".", status: .running, metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0))
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let existingItem = target.existing?.item
+        var payload: [String: Any] = [
+            "terminalId": target.rawTerminalID,
+            "cols": existingItem?.dimensions.cols ?? 80,
+            "rows": existingItem?.dimensions.rows ?? 24,
+        ]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_restart",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        // P0-14: `herdr-core` never reuses a terminal ID; `terminal_restart` returns a brand new
+        // `CommandValue.terminal` (`client_frame_threads_git.rs:502-506`, `terminalMethods.ts:731-759`).
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let termObj = (root["terminal"] as? [String: Any]) ?? root
+        let routeTarget = LiveTerminalRouteTarget(
+            transportEnvironmentID: target.transportEnvironmentID,
+            wireThreadID: target.wireThreadID ?? "",
+            fullThreadID: target.fullThreadID,
+            remoteMachine: target.remoteMachine
+        )
+        let nextGen = (existingItem?.reconnectGeneration ?? 1) &+ 1
+        guard let restartedStored = projectStoredTerminalSession(
+            termObj,
+            target: routeTarget,
+            fallbackID: nil,
+            fallbackCwd: existingItem?.cwd,
+            fallbackTitle: existingItem?.metadata.title,
+            reconnectGeneration: nextGen
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a restarted terminal summary.")
+        }
+
+        // Forget cursors for both the old and newly-created terminal IDs.
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: restartedStored.rawTerminalID
+        )
+
+        if let oldStored = target.existing {
+            frames.botSettings.terminalSessions.replace(
+                oldCompositeKey: oldStored.compositeKey,
+                with: restartedStored
+            )
+            removeCachedTerminalSession(id: oldStored.item.sessionID)
+        } else {
+            frames.botSettings.terminalSessions.upsert(restartedStored)
+            removeCachedTerminalSession(id: sessionID)
+        }
+        rememberTerminalSessions([restartedStored.item])
+        notifyTerminalsChanged()
+        return restartedStored.item
     }
 
     public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_close", paramsJSON: params, clientRequestID: UUID().uuidString)
-        removeCachedTerminalSession(id: sessionID)
-        let remaining = allCachedTerminalSessions()
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        var payload: [String: Any] = ["terminalId": target.rawTerminalID]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_close",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let oldKey = target.existing?.compositeKey ?? LiveTerminalSessionID.compositeKey(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        frames.botSettings.terminalSessions.remove(compositeKey: oldKey)
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        removeCachedTerminalSession(id: target.existing?.item.sessionID ?? sessionID)
+        notifyTerminalsChanged()
+        let remaining = frames.botSettings.terminalSessions.allItems()
         return TerminalSnapshot(revision: 1, activeSessionID: remaining.first?.sessionID, sessions: remaining)
     }
 
@@ -485,34 +827,6 @@ extension LiveGoatCoreClient {
         case .staged: return "staged"
         case .branchBase: return "branch"
         }
-    }
-
-    private static func projectTerminalSession(
-        _ dict: [String: Any],
-        envID: String,
-        threadID: String
-    ) -> TerminalSessionItem? {
-        guard let id = (dict["terminalId"] as? String) ?? (dict["id"] as? String), !id.isEmpty else {
-            return nil
-        }
-        let statusRaw = ((dict["status"] as? String) ?? "running").lowercased()
-        let status = TerminalStatus(rawValue: statusRaw) ?? .running
-        return TerminalSessionItem(
-            sessionID: id,
-            environmentID: envID,
-            threadID: (dict["threadId"] as? String) ?? threadID,
-            cwd: (dict["cwd"] as? String) ?? ".",
-            status: status,
-            exitCode: dict["exitCode"] as? Int,
-            dimensions: TerminalDimensions(
-                cols: (dict["cols"] as? Int) ?? 80,
-                rows: (dict["rows"] as? Int) ?? 24
-            ),
-            metadata: TerminalMetadata(
-                title: (dict["title"] as? String) ?? "Terminal",
-                scrollbackLines: (dict["scrollbackLines"] as? Int) ?? 0
-            )
-        )
     }
 
     private static func projectPrSummary(_ dict: [String: Any]) -> PrSummaryItem? {

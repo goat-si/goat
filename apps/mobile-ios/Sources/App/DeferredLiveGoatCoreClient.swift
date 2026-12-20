@@ -401,6 +401,16 @@ final class DeferredLiveGoatCoreClient: GoatCoreClientProtocol, LiveReconnectLif
     }
 }
 
+extension DeferredLiveGoatCoreClient: SentAttachmentLoading {
+    func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
+        let resolved = resolve()
+        guard let loader = SentAttachmentAccess.loader(resolved, for: thread) else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadSentAttachment")
+        }
+        return try await loader.loadSentAttachment(thread: thread, attachment: attachment)
+    }
+}
+
 extension DeferredLiveGoatCoreClient: PullRequestRoutingVerifying {
     var supportsPullRequestRoutingVerification: Bool {
         (resolvedClientIfReady() as? any PullRequestRoutingVerifying)?.supportsPullRequestRoutingVerification == true

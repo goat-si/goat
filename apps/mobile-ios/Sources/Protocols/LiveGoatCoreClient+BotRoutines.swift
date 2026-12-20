@@ -1,6 +1,55 @@
 import Foundation
 
 extension LiveGoatCoreClient {
+    private static func normalizedRoutineRunStatus(_ raw: String) -> String {
+        let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return lower == "succeeded" ? "completed" : lower
+    }
+
+    private static func decodeRoutineRunOrigin(_ raw: String?) -> GoatBotRunOrigin? {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "schedule", "scheduled": return .schedule
+        case "manual", "run_now": return .manual
+        case "event", "webhook": return .event
+        default: return nil
+        }
+    }
+
+    private static func decodeRecentRuns(_ rawRuns: [[String: Any]]) -> [GoatBotRoutineRun] {
+        rawRuns.compactMap { entry in
+            let firingID = ((entry["firingId"] as? String)
+                ?? (entry["runId"] as? String)
+                ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !firingID.isEmpty else { return nil }
+            let rawStatus = (entry["status"] as? String) ?? ""
+            let status = normalizedRoutineRunStatus(rawStatus)
+            let dispatchFailed = ((entry["dispatchStatus"] as? String)?.lowercased() == "failed")
+            let quiet = (entry["notificationSuppressed"] as? Bool) ?? (entry["quiet"] as? Bool) ?? false
+            let origin = decodeRoutineRunOrigin(entry["origin"] as? String)
+            let requestedAt = ((entry["requestedAt"] as? String)
+                ?? (entry["startedAt"] as? String)
+                ?? (entry["dispatchedAt"] as? String))
+                .flatMap(Self.routineDate) ?? Date(timeIntervalSince1970: 0)
+            let completedAt = ((entry["completedAt"] as? String)
+                ?? (entry["finishedAt"] as? String))
+                .flatMap(Self.routineDate)
+            let replyText = ((entry["replyText"] as? String)
+                ?? (entry["error"] as? String))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let nonEmptyReply = (replyText?.isEmpty == false) ? replyText : nil
+            return GoatBotRoutineRun(
+                firingID: firingID,
+                status: status,
+                quiet: quiet,
+                dispatchFailed: dispatchFailed,
+                origin: origin,
+                requestedAt: requestedAt,
+                completedAt: completedAt,
+                replyText: nonEmptyReply
+            )
+        }
+    }
+
     func routine(_ row: [String: Any], environmentID: String) throws -> GoatBotRoutine {
         let task = try Self.decodeScheduledTask(row)
         let schedule: GoatBotRoutineSchedule
@@ -12,14 +61,17 @@ extension LiveGoatCoreClient {
         let grant = frames.botSettings.snapshot(for: environmentID)
         let canOperate = grant.scopes?.contains("orchestration:operate") == true
         let last = row["lastRun"] as? [String: Any]
+        let recentRuns = Self.decodeRecentRuns(row["recentRuns"] as? [[String: Any]] ?? [])
         return GoatBotRoutine(id: task.id, title: task.title, prompt: row["prompt"] as? String ?? "",
             schedule: schedule, enabled: task.enabled, nextRunAt: task.nextRunAt.flatMap(Self.routineDate),
             lastRun: task.lastRun.map { run in
                 GoatBotRoutineLastRun(at: (row["lastRunAt"] as? String).flatMap(Self.routineDate),
-                    status: run.status, dispatchFailed: run.dispatchStatus == "failed", error: task.lastRunError,
+                    status: Self.normalizedRoutineRunStatus(run.status),
+                    dispatchFailed: run.dispatchStatus == "failed", error: task.lastRunError,
                     firingID: last?["firingId"] as? String)
             },
             workTrigger: row["routineMode"] as? String == "work",
+            recentRuns: recentRuns,
             recentRunsIncomplete: row["recentRunsIncomplete"] as? Bool ?? false,
             canOperate: canOperate, canRunNow: canOperate, canManageTrigger: grant.canManageRoutines)
     }
@@ -30,9 +82,17 @@ extension LiveGoatCoreClient {
     }
 
     public func goatBotLoadHome(botID: String) async throws -> GoatBotHomeSnapshot {
-        let target = try confirmedBot(botID)
-        let env = target.environmentId
+        let target = try confirmedBotTarget(botID, thread: nil)
+        let env = target.transportEnvironmentID
         let rows = try await routineRows(env)
+        // RN botRoutines.ts:38-40: only include routines bound to this bot's session thread.
+        let matchingRows = rows.filter { row in
+            guard let bound = (row["boundThreadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !bound.isEmpty else {
+                return false
+            }
+            return bound == target.sessionThreadID || bound == target.threadID
+        }
         let channels: GoatBotChannelsState
         do {
             switch try await loadBotSettingsChannels() {
@@ -47,37 +107,39 @@ extension LiveGoatCoreClient {
             }
         } catch is CancellationError { throw CancellationError() }
         catch { channels = .unreadable }
-        guard try confirmedBot(botID) == target else { throw CancellationError() }
+        let confirmedAfter = try confirmedBotTarget(botID, thread: nil)
+        guard confirmedAfter.asSettingsRef == target.asSettingsRef else { throw CancellationError() }
         let grant = frames.botSettings.snapshot(for: env)
         return GoatBotHomeSnapshot(botID: botID,
-            machineLabel: botSettingsDisplayName(for: env, record: botSettingsMachineSnapshot().records[env]),
-            routines: try rows.map { try routine($0, environmentID: env) }, channels: channels,
+            machineLabel: botSettingsDisplayName(for: target.botEnvironmentID, record: botSettingsMachineSnapshot().records[target.botEnvironmentID]),
+            routines: try matchingRows.map { try routine($0, environmentID: env) }, channels: channels,
             routineAccess: GoatBotRoutineAccess(crud: grant.mobileRoutineCrud, canWrite: grant.canManageAccount,
-                                                botThreadID: target.threadId))
+                                                botThreadID: target.sessionThreadID))
     }
 
     public func goatBotSetRoutineEnabled(botID: String, routineID: String, enabled: Bool) async throws -> GoatBotRoutine {
-        let env = try confirmedBot(botID).environmentId
+        let env = try confirmedBotTarget(botID, thread: nil).transportEnvironmentID
         let result = try await changeEnabled(env, id: routineID, enabled: enabled)
         return try routine(result, environmentID: env)
     }
 
     public func goatBotRunRoutineNow(botID: String, routineID: String) async throws {
-        try await runScheduledTaskNow(environmentID: confirmedBot(botID).environmentId, taskID: routineID)
+        try await runScheduledTaskNow(environmentID: confirmedBotTarget(botID, thread: nil).transportEnvironmentID, taskID: routineID)
     }
 
     public func goatBotDeleteRoutine(botID: String, routineID: String) async throws {
-        try await deleteRoutine(environmentID: confirmedBot(botID).environmentId, id: routineID)
+        try await deleteRoutine(environmentID: confirmedBotTarget(botID, thread: nil).transportEnvironmentID, id: routineID)
     }
 
     public func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws {
-        let target = try confirmedBot(botID, thread: botThreadID)
-        let env = target.environmentId
+        let target = try confirmedBotTarget(botID, thread: botThreadID)
+        let env = target.transportEnvironmentID
         guard frames.botSettings.snapshot(for: env).canManageRoutines else {
             throw GoatCoreError.rpcFailure(message: GoatBotRoutineCrudCopy.settingsWriteRequired)
         }
         let rows = try await routineRows(env)
-        guard try confirmedBot(botID, thread: botThreadID) == target else { throw CancellationError() }
+        let confirmedAfter = try confirmedBotTarget(botID, thread: botThreadID)
+        guard confirmedAfter.asSettingsRef == target.asSettingsRef else { throw CancellationError() }
         // GOAT 2 assigns task IDs. Recognize both the RN deterministic ID and the host-created preset.
         let matches = rows.filter {
             $0["scheduledTaskId"] as? String == GoatBotCheckIn.routineID(botThreadID: botThreadID) ||
@@ -86,14 +148,14 @@ extension LiveGoatCoreClient {
         guard matches.count <= 1 else { throw GoatCoreError.rpcFailure(message: "Choose a check-in on the computer.") }
         let baseline = try matches.first.map { row -> MobileRoutineEdit in
             let task = try Self.decodeScheduledTask(row)
-            guard task.projectID == target.projectId, row["boundThreadId"] as? String == botThreadID else {
+            guard task.projectID == target.projectID, row["boundThreadId"] as? String == botThreadID else {
                 throw GoatCoreError.rpcFailure(message: "The check-in belongs to a different thread.")
             }
             return MobileRoutineEdit(id: task.id, project: task.projectID, thread: botThreadID,
                 title: task.title, prompt: row["prompt"] as? String ?? "", schedule: task.schedule,
                 enabled: task.enabled, notification: row["notificationPolicy"] as? String)
         }
-        let edit = MobileRoutineEdit(id: baseline?.id, project: target.projectId, thread: botThreadID,
+        let edit = MobileRoutineEdit(id: baseline?.id, project: target.projectID, thread: botThreadID,
             title: baseline?.title ?? GoatBotCheckIn.title, prompt: baseline?.prompt ?? GoatBotCheckIn.prompt,
             schedule: .fixedTime(timeOfDay: timeOfDay, weekdays: GoatBotCheckIn.normalized(weekdays)),
             enabled: true, notification: "important_updates")

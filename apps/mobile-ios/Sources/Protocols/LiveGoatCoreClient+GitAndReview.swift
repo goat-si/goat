@@ -45,26 +45,69 @@ final class LiveReviewCommentDraftStore: @unchecked Sendable {
 extension LiveGoatCoreClient {
     // MARK: - Helpers
 
-    func resolveGitThreadContext(_ thread: GoatThreadRef) throws -> (envID: String, rawThreadID: String, cwd: String) {
+    struct GitThreadContext: Sendable {
+        let transportEnvID: String
+        let logicalEnvID: String
+        let remoteMachine: RemoteMachineWireTarget?
+        let rawThreadID: String
+        let cwd: String
+    }
+
+    func resolveGitThreadContext(_ thread: GoatThreadRef) throws -> GitThreadContext {
         let explicitEnv = thread.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
         let parsedEnv = HostScopedThreadID.environmentID(from: thread.threadId)
-        let envID = try resolveEnvironmentID(explicit: explicitEnv.isEmpty ? parsedEnv : explicitEnv)
+        let panel = try resolvePanelTransport(for: explicitEnv.isEmpty ? parsedEnv : explicitEnv)
         let rawThreadID = HostScopedThreadID.rawThreadID(from: thread.threadId)
-        let meta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let meta = frames.threadCardMetadata(environmentID: panel.logicalEnvironmentID, rawThreadID: rawThreadID)
         let cwd: String = {
-            if let root = meta?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
+            if let root = meta?.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !root.isEmpty, root != "." {
                 return root
             }
-            if let projectID = meta?.projectID,
-               let proj = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == projectID }) {
-                let root = proj.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !root.isEmpty {
-                    return root
-                }
+            if let resolved = pullRequestProjectTargets(
+                environmentID: panel.logicalEnvironmentID,
+                projectID: meta?.projectID
+            ).first?.cwd {
+                return resolved
             }
             return "."
         }()
-        return (envID, rawThreadID, cwd)
+        return GitThreadContext(
+            transportEnvID: panel.transportEnvironmentID,
+            logicalEnvID: panel.logicalEnvironmentID,
+            remoteMachine: panel.remoteMachine,
+            rawThreadID: rawThreadID,
+            cwd: cwd
+        )
+    }
+
+    private func performGitRPC(
+        ctx: GitThreadContext,
+        method: String,
+        payload: [String: Any],
+        clientRequestID: String? = UUID().uuidString,
+        timeoutMs: UInt64? = nil
+    ) async throws -> String? {
+        var wire = payload
+        if let remoteMachine = ctx.remoteMachine {
+            wire["machine"] = remoteMachine.wireObject
+        }
+        let encoded = LiveGoatCoreClientProjections.encodeJSON(wire)
+        if let timeoutMs {
+            return try await performCanonicalRPC(
+                environmentID: ctx.transportEnvID,
+                method: method,
+                paramsJSON: encoded,
+                clientRequestID: clientRequestID,
+                timeoutMs: timeoutMs
+            )
+        }
+        return try await performCanonicalRPC(
+            environmentID: ctx.transportEnvID,
+            method: method,
+            paramsJSON: encoded,
+            clientRequestID: clientRequestID
+        )
     }
 
     /// Parses a PR URL (`https://host/owner/repo/pull/123`), `owner/repo#123`, or bare number into a valid
@@ -132,17 +175,19 @@ extension LiveGoatCoreClient {
 
     // MARK: - Thread Review
 
+    private static let reviewPatchFileCap = 50
+
     public func loadThreadReview(thread: GoatThreadRef) async throws -> ThreadReviewSnapshot {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         let status = try? await loadThreadGitStatus(thread: thread)
-        let diffParams = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "scope": "uncommitted",
-        ])
-        let rawDiff = try await performCanonicalRPC(
-            environmentID: envID,
+        let rawDiff = try await performGitRPC(
+            ctx: ctx,
             method: "vcs_diff",
-            paramsJSON: diffParams
+            payload: [
+                "threadId": ctx.rawThreadID,
+                "scope": "uncommitted",
+            ],
+            clientRequestID: nil
         )
         let diffRoot = LiveGoatCoreClientProjections.parseJSONObject(rawDiff) ?? [:]
         // `HostFrame::VcsDiff` (`crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs:24-37`)
@@ -160,26 +205,33 @@ extension LiveGoatCoreClient {
             )
         }
         var patchText: String? = diffObj["patch"] as? String
+        var patchTruncated = fileStats.count > Self.reviewPatchFileCap
         if patchText == nil, !fileStats.isEmpty,
            let fromRef = diffObj["from"] as? String,
            let toRef = diffObj["to"] as? String {
-            let patchParams = LiveGoatCoreClientProjections.encodeJSON([
-                "threadId": rawThreadID,
-                "from": fromRef,
-                "to": toRef,
-                "paths": fileStats.prefix(50).map(\.path),
-            ])
-            if let rawPatch = try? await performCanonicalRPC(
-                environmentID: envID,
+            let rawPatch = try await performGitRPC(
+                ctx: ctx,
                 method: "vcs_patch",
-                paramsJSON: patchParams
-            ),
-               let patchRoot = LiveGoatCoreClientProjections.parseJSONObject(rawPatch) {
+                payload: [
+                    "threadId": ctx.rawThreadID,
+                    "from": fromRef,
+                    "to": toRef,
+                    "paths": Array(fileStats.prefix(Self.reviewPatchFileCap).map(\.path)),
+                ],
+                clientRequestID: nil
+            )
+            if let patchRoot = LiveGoatCoreClientProjections.parseJSONObject(rawPatch) {
                 // `HostFrame::VcsPatch` nests `DiffPatch` (`{ patch: String, truncated: Bool }`) inside `patchRoot["patch"]`.
                 if let nestedPatch = patchRoot["patch"] as? [String: Any] {
                     patchText = nestedPatch["patch"] as? String
+                    if (nestedPatch["truncated"] as? Bool) == true {
+                        patchTruncated = true
+                    }
                 } else {
                     patchText = (patchRoot["patch"] as? String) ?? (patchRoot["diff"] as? String)
+                    if (patchRoot["truncated"] as? Bool) == true {
+                        patchTruncated = true
+                    }
                 }
             }
         }
@@ -193,20 +245,24 @@ extension LiveGoatCoreClient {
                 diff: patchText,
                 diffHash: diffObj["diffHash"] as? String,
                 files: fileStats,
-                truncated: (diffObj["truncated"] as? Bool) ?? false,
+                truncated: ((diffObj["truncated"] as? Bool) ?? false) || patchTruncated,
                 baseRef: diffObj["from"] as? String,
                 headRef: diffObj["to"] as? String
             ))
         }
-        let envLabel = lock.withLock { pairedMachines[envID]?.displayName }
-            ?? frames.hostLabel(for: envID)
-            ?? envID
-        let pendingCount = LiveReviewCommentDraftStore.shared.count(environmentID: envID, rawThreadID: rawThreadID)
+        let envLabel = ctx.remoteMachine?.name
+            ?? lock.withLock { pairedMachines[ctx.logicalEnvID]?.displayName }
+            ?? frames.hostLabel(for: ctx.logicalEnvID)
+            ?? ctx.logicalEnvID
+        let pendingCount = LiveReviewCommentDraftStore.shared.count(
+            environmentID: ctx.logicalEnvID,
+            rawThreadID: ctx.rawThreadID
+        )
         return ThreadReviewSnapshot(
             thread: thread,
             sections: sections,
             pendingReviewCommentCount: pendingCount,
-            isEnvironmentConnected: (try? requireAttachedSocket(for: envID)) != nil,
+            isEnvironmentConnected: (try? requireAttachedSocket(for: ctx.transportEnvID)) != nil,
             environmentLabel: envLabel,
             gitStatus: status
         )
@@ -223,10 +279,10 @@ extension LiveGoatCoreClient {
         formattedComment: String,
         attachments: [ThreadReviewCommentImageAttachment]
     ) async throws {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
-        _ = try requireAttachedSocket(for: envID)
-        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
-        let draftKey = ComposerDraftStore.key(environmentID: envID, threadID: scoped)
+        let ctx = try resolveGitThreadContext(thread)
+        _ = try requireAttachedSocket(for: ctx.transportEnvID)
+        let scoped = HostScopedThreadID.format(environmentID: ctx.logicalEnvID, threadID: ctx.rawThreadID)
+        let draftKey = ComposerDraftStore.key(environmentID: ctx.logicalEnvID, threadID: scoped)
         let existing = ComposerDraftStore.live.draft(for: draftKey)
         let existingText = existing?.text ?? ""
         let trimmedExisting = existingText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -259,49 +315,52 @@ extension LiveGoatCoreClient {
         )
         ComposerDraftStore.live.postDraftChange(for: draftKey)
         LiveReviewCommentDraftStore.shared.append(
-            environmentID: envID,
-            rawThreadID: rawThreadID,
+            environmentID: ctx.logicalEnvID,
+            rawThreadID: ctx.rawThreadID,
             comment: formattedComment
         )
-        notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        notifyThreadChanged(environmentID: ctx.logicalEnvID, rawThreadID: ctx.rawThreadID)
     }
 
     // MARK: - Thread Git Status, Branches & Actions
 
     public func loadThreadGitStatus(thread: GoatThreadRef) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "threadId": rawThreadID,
-            "includePr": true,
-            "includeBranchChanges": true,
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let ctx = try resolveGitThreadContext(thread)
+        let raw = try await performGitRPC(
+            ctx: ctx,
             method: "git_status",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": ctx.cwd,
+                "threadId": ctx.rawThreadID,
+                "includePr": true,
+                "includeBranchChanges": true,
+            ]
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let gs = (root["gitStatus"] as? [String: Any]) ?? root
-        return projectGitStatus(gs, envID: envID, rawThreadID: rawThreadID, fallbackCwd: cwd)
+        return projectGitStatus(
+            gs,
+            transportEnvID: ctx.transportEnvID,
+            envID: ctx.logicalEnvID,
+            rawThreadID: ctx.rawThreadID,
+            fallbackCwd: ctx.cwd
+        )
     }
 
     public func loadThreadGitBranches(thread: GoatThreadRef, cursor: String?) async throws -> ThreadGitBranchPage {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         var payload: [String: Any] = [
-            "cwd": cwd,
-            "threadId": rawThreadID,
+            "cwd": ctx.cwd,
+            "threadId": ctx.rawThreadID,
             "limit": 100,
         ]
         if let cursor, let numeric = UInt32(cursor) {
             payload["cursor"] = Int(numeric)
         }
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let raw = try await performGitRPC(
+            ctx: ctx,
             method: "list_refs",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let container = (root["listRefs"] as? [String: Any]) ?? root
@@ -336,10 +395,10 @@ extension LiveGoatCoreClient {
         input: ThreadGitActionRequest,
         onProgress: (@MainActor @Sendable (ThreadGitActionProgressEvent) -> Void)?
     ) async throws -> ThreadGitActionOutcome {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         var payload: [String: Any] = [
-            "cwd": cwd,
-            "threadId": rawThreadID,
+            "cwd": ctx.cwd,
+            "threadId": ctx.rawThreadID,
             "action": Self.wireGitStackedAction(input.action),
         ]
         if let msg = input.commitMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !msg.isEmpty {
@@ -352,20 +411,19 @@ extension LiveGoatCoreClient {
             payload["filePaths"] = paths
         }
         let progressToken: UUID? = onProgress.map { callback in
-            frames.botSettings.gitProgress.register(environmentID: envID, cwd: cwd) { event in
+            frames.botSettings.gitProgress.register(environmentID: ctx.transportEnvID, cwd: ctx.cwd) { event in
                 Task { @MainActor in callback(event) }
             }
         }
         defer {
             if let progressToken {
-                frames.botSettings.gitProgress.unregister(environmentID: envID, cwd: cwd, token: progressToken)
+                frames.botSettings.gitProgress.unregister(environmentID: ctx.transportEnvID, cwd: ctx.cwd, token: progressToken)
             }
         }
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let raw = try await performGitRPC(
+            ctx: ctx,
             method: "git_run_action",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString,
+            payload: payload,
             timeoutMs: 120_000
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
@@ -374,7 +432,13 @@ extension LiveGoatCoreClient {
             ?? ((actionObj["pr"] as? [String: Any])?["url"] as? String)
         let updatedStatus: ThreadGitStatusSnapshot
         if let statusObj = actionObj["gitStatus"] as? [String: Any] {
-            updatedStatus = projectGitStatus(statusObj, envID: envID, rawThreadID: rawThreadID, fallbackCwd: cwd)
+            updatedStatus = projectGitStatus(
+                statusObj,
+                transportEnvID: ctx.transportEnvID,
+                envID: ctx.logicalEnvID,
+                rawThreadID: ctx.rawThreadID,
+                fallbackCwd: ctx.cwd
+            )
         } else {
             updatedStatus = try await loadThreadGitStatus(thread: thread)
         }
@@ -389,16 +453,11 @@ extension LiveGoatCoreClient {
     }
 
     public func pullThreadGitBranch(thread: GoatThreadRef) async throws -> ThreadGitActionOutcome {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "threadId": rawThreadID,
-        ])
-        let raw = try await performCanonicalRPC(
-            environmentID: envID,
+        let ctx = try resolveGitThreadContext(thread)
+        let raw = try await performGitRPC(
+            ctx: ctx,
             method: "git_pull",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString,
+            payload: ["cwd": ctx.cwd, "threadId": ctx.rawThreadID],
             timeoutMs: 60_000
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
@@ -408,34 +467,30 @@ extension LiveGoatCoreClient {
     }
 
     public func createThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "threadId": rawThreadID,
-            "branch": branchName,
-            "checkout": true,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        let ctx = try resolveGitThreadContext(thread)
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "git_create_branch",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": ctx.cwd,
+                "threadId": ctx.rawThreadID,
+                "branch": branchName,
+                "checkout": true,
+            ]
         )
         return try await loadThreadGitStatus(thread: thread)
     }
 
     public func checkoutThreadGitBranch(thread: GoatThreadRef, branchName: String) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, cwd) = try resolveGitThreadContext(thread)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "cwd": cwd,
-            "threadId": rawThreadID,
-            "branch": branchName,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        let ctx = try resolveGitThreadContext(thread)
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "git_checkout_branch",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "cwd": ctx.cwd,
+                "threadId": ctx.rawThreadID,
+                "branch": branchName,
+            ]
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -446,53 +501,49 @@ extension LiveGoatCoreClient {
         thread: GoatThreadRef,
         input: ThreadGitCreateWorktreeInput
     ) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": ctx.rawThreadID,
             "branch": input.newBranch,
         ]
         let baseRef = input.baseBranch.trimmingCharacters(in: .whitespacesAndNewlines)
         if !baseRef.isEmpty {
             payload["baseRef"] = baseRef
         }
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "handoff_worktree",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         return try await loadThreadGitStatus(thread: thread)
     }
 
     public func linkThreadPullRequest(thread: GoatThreadRef, reference: String) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         let (prRef, url) = try Self.parsePullRequestReference(reference, fallbackRepo: nil)
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": ctx.rawThreadID,
             "pullRequest": prRef,
         ]
         if let url { payload["url"] = url }
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "link_thread_pull_request",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         return try await loadThreadGitStatus(thread: thread)
     }
 
     public func unlinkThreadPullRequest(thread: GoatThreadRef, url: String) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         let (prRef, _) = try Self.parsePullRequestReference(url, fallbackRepo: nil)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "pullRequest": prRef,
-        ])
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "unlink_thread_pull_request",
-            paramsJSON: params,
-            clientRequestID: UUID().uuidString
+            payload: [
+                "threadId": ctx.rawThreadID,
+                "pullRequest": prRef,
+            ]
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -502,19 +553,18 @@ extension LiveGoatCoreClient {
         url: String,
         watching: Bool
     ) async throws -> ThreadGitStatusSnapshot {
-        let (envID, rawThreadID, _) = try resolveGitThreadContext(thread)
+        let ctx = try resolveGitThreadContext(thread)
         let (prRef, parsedURL) = try Self.parsePullRequestReference(url, fallbackRepo: nil)
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": ctx.rawThreadID,
             "pullRequest": prRef,
             "watching": watching,
         ]
         if let parsedURL { payload["url"] = parsedURL }
-        _ = try await performCanonicalRPC(
-            environmentID: envID,
+        _ = try await performGitRPC(
+            ctx: ctx,
             method: "watch_thread_pull_request",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
-            clientRequestID: UUID().uuidString
+            payload: payload
         )
         return try await loadThreadGitStatus(thread: thread)
     }
@@ -523,6 +573,7 @@ extension LiveGoatCoreClient {
 
     private func projectGitStatus(
         _ gs: [String: Any],
+        transportEnvID: String,
         envID: String,
         rawThreadID: String,
         fallbackCwd: String
@@ -577,17 +628,23 @@ extension LiveGoatCoreClient {
             ?? "github"
         ).lowercased()
         let providerKind = ThreadGitProviderKind(rawValue: providerRaw) ?? .github
-        let scopes = frames.botSettings.snapshot(for: envID).scopes
-        let canWrite = scopes.map { $0.contains("vcs:write") || $0.contains("orchestration:operate") } ?? true
+        let scopes = frames.botSettings.snapshot(for: transportEnvID).scopes
+        // Rust phone policy (`crates/goat2-host-ws/src/ws/phone_policy.rs:331,367,420-445,832-833`):
+        // - Git/PR source-control mutations require `"source-control:write"`.
+        // - `HandoffWorktree` and `WatchThreadPullRequest` require `"orchestration:operate"`.
+        // - `LinkThreadPullRequest` and `UnlinkThreadPullRequest` are `PhoneFramePolicy::LocalUiOnly`
+        //   on paired phone sockets, so `canLinkPullRequests` stays false until host policy admits them.
+        let canWriteSourceControl = scopes.map { $0.contains("source-control:write") } ?? false
+        let canOperate = scopes.map { $0.contains("orchestration:operate") } ?? false
         let capabilities = ThreadGitCapabilities(
-            canWriteSourceControl: canWrite,
-            canChangeThreadBranch: canWrite,
-            canManageBranchRefs: canWrite,
-            canCreateWorktree: canWrite,
+            canWriteSourceControl: canWriteSourceControl,
+            canChangeThreadBranch: canWriteSourceControl,
+            canManageBranchRefs: canWriteSourceControl,
+            canCreateWorktree: canOperate,
             gitPullSupported: true,
             gitTextGenerationAvailable: true,
             canLinkPullRequests: false,
-            canWatchPullRequests: true
+            canWatchPullRequests: canOperate
         )
         return ThreadGitStatusSnapshot(
             isRepo: (gs["isRepo"] as? Bool) ?? true,

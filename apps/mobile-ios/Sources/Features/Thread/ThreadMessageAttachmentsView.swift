@@ -1,9 +1,4 @@
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 private struct GoatActiveThreadRefEnvironmentKey: EnvironmentKey {
     static let defaultValue: GoatThreadRef? = nil
@@ -103,7 +98,7 @@ public struct ThreadMessageAttachmentsView: View {
                 if !inlineAttachmentIDs.isEmpty && !imageEntries.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 8)], alignment: .leading, spacing: 8) {
                         ForEach(imageEntries) { entry in
-                            imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                            imageTile(entry, fillSlot: true)
                                 .frame(width: 96, height: 96)
                                 .clipShape(RoundedRectangle(cornerRadius: 14))
                         }
@@ -225,7 +220,7 @@ public struct ThreadMessageAttachmentsView: View {
             let route = tapRoute(for: attachment, navigator: navigator, threadRef: threadRef)
             switch attachment.kind {
             case .image:
-                let hasPreview = attachment.localPreviewData.flatMap(Self.decodeLocalImage) != nil
+                let hasPreview = attachment.localPreviewData.map { GoatImageCache.hasValidImageHeader(in: $0) } ?? false
                 return ThreadMessageAttachmentEntry(
                     id: attachment.id,
                     attachment: attachment,
@@ -272,9 +267,8 @@ public struct ThreadMessageAttachmentsView: View {
         switch Self.collageMode(imageCount: images.count) {
         case .single:
             if let first = images.first {
-                let decoded = first.attachment.localPreviewData.flatMap(Self.decodeLocalImage)
-                let ratio = Self.clampedAspectRatio(decoded?.aspectRatio)
-                imageTile(first, decoded: decoded, fillSlot: false)
+                let ratio = Self.clampedAspectRatio(Self.previewAspectRatio(for: first.attachment))
+                imageTile(first, fillSlot: false)
                     .aspectRatio(ratio, contentMode: .fit)
                     .frame(maxWidth: Self.maxCollageWidth)
                     .clipShape(RoundedRectangle(cornerRadius: Self.singleImageCornerRadius, style: .continuous))
@@ -282,7 +276,7 @@ public struct ThreadMessageAttachmentsView: View {
         case .pair:
             HStack(spacing: hairline) {
                 ForEach(images) { entry in
-                    imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                    imageTile(entry, fillSlot: true)
                 }
             }
             .frame(maxWidth: Self.maxCollageWidth)
@@ -292,10 +286,10 @@ public struct ThreadMessageAttachmentsView: View {
             let primary = images[0]
             let rightColumn = Array(images.dropFirst().prefix(2))
             TripleCollageSplitLayout(spacing: hairline) {
-                imageTile(primary, decoded: primary.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                imageTile(primary, fillSlot: true)
                 VStack(spacing: hairline) {
                     ForEach(rightColumn) { entry in
-                        imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                        imageTile(entry, fillSlot: true)
                     }
                 }
             }
@@ -308,7 +302,7 @@ public struct ThreadMessageAttachmentsView: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: hairline) {
                         ForEach(row) { entry in
-                            imageTile(entry, decoded: entry.attachment.localPreviewData.flatMap(Self.decodeLocalImage), fillSlot: true)
+                            imageTile(entry, fillSlot: true)
                         }
                     }
                     .frame(height: Self.gridImageRowHeight)
@@ -321,50 +315,38 @@ public struct ThreadMessageAttachmentsView: View {
 
     private func imageTile(
         _ entry: ThreadMessageAttachmentEntry,
-        decoded: DecodedLocalImage?,
         fillSlot: Bool
     ) -> some View {
-        SentAttachmentTileLoader(attachment: entry.attachment, thread: resolvedThreadRef, loader: sentAttachmentLoader, hasPreview: decoded != nil) { state, retry in
-            let remoteImage: DecodedLocalImage? = {
-                if case .loaded(let data) = state { return Self.decodeLocalImage(data) }
+        let localPreviewData = entry.attachment.localPreviewData.flatMap { GoatImageCache.hasValidImageHeader(in: $0) ? $0 : nil }
+        return SentAttachmentTileLoader(
+            attachment: entry.attachment,
+            thread: resolvedThreadRef,
+            loader: sentAttachmentLoader,
+            hasPreview: localPreviewData != nil
+        ) { state, retry in
+            let activeData: Data? = {
+                if let localPreviewData { return localPreviewData }
+                if case .loaded(let data) = state { return data }
                 return nil
             }()
-            let image = decoded ?? remoteImage
-            let failed = state == .failed || (image == nil && { if case .loaded = state { return true }; return false }())
-            let tile = ZStack {
-                palette.foreground.color.opacity(0.15)
-                if let image {
-                    image.image.resizable().scaledToFill()
-                } else if state == .loading || (state == .idle && sentAttachmentLoader != nil && resolvedThreadRef != nil) {
-                    ProgressView().accessibilityLabel("Loading image")
-                } else {
-                    Text(Self.imageUnavailableLabel)
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(palette.foregroundMuted.color)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 8)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
-            .clipped()
-
-            let canOpenPreview = entry.tapRoute != nil || (sentAttachmentLoader != nil && resolvedThreadRef != nil)
-            if failed, sentAttachmentLoader != nil, resolvedThreadRef != nil {
-                Button(action: retry) {
-                    tile.overlay(alignment: .bottom) { Text("Retry").font(.caption).padding(6) }
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Retry loading \(entry.title)")
-            } else if image != nil, canOpenPreview {
-                Button { preview = entry.attachment } label: { tile }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(entry.accessibilityLabel)
-                    .accessibilityAddTraits(.isImage)
-            } else {
-                tile.accessibilityElement(children: .combine)
-                    .accessibilityLabel(entry.accessibilityLabel)
-                    .accessibilityAddTraits(.isImage)
-            }
+            let isRemoteLoading = state == .loading || (localPreviewData == nil && state == .idle && sentAttachmentLoader != nil && resolvedThreadRef != nil)
+            let isRemoteEmptyLoaded: Bool = {
+                guard localPreviewData == nil, case .loaded(let data) = state else { return false }
+                return data.isEmpty
+            }()
+            let isRemoteFailed = (localPreviewData == nil && state == .failed) || isRemoteEmptyLoaded
+            AttachmentCachedDecodedTile(
+                data: activeData,
+                maxPixelDimension: Self.attachmentMaxPixelDimension,
+                isRemoteLoading: isRemoteLoading,
+                isRemoteFailed: isRemoteFailed,
+                fillSlot: fillSlot,
+                entry: entry,
+                canRetry: sentAttachmentLoader != nil && resolvedThreadRef != nil,
+                canOpenPreview: entry.tapRoute != nil || (sentAttachmentLoader != nil && resolvedThreadRef != nil),
+                onRetry: retry,
+                onPreview: { preview = entry.attachment }
+            )
         }
         .id(SentAttachmentTileIdentity(thread: resolvedThreadRef, attachment: entry.attachment, hasLoader: sentAttachmentLoader != nil))
     }
@@ -446,25 +428,18 @@ public struct ThreadMessageAttachmentsView: View {
 
     // MARK: - Helpers
 
-    private struct DecodedLocalImage {
-        let image: Image
-        let aspectRatio: CGFloat
-    }
+    private static let attachmentMaxPixelDimension = 960
 
-    private static func decodeLocalImage(_ data: Data) -> DecodedLocalImage? {
-        #if canImport(UIKit)
-        guard let uiImage = UIImage(data: data), uiImage.size.width > 0, uiImage.size.height > 0 else {
-            return nil
+    private static func previewAspectRatio(for attachment: ThreadMessageAttachment) -> CGFloat? {
+        guard let data = attachment.localPreviewData, !data.isEmpty else { return nil }
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: attachmentMaxPixelDimension)
+        if let cached = GoatImageCache.shared.cachedImage(forKey: key) {
+            return cached.aspectRatio
         }
-        return DecodedLocalImage(image: Image(uiImage: uiImage), aspectRatio: uiImage.size.width / uiImage.size.height)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data), nsImage.size.width > 0, nsImage.size.height > 0 else {
-            return nil
+        if let pixelSize = GoatImageCache.imagePixelSize(in: data), pixelSize.height > 0 {
+            return pixelSize.width / pixelSize.height
         }
-        return DecodedLocalImage(image: Image(nsImage: nsImage), aspectRatio: nsImage.size.width / nsImage.size.height)
-        #else
         return nil
-        #endif
     }
 
     private static func clampedAspectRatio(_ ratio: CGFloat?) -> CGFloat {
@@ -553,4 +528,96 @@ private struct SentAttachmentTileIdentity: Hashable {
     let thread: GoatThreadRef?
     let attachment: ThreadMessageAttachment
     let hasLoader: Bool
+}
+
+/// Off-main-thread cached decoder tile for message image attachments (avoids synchronous image decoding in `body`).
+private struct AttachmentCachedDecodedTile: View {
+    @Environment(\.goatPalette) private var palette
+    let data: Data?
+    let maxPixelDimension: Int
+    let isRemoteLoading: Bool
+    let isRemoteFailed: Bool
+    let fillSlot: Bool
+    let entry: ThreadMessageAttachmentEntry
+    let canRetry: Bool
+    let canOpenPreview: Bool
+    let onRetry: () -> Void
+    let onPreview: () -> Void
+
+    @State private var decodedImage: GoatCachedImage?
+    @State private var decodedKey: String?
+    @State private var decodeFailedKey: String?
+
+    var body: some View {
+        let key = data.flatMap { $0.isEmpty ? nil : GoatImageCache.dataCacheKey(for: $0, maxPixelDimension: maxPixelDimension) }
+        let cached = (key != nil && decodedKey == key ? decodedImage : nil)
+            ?? key.flatMap { GoatImageCache.shared.cachedImage(forKey: $0) }
+        let isDecoding = key != nil && cached == nil && decodeFailedKey != key
+        let failed = isRemoteFailed || (key != nil && decodeFailedKey == key)
+
+        let tile = ZStack {
+            palette.foreground.color.opacity(0.15)
+            if let cached {
+                cached.swiftUIImage.resizable().scaledToFill()
+            } else if isRemoteLoading || isDecoding {
+                ProgressView().accessibilityLabel("Loading image")
+            } else {
+                Text(ThreadMessageAttachmentsView.imageUnavailableLabel)
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 8)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
+        .clipped()
+
+        Group {
+            if failed, canRetry {
+                Button(action: onRetry) {
+                    tile.overlay(alignment: .bottom) { Text("Retry").font(.caption).padding(6) }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Retry loading \(entry.title)")
+            } else if cached != nil, canOpenPreview {
+                Button(action: onPreview) { tile }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(entry.accessibilityLabel)
+                    .accessibilityAddTraits(.isImage)
+            } else {
+                tile.accessibilityElement(children: .combine)
+                    .accessibilityLabel(entry.accessibilityLabel)
+                    .accessibilityAddTraits(.isImage)
+            }
+        }
+        .task(id: key) {
+            guard let data, !data.isEmpty, let key else {
+                decodedKey = nil
+                decodedImage = nil
+                decodeFailedKey = nil
+                return
+            }
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decodedImage = hit
+                decodeFailedKey = nil
+                return
+            }
+            let result = await GoatImageCache.shared.decode(
+                data: data,
+                key: key,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            if let result {
+                decodedKey = key
+                decodedImage = result
+                decodeFailedKey = nil
+            } else {
+                decodedKey = nil
+                decodedImage = nil
+                decodeFailedKey = key
+            }
+        }
+    }
 }

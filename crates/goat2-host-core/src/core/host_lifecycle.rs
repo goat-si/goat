@@ -329,7 +329,7 @@ impl Host {
         }
         self.inner.forge.project_clones().shutdown();
         self.inner.secrets.memory().shutdown();
-        self.inner.usage_ledger.shutdown();
+        self.inner.usage_ledger.shutdown_and_wait().await;
         self.inner.forge.host().shutdown().await;
         if let Some(phone_engine) = self.inner.opts.phone_engine.as_ref() {
             let _ = phone_engine.emergency_stop_all().await;

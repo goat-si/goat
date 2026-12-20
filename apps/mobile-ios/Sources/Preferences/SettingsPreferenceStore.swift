@@ -41,28 +41,79 @@ public final class MemoryPreferenceStorage: SettingsPreferenceStorage {
     public func saveData(_ data: Data) { self.data = data }
 }
 
+/// Isolated value-type wrapper for plist-primitive JSON objects decoded off the main thread.
+private struct SendableDecodedPreferencePayload: @unchecked Sendable {
+    let object: [String: Any]
+    let document: SettingsPreferenceDocument
+}
+
 /// The device's preferences. Settings writes them; the app shell injects this object so other features read it.
 /// Each change is saved immediately, like RN's `updateMobilePreferencesAtom` (no Save button anywhere).
 @Observable
 @MainActor
 public final class SettingsPreferences {
     public private(set) var document: SettingsPreferenceDocument
+    public private(set) var isHydrated: Bool
     @ObservationIgnored private var storedObject: [String: Any]
     @ObservationIgnored private let storage: any SettingsPreferenceStorage
+    @ObservationIgnored private var hydrationTask: Task<Void, Never>?
 
     /// The app's one preference document (UserDefaults key goat.preferences). The root view reads appearance from it
     /// and Settings writes it, so a change applies at once like RN's preferences atom.
-    public static let app = SettingsPreferences(storage: UserDefaultsPreferenceStorage())
+    /// Defers JSON decode off Frame 0 (Cat 1 P0) and updates reactively via `@Observable` once hydrated.
+    public static let app = SettingsPreferences(storage: UserDefaultsPreferenceStorage(), deferInitialDecode: true)
 
-    public init(storage: any SettingsPreferenceStorage) {
+    public init(storage: any SettingsPreferenceStorage, deferInitialDecode: Bool = false) {
         self.storage = storage
+        if deferInitialDecode {
+            self.storedObject = [:]
+            self.document = SettingsPreferenceDocument()
+            self.isHydrated = false
+            self.hydrationTask = Task { @MainActor [weak self] in
+                // Yield past Frame 0 layout before reading storage and decoding JSON off the main thread.
+                await Task.yield()
+                guard let self, !self.isHydrated else { return }
+                let rawData = self.storage.loadData()
+                let decoded = await Task.detached(priority: .userInitiated) {
+                    let object = Self.decodeObject(rawData)
+                    let doc = SettingsPreferenceDocument(jsonObject: object)
+                    return SendableDecodedPreferencePayload(object: object, document: doc)
+                }.value
+                guard !self.isHydrated else { return }
+                self.storedObject = decoded.object
+                self.document = decoded.document
+                self.isHydrated = true
+            }
+        } else {
+            let object = Self.decodeObject(storage.loadData())
+            self.storedObject = object
+            self.document = SettingsPreferenceDocument(jsonObject: object)
+            self.isHydrated = true
+        }
+    }
+
+    /// Awaits completion of deferred initial hydration (no-op when already hydrated).
+    public func waitUntilHydrated() async {
+        if let task = hydrationTask {
+            await task.value
+        }
+    }
+
+    /// Hydrates synchronously before a write if the deferred background decode has not finished yet,
+    /// ensuring an early `update(_:)` or cutover fill never clobbers persisted keys.
+    private func ensureHydratedSynchronouslyIfNeeded() {
+        guard !isHydrated else { return }
+        hydrationTask?.cancel()
+        hydrationTask = nil
         let object = Self.decodeObject(storage.loadData())
-        self.storedObject = object
-        self.document = SettingsPreferenceDocument(jsonObject: object)
+        storedObject = object
+        document = SettingsPreferenceDocument(jsonObject: object)
+        isHydrated = true
     }
 
     /// Applies `change` and saves the merged document. Keys this type does not know are kept.
     public func update(_ change: (inout SettingsPreferenceDocument) -> Void) {
+        ensureHydratedSynchronouslyIfNeeded()
         var next = document
         change(&next)
         let object = next.merged(into: storedObject)
@@ -73,7 +124,7 @@ public final class SettingsPreferences {
     }
 
     /// A missing or unreadable document loads as empty (RN falls back to defaults the same way).
-    private static func decodeObject(_ data: Data?) -> [String: Any] {
+    private nonisolated static func decodeObject(_ data: Data?) -> [String: Any] {
         guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return object
     }
@@ -82,6 +133,7 @@ public final class SettingsPreferences {
     /// it has (checked now, so a setting changed since the RN copy was read is kept), and saves. Used by the RN
     /// preferences cutover. Returns nil when [payload] is not a JSON object or the result cannot be saved.
     func fillMissingTopLevelKeys(fromJSON payload: String) -> (copied: Int, kept: Int)? {
+        ensureHydratedSynchronouslyIfNeeded()
         guard let source = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return nil }
         var object = storedObject
         if let current = storage.loadData() {

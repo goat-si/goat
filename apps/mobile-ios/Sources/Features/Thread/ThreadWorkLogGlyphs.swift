@@ -154,9 +154,10 @@ public struct ThreadDisclosureChevronView: View {
 
 /// A live label with one sweep of highlight (RN `ShimmeringWorkContent`, `thread-work-log.tsx:307-428`).
 /// The sweep is a repeating Core Animation offset on a mask, so the row's body is not re-evaluated per frame;
-/// Reduce Motion turns it off.
+/// Reduce Motion and non-active `scenePhase` (background/inactive) pause and tear down the animation.
 public struct ThreadShimmerLabel: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.goatPalette) private var palette
     public let text: String
     public let glyph: ThreadWorkLogGlyph?
@@ -167,10 +168,19 @@ public struct ThreadShimmerLabel: View {
         self.glyph = glyph
     }
 
+    /// True only while the app is foreground `.active` and Reduce Motion is off.
+    public nonisolated static func shouldAnimate(reduceMotion: Bool, scenePhase: ScenePhase) -> Bool {
+        !reduceMotion && scenePhase == .active
+    }
+
+    private var isAnimating: Bool {
+        Self.shouldAnimate(reduceMotion: reduceMotion, scenePhase: scenePhase)
+    }
+
     public var body: some View {
         content(ink: palette.foregroundMuted.color)
             .overlay {
-                if !reduceMotion {
+                if isAnimating {
                     GeometryReader { proxy in
                         content(ink: palette.foreground.color)
                             .mask {
@@ -194,11 +204,26 @@ public struct ThreadShimmerLabel: View {
                     .accessibilityHidden(true)
                 }
             }
-            .onAppear {
-                guard !reduceMotion else { return }
-                withAnimation(.linear(duration: 1.4).delay(0.4).repeatForever(autoreverses: false)) { sweep = true }
+            .onAppear { syncAnimation(active: isAnimating) }
+            .onDisappear { syncAnimation(active: false) }
+            .onChange(of: isAnimating) { _, active in
+                syncAnimation(active: active)
             }
-            .onDisappear { sweep = false }
+    }
+
+    private func syncAnimation(active: Bool) {
+        if active {
+            sweep = false
+            withAnimation(.linear(duration: 1.4).delay(0.4).repeatForever(autoreverses: false)) {
+                sweep = true
+            }
+        } else {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                sweep = false
+            }
+        }
     }
 
     private func content(ink: Color) -> some View {

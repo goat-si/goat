@@ -49,8 +49,11 @@ public final class SettingsHubViewModel {
     @ObservationIgnored private let canOpen: @MainActor (SettingsRouteName) -> Bool
     /// Asks the host whether the GOAT Bot home is supported (RN useMobileGoatBotHomeSettings().supported).
     @ObservationIgnored private let probeBotHome: (@MainActor () async throws -> Bool)?
+    /// Loads project groups for the Settings scope menu when the client supports Project overview.
+    @ObservationIgnored private let loadProjectGroups: (@MainActor () async throws -> [SettingsProjectGroup])?
     /// The probe's answer; nil while unknown or when the call fails, so the bot rows stay hidden.
     private var botHomeSupported: Bool?
+    private var loadedProjectGroups: [SettingsProjectGroup]?
     /// Asks which computers' memory is reachable (RN memoryReachability.logic.ts:15-31).
     @ObservationIgnored private let probeMemoryReachability: (@MainActor () async throws -> [String: Bool])?
     /// Reachable computer ids; nil while unknown or when the call fails, so no Memory row is drawn.
@@ -67,6 +70,7 @@ public final class SettingsHubViewModel {
         capabilities: SettingsHostCapabilities = .notExposed,
         permissionReader: any SettingsNotificationPermissionReading,
         probeBotHome: (@MainActor () async throws -> Bool)? = nil,
+        loadProjectGroups: (@MainActor () async throws -> [SettingsProjectGroup])? = nil,
         probeMemoryReachability: (@MainActor () async throws -> [String: Bool])? = nil,
         canOpen: @escaping @MainActor (SettingsRouteName) -> Bool = { _ in true },
         scopeStore: SettingsScopeStore = SettingsScopeStore(),
@@ -76,6 +80,7 @@ public final class SettingsHubViewModel {
         self.scopeStore = scopeStore
         self.canOpen = canOpen
         self.probeBotHome = probeBotHome
+        self.loadProjectGroups = loadProjectGroups
         self.probeMemoryReachability = probeMemoryReachability
         self.loadMachines = loadMachines
         self.preferences = preferences
@@ -96,6 +101,9 @@ public final class SettingsHubViewModel {
         notificationPermission = await permissionReader.currentPermission()
         if let probeBotHome {
             botHomeSupported = try? await probeBotHome()
+        }
+        if let loadProjectGroups, let groups = try? await loadProjectGroups() {
+            loadedProjectGroups = groups
         }
         await hosts.value
     }
@@ -130,14 +138,17 @@ public final class SettingsHubViewModel {
         let generation = hostGeneration
         hostRefresh?.cancel()
         if let id { memoryReachable?.remove(id) }
-        let task = Task { [weak self, loadMachines, probeMemoryReachability] in
+        let task = Task { [weak self, loadMachines, probeMemoryReachability, loadProjectGroups] in
             guard !Task.isCancelled else { return }
             async let snapshot = try? loadMachines()
+            async let groups = try? loadProjectGroups?()
             let reachable = try? await probeMemoryReachability?()
             let loaded = await snapshot
+            let refreshedGroups = await groups
             guard let self, !Task.isCancelled, hostGeneration == generation else { return }
             // Keep the last paired list on error, but never use it to authorize a Memory row.
             if let loaded { machines = loaded }
+            if let refreshedGroups { loadedProjectGroups = refreshedGroups }
             if probeMemoryReachability != nil {
                 memoryReachable = loaded == nil ? [] : Set((reachable ?? [:]).filter(\.value).keys)
             }
@@ -164,6 +175,7 @@ public final class SettingsHubViewModel {
     private var resolvedCapabilities: SettingsHostCapabilities {
         var resolved = capabilities
         if let botHomeSupported { resolved.goatBotHomeSupported = botHomeSupported }
+        if resolved.projectGroups == nil, let loadedProjectGroups { resolved.projectGroups = loadedProjectGroups }
         if probeMemoryReachability != nil { resolved.memoryReachableMachineIDs = memoryReachable }
         return resolved
     }
@@ -218,7 +230,7 @@ public final class SettingsHubViewModel {
 
     // MARK: Scope menu
 
-    public var projectGroups: [SettingsProjectGroup] { capabilities.projectGroups ?? [] }
+    public var projectGroups: [SettingsProjectGroup] { resolvedCapabilities.projectGroups ?? [] }
 
     /// Connected machines are the ones the scope menu lists (RN connectedSettingsTargets).
     public var connectedMachines: [SettingsHubMachine] { machines.filter(\.isOnline) }

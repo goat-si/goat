@@ -20,6 +20,8 @@ public struct ThreadListPreferences: Codable, Equatable, Sendable {
     public var threadListWorkingShelfExpanded: Bool?
     /// Settings › Thread behavior owns this toggle; the list only reads it (default on).
     public var workingShelfEnabled: Bool?
+    /// RN `threadListLaunchGroupsExpanded`: parent thread IDs whose child-thread fold groups are expanded.
+    public var threadListLaunchGroupsExpanded: [String: Bool]?
 
     public init() {}
 }
@@ -61,6 +63,40 @@ public final class ThreadListPreferencesStore {
     public var projectKey: String? {
         get { preferences.threadListFilters?.projectKey }
         set { updateFilters { $0.projectKey = newValue } }
+    }
+
+    /// Expanded parent-child launch groups keyed by parent thread ID (`threadListLaunchGroupsExpanded`).
+    public var expandedLaunchGroups: [String: Bool] {
+        preferences.threadListLaunchGroupsExpanded ?? [:]
+    }
+
+    public func isLaunchGroupExpanded(_ parentID: String) -> Bool {
+        preferences.threadListLaunchGroupsExpanded?[parentID] == true
+    }
+
+    public func setLaunchGroupExpanded(_ parentID: String, expanded: Bool) {
+        var map = preferences.threadListLaunchGroupsExpanded ?? [:]
+        if expanded {
+            guard map[parentID] != true else { return }
+            map[parentID] = true
+        } else {
+            guard map.removeValue(forKey: parentID) != nil else { return }
+        }
+        preferences.threadListLaunchGroupsExpanded = map.isEmpty ? nil : map
+        save()
+    }
+
+    public func revealLaunchGroups(_ parentIDs: [String]) {
+        guard !parentIDs.isEmpty else { return }
+        var map = preferences.threadListLaunchGroupsExpanded ?? [:]
+        var changed = false
+        for id in parentIDs where map[id] != true {
+            map[id] = true
+            changed = true
+        }
+        guard changed else { return }
+        preferences.threadListLaunchGroupsExpanded = map
+        save()
     }
 
     public func toggle(_ shelf: ThreadListShelf) {

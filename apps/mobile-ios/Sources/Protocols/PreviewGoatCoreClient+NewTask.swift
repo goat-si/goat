@@ -87,6 +87,8 @@ final class PreviewNewTaskBacking: @unchecked Sendable {
 }
 
 extension PreviewGoatCoreClient {
+    public var canLoadProjectOverview: Bool { true }
+
     public func loadNewTaskContext() async throws -> NewTaskContextSnapshot {
         if let forcedError { throw forcedError }
         if let error = newTask.lock.withLock({ newTask.contextError }) { throw error }

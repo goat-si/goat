@@ -30,6 +30,7 @@ public final class SettingsMachineDetailViewModel {
     @ObservationIgnored private let onRemoved: @MainActor (String) -> Void
     @ObservationIgnored private let onSetAsHub: (@MainActor (String) async throws -> Void)?
     @ObservationIgnored private let memoryReachable: Bool
+    @ObservationIgnored private let overridesStore: SettingsMachineDeviceOverridesStore?
     private var loaded = false
     private var records: [SettingsMachineRecord] = []
 
@@ -43,7 +44,8 @@ public final class SettingsMachineDetailViewModel {
         memoryReachable: Bool = false,
         providerClient: (any GoatCoreClientProtocol)? = nil,
         scope: SettingsScopeStore? = nil,
-        scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] }
+        scopeMachines: @escaping @MainActor () -> [SettingsMachineRecord] = { [] },
+        overridesStore: SettingsMachineDeviceOverridesStore? = nil
     ) {
         self.environmentID = environmentID
         self.client = client
@@ -55,6 +57,12 @@ public final class SettingsMachineDetailViewModel {
         self.providerClient = providerClient
         self.scope = scope
         self.scopeMachines = scopeMachines
+        self.overridesStore = overridesStore
+        if let overridesStore {
+            self.isEnabledOverride = overridesStore.isEnabled(environmentID: environmentID)
+            self.userAddedDirectAddresses = overridesStore.directAddresses(for: environmentID)
+            self.customHubID = overridesStore.selectedHubID
+        }
     }
 
     var providerConnected: Bool {
@@ -154,6 +162,7 @@ public final class SettingsMachineDetailViewModel {
 
     public func setConnectionEnabled(_ enabled: Bool) {
         isEnabledOverride = enabled
+        overridesStore?.setEnabled(enabled, for: environmentID)
         if enabled {
             Task { await reconnect() }
         }
@@ -196,12 +205,14 @@ public final class SettingsMachineDetailViewModel {
         userAddedDirectAddresses.append(
             SettingsDirectAddressEntry(address: trimmed, subtitle: "\(kind) · Added on this phone", isUserAdded: true)
         )
+        overridesStore?.saveDirectAddresses(userAddedDirectAddresses, for: environmentID)
         directAddressInput = ""
         directAddressError = nil
     }
 
     public func removeDirectAddress(_ id: String) {
         userAddedDirectAddresses.removeAll { $0.id == id }
+        overridesStore?.saveDirectAddresses(userAddedDirectAddresses, for: environmentID)
     }
 
     /// Saved routes (EnvironmentRoutesSection.tsx RouteRow).
@@ -272,6 +283,7 @@ public final class SettingsMachineDetailViewModel {
         do {
             try await onSetAsHub(machine.id)
             customHubID = machine.id
+            overridesStore?.setSelectedHubID(machine.id)
             notice = "\(machine.label) is now your Hub."
             actionError = nil
         } catch {
@@ -305,6 +317,7 @@ public final class SettingsMachineDetailViewModel {
         do {
             try await client.removeMachine(id: id)
             records.removeAll { $0.id == id }
+            overridesStore?.forget(environmentID: id)
             onRemoved(id)
         } catch {
             actionError = SettingsHostErrorText.message(error)

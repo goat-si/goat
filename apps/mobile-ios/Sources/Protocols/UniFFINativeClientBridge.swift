@@ -28,6 +28,158 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         return max(socketEpoch, envEpoch, 1)
     }
 
+    /// Scope-tracking helper for `activeMarkdownSnapshot(environmentID:threadID:)` so streaming
+    /// markdown never bleeds across threads and clears immediately on `run.finished` / `item.completed`.
+    struct ActiveMarkdownScope: Equatable, Sendable {
+        let environmentID: String
+        let threadID: String
+    }
+
+    /// Classifies whether an inbound `text_append` frame carries a non-assistant `streamKind`
+    /// (e.g. `reasoning`, `command_output`) so non-assistant deltas never bleed into visible assistant bubbles.
+    static func isAssistantTextStreamKind(_ rawStreamKind: String?) -> Bool {
+        guard let trimmed = rawStreamKind?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !trimmed.isEmpty else {
+            return true
+        }
+        return trimmed == "assistant_text"
+    }
+
+    static func streamItemFilterKey(environmentID: String, threadID: String, itemID: String) -> String {
+        "\(environmentID)::\(threadID)::\(itemID)"
+    }
+
+    /// Pure value-type intent extracted OUTSIDE `UniFFINativeClientBridge.lock` so no JSON parsing
+    /// or string manipulation ever happens while holding `bridge.lock`.
+    enum ActiveMarkdownScopeIntent: Equatable, Sendable {
+        case none
+        case activate(ActiveMarkdownScope)
+        case clearIfMatching(ActiveMarkdownScope)
+    }
+
+    static func resolveNonAssistantStreamUpdate(
+        environmentID: String,
+        root: [String: Any]
+    ) -> (insertKey: String?, removeKey: String?, clearPrefix: String?) {
+        guard let frameType = (root["type"] as? String)?.lowercased() else {
+            return (nil, nil, nil)
+        }
+        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
+        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawThreadID.isEmpty else { return (nil, nil, nil) }
+        switch frameType {
+        case "text_append":
+            let rawItemID = (root["itemId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !rawItemID.isEmpty else { return (nil, nil, nil) }
+            let key = streamItemFilterKey(environmentID: targetEnv, threadID: rawThreadID, itemID: rawItemID)
+            if isAssistantTextStreamKind(root["streamKind"] as? String) {
+                return (nil, key, nil)
+            }
+            return (key, nil, nil)
+        case "thread_reset":
+            return (nil, nil, "\(targetEnv)::\(rawThreadID)::")
+        default:
+            return (nil, nil, nil)
+        }
+    }
+
+    static func resolveNonAssistantStreamUpdate(
+        environmentID: String,
+        rawJSON: String
+    ) -> (insertKey: String?, removeKey: String?, clearPrefix: String?) {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
+            return (nil, nil, nil)
+        }
+        return resolveNonAssistantStreamUpdate(environmentID: environmentID, root: root)
+    }
+
+    static func resolveActiveMarkdownScopeIntent(
+        environmentID: String,
+        root: [String: Any]
+    ) -> ActiveMarkdownScopeIntent {
+        guard let frameType = (root["type"] as? String)?.lowercased() else {
+            return .none
+        }
+        let rawPeerNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetEnv = (rawPeerNode?.isEmpty == false ? rawPeerNode : nil) ?? environmentID
+        let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !rawThreadID.isEmpty else { return .none }
+        let scope = ActiveMarkdownScope(environmentID: targetEnv, threadID: rawThreadID)
+        switch frameType {
+        case "text_append":
+            guard isAssistantTextStreamKind(root["streamKind"] as? String) else {
+                return .none
+            }
+            let isFinal = (root["isFinal"] as? Bool) ?? false
+            return isFinal ? .clearIfMatching(scope) : .activate(scope)
+        case "thread_event":
+            guard let line = root["line"] as? [String: Any],
+                  Self.lineTerminatesActiveMarkdown(line) else {
+                return .none
+            }
+            return .clearIfMatching(scope)
+        case "thread_event_batch":
+            guard let lines = root["lines"] as? [[String: Any]],
+                  lines.contains(where: Self.lineTerminatesActiveMarkdown) else {
+                return .none
+            }
+            return .clearIfMatching(scope)
+        case "thread_reset":
+            return .clearIfMatching(scope)
+        default:
+            return .none
+        }
+    }
+
+    static func applyActiveMarkdownScopeIntent(
+        _ intent: ActiveMarkdownScopeIntent,
+        to current: ActiveMarkdownScope?
+    ) -> ActiveMarkdownScope? {
+        switch intent {
+        case .none:
+            return current
+        case .activate(let scope):
+            return scope
+        case .clearIfMatching(let scope):
+            return current == scope ? nil : current
+        }
+    }
+
+    static func resolveActiveMarkdownScopeTransition(
+        current: ActiveMarkdownScope?,
+        environmentID: String,
+        root: [String: Any]
+    ) -> ActiveMarkdownScope? {
+        let intent = resolveActiveMarkdownScopeIntent(environmentID: environmentID, root: root)
+        return applyActiveMarkdownScopeIntent(intent, to: current)
+    }
+
+    static func resolveActiveMarkdownScopeTransition(
+        current: ActiveMarkdownScope?,
+        environmentID: String,
+        rawJSON: String
+    ) -> ActiveMarkdownScope? {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else {
+            return current
+        }
+        return resolveActiveMarkdownScopeTransition(current: current, environmentID: environmentID, root: root)
+    }
+
+    private static func lineTerminatesActiveMarkdown(_ line: [String: Any]) -> Bool {
+        let lineType = ((line["type"] as? String) ?? "").lowercased()
+        if lineType == "run.finished" { return true }
+        if lineType == "item.completed",
+           let item = line["item"] as? [String: Any],
+           ((item["type"] as? String) ?? "").lowercased() == "assistant_message"
+        {
+            return true
+        }
+        return false
+    }
+
     #if canImport(GoatClientCore)
     private final class WakeListenerAdapter: NativeClientWakeListener, @unchecked Sendable {
         private let onWake: @Sendable () -> Void
@@ -100,11 +252,17 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         private func handleFrame(socketId: String, text: String) {
             guard let bridge, !text.isEmpty else { return }
             guard !bridge.isStaleSocket(environmentID: environmentID, socketID: socketId) else { return }
-            if let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(text) {
+            // Parse JSON ONCE outside all locks; reuse `parsedRoot` across pong, RPC error extraction,
+            // active-markdown scope intent, and downstream `LiveGoatCoreClientFrames`.
+            let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(text)
+            if let parsedRoot, let pong = LiveGoatCoreClientFrames.buildPongReplyIfPing(root: parsedRoot) {
                 try? bridge.sendRawText(socketID: socketId, text: pong)
             }
             let epoch = lock.withLock { attachmentEpoch }
-            bridge.recordInboundRpcErrorIfPresent(text)
+            if let parsedRoot {
+                bridge.recordInboundRpcErrorIfPresent(parsedRoot)
+                bridge.updateActiveMarkdownScope(environmentID: environmentID, root: parsedRoot)
+            }
             _ = try? bridge.handle.ingestRawFrame(
                 environmentId: environmentID,
                 socketId: socketId,
@@ -112,12 +270,17 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                 rawJson: text,
                 nowMs: UniFFINativeClientBridge.nowMs()
             )
-            bridge.notifyInboundFrame(environmentID: environmentID, socketID: socketId, rawJSON: text)
+            bridge.notifyInboundFrame(
+                environmentID: environmentID,
+                socketID: socketId,
+                rawJSON: text,
+                preParsed: parsedRoot.map(PreParsedJSONObject.init)
+            )
         }
     }
 
     private let handle: NativeClientHandle
-    private let pairingService: GoatClientCore.PenPairingService
+    let pairingService: GoatClientCore.PenPairingService
     let penChannel: GoatPenChannel
     let lock = NSLock()
     var penHttpMediaStorage: PenHttpMedia?
@@ -126,12 +289,17 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
     private var activeSocketByEnv: [String: String] = [:]
     private var outboxEnvByClientRequestID: [String: String] = [:]
-    private var rpcErrorMessageByRequestID: [String: String] = [:]
-    private var rpcErrorMessageOrder: [String] = []
-    private static let maxCachedRpcErrorMessages = 128
+    private var rpcErrorDetailByRequestID: [String: ExtractedRpcErrorDetail] = [:]
+    private var rpcErrorDetailOrder: [String] = []
+    private static let maxCachedRpcErrorDetails = 128
     private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
+    private var parsedInboundFrameHandler: (@Sendable (String, String, String, PreParsedJSONObject?) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
+    private var activeMarkdownScope: ActiveMarkdownScope?
+    private var nonAssistantStreamKeys: Set<String> = []
+    private var nonAssistantStreamKeyOrder: [String] = []
+    private static let maxCachedNonAssistantStreamKeys = 256
     private var rpcRequestsSent: UInt64 = 0
     private var rpcResponsesReceived: UInt64 = 0
     private var quiesceCountTotal: UInt64 = 0
@@ -179,16 +347,24 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         guard let batch = try? handle.drainChanges(byteBudget: budget) else {
             return NativeChangeBatch(changes: [], hasMore: false, approxBytes: 0)
         }
-        let mapped = Self.mapChangeBatch(batch) { [weak self] reqID in
-            guard let self else { return nil }
-            return self.lock.withLock {
-                if let msg = self.rpcErrorMessageByRequestID.removeValue(forKey: reqID) {
-                    self.rpcErrorMessageOrder.removeAll { $0 == reqID }
-                    return msg
+        let mapped = Self.mapChangeBatch(
+            batch,
+            consumeRpcErrorDetail: { [weak self] reqID in
+                guard let self else { return nil }
+                return self.lock.withLock {
+                    if let detail = self.rpcErrorDetailByRequestID.removeValue(forKey: reqID) {
+                        self.rpcErrorDetailOrder.removeAll { $0 == reqID }
+                        return detail
+                    }
+                    return nil
                 }
-                return nil
+            },
+            isNonAssistantStreamItem: { [weak self] envID, threadID, itemID in
+                guard let self else { return false }
+                let key = Self.streamItemFilterKey(environmentID: envID, threadID: threadID, itemID: itemID)
+                return self.lock.withLock { self.nonAssistantStreamKeys.contains(key) }
             }
-        }
+        )
         lock.withLock {
             rpcResponsesReceived &+= mapped.rpcResponseCount
             for update in mapped.socketUpdates {
@@ -260,7 +436,18 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     public func setInboundFrameHandler(
         _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String) -> Void)?
     ) {
-        lock.withLock { inboundFrameHandler = handler }
+        lock.withLock {
+            inboundFrameHandler = handler
+            if handler == nil {
+                parsedInboundFrameHandler = nil
+            }
+        }
+    }
+
+    func setParsedInboundFrameHandler(
+        _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String, _ preParsed: PreParsedJSONObject?) -> Void)?
+    ) {
+        lock.withLock { parsedInboundFrameHandler = handler }
     }
 
     public func setSocketCloseDetailHandler(
@@ -295,23 +482,58 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         }
     }
 
-    private func notifyInboundFrame(environmentID: String, socketID: String, rawJSON: String) {
-        let handler = lock.withLock { inboundFrameHandler }
-        handler?(environmentID, socketID, rawJSON)
-    }
-
-    private func recordInboundRpcErrorIfPresent(_ rawJSON: String) {
-        guard let extracted = Self.extractRpcErrorMessage(from: rawJSON) else { return }
+    private func updateActiveMarkdownScope(environmentID: String, root: [String: Any]) {
+        // Compute pure value-type updates OUTSIDE `lock` so zero JSON/string parsing occurs under lock.
+        let streamUpdate = Self.resolveNonAssistantStreamUpdate(environmentID: environmentID, root: root)
+        let scopeIntent = Self.resolveActiveMarkdownScopeIntent(environmentID: environmentID, root: root)
+        guard streamUpdate.insertKey != nil || streamUpdate.removeKey != nil || streamUpdate.clearPrefix != nil || scopeIntent != .none else {
+            return
+        }
         lock.withLock {
-            if rpcErrorMessageByRequestID[extracted.requestID] == nil {
-                rpcErrorMessageOrder.append(extracted.requestID)
-                if rpcErrorMessageOrder.count > Self.maxCachedRpcErrorMessages,
-                   let oldest = rpcErrorMessageOrder.first {
-                    rpcErrorMessageOrder.removeFirst()
-                    rpcErrorMessageByRequestID.removeValue(forKey: oldest)
+            if let clearPrefix = streamUpdate.clearPrefix {
+                nonAssistantStreamKeys = nonAssistantStreamKeys.filter { !$0.hasPrefix(clearPrefix) }
+                nonAssistantStreamKeyOrder.removeAll { $0.hasPrefix(clearPrefix) }
+            }
+            if let removeKey = streamUpdate.removeKey, nonAssistantStreamKeys.remove(removeKey) != nil {
+                nonAssistantStreamKeyOrder.removeAll { $0 == removeKey }
+            }
+            if let insertKey = streamUpdate.insertKey, nonAssistantStreamKeys.insert(insertKey).inserted {
+                nonAssistantStreamKeyOrder.append(insertKey)
+                while nonAssistantStreamKeyOrder.count > Self.maxCachedNonAssistantStreamKeys {
+                    let evicted = nonAssistantStreamKeyOrder.removeFirst()
+                    nonAssistantStreamKeys.remove(evicted)
                 }
             }
-            rpcErrorMessageByRequestID[extracted.requestID] = extracted.message
+            activeMarkdownScope = Self.applyActiveMarkdownScopeIntent(scopeIntent, to: activeMarkdownScope)
+        }
+    }
+
+    private func notifyInboundFrame(
+        environmentID: String,
+        socketID: String,
+        rawJSON: String,
+        preParsed: PreParsedJSONObject?
+    ) {
+        let (parsedHandler, rawHandler) = lock.withLock { (parsedInboundFrameHandler, inboundFrameHandler) }
+        if let parsedHandler {
+            parsedHandler(environmentID, socketID, rawJSON, preParsed)
+        } else {
+            rawHandler?(environmentID, socketID, rawJSON)
+        }
+    }
+
+    private func recordInboundRpcErrorIfPresent(_ root: [String: Any]) {
+        guard let extracted = Self.extractRpcErrorDetail(from: root) else { return }
+        lock.withLock {
+            if rpcErrorDetailByRequestID[extracted.requestID] == nil {
+                rpcErrorDetailOrder.append(extracted.requestID)
+                if rpcErrorDetailOrder.count > Self.maxCachedRpcErrorDetails,
+                   let oldest = rpcErrorDetailOrder.first {
+                    rpcErrorDetailOrder.removeFirst()
+                    rpcErrorDetailByRequestID.removeValue(forKey: oldest)
+                }
+            }
+            rpcErrorDetailByRequestID[extracted.requestID] = extracted
         }
     }
 
@@ -380,6 +602,10 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         )
         lock.withLock { rpcRequestsSent &+= 1 }
         return outbound.requestId ?? UUID().uuidString
+    }
+
+    public func cancelRpcRequest(requestID: String) {
+        _ = try? handle.cancelRpcRequest(requestId: requestID)
     }
 
     public func subscribeTopic(
@@ -484,6 +710,11 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     }
 
     public func activeMarkdownSnapshot(environmentID: String, threadID: String) -> String? {
+        let matchesScope = lock.withLock {
+            guard let scope = activeMarkdownScope else { return false }
+            return scope.environmentID == environmentID && scope.threadID == threadID
+        }
+        guard matchesScope else { return nil }
         guard let snap = try? handle.activeMarkdownSnapshot(), !snap.finished else { return nil }
         return Self.extractMarkdownText(from: snap)
     }
@@ -608,6 +839,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     #else
     public init(conversationsDBPath: String, shellStorePath: String? = nil, penChannel: GoatPenChannel = .release) throws {
         throw GoatCoreError.coreBindingNotAttached(operation: "UniFFINativeClientBridge.init")
+    }
+
+    func setParsedInboundFrameHandler(
+        _ handler: (@Sendable (_ environmentID: String, _ socketID: String, _ rawJSON: String, _ preParsed: PreParsedJSONObject?) -> Void)?
+    ) {
+        _ = handler
     }
     #endif
 }

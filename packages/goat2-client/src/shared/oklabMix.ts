@@ -1,14 +1,15 @@
+import { parseOklchColor, parseRgbColor } from "./oklabParsers.ts";
+
 type Oklab = Readonly<{ l: number; a: number; b: number }>;
 
 function colorToOklab(value: string): Oklab {
-  const oklch =
-    /^oklch\(\s*([\d.]+)(%?)\s+([\d.]+)\s+(-?[\d.]+)(?:deg)?(?:\s*\/[^)]+)?\s*\)$/i.exec(value);
+  const oklch = parseOklchColor(value);
   if (oklch) {
-    const hue = (Number(oklch[4]) * Math.PI) / 180;
+    const hue = (Number(oklch.hue) * Math.PI) / 180;
     return {
-      l: Number(oklch[1]) / (oklch[2] ? 100 : 1),
-      a: Number(oklch[3]) * Math.cos(hue),
-      b: Number(oklch[3]) * Math.sin(hue),
+      l: Number(oklch.lightness) / (oklch.percent ? 100 : 1),
+      a: Number(oklch.chroma) * Math.cos(hue),
+      b: Number(oklch.chroma) * Math.sin(hue),
     };
   }
 
@@ -33,12 +34,10 @@ function srgbChannels(value: string): readonly [number, number, number] {
     const at = (offset: number) => Number.parseInt(digits.slice(offset, offset + 2), 16) / 255;
     return [at(0), at(2), at(4)];
   }
-  const rgb = /^rgba?\(\s*([\d.]+%?)[,\s]+([\d.]+%?)[,\s]+([\d.]+%?)(?:\s*[,/][^)]+)?\s*\)$/i.exec(
-    value,
-  );
+  const rgb = parseRgbColor(value);
   if (rgb === null) throw new Error(`Unsupported theme color: ${value}`);
   const at = (channel = "0") => Number.parseFloat(channel) / (channel.endsWith("%") ? 100 : 255);
-  return [at(rgb[1]), at(rgb[2]), at(rgb[3])];
+  return [at(rgb[0]), at(rgb[1]), at(rgb[2])];
 }
 
 /** Mix opaque palette/native colors like CSS color-mix(in oklab), then encode for React Native. */

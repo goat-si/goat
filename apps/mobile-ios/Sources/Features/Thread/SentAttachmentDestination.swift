@@ -77,16 +77,9 @@ struct SentAttachmentContent: View {
             case .failed: failure
             case .loaded(let data):
                 if attachment.kind == .image {
-                    #if canImport(UIKit)
-                    if let image = UIImage(data: data) { Image(uiImage: image).resizable().scaledToFit() }
-                    else { failure }
-                    #else
-                    if let image = NSImage(data: data) { Image(nsImage: image).resizable().scaledToFit() }
-                    else { failure }
-                    #endif
+                    SentAttachmentDecodedImageView(data: data, failureView: { failure })
                 } else if ThreadMessageAttachmentsView.isPDF(attachment) {
-                    if let document = PDFDocument(data: data) { SentPDF(document: document) }
-                    else { failure }
+                    SentAttachmentAsyncPDFView(data: data, failureView: { failure })
                 } else if let text = String(data: data, encoding: .utf8), !text.contains("\0") {
                     ScrollView { Text(text).textSelection(.enabled).padding() }
                 } else {
@@ -101,6 +94,94 @@ struct SentAttachmentContent: View {
         VStack {
             Text("Could not open attachment")
             Button("Retry") { retry += 1 }
+        }
+    }
+}
+
+private struct SentAttachmentDecodedImageView<Failure: View>: View {
+    let data: Data
+    @ViewBuilder let failureView: () -> Failure
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+    @State private var failedKey: String?
+
+    var body: some View {
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: nil)
+        let resolved = (decodedKey == key ? decoded : nil)
+            ?? GoatImageCache.shared.cachedImage(forKey: key)
+        Group {
+            if let resolved {
+                resolved.swiftUIImage
+                    .resizable()
+                    .scaledToFit()
+            } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
+                failureView()
+            } else {
+                ProgressView("Loading attachment")
+            }
+        }
+        .task(id: key) {
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                failedKey = nil
+                return
+            }
+            guard GoatImageCache.hasValidImageHeader(in: data) else {
+                failedKey = key
+                return
+            }
+            let result = await GoatImageCache.shared.decode(data: data, key: key, maxPixelDimension: nil)
+            guard !Task.isCancelled else { return }
+            if let result {
+                decodedKey = key
+                decoded = result
+                failedKey = nil
+            } else {
+                failedKey = key
+            }
+        }
+    }
+}
+
+private final class SendablePDFBox: @unchecked Sendable {
+    let document: PDFDocument
+    init(_ document: PDFDocument) { self.document = document }
+}
+
+private struct SentAttachmentAsyncPDFView<Failure: View>: View {
+    let data: Data
+    @ViewBuilder let failureView: () -> Failure
+
+    @State private var document: PDFDocument?
+    @State private var parsedCount: Int?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let document, parsedCount == data.count {
+                SentPDF(document: document)
+            } else if failed {
+                failureView()
+            } else {
+                ProgressView("Loading attachment")
+            }
+        }
+        .task(id: data.count) {
+            failed = false
+            let bytes = data
+            let parsed = await Task.detached(priority: .userInitiated) { () -> SendablePDFBox? in
+                guard let doc = PDFDocument(data: bytes) else { return nil }
+                return SendablePDFBox(doc)
+            }.value
+            guard !Task.isCancelled else { return }
+            if let parsed {
+                document = parsed.document
+                parsedCount = bytes.count
+            } else {
+                failed = true
+            }
         }
     }
 }

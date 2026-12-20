@@ -76,6 +76,11 @@ public final class SettingsScheduledTasksModel {
     @ObservationIgnored private let onOpen: @MainActor (SettingsRouteRequest) -> Void
     @ObservationIgnored private let editorStore: SettingsScheduledTaskEditorStore?
     @ObservationIgnored private var refreshGenerations: [String: Int] = [:]
+    @ObservationIgnored private var lastConnectionRefreshOnlineIDs: Set<String>?
+    @ObservationIgnored private var lastConnectionRefreshAt: Date?
+    @ObservationIgnored private var connectionRefreshInFlightCount = 0
+    @ObservationIgnored private static let connectionRefreshCooldownSeconds: TimeInterval = 5.0
+    @ObservationIgnored private static let maxConcurrentHostRefreshes = 4
     @ObservationIgnored var currentTargets: (@MainActor () -> [SettingsScheduledTasksTarget])?
 
     public convenience init(
@@ -164,13 +169,36 @@ public final class SettingsScheduledTasksModel {
 
     /// Reconciles live machine updates and re-reads capability and write permission whenever an online
     /// machine's record or workspace state updates (RN `SettingsScheduledTasksRouteScreen.tsx:221`,
-    /// `state/hostRoutineCrud.ts:65`). Fails closed immediately while re-reading or on disconnect.
+    /// `state/hostRoutineCrud.ts:65`). Coalesces rapid workspace-change bursts for unchanged online sets
+    /// while immediately failing closed on any newly disconnected machine.
     func connectionChanged(_ machines: [SettingsMachineRecord]) {
-        let reads = prepareConnectionRefresh(machines)
-        Task { await finishBatch(reads) }
+        let online = Set(machines.filter(\.isOnline).map(\.id))
+        for id in states.keys where !online.contains(id) { handleDisconnect(environmentID: id) }
+        let relevantOnline = Set(targets.map(\.id)).intersection(online)
+        let now = Date()
+        if lastConnectionRefreshOnlineIDs == relevantOnline {
+            if connectionRefreshInFlightCount > 0 {
+                return
+            }
+            if let lastAt = lastConnectionRefreshAt,
+               now.timeIntervalSince(lastAt) < Self.connectionRefreshCooldownSeconds {
+                return
+            }
+        }
+        lastConnectionRefreshOnlineIDs = relevantOnline
+        lastConnectionRefreshAt = now
+        connectionRefreshInFlightCount += 1
+        let reads = targets.filter { online.contains($0.id) }.map { ($0, beginRefresh($0)) }
+        Task {
+            defer { connectionRefreshInFlightCount = max(0, connectionRefreshInFlightCount - 1) }
+            await finishBatch(reads)
+        }
     }
 
     public func syncConnectionStates(_ machines: [SettingsMachineRecord]) async {
+        let online = Set(machines.filter(\.isOnline).map(\.id))
+        lastConnectionRefreshOnlineIDs = Set(targets.map(\.id)).intersection(online)
+        lastConnectionRefreshAt = Date()
         await finishBatch(prepareConnectionRefresh(machines))
     }
 
@@ -187,9 +215,18 @@ public final class SettingsScheduledTasksModel {
     }
 
     private func finishBatch(_ reads: [(SettingsScheduledTasksTarget, Int)]) async {
+        guard !reads.isEmpty else { return }
         await withTaskGroup(of: Void.self) { group in
-            for (target, generation) in reads {
+            var nextIdx = 0
+            func enqueue() {
+                guard nextIdx < reads.count else { return }
+                let (target, generation) = reads[nextIdx]
+                nextIdx += 1
                 group.addTask { await self.finishRefresh(target, generation: generation) }
+            }
+            for _ in 0..<min(Self.maxConcurrentHostRefreshes, reads.count) { enqueue() }
+            for await _ in group {
+                enqueue()
             }
         }
     }

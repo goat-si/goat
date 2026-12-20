@@ -251,7 +251,7 @@ public struct ThreadsTerminalsView: View {
             }
             .padding(.horizontal, 4)
             VStack(spacing: 0) {
-                ForEach(Array(group.sessions.enumerated()), id: \.element.sessionID) { index, session in
+                ForEach(Array(group.sessions.enumerated()), id: \.element.rowCompositeID) { index, session in
                     terminalRow(session, showsDivider: index > 0)
                 }
             }
@@ -342,5 +342,13 @@ public struct ThreadsTerminalsView: View {
 private struct ThreadsTerminalPressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.opacity(configuration.isPressed ? 0.72 : 1)
+    }
+}
+
+private extension TerminalSessionItem {
+    /// Composite row identity preventing SwiftUI `ForEach` collisions when multiple machines
+    /// or threads expose identical raw terminal IDs such as `t1`/`t2` (`P0-11`).
+    var rowCompositeID: String {
+        "\(environmentID)::\(threadID)::\(sessionID)"
     }
 }

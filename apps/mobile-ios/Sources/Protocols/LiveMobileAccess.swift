@@ -14,18 +14,14 @@ func mobileLiveClient(_ client: any GoatCoreClientProtocol) async throws -> Live
 }
 
 extension LiveGoatCoreClient {
+    /// Returns any paired phone rows already observed on this socket without issuing
+    /// `subscribe_phones`, which `phone_policy.rs:709-710` restricts to `LocalUiOnly` (`P1-27`).
     func accountPhones(_ id: String, socket: String) async throws -> [SettingsMeshDevice] {
-        if frames.botSettings.snapshot(for: id).phones == nil {
-            try bridge.subscribeTopic(socketID: socket, environmentID: id, topic: "subscribe_phones", paramsJSON: nil, cursor: nil)
-            _ = await frames.botSettings.waitForPhones(environmentID: id,
-                timeoutNanoseconds: botSettingsHostStatusWaitTimeoutNanoseconds,
-                isStillConnected: { [weak self] in (try? self?.requireAttachedSocket(for: id)) == socket })
-        }
         try Task.checkCancellation()
         let snapshot = frames.botSettings.snapshot(for: id)
-        guard try requireAttachedSocket(for: id) == socket, snapshot.canManageAccount, let phones = snapshot.phones else {
-            throw GoatCoreError.rpcFailure(message: "Could not load paired phones.")
+        guard try requireAttachedSocket(for: id) == socket, snapshot.canManageAccount else {
+            throw GoatCoreError.rpcFailure(message: "Refresh Account on an owner-paired computer.")
         }
-        return phones
+        return snapshot.phones ?? []
     }
 }

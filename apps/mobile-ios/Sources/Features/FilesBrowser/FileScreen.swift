@@ -232,21 +232,13 @@ struct FileScreen: View {
 
     @ViewBuilder
     private func imageContent(_ data: Data) -> some View {
-        #if canImport(UIKit)
-        if let image = UIImage(data: data) {
-            Button { viewModel.openImage() } label: { Image(uiImage: image).resizable().scaledToFit() }
-                .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
-                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: viewModel.mediaActions) ?? "")
-                .fileMediaActionsMenu(viewModel.mediaActions)
-        } else { imageFailure }
-        #elseif canImport(AppKit)
-        if let image = NSImage(data: data) {
-            Button { viewModel.openImage() } label: { Image(nsImage: image).resizable().scaledToFit() }
-                .buttonStyle(.plain).accessibilityLabel("Open full-screen preview of \((viewModel.path as NSString).lastPathComponent)")
-                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: viewModel.mediaActions) ?? "")
-                .fileMediaActionsMenu(viewModel.mediaActions)
-        } else { imageFailure }
-        #endif
+        FileCachedImageView(
+            data: data,
+            fileName: (viewModel.path as NSString).lastPathComponent,
+            mediaActions: viewModel.mediaActions,
+            onOpen: { viewModel.openImage() },
+            failureView: { imageFailure }
+        )
     }
 
     /// RN `FilePreviewModal.tsx:130-205` presents the native image viewer and closes on request.
@@ -329,5 +321,68 @@ struct FileScreen: View {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
         #endif
+    }
+}
+
+private struct FileCachedImageView<Failure: View>: View {
+    let data: Data
+    let fileName: String
+    let mediaActions: FileMediaActionsModel?
+    let onOpen: () -> Void
+    @ViewBuilder let failureView: () -> Failure
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+    @State private var failedKey: String?
+
+    private let maxPixelDimension = 2048
+
+    var body: some View {
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: maxPixelDimension)
+        let resolved = (decodedKey == key ? decoded : nil)
+            ?? GoatImageCache.shared.cachedImage(forKey: key)
+        Group {
+            if let resolved {
+                Button(action: onOpen) {
+                    resolved.swiftUIImage
+                        .resizable()
+                        .scaledToFit()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Open full-screen preview of \(fileName)")
+                .accessibilityHint(FileMediaActionsMenu.accessibilityHint(for: mediaActions) ?? "")
+                .fileMediaActionsMenu(mediaActions)
+            } else if failedKey == key || !GoatImageCache.hasValidImageHeader(in: data) {
+                failureView()
+            } else {
+                ProgressView()
+                    .frame(maxWidth: .infinity, minHeight: 160)
+            }
+        }
+        .task(id: key) {
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                failedKey = nil
+                return
+            }
+            guard GoatImageCache.hasValidImageHeader(in: data) else {
+                failedKey = key
+                return
+            }
+            let result = await GoatImageCache.shared.decode(
+                data: data,
+                key: key,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            if let result {
+                decodedKey = key
+                decoded = result
+                failedKey = nil
+            } else {
+                failedKey = key
+            }
+        }
     }
 }

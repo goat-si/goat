@@ -76,13 +76,18 @@ extension SettingsHubViewModel: SettingsScopeMenuSource {}
 final class SettingsPageScopeSource: SettingsScopeMenuSource {
     private let store: SettingsScopeStore
     private let machines: @MainActor () -> [SettingsMachineRecord]
-    init(store: SettingsScopeStore, machines: @escaping @MainActor () -> [SettingsMachineRecord]) {
+    private let groups: @MainActor () -> [SettingsProjectGroup]
+    init(
+        store: SettingsScopeStore,
+        machines: @escaping @MainActor () -> [SettingsMachineRecord],
+        projectGroups: @escaping @MainActor () -> [SettingsProjectGroup] = { [] }
+    ) {
         self.store = store
         self.machines = machines
+        self.groups = projectGroups
     }
     var scope: SettingsScopeSelection { store.selection }
-    /// The client has no project groups yet (the hub's capabilities.projectGroups is nil too).
-    var projectGroups: [SettingsProjectGroup] { [] }
+    var projectGroups: [SettingsProjectGroup] { groups() }
     var connectedMachines: [SettingsHubMachine] {
         machines().filter { $0.status == .online || $0.status == .degraded }.map {
             SettingsHubMachine(id: $0.id, label: $0.label, hostAddress: $0.hostAddress, isOnline: true, hasConnectionError: false)

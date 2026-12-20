@@ -241,6 +241,7 @@ public struct TerminalView: View {
                     onCapture: receiveCapture,
                     onInput: { text in viewModel.enqueueInput { await viewModel.writeTerminal(text) } },
                     onResize: { localGrid = $0 }, onError: { viewModel.showOutputError($0) },
+                    onLifecycleEvent: { viewModel.applyLiveLifecycleEvent($0, forSessionID: session.sessionID) },
                     onCompositionHandler: { viewModel.flushComposition = $0 })
                     .id(session.sessionID)
             }
@@ -403,12 +404,14 @@ public struct TerminalView: View {
             }
         }
         .task(id: session.sessionID) {
-            if session.status == .reconnecting { await viewModel.reconnectActiveSession() }
+            if session.status == .reconnecting && !viewModel.isTransportReconnecting {
+                await viewModel.reconnectActiveSession()
+            }
         }
         .onChange(of: session.status) { _, status in
-            if status == .reconnecting { Task { await viewModel.reconnectActiveSession() } }
-            // RN `onExit: exitNavigation.exited` (ThreadTerminalRouteScreen.tsx:276).
-            if status == .exited { Task { await viewModel.activeSessionExited() } }
+            if status == .reconnecting && !viewModel.isTransportReconnecting {
+                Task { await viewModel.reconnectActiveSession() }
+            }
         }
     }
 }
