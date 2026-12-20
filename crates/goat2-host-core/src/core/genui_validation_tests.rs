@@ -41,6 +41,7 @@ fn new_thread() -> ThreadCreated {
         client_request_id: None,
         request_hash: None,
         engine: EngineConfig {
+            additional_workspace_roots: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: ModelSelection {
                 instance_id: ProviderInstanceId::from("codex"),
@@ -48,7 +49,6 @@ fn new_thread() -> ThreadCreated {
                 options: None,
             },
             cwd: "/tmp".into(),
-            additional_workspace_roots: None,
             runtime_mode: goat2_contracts::RuntimeMode::FullAccess,
             interaction_mode: None,
         },
