@@ -56,10 +56,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
+import si.goat.mobile.core.CutoverGatedGoatCoreClient
+import si.goat.mobile.core.LiveGoatCoreClient
+import si.goat.mobile.core.LiveMediaHostCalls
 import si.goat.mobile.core.LivePenHttp
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaLibraryItem
 import si.goat.mobile.core.PenMediaProxyClient
+import si.goat.mobile.core.UniFFIReflectionSupport
 
 internal sealed interface ResolvedVideoSource {
     val uri: Uri
@@ -69,9 +73,38 @@ internal sealed interface ResolvedVideoSource {
 }
 
 /**
+ * Unwraps [FleetRoutedMediaHostCalls] so fleet-relayed videos resolve against the hub transport
+ * target (`goat2-fleet-media:<hubEnvId>\u0000<peerEnvId>`) while avoiding accidentally matching a
+ * global [LivePenHttp] for non-live preview/fake [MediaHostCalls].
+ */
+internal fun resolveMediaProxyTarget(
+    environmentId: String,
+    hostCalls: MediaHostCalls,
+): Pair<String, MediaHostCalls> {
+    var currentEnv = environmentId
+    var currentHost = hostCalls
+    while (currentHost is FleetRoutedMediaHostCalls) {
+        val peerEnv = UniFFIReflectionSupport.readNullableString(currentHost, "peerEnvironmentId")
+        val wireTarget = UniFFIReflectionSupport.readNullableString(currentHost, "wireTarget")
+        val delegate = UniFFIReflectionSupport.readProperty(currentHost, "delegate") as? MediaHostCalls
+        if (peerEnv != null && wireTarget != null && currentEnv == peerEnv) {
+            currentEnv = wireTarget
+        }
+        if (delegate == null || delegate === currentHost) break
+        currentHost = delegate
+    }
+    return currentEnv to currentHost
+}
+
+private fun isLiveMediaHost(hostCalls: MediaHostCalls): Boolean =
+    hostCalls is LiveGoatCoreClient ||
+        hostCalls is CutoverGatedGoatCoreClient ||
+        hostCalls is LiveMediaHostCalls
+
+/**
  * Resolves a video source for streaming playback: direct URLs play as-is, while host-relative /
  * `pen.invalid` URLs register a Rust `PenHttpMedia` Range-206 loopback proxy route (zero full-blob
- * download buffering) and bind its lifecycle to [holder].
+ * download buffering) and bind its lifecycle to [holder]. Safe to invoke on [Dispatchers.IO].
  */
 internal suspend fun resolveStreamingVideoSource(
     url: String,
@@ -80,20 +113,21 @@ internal suspend fun resolveStreamingVideoSource(
     holder: VideoViewResourceHolder,
     mediaProxyClient: PenMediaProxyClient? = null,
 ): Result<ResolvedVideoSource> {
-    holder.stopAndReleaseProxy()
+    holder.releaseProxyRoute()
     if (isDirectPlayableVideoUrl(url)) {
         return Result.success(ResolvedVideoSource.DirectUri(Uri.parse(url.trim())))
     }
     val proxyPath = LivePenHttp.normalizeMediaProxyPath(url)
         ?: return Result.failure(IllegalArgumentException("Unsupported video source path"))
+    val (routedEnvId, effectiveHostCalls) = resolveMediaProxyTarget(environmentId, hostCalls)
     val proxyClient = mediaProxyClient
-        ?: (hostCalls as? PenMediaProxyClient)
-        ?: LivePenHttp.resolveMediaProxyClient(environmentId)
+        ?: (effectiveHostCalls as? PenMediaProxyClient)
+        ?: (if (isLiveMediaHost(effectiveHostCalls)) LivePenHttp.resolveMediaProxyClient(routedEnvId) else null)
         ?: return Result.failure(IllegalStateException("Pen media proxy unavailable"))
 
     var registeredRouteUrl: String? = null
     return try {
-        val rawRouteUrl = proxyClient.registerMediaProxyRoute(environmentId, proxyPath)
+        val rawRouteUrl = proxyClient.registerMediaProxyRoute(routedEnvId, proxyPath)
         val validUrl = LivePenHttp.validateLoopbackMediaProxyUrl(rawRouteUrl)
         if (validUrl == null) {
             runCatching { proxyClient.unregisterMediaProxyRoute(rawRouteUrl) }
@@ -147,7 +181,7 @@ internal fun MediaVideoPlayerView(
     }
     var resolvedSource by remember(item.id, url) { mutableStateOf<ResolvedVideoSource?>(null) }
 
-    val holder = remember(item.id, url) { VideoViewResourceHolder() }
+    val holder = remember(item.id, url, environmentId) { VideoViewResourceHolder() }
 
     if (!hasBeenActive) {
         Box(
@@ -188,8 +222,8 @@ internal fun MediaVideoPlayerView(
         }
     }
 
-    // Pause on lifecycle ON_PAUSE and release VideoView + unregister Range-206 proxy route on dispose.
-    DisposableEffect(lifecycleOwner, holder) {
+    // Pause on lifecycle ON_PAUSE/ON_STOP without disposing the holder when lifecycleOwner changes.
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 state = state.onLifecyclePause()
@@ -199,13 +233,20 @@ internal fun MediaVideoPlayerView(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Release VideoView and unregister Range-206 proxy route only when this player holder disposes.
+    DisposableEffect(holder) {
+        onDispose {
             holder.releaseAll()
         }
     }
 
     // Resolve direct URI or Range-206 streaming loopback proxy route (zero full-blob buffering).
-    LaunchedEffect(item.id, url, state.attempt) {
+    LaunchedEffect(item.id, url, environmentId, hostCalls, mediaProxyClient, state.attempt) {
         resolvedSource = null
+        holder.stopVideoViewOnMainThread()
         val nextSource = withContext(Dispatchers.IO) {
             resolveStreamingVideoSource(
                 url = url,
@@ -421,7 +462,9 @@ internal fun MediaVideoPlayerView(
 
 internal class VideoViewResourceHolder {
     private val lock = Any()
+    @Volatile
     var videoView: VideoView? = null
+    @Volatile
     var boundSourceKey: String? = null
     private var disposed: Boolean = false
     private var activeProxyClient: PenMediaProxyClient? = null
@@ -470,17 +513,18 @@ internal class VideoViewResourceHolder {
         }
     }
 
-    fun stopAndReleaseProxy() {
+    /** Stops the UI [VideoView] on the Main thread without touching proxy state. */
+    fun stopVideoViewOnMainThread() {
         runCatching { videoView?.stopPlayback() }
         boundSourceKey = null
-        releaseProxyRoute()
     }
 
     fun releaseAll() {
         synchronized(lock) {
             disposed = true
         }
-        stopAndReleaseProxy()
+        stopVideoViewOnMainThread()
+        releaseProxyRoute()
         videoView = null
     }
 }

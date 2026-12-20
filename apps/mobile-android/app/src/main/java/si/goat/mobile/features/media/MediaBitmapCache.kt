@@ -10,7 +10,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -45,6 +45,7 @@ internal data class CachedMediaBitmap(
  */
 internal class MediaByteLruCache<V : Any>(
     val maxBytes: Int,
+    private val onEntryRemoved: ((String) -> Unit)? = null,
     private val sizeOfValue: (V) -> Int,
 ) {
     init {
@@ -53,6 +54,9 @@ internal class MediaByteLruCache<V : Any>(
 
     private val lru = object : LruCache<String, V>(maxBytes) {
         override fun sizeOf(key: String, value: V): Int = sizeOfValue(value).coerceAtLeast(1)
+        override fun entryRemoved(evicted: Boolean, key: String, oldValue: V, newValue: V?) {
+            if (newValue == null) onEntryRemoved?.invoke(key)
+        }
     }
 
     fun get(key: String): V? = lru.get(key)
@@ -342,7 +346,11 @@ internal interface PenMediaDiskCacheBackend {
 internal class UniFFIPenMediaDiskCacheBackend private constructor(
     private val handle: Any,
     private val kindEnumClassName: String,
-) : PenMediaDiskCacheBackend {
+) : PenMediaDiskCacheBackend, AutoCloseable {
+
+    override fun close() {
+        runCatching { (handle as? AutoCloseable)?.close() }
+    }
 
     override fun config(): PenMediaDiskCacheConfig {
         val raw = invokeInstance(handle, "config") ?: error("PenMediaDiskCache.config returned null")
@@ -506,6 +514,7 @@ private class RobolectricOnlyMediaDiskBackend(
     private val lock = Any()
     private val dir = File(cfg.mediaCacheDir).apply { mkdirs() }
     private val index = LinkedHashMap<String, PenMediaDiskCacheEntry>()
+    private val fileSeq = AtomicLong(0L)
 
     override fun config(): PenMediaDiskCacheConfig = cfg
 
@@ -519,11 +528,11 @@ private class RobolectricOnlyMediaDiskBackend(
     ): PenMediaDiskCacheReservation {
         dir.mkdirs()
         val key = cacheKey(environmentId, path, kind)
-        val stem = key.hashCode().toUInt().toString(16)
+        val seq = fileSeq.incrementAndGet()
         return PenMediaDiskCacheReservation(
             cacheKey = key,
-            partPath = File(dir, "$stem.${UUID.randomUUID()}.part").absolutePath,
-            finalPath = File(dir, "$stem.bin").absolutePath,
+            partPath = File(dir, "rob-$seq-${UUID.randomUUID()}.part").absolutePath,
+            finalPath = File(dir, "rob-$seq.bin").absolutePath,
         )
     }
 
@@ -537,9 +546,11 @@ private class RobolectricOnlyMediaDiskBackend(
     ): PenMediaDiskCacheEntry = synchronized(lock) {
         val part = File(partPath)
         val size = part.length()
-        require(part.isFile && size > 0L && size <= cfg.maxImageBytes) { "invalid part" }
+        val maxCap = if (kind == PenMediaCacheKind.VIDEO) cfg.maxVideoBytes else cfg.maxImageBytes
+        require(part.isFile && size > 0L && size <= maxCap) { "invalid part" }
         val key = cacheKey(environmentId, path, kind)
-        val target = File(dir, "${key.hashCode().toUInt().toString(16)}.bin")
+        index.remove(key)?.let { File(it.filePath).delete() }
+        val target = File(dir, "rob-${fileSeq.incrementAndGet()}.bin")
         if (target.exists()) target.delete()
         check(part.renameTo(target)) { "rename failed" }
         val entry = PenMediaDiskCacheEntry(
@@ -612,18 +623,38 @@ private fun openPenMediaDiskCacheBackend(config: PenMediaDiskCacheConfig): PenMe
     }
 }
 
-/** Parses `(environmentId, sanitizedPath)` from a unified cache key for Rust `PenMediaDiskCache` scoping. */
+/**
+ * Parses `(environmentId, sanitizedPath)` from every production unified cache key format
+ * (including optional `<scopeTag>:` prefixes such as `live:att:<env>:...`, `live:md:<env>:...`,
+ * `live:studio:<env>:...`, `live:studio-raw:<env>:...`, `bot-avatar-disk:<env>:...`,
+ * `<hash>:avatar:<env>:...`, and `avatar-bytes:<ns>:<env>|...`).
+ */
 internal fun parseMediaDiskScope(key: String): Pair<String, String> {
     val cleanKey = key.filterNot { it.isISOControl() }.take(MAX_MEDIA_PATH_LEN).ifBlank { "default" }
-    val rawEnv = when {
-        cleanKey.startsWith("att:") -> cleanKey.removePrefix("att:").substringBefore(':')
-        cleanKey.startsWith("md:") -> cleanKey.removePrefix("md:").substringBefore(':')
-        cleanKey.startsWith("avatar:") -> cleanKey.removePrefix("avatar:").substringBefore(':')
-        cleanKey.startsWith("avatar-bytes:") -> {
-            val afterNs = cleanKey.removePrefix("avatar-bytes:").substringAfter(':', "")
-            afterNs.substringBefore('|', "")
+    val knownPrefixes = arrayOf(
+        "avatar-bytes:",
+        "bot-avatar-disk:",
+        "studio-raw:",
+        "studio:",
+        "avatar:",
+        "att:",
+        "md:",
+    )
+    val directPrefix = knownPrefixes.firstOrNull { cleanKey.startsWith(it) }
+    val (matchedPrefix, rest) = if (directPrefix != null) {
+        directPrefix to cleanKey.removePrefix(directPrefix)
+    } else {
+        val afterScope = cleanKey.substringAfter(':', missingDelimiterValue = "")
+        val scopedPrefix = knownPrefixes.firstOrNull { afterScope.startsWith(it) }
+        if (scopedPrefix != null) {
+            scopedPrefix to afterScope.removePrefix(scopedPrefix)
+        } else {
+            "" to ""
         }
-        cleanKey.contains("studio-raw:") -> cleanKey.substringAfter("studio-raw:").substringBefore(':')
+    }
+    val rawEnv = when (matchedPrefix) {
+        "avatar-bytes:" -> rest.substringAfter(':', "").substringBefore('|', "")
+        "bot-avatar-disk:", "studio-raw:", "studio:", "avatar:", "att:", "md:" -> rest.substringBefore(':')
         else -> ""
     }
     val envId = rawEnv.trim().filterNot { it.isISOControl() }.take(MAX_MEDIA_ENV_ID_LEN)
@@ -640,6 +671,9 @@ internal data class DiskCacheEntry(
 /**
  * Thin adapter delegating all disk persistence, `.part` atomic publish, LRU/size quotas, 7-day TTL,
  * and environment purge to Rust `PenMediaDiskCache` (`LANE-RS-4`).
+ *
+ * Note: Rust `PenMediaDiskCache` exposes environment-scoped `purge_environment` rather than
+ * single-key delete, so [remove] deduplicates environment purges via [dirtyEnvironments].
  */
 internal class MediaDiskLruCache(
     private val directory: File,
@@ -653,7 +687,17 @@ internal class MediaDiskLruCache(
         ),
     ),
     private val clockMs: () -> Long = { System.currentTimeMillis() },
-) {
+) : AutoCloseable {
+    private val dirtyLock = Any()
+    private val dirtyEnvironments = HashSet<String>()
+
+    internal val hasActiveBackend: Boolean
+        get() = backend != null
+
+    override fun close() {
+        runCatching { (backend as? AutoCloseable)?.close() }
+    }
+
     fun prepareStagingFile(key: String, kind: PenMediaCacheKind = PenMediaCacheKind.IMAGE): File {
         val b = backend
         if (b != null) {
@@ -695,6 +739,7 @@ internal class MediaDiskLruCache(
                 contentType = mimeType.ifBlank { "application/octet-stream" },
                 nowMs = clockMs(),
             )
+            synchronized(dirtyLock) { dirtyEnvironments.add(envId) }
             File(entry.filePath)
         }.getOrElse {
             abortStagingFile(stagingFile)
@@ -726,12 +771,15 @@ internal class MediaDiskLruCache(
         val entry = runCatching { b.lookup(envId, path, kind, clockMs()) }.getOrNull() ?: return null
         val file = File(entry.filePath)
         if (!file.isFile || file.length() <= 0L) return null
+        synchronized(dirtyLock) { dirtyEnvironments.add(envId) }
         return DiskCacheEntry(file = file, mimeType = entry.contentType, name = "")
     }
 
     fun remove(key: String) {
         val (envId, _) = parseMediaDiskScope(key)
-        if (envId != DEFAULT_MEDIA_DISK_ENV_ID) {
+        if (envId == DEFAULT_MEDIA_DISK_ENV_ID) return
+        val shouldPurge = synchronized(dirtyLock) { dirtyEnvironments.remove(envId) }
+        if (shouldPurge) {
             purgeEnvironment(envId)
         }
     }
@@ -739,6 +787,7 @@ internal class MediaDiskLruCache(
     fun purgeEnvironment(environmentId: String): Int {
         val cleanEnv = environmentId.trim()
         if (cleanEnv.isEmpty()) return 0
+        synchronized(dirtyLock) { dirtyEnvironments.remove(cleanEnv) }
         val b = backend ?: return 0
         return runCatching { b.purgeEnvironment(cleanEnv) }.getOrDefault(0)
     }
@@ -754,6 +803,7 @@ internal class MediaDiskLruCache(
     }
 
     fun evictAll() {
+        synchronized(dirtyLock) { dirtyEnvironments.clear() }
         runCatching { backend?.clear() }
     }
 
@@ -797,12 +847,25 @@ internal class UnifiedMediaStore(
     private val diskBackendFactory: ((PenMediaDiskCacheConfig) -> PenMediaDiskCacheBackend?) = ::openPenMediaDiskCacheBackend,
     private val clockMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val memory = MediaByteLruCache<CachedDecodedMedia>(maxMemoryBytes) { it.byteCount }
     private val memoryEnvLock = Any()
     private val memoryKeysByEnv = HashMap<String, MutableSet<String>>()
     private val envPurgeGeneration = HashMap<String, Long>()
-    private val diskRef = AtomicReference(createDiskAdapter(initialDiskDir))
-    private val diskDirRef = AtomicReference(initialDiskDir)
+    private val activeFlightGenByKey = HashMap<String, Pair<String, Long>>()
+    private val stagingGenByPath = HashMap<String, Pair<String, Long>>()
+    private val memory = MediaByteLruCache<CachedDecodedMedia>(
+        maxBytes = maxMemoryBytes,
+        onEntryRemoved = { removedKey ->
+            val (envId, _) = parseMediaDiskScope(removedKey)
+            synchronized(memoryEnvLock) {
+                memoryKeysByEnv[envId]?.remove(removedKey)
+                if (memoryKeysByEnv[envId]?.isEmpty() == true) memoryKeysByEnv.remove(envId)
+            }
+        },
+        sizeOfValue = { it.byteCount },
+    )
+    private val diskLock = Any()
+    private var diskDir: File = initialDiskDir
+    private var diskAdapter: MediaDiskLruCache? = null
     private val inFlightLock = Any()
     private val inFlightMutexes = HashMap<String, Mutex>()
 
@@ -821,14 +884,38 @@ internal class UnifiedMediaStore(
         )
     }
 
+    private fun currentDisk(): MediaDiskLruCache = synchronized(diskLock) {
+        diskAdapter ?: createDiskAdapter(diskDir).also { diskAdapter = it }
+    }
+
     fun configureDiskDirectory(baseCacheDir: File) {
         val targetDir = File(baseCacheDir, "goat-pen-media-cache")
-        val prev = diskDirRef.get()
-        if (prev.absolutePath == targetDir.absolutePath) return
-        if (diskDirRef.compareAndSet(prev, targetDir)) {
-            diskRef.set(createDiskAdapter(targetDir))
+        val oldAdapter: MediaDiskLruCache? = synchronized(diskLock) {
+            val current = diskAdapter
+            if (diskDir.absolutePath == targetDir.absolutePath && current?.hasActiveBackend == true) {
+                return
+            }
+            diskDir = targetDir
+            diskAdapter = createDiskAdapter(targetDir)
+            current
         }
+        oldAdapter?.close()
     }
+
+    private fun isWriteFencedByPurge(key: String, stagingPath: String? = null): Boolean =
+        synchronized(memoryEnvLock) {
+            val flight = activeFlightGenByKey[key]
+            if (flight != null && (envPurgeGeneration[flight.first] ?: 0L) != flight.second) {
+                return@synchronized true
+            }
+            if (stagingPath != null) {
+                val staged = stagingGenByPath.remove(stagingPath)
+                if (staged != null && (envPurgeGeneration[staged.first] ?: 0L) != staged.second) {
+                    return@synchronized true
+                }
+            }
+            false
+        }
 
     fun getMemory(key: String): CachedDecodedMedia? {
         val hit = memory.get(key) ?: return null
@@ -840,6 +927,7 @@ internal class UnifiedMediaStore(
     }
 
     fun putMemory(key: String, entry: CachedDecodedMedia): Boolean {
+        if (isWriteFencedByPurge(key)) return false
         val stored = memory.put(key, entry)
         if (stored) {
             val (envId, _) = parseMediaDiskScope(key)
@@ -855,26 +943,45 @@ internal class UnifiedMediaStore(
         val (envId, _) = parseMediaDiskScope(key)
         synchronized(memoryEnvLock) {
             memoryKeysByEnv[envId]?.remove(key)
+            if (memoryKeysByEnv[envId]?.isEmpty() == true) memoryKeysByEnv.remove(envId)
         }
     }
 
-    fun getDisk(key: String): DiskCacheEntry? = diskRef.get().get(key)
+    fun getDisk(key: String): DiskCacheEntry? = currentDisk().get(key)
 
-    fun putDiskBytes(key: String, bytes: ByteArray, mimeType: String = "", name: String = ""): File? =
-        diskRef.get().putBytes(key, bytes, mimeType = mimeType, name = name)
+    fun putDiskBytes(key: String, bytes: ByteArray, mimeType: String = "", name: String = ""): File? {
+        if (isWriteFencedByPurge(key)) return null
+        return currentDisk().putBytes(key, bytes, mimeType = mimeType, name = name)
+    }
 
-    fun prepareDiskStagingFile(key: String): File = diskRef.get().prepareStagingFile(key)
+    fun prepareDiskStagingFile(key: String): File {
+        val file = currentDisk().prepareStagingFile(key)
+        val (envId, _) = parseMediaDiskScope(key)
+        synchronized(memoryEnvLock) {
+            stagingGenByPath[file.absolutePath] = envId to (envPurgeGeneration[envId] ?: 0L)
+        }
+        return file
+    }
 
-    fun abortDiskStagingFile(stagingFile: File): Boolean = diskRef.get().abortStagingFile(stagingFile)
+    fun abortDiskStagingFile(stagingFile: File): Boolean {
+        synchronized(memoryEnvLock) { stagingGenByPath.remove(stagingFile.absolutePath) }
+        return currentDisk().abortStagingFile(stagingFile)
+    }
 
     fun commitDiskStagingFile(
         key: String,
         stagingFile: File,
         mimeType: String = "",
         name: String = "",
-    ): File? = diskRef.get().commitStagingFile(key, stagingFile, mimeType = mimeType, name = name)
+    ): File? {
+        if (isWriteFencedByPurge(key, stagingFile.absolutePath)) {
+            abortDiskStagingFile(stagingFile)
+            return null
+        }
+        return currentDisk().commitStagingFile(key, stagingFile, mimeType = mimeType, name = name)
+    }
 
-    fun removeDisk(key: String) = diskRef.get().remove(key)
+    fun removeDisk(key: String) = currentDisk().remove(key)
 
     fun purgeEnvironment(environmentId: String): Int {
         val cleanEnv = environmentId.trim()
@@ -884,17 +991,27 @@ internal class UnifiedMediaStore(
             memoryKeysByEnv.remove(cleanEnv)?.toList().orEmpty()
         }
         keysToEvict.forEach { memory.remove(it) }
-        return diskRef.get().purgeEnvironment(cleanEnv)
+        return currentDisk().purgeEnvironment(cleanEnv)
     }
 
-    fun pruneDiskCache(nowMs: Long = clockMs()): PenMediaDiskCacheStats? = diskRef.get().prune(nowMs)
+    fun pruneDiskCache(nowMs: Long = clockMs()): PenMediaDiskCacheStats? = currentDisk().prune(nowMs)
 
-    fun diskCacheStats(nowMs: Long = clockMs()): PenMediaDiskCacheStats? = diskRef.get().stats(nowMs)
+    fun diskCacheStats(nowMs: Long = clockMs()): PenMediaDiskCacheStats? = currentDisk().stats(nowMs)
 
     suspend fun <T> withSingleFlight(key: String, block: suspend () -> T): T {
         val mutex = synchronized(inFlightLock) { inFlightMutexes.getOrPut(key) { Mutex() } }
         return try {
-            mutex.withLock { block() }
+            mutex.withLock {
+                val (envId, _) = parseMediaDiskScope(key)
+                synchronized(memoryEnvLock) {
+                    activeFlightGenByKey[key] = envId to (envPurgeGeneration[envId] ?: 0L)
+                }
+                try {
+                    block()
+                } finally {
+                    synchronized(memoryEnvLock) { activeFlightGenByKey.remove(key) }
+                }
+            }
         } finally {
             synchronized(inFlightLock) {
                 if (!mutex.isLocked) inFlightMutexes.remove(key)
@@ -911,12 +1028,13 @@ internal class UnifiedMediaStore(
 
     fun clearAll() {
         clearMemory()
-        diskRef.get().evictAll()
+        synchronized(memoryEnvLock) { stagingGenByPath.clear() }
+        currentDisk().evictAll()
     }
 
     fun memorySizeBytes(): Int = memory.sizeBytes()
 
-    fun diskSizeBytes(): Long = diskRef.get().totalBytes()
+    fun diskSizeBytes(): Long = currentDisk().totalBytes()
 }
 
 /** Process-wide unified media cache singleton. */

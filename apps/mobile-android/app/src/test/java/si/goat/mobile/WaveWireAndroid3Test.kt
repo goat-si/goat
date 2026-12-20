@@ -27,6 +27,7 @@ import si.goat.mobile.core.PenPhoneIdentityRecord
 import si.goat.mobile.core.PersistedPairedHost
 import si.goat.mobile.core.PreviewMediaHostCalls
 import si.goat.mobile.features.media.CachedDecodedMedia
+import si.goat.mobile.features.media.FleetRoutedMediaHostCalls
 import si.goat.mobile.features.media.MEDIA_DISK_CACHE_DEFAULT_TTL_MS
 import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_IMAGES
 import si.goat.mobile.features.media.MEDIA_DISK_CACHE_MAX_IMAGE_BYTES
@@ -510,17 +511,183 @@ class WaveWireAndroid3Test {
             unregisterProxyRoute = { url -> unregisteredUrls.add(url) },
         )
 
-        val job = launch {
-            penHttp.registerMediaProxyRoute("env-cancel", "/api/media-gen/file/clip-slow")
+        val failedRes = async {
+            runCatching { penHttp.registerMediaProxyRoute("env-cancel", "/api/media-gen/file/clip-slow") }
         }
         runCurrent()
         // Concurrent environment purge while registration is in flight must fence the late result
+        // AND fail with a normal error (not CancellationException) so MediaVideoPlayer enters ERROR + Retry.
         penHttp.purgeEnvironmentMediaProxyRoutes("env-cancel")
         gate.complete("http://127.0.0.1:41299/media/late-route")
         runCurrent()
-        job.cancelAndJoin()
-
+        val outcome = failedRes.await()
+        assertTrue("Purge-fenced registration must fail", outcome.isFailure)
+        assertFalse(
+            "Purge-fenced registration must not throw CancellationException (would wedge VideoView in LOADING)",
+            outcome.exceptionOrNull() is kotlinx.coroutines.CancellationException,
+        )
         assertEquals(listOf("http://127.0.0.1:41299/media/late-route"), unregisteredUrls.toList())
+    }
+
+    @Test
+    fun par03_sharedDeduplicatedProxyUrlRefcountsAndStalePurgeDoesNotKillNewActiveStream() = runTest {
+        val host = testHost("env-shared")
+        val staleGate = CompletableDeferred<String>()
+        val unregisteredUrls = CopyOnWriteArrayList<String>()
+        var callNum = 0
+        val sharedUrl = "http://127.0.0.1:41300/m/tok/r1/clip.mp4"
+
+        val penHttp = LivePenHttp.withMediaProxyHooksForTest(
+            channel = PenChannel.DEV,
+            hostFor = { id -> if (id == "env-shared") host else null },
+            identityFor = { testIdentity() },
+            socketFor = { id -> if (id == "env-shared") "sock-1" else null },
+            ioDispatcher = Dispatchers.Unconfined,
+            registerProxyRoute = {
+                callNum += 1
+                if (callNum == 1) staleGate.await() else sharedUrl
+            },
+            unregisterProxyRoute = { url -> unregisteredUrls.add(url) },
+        )
+
+        // Call 1 starts, then env purge fences Call 1.
+        val staleCall = async {
+            runCatching { penHttp.registerMediaProxyRoute("env-shared", "/api/media-gen/file/clip") }
+        }
+        runCurrent()
+        penHttp.purgeEnvironmentMediaProxyRoutes("env-shared")
+
+        // Call 2 & Call 3 register the same path -> Rust returns the same deduplicated URL (refcount = 2).
+        assertEquals(sharedUrl, penHttp.registerMediaProxyRoute("env-shared", "/api/media-gen/file/clip"))
+        assertEquals(sharedUrl, penHttp.registerMediaProxyRoute("env-shared", "/api/media-gen/file/clip"))
+
+        // Now stale Call 1 finishes with the same deduplicated URL; it MUST fail AND MUST NOT unregister active Call 2/3!
+        staleGate.complete(sharedUrl)
+        assertTrue(staleCall.await().isFailure)
+        assertTrue("Stale fenced call must not kill newer active deduplicated route", unregisteredUrls.isEmpty())
+
+        // Releasing Call 2 decrements refcount 2 -> 1 (must NOT call Rust unregister yet).
+        penHttp.unregisterMediaProxyRoute(sharedUrl)
+        assertTrue("First release of refcounted route must keep stream alive", unregisteredUrls.isEmpty())
+
+        // Releasing Call 3 decrements refcount 1 -> 0 (NOW calls Rust unregister exactly once).
+        penHttp.unregisterMediaProxyRoute(sharedUrl)
+        penHttp.unregisterMediaProxyRoute(sharedUrl)
+        assertEquals(listOf(sharedUrl), unregisteredUrls.toList())
+
+        // Defense-in-depth: loopback validator rejects query/fragment/authority tricks.
+        assertNull(LivePenHttp.validateLoopbackMediaProxyUrl("http://127.0.0.1:41300/m/tok?x=1"))
+        assertNull(LivePenHttp.validateLoopbackMediaProxyUrl("http://127.0.0.1:41300/m/tok#frag"))
+        assertNotNull(LivePenHttp.validateLoopbackMediaProxyUrl("http://127.0.0.1:41300/m/tok/r1/clip.mp4"))
+    }
+
+    @Test
+    fun par03_fleetRoutedVideoUnwrapsWireTargetAndPreviewHostNeverHijacksGlobalLivePenHttp() = runTest {
+        val hubHost = testHost("env-hub")
+        val registeredRequests = CopyOnWriteArrayList<JSONObject>()
+        val unregisteredUrls = CopyOnWriteArrayList<String>()
+        val livePenHttp = LivePenHttp.withMediaProxyHooksForTest(
+            channel = PenChannel.DEV,
+            hostFor = { id -> if (id == "env-hub") hubHost else null },
+            identityFor = { testIdentity() },
+            socketFor = { id -> if (id == "env-hub") "sock-hub" else null },
+            ioDispatcher = Dispatchers.Unconfined,
+            registerProxyRoute = { req ->
+                registeredRequests.add(req)
+                "http://127.0.0.1:42100/m/tok/r1/fleet.mp4"
+            },
+            unregisterProxyRoute = { url -> unregisteredUrls.add(url) },
+        )
+
+        // FleetRoutedMediaHostCalls wrapping a LiveMediaHostCalls routes unencoded peer ID via wireTarget.
+        val liveMediaCalls = LiveMediaHostCalls(livePenHttp)
+        val wireTarget = LiveMediaHostCalls.encodeFleetTarget("env-hub", "peer-gpu-9")
+        val fleetCalls = FleetRoutedMediaHostCalls(
+            delegate = liveMediaCalls,
+            peerEnvironmentId = "peer-gpu-9",
+            wireTarget = wireTarget,
+        )
+        val fleetHolder = VideoViewResourceHolder()
+        val fleetSource = resolveStreamingVideoSource(
+            url = "/api/media-gen/file/fleet-clip",
+            environmentId = "peer-gpu-9",
+            hostCalls = fleetCalls,
+            holder = fleetHolder,
+        ).getOrThrow()
+        assertTrue(fleetSource is ResolvedVideoSource.ProxyUri)
+        assertEquals("/api/media-gen/file/fleet-clip?machine=peer-gpu-9", registeredRequests.single().getString("path"))
+        fleetHolder.releaseAll()
+        assertEquals(listOf("http://127.0.0.1:42100/m/tok/r1/fleet.mp4"), unregisteredUrls.toList())
+
+        // PreviewMediaHostCalls must NOT hijack a global LivePenHttp instance for env-hub.
+        val previewHolder = VideoViewResourceHolder()
+        val previewRes = resolveStreamingVideoSource(
+            url = "/api/media-gen/file/preview-clip",
+            environmentId = "env-hub",
+            hostCalls = PreviewMediaHostCalls(),
+            holder = previewHolder,
+        )
+        assertTrue("Preview host calls must not hijack global LivePenHttp", previewRes.isFailure)
+        assertEquals(1, registeredRequests.size)
+    }
+
+    @Test
+    fun rs4_parseMediaDiskScopeCoversAllProductionKeyFormatsAndFencesInFlightWritesAfterPurge() = runTest {
+        // P1-3: every production cache key format maps to its real environmentId.
+        assertEquals("env-1", parseMediaDiskScope("live:att:env-1:thr-1:att-1").first)
+        assertEquals("env-1", parseMediaDiskScope("att:env-1:thr-1:att-1").first)
+        assertEquals("env-2", parseMediaDiskScope("live:md:env-2:thr-2:/api/assets/x.png").first)
+        assertEquals("env-3", parseMediaDiskScope("bot-avatar-disk:env-3:/api/bots/avatars/av_1.png").first)
+        assertEquals("env-4", parseMediaDiskScope("123456:avatar:env-4:/api/bots/avatars/av_1.png@128").first)
+        assertEquals("_default", parseMediaDiskScope("avatar::/api/bots/avatars/av_1.png").first)
+        assertEquals("env-5", parseMediaDiskScope("avatar-bytes:ns1:env-5|/api/bots/avatars/av_1.png").first)
+        assertEquals("env-6", parseMediaDiskScope("live:studio-raw:env-6:/api/media-gen/file/m1").first)
+        assertEquals("env-7", parseMediaDiskScope("live:studio:env-7:/api/media-gen/thumb/m1@384").first)
+        assertEquals("_default", parseMediaDiskScope("glue-img-1").first)
+
+        // P1-4: in-flight staging & withSingleFlight writes are fenced if purgeEnvironment runs mid-flight.
+        val dir = Files.createTempDirectory("wave-wire-a3-fence").toFile()
+        try {
+            val backend = FakeRustPenMediaDiskCacheBackend(dir)
+            val store = UnifiedMediaStore(
+                initialDiskDir = dir,
+                diskBackendFactory = { backend },
+                clockMs = { 50_000L },
+            )
+            val key = "live:att:env-fenced:thr-1:att-1"
+            val gate = CompletableDeferred<Unit>()
+            val flight = launch {
+                store.withSingleFlight(key) {
+                    val staging = store.prepareDiskStagingFile(key)
+                    staging.writeBytes(byteArrayOf(1, 2, 3))
+                    gate.await()
+                    assertNull(
+                        "Commit after concurrent purge must be fenced and aborted",
+                        store.commitDiskStagingFile(key, staging, mimeType = "image/png"),
+                    )
+                    assertFalse(
+                        "Memory put after concurrent purge must be fenced",
+                        store.putMemory(key, CachedDecodedMedia.Svg("<svg/>", byteCount = 16)),
+                    )
+                }
+            }
+            runCurrent()
+            store.purgeEnvironment("env-fenced")
+            gate.complete(Unit)
+            flight.join()
+
+            assertNull(store.getDisk(key))
+            assertNull(store.getMemory(key))
+            assertEquals("Staged .part file must be aborted on fenced commit", 1, backend.abortedParts.size)
+
+            // P1-4: redundant removeDisk calls for same env deduplicate Rust purgeEnvironment calls.
+            store.putDiskBytes("avatar-bytes:ns:env-dedup|/api/bots/avatars/a.png", byteArrayOf(5, 6))
+            store.removeDisk("avatar-bytes:ns:env-dedup|/api/bots/avatars/a.png")
+            store.removeDisk("avatar-bytes:ns:env-dedup|/api/bots/avatars/b.png")
+            assertEquals(1, backend.purgedEnvs.count { it == "env-dedup" })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test
