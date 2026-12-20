@@ -65,11 +65,49 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
         state.selectModel(id: "gpt-hidden")
         XCTAssertEqual(state.config.modelID, "gpt-6-luna")
 
+        // Unhiding a catalog-hidden model makes it visible & selectable even after leaving Manage hidden models.
+        state.toggleHidden(modelID: "gpt-hidden")
+        XCTAssertFalse(state.isHidden(models[2]))
+        XCTAssertFalse(state.isInert(models[2]))
+
         // Toggling hidden on a visible model hides it once Manage hidden models turns off.
         state.toggleHidden(modelID: "gpt-route")
         XCTAssertTrue(state.isHidden(models[4]))
         state.manageHidden = false
+        XCTAssertTrue(state.visibleModels.contains(where: { $0.id == "gpt-hidden" }))
         XCTAssertFalse(state.visibleModels.contains(where: { $0.id == "gpt-route" }))
+        state.selectModel(id: "gpt-hidden")
+        XCTAssertEqual(state.config.modelID, "gpt-hidden")
+    }
+
+    func testCatalogParserReadsSubProviderIntoSubtitle() {
+        let store = LiveHostCatalogStore()
+        store.updateProviders(
+            from: [
+                "providers": [
+                    [
+                        "instanceId": "opencode",
+                        "driver": "opencode",
+                        "displayName": "OpenCode",
+                        "models": [
+                            [
+                                "slug": "openai/gpt-6-luna",
+                                "name": "GPT-6 Luna",
+                                "subProvider": "OpenRouter",
+                                "isLegacy": true,
+                                "isHidden": true,
+                            ],
+                        ],
+                    ],
+                ],
+            ],
+            environmentID: "mac-studio"
+        )
+        let parsed = store.liveModelsByEnvironment()["mac-studio"]?.models ?? []
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed[0].subtitle, "OpenRouter")
+        XCTAssertTrue(parsed[0].isLegacy)
+        XCTAssertTrue(parsed[0].isHidden)
     }
 
     func testPickerSessionReconcilePreservesFilterTogglesAndHiddenIDs() {
@@ -234,7 +272,14 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
 
     func testHistorySearchViewModelScopeRetryAndPreviewClient() async throws {
         let preview = PreviewGoatCoreClient()
-        XCTAssertNotNil(ThreadHistorySearchClientResolver.resolve(preview))
+        let resolvedPreview = try XCTUnwrap(ThreadHistorySearchClientResolver.resolve(preview))
+        let previewHits = try await resolvedPreview.searchThreadHistory(
+            environmentID: "mac-studio",
+            threadID: "thr-ios-scaffold",
+            query: "the",
+            scope: .all
+        )
+        XCTAssertFalse(previewHits.hits.isEmpty)
 
         let hit = HistorySearchHit(
             threadId: "thr-1",
@@ -281,11 +326,13 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
 
         try assertRenders(
             HistorySearchSheetView(viewModel: vm, onClose: {}, onOpenHit: { _, _ in })
+                .environment(\.threadFeedStaticRendering, true)
                 .frame(width: 390, height: 640),
             palette: .light
         )
         try assertRenders(
             HistorySearchSheetView(viewModel: vm, onClose: {}, onOpenHit: { _, _ in })
+                .environment(\.threadFeedStaticRendering, true)
                 .frame(width: 390, height: 640),
             palette: .dark
         )
@@ -294,6 +341,7 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
     // MARK: - 6. Inline Pending Approval & Pending Question Cards
 
     func testApprovalNoLongerOpenErrorClassificationAndRendering() throws {
+        XCTAssertTrue(ThreadDetailViewModel.isApprovalNoLongerOpenError(GoatCoreError.rpcFailure(message: "request_not_found")))
         XCTAssertTrue(ThreadDetailViewModel.isApprovalNoLongerOpenError(GoatCoreError.rpcFailure(message: "Request is no longer open")))
         XCTAssertTrue(ThreadDetailViewModel.isApprovalNoLongerOpenError(GoatCoreError.rpcFailure(message: "request_not_open")))
         XCTAssertFalse(ThreadDetailViewModel.isApprovalNoLongerOpenError(GoatCoreError.rpcFailure(message: "Network timed out")))

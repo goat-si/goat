@@ -52,9 +52,13 @@ public struct ComposerPickerSession: Sendable, Equatable {
         favorites.formUnion(extras.favoriteModelIDs)
         var hidden = state.extras.hiddenModelIDs
         hidden.formUnion(extras.hiddenModelIDs)
+        var unhidden = state.extras.unhiddenModelIDs
+        unhidden.formUnion(extras.unhiddenModelIDs)
+        unhidden.subtract(hidden)
         var merged = extras
         merged.favoriteModelIDs = favorites
         merged.hiddenModelIDs = hidden
+        merged.unhiddenModelIDs = unhidden
         var next = ComposerPickerState(
             models: models,
             config: config,

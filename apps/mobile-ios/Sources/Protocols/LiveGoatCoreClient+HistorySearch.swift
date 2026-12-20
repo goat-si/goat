@@ -27,7 +27,8 @@ extension LiveGoatCoreClient: ThreadHistorySearchClient {
         let rawJSON = try await performCanonicalRPC(
             environmentID: envID,
             method: "search_threads",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
         )
         return try HistorySearchWire.parseResponseJSON(rawJSON)
     }

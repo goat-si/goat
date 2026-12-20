@@ -79,8 +79,9 @@ extension PreviewGoatCoreClient: ThreadHistorySearchClient {
                 candidateThreadIDs = Array(messagesByThreadID.keys).sorted()
             }
             var results: [HistorySearchHit] = []
+            let allThreads = snapshot.threads + page2Threads + Array(sideChatChildByParentID.values) + agentChildren.all
             for tid in candidateThreadIDs {
-                let summary = threads.first(where: { $0.id == tid })
+                let summary = allThreads.first(where: { $0.id == tid })
                 let title = summary?.title ?? tid
                 if scope == .all, title.localizedCaseInsensitiveContains(trimmed) {
                     results.append(HistorySearchHit(

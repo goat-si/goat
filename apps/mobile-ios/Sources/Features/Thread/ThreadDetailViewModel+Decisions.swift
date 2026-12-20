@@ -40,11 +40,12 @@ extension ThreadDetailViewModel {
         }
     }
 
-    /// RN `isApprovalRequestNoLongerOpen` (`PendingApprovalCard.tsx:166`): detects host refusal when another device
-    /// or the agent already settled the request.
+    /// RN `isApprovalRequestNoLongerOpen` (`PendingApprovalCard.tsx:166`, `REQUEST_NO_LONGER_OPEN = "request_not_found"`):
+    /// detects host refusal when another device or the agent already settled the request.
     static func isApprovalNoLongerOpenError(_ error: any Error) -> Bool {
         let message = error.localizedDescription.lowercased()
-        return message.contains("no longer open")
+        return message.contains("request_not_found")
+            || message.contains("no longer open")
             || message.contains("already resolved")
             || message.contains("request_not_open")
             || message.contains("not_pending")

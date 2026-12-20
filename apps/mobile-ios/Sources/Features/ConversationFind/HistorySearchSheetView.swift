@@ -5,6 +5,7 @@ import SwiftUI
 /// capsule scope chips ("This thread" / "Subtree" / "All chats"), status notices, and scrollable hit rows.
 public struct HistorySearchSheetView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.threadFeedStaticRendering) private var staticRendering
     @Bindable public var viewModel: HistorySearchViewModel
     public let onClose: () -> Void
     public let onOpenHit: (HistorySearchHit, String) -> Void
@@ -65,23 +66,32 @@ public struct HistorySearchSheetView: View {
         }
     }
 
+    @ViewBuilder
     private var searchField: some View {
-        TextField(
-            "Search past messages",
-            text: Binding(
-                get: { viewModel.query },
-                set: { viewModel.updateQuery($0) }
-            )
-        )
+        Group {
+            if staticRendering {
+                Text(viewModel.query.isEmpty ? "Search past messages" : viewModel.query)
+                    .foregroundStyle(viewModel.query.isEmpty ? palette.foregroundMuted.color : palette.foreground.color)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                TextField(
+                    "Search past messages",
+                    text: Binding(
+                        get: { viewModel.query },
+                        set: { viewModel.updateQuery($0) }
+                    )
+                )
+                .foregroundStyle(palette.foreground.color)
+                .textFieldStyle(.plain)
+                .focused($isQueryFocused)
+                .autocorrectionDisabled(true)
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .submitLabel(.search)
+                #endif
+            }
+        }
         .font(.system(size: 16))
-        .foregroundStyle(palette.foreground.color)
-        .textFieldStyle(.plain)
-        .focused($isQueryFocused)
-        .autocorrectionDisabled(true)
-        #if os(iOS)
-        .textInputAutocapitalization(.never)
-        .submitLabel(.search)
-        #endif
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(minHeight: GoatTokens.Layout.minTouchTarget)

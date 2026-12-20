@@ -48,10 +48,17 @@ public struct ComposerModelTraits: Sendable, Equatable, Hashable {
 public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
     public var favoriteModelIDs: Set<String>
     public var hiddenModelIDs: Set<String>
+    /// Catalog-hidden models explicitly shown again by the person in "Manage hidden models".
+    public var unhiddenModelIDs: Set<String>
 
-    public init(favoriteModelIDs: Set<String> = [], hiddenModelIDs: Set<String> = []) {
+    public init(
+        favoriteModelIDs: Set<String> = [],
+        hiddenModelIDs: Set<String> = [],
+        unhiddenModelIDs: Set<String> = []
+    ) {
         self.favoriteModelIDs = favoriteModelIDs
         self.hiddenModelIDs = hiddenModelIDs
+        self.unhiddenModelIDs = unhiddenModelIDs
     }
 }
 
@@ -166,7 +173,9 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public func isHidden(_ model: ComposerModelOption) -> Bool {
-        model.isHidden || extras.hiddenModelIDs.contains(model.id)
+        if extras.hiddenModelIDs.contains(model.id) { return true }
+        if extras.unhiddenModelIDs.contains(model.id) { return false }
+        return model.isHidden
     }
 
     /// RN `PickerModelRow` (`ThreadSettingsModelStage.tsx:151`): unavailable or hidden models cannot be picked.
@@ -248,9 +257,22 @@ public struct ComposerPickerState: Sendable, Equatable {
     }
 
     public mutating func toggleHidden(modelID: String) {
+        let catalogHidden = models.first(where: { $0.id == modelID })?.isHidden ?? false
+        let currentlyHidden: Bool
         if extras.hiddenModelIDs.contains(modelID) {
-            extras.hiddenModelIDs.remove(modelID)
+            currentlyHidden = true
+        } else if extras.unhiddenModelIDs.contains(modelID) {
+            currentlyHidden = false
         } else {
+            currentlyHidden = catalogHidden
+        }
+        if currentlyHidden {
+            extras.hiddenModelIDs.remove(modelID)
+            if catalogHidden {
+                extras.unhiddenModelIDs.insert(modelID)
+            }
+        } else {
+            extras.unhiddenModelIDs.remove(modelID)
             extras.hiddenModelIDs.insert(modelID)
         }
     }

@@ -128,7 +128,9 @@ final class LiveHostCatalogStore: @unchecked Sendable {
                     ?? (rawModel["supportsReasoningEffort"] as? Bool)
                     ?? optionDescriptors.contains(where: ComposerProviderOptions.isReasoning)
                 let isDefault = (rawModel["isDefault"] as? Bool) ?? false
-                let subtitle = Self.nonEmpty(rawModel["subtitle"]) ?? Self.nonEmpty(rawModel["subProviderLabel"])
+                let subtitle = Self.nonEmpty(rawModel["subProvider"])
+                    ?? Self.nonEmpty(rawModel["subtitle"])
+                    ?? Self.nonEmpty(rawModel["subProviderLabel"])
                 let isLegacy = (rawModel["isLegacy"] as? Bool) ?? false
                 let isHidden = (rawModel["isHidden"] as? Bool) ?? false
                 let canHide = (rawModel["canHide"] as? Bool) ?? true
