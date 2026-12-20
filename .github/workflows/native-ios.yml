@@ -1,16 +1,11 @@
 name: Native iOS
 
-# Fast compile and unit-test check for the native iOS app's SwiftPM package (apps/mobile-ios, no dependencies; every
-# source except the @main app shell in Sources/AppEntry, which Package.swift excludes; owner CI policy 2026-12-19).
-# It lives outside ci.yml because ci.yml runs only for pull requests into goat2/main, while native pull requests also
-# target native trunk branches (a pull request gets the job once its base branch contains this file, since
-# pull_request runs the workflow from the merge commit); the workflow-level paths filter starts no runner when the app
-# is untouched.
-# pull_request, never pull_request_target: the job builds pull request code, so it runs with the pull request's
-# read-only token and no secrets, and no pull request text reaches a shell. Drafts skip until ready_for_review or a
-# ci:run/ci:full label, like the ci.yml fast checks; no other label event runs or cancels a build.
-# Runner: GitHub-hosted xcode-27 (arm64, macOS 27) with Xcode pinned below; never lidge or mac-studio. No cache: the
-# package has no dependencies and a cold run fits the budget.
+# Native iOS CI (owner CI policy 2026-12-20):
+# - Default pull requests run a ~10s Linux static check (project.yml, Localizable.xcstrings, Swift/project hygiene)
+#   to avoid 10x macOS runner billing on every push.
+# - Full SwiftPM build + tests + iOS Simulator compile (`xcode-27`) is strictly opt-in via `ci:mobile` / `ci:full`
+#   labels or manual `workflow_dispatch` (matching ci.yml's PR Mobile / PR Web / PR Rust tests policy).
+# pull_request, never pull_request_target: read-only token, no secrets, no untrusted PR text in shell.
 
 on:
   pull_request:
@@ -29,6 +24,44 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  ios-fast-static:
+    name: Native iOS fast static check
+    # Runs on non-draft PRs (or draft PRs with ci:run/ci:mobile/ci:full) on cheap ubuntu-latest (0 macOS minutes).
+    if: ${{ github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && (github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify project.yml, Localizable.xcstrings, and Swift hygiene
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'CHECK'
+          import json
+          from pathlib import Path
+
+          # 1. project.yml sanity (targets & standalone native identity intact)
+          proj = Path("apps/mobile-ios/project.yml").read_text(encoding="utf-8")
+          for marker in ("GOAT2Native:", "si.goat.goat2.native", "CURRENT_PROJECT_VERSION:"):
+              assert marker in proj, f"missing {marker} in apps/mobile-ios/project.yml"
+
+          # 2. Localizable.xcstrings JSON integrity
+          xcstrings = Path("apps/mobile-ios/Resources/Localizable.xcstrings")
+          if xcstrings.exists():
+              data = json.loads(xcstrings.read_text(encoding="utf-8"))
+              strings = data.get("strings", {})
+              assert isinstance(strings, dict) and len(strings) > 0, "Localizable.xcstrings has no strings"
+
+          # 3. Package.swift present
+          assert Path("apps/mobile-ios/Package.swift").is_file(), "missing apps/mobile-ios/Package.swift"
+          print(f"native-ios fast static check OK (xcstrings={len(strings) if xcstrings.exists() else 0})")
+          CHECK
+          git diff --check HEAD^1..HEAD -- apps/mobile-ios
+
   ios:
     name: Native iOS build and tests (opt-in)
     # Opt-in on pull requests (matches ci.yml PR Mobile / PR Web / PR Rust tests compression policy):

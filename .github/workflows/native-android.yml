@@ -37,6 +37,43 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  android-fast-compile:
+    name: Native Android fast compile
+    # Default fast PR check (~1-2m on ubuntu-latest): compiles previewDebug Kotlin only (skips APK packaging & 6,800+
+    # multi-flavor Robolectric tests unless opted in via `ci:mobile` / `ci:full`).
+    if: ${{ github.event_name == 'pull_request' && !(github.event.pull_request.user.login == 'dependabot[bot]' && vars.DEPENDABOT_PAUSED == 'true') && (github.event.action != 'labeled' || ((github.event.label.name == 'ci:run' || github.event.label.name == 'ci:mobile' || github.event.label.name == 'ci:full') && (github.event.pull_request.draft || github.event.pull_request.user.login == 'dependabot[bot]'))) && (!github.event.pull_request.draft || contains(github.event.pull_request.labels.*.name, 'ci:run') || contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !(contains(github.event.pull_request.labels.*.name, 'ci:mobile') || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/mobile-android
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Restore Gradle cache
+        id: gradle-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            !~/.gradle/caches/build-cache-*
+          key: native-android-gradle-${{ runner.os }}-${{ hashFiles('apps/mobile-android/**/*.gradle.kts', 'apps/mobile-android/gradle/libs.versions.toml', 'apps/mobile-android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: native-android-gradle-${{ runner.os }}-
+
+      - name: Compile previewDebug Kotlin
+        run: >-
+          ./gradlew --no-daemon --stacktrace
+          '-Dorg.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8' '-Pkotlin.daemon.jvmargs=-Xmx4g'
+          :app:compilePreviewDebugKotlin
+
   android:
     name: Native Android build and tests (opt-in)
     # Opt-in on pull requests (matches ci.yml PR Mobile / PR Web / PR Rust tests compression policy):
