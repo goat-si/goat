@@ -3,14 +3,21 @@ package si.goat.mobile
 import android.graphics.Bitmap
 import android.os.Looper
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.platform.ComposeView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -56,9 +63,12 @@ import si.goat.mobile.features.goatbotfull.GoatBotDelivery
 import si.goat.mobile.features.goatbotfull.GoatBotEntry
 import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
 import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
+import si.goat.mobile.features.goatbotfull.GoatBotProposal
+import si.goat.mobile.features.goatbotfull.GoatBotProposalStatus
 import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
 import si.goat.mobile.features.media.MediaDiskLruCache
 import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.botAvatarBitmapCacheKey
 import si.goat.mobile.features.media.decodeBoundedAndroidBitmapFromFile
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
@@ -188,6 +198,53 @@ class PerfFBotsAndImagesTest {
         assertFalse(
             "GoatBotTranscript must not take the entire GoatBotFullUiState (leaks composer/streaming/nowMillis)",
             Regex("""private\s+fun\s+GoatBotTranscript\s*\([^)]*\bstate:\s*GoatBotFullUiState\b""").containsMatchIn(chatSrc),
+        )
+
+        // Exact proposal expiry semantics without wall-clock churn: a proposal expired 500 ms ago
+        // must evaluate as expired (not floored down to the prior minute), and ticks before expiry
+        // must not mutate transcriptState.
+        val expiryMs = 1_770_000_120_500L
+        val proposal = GoatBotProposal(
+            proposalId = "prop-1",
+            name = "Nightly check",
+            purpose = "Summarize PRs",
+            why = "Save time",
+            instructions = "Check open PRs",
+            status = GoatBotProposalStatus.PENDING,
+            expiresAtMillis = expiryMs,
+        )
+        var propClock = expiryMs - 10_000L
+        val propSnap = GoatBotFullSnapshot(
+            botName = "GOAT",
+            machineName = "Mac Studio",
+            isOnline = true,
+            entries = listOf(GoatBotEntry.Proposal("p-1", propClock - 1_000L, proposal)),
+            routines = emptyList(),
+        )
+        val propVm = GoatBotFullViewModel(service = PreviewGoatBotFullService(propSnap), clock = { propClock })
+        propVm.load()
+        advanceTimeBy(50)
+        runCurrent()
+        val openTranscript = propVm.transcriptState.value
+        assertTrue("Proposal must be open before expiry", proposal.isOpen(openTranscript.proposalNowMillis))
+
+        propClock = expiryMs - 1_000L
+        propVm.load()
+        advanceTimeBy(50)
+        runCurrent()
+        assertEquals(
+            "Sub-expiry wall-clock ticks must not churn transcriptState",
+            openTranscript,
+            propVm.transcriptState.value,
+        )
+
+        propClock = expiryMs + 500L
+        propVm.load()
+        advanceTimeBy(50)
+        runCurrent()
+        assertFalse(
+            "Proposal expired 500ms ago must evaluate as expired immediately (never floored to previous minute)",
+            proposal.isOpen(propVm.transcriptState.value.proposalNowMillis),
         )
     }
 
@@ -437,8 +494,9 @@ class PerfFBotsAndImagesTest {
 
         var mounted by mutableStateOf(true)
         val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val composeHost = IsolatedComposeHost(controller.get())
         try {
-            controller.get().setContent {
+            composeHost.setContent {
                 GoatNativeTheme {
                     CompositionLocalProvider(
                         LocalRichContentScope provides scope,
@@ -453,27 +511,34 @@ class PerfFBotsAndImagesTest {
                     }
                 }
             }
-            val looper = shadowOf(Looper.getMainLooper())
-            repeat(10) { looper.idleFor(Duration.ofMillis(16)) }
-            looper.idle()
+            composeHost.pumpFrames(8)
             assertEquals(1, attachmentLoads.get())
             assertEquals(1, markdownLoads.get())
 
             // Simulate LazyColumn scroll-off and scroll-back.
             mounted = false
-            repeat(6) { looper.idleFor(Duration.ofMillis(16)) }
-            looper.idle()
+            composeHost.pumpFrames(6)
 
             mounted = true
-            repeat(10) { looper.idleFor(Duration.ofMillis(16)) }
-            looper.idle()
+            composeHost.pumpFrames(8)
 
             assertEquals("Scroll-back must hit unified cache without re-fetching attachment RPC", 1, attachmentLoads.get())
             assertEquals("Scroll-back must hit unified cache without re-fetching markdown image RPC", 1, markdownLoads.get())
         } finally {
+            composeHost.close()
             controller.pause().stop().destroy()
             shadowOf(Looper.getMainLooper()).idle()
         }
+
+        // Avatar cache keys must separate decode size buckets and isolate per-ViewModel loaders.
+        val smallKey = botAvatarBitmapCacheKey("env-1", "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png", 64)
+        val largeKey = botAvatarBitmapCacheKey("env-1", "/api/bots/avatars/av_0123456789abcdef0123456789abcdef.png", 192)
+        assertFalse("Small and large avatar sizes must not share one L1 cache key", smallKey == largeKey)
+        val sheetSrc = mainSource("features/goatbotfull/GoatBotHomeSheet.kt")
+        assertTrue(
+            "GoatBotFaceMark must scope cache key by loader identity (not FunctionReference.hashCode)",
+            sheetSrc.contains("System.identityHashCode(loadAvatarImage)"),
+        )
 
         // Verify DecodedMedia.Raster does not retain raw ByteArray fields on the data class when decoded via loadAndDecodeMedia.
         val gallerySrc = mainSource("features/richcontent/media/MediaImageGalleryDialog.kt")
@@ -576,5 +641,43 @@ class PerfFBotsAndImagesTest {
         assertNull(decodeBase64Strict(""))
         assertNull(decodeBase64Strict("abcde"))
         assertNull(decodeBase64Strict("!!!!"))
+    }
+
+    private class IsolatedComposeHost(val activity: ComponentActivity) {
+        private val frameClock = BroadcastFrameClock()
+        private val parentJob = Job()
+        private val scope = CoroutineScope(parentJob + Dispatchers.Unconfined + frameClock)
+        private val recomposer = Recomposer(scope.coroutineContext)
+        private var frameTimeNanos = 0L
+
+        init {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                recomposer.runRecomposeAndApplyChanges()
+            }
+        }
+
+        fun setContent(content: @Composable () -> Unit) {
+            val view = ComposeView(activity).apply {
+                setParentCompositionContext(recomposer)
+                setContent(content)
+            }
+            activity.setContentView(view)
+            pumpFrames()
+        }
+
+        fun pumpFrames(count: Int = 6) {
+            val looper = shadowOf(Looper.getMainLooper())
+            repeat(count) {
+                Snapshot.sendApplyNotifications()
+                frameTimeNanos += 16_000_000L
+                frameClock.sendFrame(frameTimeNanos)
+                looper.idle()
+            }
+        }
+
+        fun close() {
+            recomposer.cancel()
+            parentJob.cancel()
+        }
     }
 }

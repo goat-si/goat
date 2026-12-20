@@ -139,6 +139,7 @@ private fun GoatBotChatScreenContent(
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
+    val avatarLoader: suspend (String) -> ByteArray? = remember(viewModel) { { url -> viewModel.loadAvatarImage(url) } }
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is GoatBotLoadState.Idle) {
             viewModel.load()
@@ -161,6 +162,7 @@ private fun GoatBotChatScreenContent(
             state = state,
             botName = botName,
             viewModel = viewModel,
+            loadAvatarImage = avatarLoader,
             onDismiss = viewModel::closeHomeSheet,
             onEditBot = if (headerVis.showEditBot) {
                 {
@@ -211,7 +213,7 @@ private fun GoatBotChatScreenContent(
             avatarColor = snapshot?.avatarColor,
             avatarImageUrl = snapshot?.avatarImageUrl,
             avatarCrop = snapshot?.avatarCrop,
-            loadAvatarImage = viewModel::loadAvatarImage,
+            loadAvatarImage = avatarLoader,
             visibility = headerVis,
             switchingChat = state.isSwitchingChat,
             onBack = onBack,
@@ -246,7 +248,7 @@ private fun GoatBotChatScreenContent(
                     botName = botName,
                     onSelectStarter = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
                     onRetry = viewModel::load,
-                    loadAvatarImage = viewModel::loadAvatarImage,
+                    loadAvatarImage = avatarLoader,
                 )
             } else {
                 GoatBotTranscript(
@@ -255,7 +257,7 @@ private fun GoatBotChatScreenContent(
                     botName = botName,
                     focusedEntryId = selectedMatchEntryId,
                     onLoadOlderHistory = viewModel::loadOlderHistory,
-                    loadAvatarImage = viewModel::loadAvatarImage,
+                    loadAvatarImage = avatarLoader,
                     onOpenArtifact = onOpenArtifact,
                     onAnswer = viewModel::answerQuestion,
                     onRespond = viewModel::respondToApproval,

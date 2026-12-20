@@ -51,11 +51,11 @@ internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, w
     client: GoatBotRosterClient? = null, environmentId: String? = null) {
     val context = LocalContext.current
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
-    val avatarCacheKey = remember(client, environmentId, bot.avatarImageUrl) {
+    val avatarCacheKey = remember(client, environmentId, bot.avatarImageUrl, targetPx) {
         val url = bot.avatarImageUrl
         if (client != null && environmentId != null && url != null) {
             UnifiedMediaCache.initCacheDir(context.applicationContext.cacheDir)
-            "${System.identityHashCode(client)}:${botAvatarBitmapCacheKey(environmentId, url)}"
+            "${System.identityHashCode(client)}:${botAvatarBitmapCacheKey(environmentId, url, targetPx)}"
         } else {
             null
         }

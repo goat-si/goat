@@ -514,8 +514,10 @@ internal fun attachmentMediaCacheKey(environmentId: String, threadId: String?, a
 internal fun markdownImageCacheKey(environmentId: String, threadId: String?, source: String): String =
     "md:${environmentId.trim()}:${threadId.orEmpty().trim()}:${source.trim()}"
 
-internal fun botAvatarBitmapCacheKey(environmentId: String?, url: String): String =
-    "avatar:${environmentId.orEmpty().trim()}:${url.trim()}"
+internal fun botAvatarBitmapCacheKey(environmentId: String?, url: String, targetPx: Int = 0): String {
+    val suffix = if (targetPx > 0) "@${bucketDecodeWidthPx(targetPx)}" else ""
+    return "avatar:${environmentId.orEmpty().trim()}:${url.trim()}$suffix"
+}
 
 internal fun mediaStudioTileCacheKey(environmentId: String, path: String, targetWidthPx: Int): String =
     "studio:${environmentId.trim()}:${mediaBitmapCacheKey(path, targetWidthPx)}"

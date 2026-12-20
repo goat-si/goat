@@ -97,10 +97,10 @@ internal fun GoatBotFaceMark(
 ) {
     val colors = GoatTheme.colors
     val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
-    val cacheKey = remember(avatarImageUrl, loadAvatarImage) {
+    val cacheKey = remember(avatarImageUrl, loadAvatarImage, targetPx) {
         val url = avatarImageUrl?.takeIf { it.isNotBlank() }
         if (url != null && loadAvatarImage != null) {
-            "${loadAvatarImage.hashCode()}:${botAvatarBitmapCacheKey(null, url)}"
+            "${System.identityHashCode(loadAvatarImage)}:${botAvatarBitmapCacheKey(null, url, targetPx)}"
         } else null
     }
     val cached = remember(cacheKey) {
@@ -194,6 +194,7 @@ internal fun GoatBotHomeSheet(
     state: GoatBotFullUiState,
     botName: String,
     viewModel: GoatBotFullViewModel,
+    loadAvatarImage: suspend (String) -> ByteArray? = remember(viewModel) { { url -> viewModel.loadAvatarImage(url) } },
     onDismiss: () -> Unit,
     onEditBot: (() -> Unit)? = null,
     onNewRoutine: (() -> Unit)? = null,
@@ -280,7 +281,7 @@ internal fun GoatBotHomeSheet(
                             avatarColor = snapshot?.avatarColor,
                             avatarImageUrl = snapshot?.avatarImageUrl,
                             avatarCrop = snapshot?.avatarCrop,
-                            loadAvatarImage = viewModel::loadAvatarImage,
+                            loadAvatarImage = loadAvatarImage,
                         )
                         Text(
                             text = botName,
