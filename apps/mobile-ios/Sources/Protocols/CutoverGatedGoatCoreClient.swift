@@ -542,3 +542,84 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.loadThreadChrome(threadID: threadID)
     }
 }
+
+extension CutoverGatedGoatCoreClient: GoatArtifactsClientProtocol {
+    public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
+        try await ensureCutoverAllowed(operation: "listing artifacts")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).listArtifacts(machineID: machineID)
+    }
+
+    public func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "loading artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).getArtifact(
+            machineID: machineID,
+            artifactID: artifactID
+        )
+    }
+
+    public func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
+        try await ensureCutoverAllowed(operation: "reading artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).readArtifactText(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version
+        )
+    }
+
+    public func setArtifactPinned(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        pinned: Bool
+    ) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "updating artifact pin")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).setArtifactPinned(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            pinned: pinned
+        )
+    }
+
+    public func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "renaming artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).renameArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            title: title
+        )
+    }
+
+    public func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "updating artifact bookmark")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).setArtifactStarred(
+            machineID: machineID,
+            artifactID: artifactID,
+            starred: starred
+        )
+    }
+
+    public func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {
+        try await ensureCutoverAllowed(operation: "deleting artifact")
+        try await GoatLibraryClientResolver.resolveArtifacts(underlying).deleteArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            expectedVersion: expectedVersion
+        )
+    }
+
+    public func restoreArtifact(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        expectedVersion: Int
+    ) async throws -> ArtifactWrite {
+        try await ensureCutoverAllowed(operation: "restoring artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).restoreArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            expectedVersion: expectedVersion
+        )
+    }
+}

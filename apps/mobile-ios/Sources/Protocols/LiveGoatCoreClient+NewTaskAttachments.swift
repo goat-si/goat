@@ -56,7 +56,28 @@ extension LiveGoatCoreClient {
         attachment: ComposerAttachmentItem,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws -> NewTaskUploadedAttachment {
-        let envID = try requireExplicitEnvironmentID(transportEnvironmentId)
+        let uploaded = try await uploadComposerAttachment(
+            transportEnvironmentID: transportEnvironmentId,
+            threadID: nil,
+            attachment: attachment,
+            progress: progress
+        )
+        return NewTaskUploadedAttachment(
+            id: attachment.id,
+            uploadedAttachmentId: uploaded.metadata.id,
+            transportEnvironmentId: uploaded.transportEnvironmentID,
+            fileName: uploaded.metadata.name,
+            mimeType: uploaded.metadata.mimeType
+        )
+    }
+
+    func uploadComposerAttachment(
+        transportEnvironmentID: String,
+        threadID: String?,
+        attachment: ComposerAttachmentItem,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> (transportEnvironmentID: String, metadata: UploadedAttachmentWireMetadata, localPreviewData: Data?) {
+        let envID = try requireExplicitEnvironmentID(transportEnvironmentID)
         guard let machine = lock.withLock({ pairedMachines[envID] }) else {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
@@ -66,7 +87,7 @@ extension LiveGoatCoreClient {
         let classified = try Self.classifyAttachmentUpload(attachment: attachment, sizeBytes: sizeBytes)
 
         progress(0.05)
-        let uploadSpec: [String: Any] = [
+        var uploadSpec: [String: Any] = [
             "attachment": [
                 "type": classified.wireType,
                 "name": classified.name,
@@ -74,6 +95,9 @@ extension LiveGoatCoreClient {
                 "sizeBytes": sizeBytes,
             ]
         ]
+        if let rawThreadID = threadID?.trimmingCharacters(in: .whitespacesAndNewlines), !rawThreadID.isEmpty {
+            uploadSpec["threadId"] = rawThreadID
+        }
         let raw = try await performCanonicalRPC(
             environmentID: envID,
             method: "create_attachment_upload_url",
@@ -147,13 +171,10 @@ extension LiveGoatCoreClient {
         lock.withLock {
             uploadedAttachmentsByKey[Self.uploadedAttachmentKey(environmentID: envID, attachmentID: resolvedID)] = metadata
         }
-        return NewTaskUploadedAttachment(
-            id: attachment.id,
-            uploadedAttachmentId: resolvedID,
-            transportEnvironmentId: envID,
-            fileName: resolvedName,
-            mimeType: resolvedMimeType
-        )
+        let previewData: Data? = (resolvedType == "image" || ComposerAttachmentPresentation.isImageAttachment(attachment))
+            ? fileData
+            : nil
+        return (transportEnvironmentID: envID, metadata: metadata, localPreviewData: previewData)
     }
 
     func cachedUploadedAttachmentMetadata(
@@ -213,8 +234,12 @@ extension LiveGoatCoreClient {
         guard sizeBytes >= 1 else {
             throw GoatCoreError.rpcFailure(message: "Cannot upload an empty attachment.")
         }
-        let lowerMime = normalizedMime.lowercased()
-        let isContractImage = supportedImageWireMimeTypes.contains(lowerMime)
+        let inferredImageMime = ComposerAttachmentPresentation.inferredSupportedImageWireMimeType(
+            mimeType: normalizedMime,
+            fileName: trimmedName,
+            localURI: attachment.localURI
+        )
+        let isContractImage = inferredImageMime != nil && supportedImageWireMimeTypes.contains(inferredImageMime!)
         let maxSize = isContractImage ? maxImageUploadBytes : maxFileUploadBytes
         guard sizeBytes <= maxSize else {
             throw GoatCoreError.rpcFailure(message: "Attachment '\(trimmedName)' exceeds the host upload size limit.")
@@ -222,7 +247,7 @@ extension LiveGoatCoreClient {
         return (
             wireType: isContractImage ? "image" : "file",
             name: trimmedName,
-            mimeType: isContractImage ? lowerMime : normalizedMime
+            mimeType: inferredImageMime ?? normalizedMime
         )
     }
 

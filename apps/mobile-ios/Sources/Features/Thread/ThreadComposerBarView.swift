@@ -534,38 +534,8 @@ public struct ThreadComposerBarView: View {
     }
 
     private var stagedAttachmentsStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(viewModel.stagedAttachments) { item in
-                    HStack(spacing: 6) {
-                        Image(systemName: "doc")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(palette.iconMuted.color)
-                        Text(item.fileName)
-                            .font(GoatTokens.Typography.caption)
-                            .foregroundStyle(palette.foreground.color)
-                            .lineLimit(1)
-                        Button {
-                            viewModel.removeStagedAttachment(id: item.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(palette.iconMuted.color)
-                                .goatMinTouchTarget()
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove \(item.fileName)")
-                    }
-                    .padding(.leading, 10)
-                    .padding(.trailing, 2)
-                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                    .background(palette.recessedTray.color)
-                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-            .padding(.horizontal, ComposerCapsuleStyle.expandedEditorHorizontalPadding)
-            .padding(.top, 10)
-            .padding(.bottom, 2)
+        ComposerAttachmentStripView(attachments: viewModel.stagedAttachments) { id in
+            viewModel.removeStagedAttachment(id: id)
         }
     }
 }

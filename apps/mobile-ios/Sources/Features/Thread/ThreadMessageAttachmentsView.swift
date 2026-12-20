@@ -348,13 +348,14 @@ public struct ThreadMessageAttachmentsView: View {
             .frame(maxWidth: .infinity, maxHeight: fillSlot ? .infinity : nil)
             .clipped()
 
+            let canOpenPreview = entry.tapRoute != nil || (sentAttachmentLoader != nil && resolvedThreadRef != nil)
             if failed, sentAttachmentLoader != nil, resolvedThreadRef != nil {
                 Button(action: retry) {
                     tile.overlay(alignment: .bottom) { Text("Retry").font(.caption).padding(6) }
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Retry loading \(entry.title)")
-            } else if image != nil, entry.tapRoute != nil {
+            } else if image != nil, canOpenPreview {
                 Button { preview = entry.attachment } label: { tile }
                     .buttonStyle(.plain)
                     .accessibilityLabel(entry.accessibilityLabel)

@@ -363,19 +363,61 @@ extension LiveGoatCoreClient {
         dispatchMode: ComposerDispatchMode
     ) async throws -> ComposerDispatchResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
+        guard !trimmed.isEmpty || !attachments.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
         }
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+        let target = try resolveSentMediaTarget(scopedOrRawThreadID: threadID)
+        let envID = target.transportEnvironmentID
+        let rawThreadID = target.rawThreadID
+        let scoped = HostScopedThreadID.format(environmentID: target.threadEnvironmentID, threadID: rawThreadID)
         let resolvedConfig = configuration ?? lock.withLock { composerConfigByScopedThread[scoped] }
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
-        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON([
+
+        let isConnected = lock.withLock({ socketIDByEnv[envID] != nil })
+        if !attachments.isEmpty && !isConnected {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
+        }
+
+        var uploadedWire: [[String: Any]] = []
+        var optimisticAttachments: [ThreadMessageAttachment] = []
+        if !attachments.isEmpty {
+            uploadedWire.reserveCapacity(attachments.count)
+            optimisticAttachments.reserveCapacity(attachments.count)
+            let uploadThreadID: String? = target.remoteMachineWire == nil ? rawThreadID : nil
+            for item in attachments {
+                let uploaded = try await uploadComposerAttachment(
+                    transportEnvironmentID: envID,
+                    threadID: uploadThreadID,
+                    attachment: item,
+                    progress: { _ in }
+                )
+                uploadedWire.append(uploaded.metadata.wireDictionary())
+                optimisticAttachments.append(
+                    ThreadMessageAttachment(
+                        id: uploaded.metadata.id,
+                        kind: ThreadMessageAttachmentKind(rawType: uploaded.metadata.type),
+                        name: uploaded.metadata.name,
+                        mimeType: uploaded.metadata.mimeType,
+                        sizeBytes: Int(clamping: uploaded.metadata.sizeBytes),
+                        localPreviewData: uploaded.localPreviewData
+                    )
+                )
+            }
+        }
+
+        var payload: [String: Any] = [
             "threadId": rawThreadID,
             "text": trimmed,
             "mode": LiveGoatCoreClientProjections.wireInputMode(for: resolvedConfig, dispatchMode: dispatchMode),
-        ])
+        ]
+        if let machine = target.remoteMachineWire {
+            payload["machine"] = machine
+        }
+        if !uploadedWire.isEmpty {
+            payload["attachments"] = uploadedWire
+        }
+        let payloadJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
 
         _ = try bridge.enqueueOutbox(
             entryID: entryID,
@@ -396,9 +438,7 @@ extension LiveGoatCoreClient {
         }
 
         var resolvedMessageID = clientRequestID
-        var isConnected = false
-        if lock.withLock({ socketIDByEnv[envID] != nil }) {
-            isConnected = true
+        if isConnected {
             let rpcJSON = try await performCanonicalRPC(
                 environmentID: envID,
                 method: "send_input",
@@ -422,7 +462,8 @@ extension LiveGoatCoreClient {
             isStreaming: false,
             createdAt: now,
             updatedAt: now,
-            localTime: isConnected ? .now : .sending
+            localTime: isConnected ? .now : .sending,
+            attachments: optimisticAttachments
         )
         let runState: ComposerRunState = isConnected
             ? ComposerRunState(phase: .running, canSteer: true, canStop: true, queueCount: dispatchMode == .queue ? 1 : 0)
