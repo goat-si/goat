@@ -129,9 +129,9 @@ pub(super) fn classify_linux_lifted_refusal(
             RecoveryAction::UseDifferentTool,
         ),
         "linux_hyprland_plugin_abi" => (
-            "unavailable",
+            "unsupported",
             "The Hyprland agent input plugin is incompatible with Hyprland >= 0.57 (linux-hyprland-plugin-abi: legacy CWindow::getPID vs window->backend().pid()); nothing was sent. Rebuild the Hyprland plugin against Hyprland >= 0.57 (window->backend().pid()), or use AT-SPI element actions (app.observe()) or app.bringToFront().",
-            "helperUnavailable",
+            "backgroundUnavailable",
             RecoveryAction::UseDifferentTool,
         ),
         _ => (

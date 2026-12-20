@@ -352,7 +352,7 @@ impl CuaAppEngine {
                 .and_then(|r| r.get("code"))
                 .or_else(|| structured.get("code"))
                 .and_then(Value::as_str),
-            Some("emergency_stopped" | "aborted_by_user")
+            Some("emergency_stopped" | "aborted_by_user" | "input_cancelled")
         ) {
             let _ = self.trigger_embedded_daemon_emergency_stop(EMERGENCY_STOP_ESC_REASON);
             stopped = true;

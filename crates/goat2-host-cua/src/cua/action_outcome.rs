@@ -539,8 +539,8 @@ const REFUSAL_CODES: &[(&str, &str)] = &[
     ("computer_denylist_refused", "appNotAllowed"),
     ("hard_denied_app", "appNotAllowed"),
     ("inter_field_fresh_view_blocked", "staleElement"),
-    ("linux-hyprland-plugin-abi", "helperUnavailable"),
-    ("linux_hyprland_plugin_abi", "helperUnavailable"),
+    ("linux-hyprland-plugin-abi", "backgroundUnavailable"),
+    ("linux_hyprland_plugin_abi", "backgroundUnavailable"),
     // Tier 2 operational codes
     ("not_editable", "targetRefused"),
     ("input_busy", "busy"),

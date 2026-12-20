@@ -125,7 +125,8 @@ pub(crate) fn hide_reason_for_error_code(code: &str) -> Option<(CursorHideReason
         | "computer_use_emergency_stopped"
         | "phone_emergency_stopped"
         | "control_locked"
-        | "stale_control_epoch" => Some((CursorHideReason::Takeover, false)),
+        | "stale_control_epoch"
+        | "operator_only" => Some((CursorHideReason::Takeover, false)),
         "tainted_session" => Some((CursorHideReason::Takeover, true)),
         _ => None,
     }

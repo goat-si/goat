@@ -349,13 +349,13 @@ fn denylist_input_cancelled_fresh_view_and_hyprland_abi_are_pre_dispatch() {
         ),
         (
             "linux-hyprland-plugin-abi",
-            "helperUnavailable",
-            RetryClass::SameKey,
+            "backgroundUnavailable",
+            RetryClass::FixInput,
         ),
         (
             "linux_hyprland_plugin_abi",
-            "helperUnavailable",
-            RetryClass::SameKey,
+            "backgroundUnavailable",
+            RetryClass::FixInput,
         ),
     ] {
         assert!(

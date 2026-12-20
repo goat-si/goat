@@ -299,7 +299,10 @@ pub(super) fn classify_driver_error(
         if effect_undefined(structured)
             && !may_have_run()
             && (linux_lifted_code(structured) == Some(HYPRLAND_PLUGIN_ABI_CODE)
-                || is_hyprland_plugin_abi_prose(said.as_deref()))
+                || (matches!(
+                    driver_code,
+                    None | Some("background_unavailable" | "foreground_unavailable")
+                ) && is_hyprland_plugin_abi_prose(said.as_deref())))
         {
             return Some(classify_linux_lifted_refusal(
                 HYPRLAND_PLUGIN_ABI_CODE,
