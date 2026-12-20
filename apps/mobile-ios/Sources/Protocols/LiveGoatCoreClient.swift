@@ -15,6 +15,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     let identity: GoatAppIdentity
     let frames = LiveGoatCoreClientFrames()
     let historyPages = ThreadHistoryPageStore()
+    let fileTreeCache = LiveFileTreeCache()
+    let presenceAndPush = LivePresenceAndPushState()
+    var cachedDiffRefsByKey: [String: (from: String?, to: String?)] = [:]
     public let suspensionParticipant: NativeClientSuspensionParticipant
     let reconnectBaseDelaySeconds: TimeInterval
     let reconnectMaxDelaySeconds: TimeInterval
@@ -116,6 +119,12 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.onThreadChanged = { [weak self] envID, rawThreadID in
             self?.notifyThreadChanged(environmentID: envID, rawThreadID: rawThreadID)
+        }
+        frames.onPushTargetUpdated = { [weak self] envID, target in
+            self?.handlePushTargetAdvertised(environmentID: envID, target: target)
+        }
+        frames.onNotificationDismissed = { [weak self] envID, socketID, event in
+            self?.handleNotificationDismissedFrame(environmentID: envID, socketID: socketID, event: event)
         }
         bridge.setInboundFrameHandler { [weak self] envID, socketID, rawJSON in
             guard let self else { return }
@@ -282,6 +291,8 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
         }
         frames.clearEnvironment(id)
         historyPages.clearEnvironment(id)
+        fileTreeCache.clearEnvironment(id)
+        presenceAndPush.clearEnvironment(id)
         lock.withLock {
             // If activeMachineID pointed to a fleet peer whose only transport was the removed hub, reset it.
             if let active = activeMachineID, pairedMachines[active] == nil,
@@ -542,6 +553,9 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
     }
 
     public func searchThreads(query: ThreadSearchQuery) async throws -> ThreadPageResult {
+        if let serverResult = await searchThreadsViaServerIfAvailable(query: query) {
+            return serverResult
+        }
         let liveThreads = frames.liveThreads(environmentID: query.machineID)
         var threads: [ThreadSummary]
         if !liveThreads.isEmpty {

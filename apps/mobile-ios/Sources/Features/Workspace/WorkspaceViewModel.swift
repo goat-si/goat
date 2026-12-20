@@ -26,6 +26,8 @@ public final class WorkspaceViewModel {
     public let threadBoardService: (any ThreadBoardServiceProtocol)?
     /// The GOAT account calls behind the pairing page's account card, when the client serves them (`GoatCloudAccountProviding`).
     public let cloudAccountClient: (any CloudAccountClient)?
+    /// Live host-backed QR approval client when the client serves it (`GoatQrApprovalProviding`).
+    public let qrApprovalClient: (any QrApprovalClient)?
     public let identity: GoatAppIdentity
     public let protectedDataGate: ProtectedDataGate?
     public let cutoverGate: BootstrapCutoverGate?
@@ -130,15 +132,27 @@ public final class WorkspaceViewModel {
         navigator: GoatNavigator? = nil,
         fleetUI: FleetUIStore? = nil
     ) {
-        let resolvedGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
-        self.cutoverGate = resolvedGate
-        if let resolvedGate {
-            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: resolvedGate)
+        let explicitGate = cutoverGate ?? migrator.map { BootstrapCutoverGate(migrator: $0) }
+        if let existingGated = client as? CutoverGatedGoatCoreClient {
+            let finalGate = explicitGate ?? existingGated.cutoverGate
+            self.cutoverGate = finalGate
+            if existingGated.cutoverGate === finalGate {
+                self.client = existingGated
+            } else {
+                var unwrapped: any GoatCoreClientProtocol = existingGated.underlying
+                while let nested = unwrapped as? CutoverGatedGoatCoreClient { unwrapped = nested.underlying }
+                self.client = CutoverGatedGoatCoreClient(underlying: unwrapped, cutoverGate: finalGate)
+            }
+        } else if let explicitGate {
+            self.cutoverGate = explicitGate
+            self.client = CutoverGatedGoatCoreClient(underlying: client, cutoverGate: explicitGate)
         } else {
+            self.cutoverGate = nil
             self.client = client
         }
-        self.threadBoardService = (client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
-        self.cloudAccountClient = (client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
+        self.threadBoardService = (self.client as? any GoatThreadBoardProviding)?.makeThreadBoardService()
+        self.cloudAccountClient = (self.client as? any GoatCloudAccountProviding)?.makeCloudAccountClient()
+        self.qrApprovalClient = (self.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient()
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.navigator = navigator ?? GoatNavigator(registry: GoatDestinationRegistry())

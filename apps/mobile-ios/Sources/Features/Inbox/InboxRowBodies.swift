@@ -177,6 +177,7 @@ struct InboxExpandedBody: View {
                 case .accept: .approve
                 case .acceptForSession: .approveForSession
                 case .decline: .deny
+                case .cancel: .cancel
                 }
                 if presentation != .row {
                     Task {

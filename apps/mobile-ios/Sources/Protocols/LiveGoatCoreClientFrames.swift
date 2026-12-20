@@ -16,8 +16,24 @@ struct InboxResolutionMeta: Sendable {
     let threadID: String
     let requestID: String
     let source: String
+    let requestKind: String
     let firstQuestionID: String?
     let options: [(id: String, label: String)]
+    let remoteMachineNodeID: String?
+    let remoteMachineName: String?
+    let secretRequestKind: InboxSecretRequestKind?
+
+    var remoteMachineWire: [String: Any]? {
+        guard let nodeID = remoteMachineNodeID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nodeID.isEmpty else {
+            return nil
+        }
+        let name = remoteMachineName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return [
+            "nodeId": nodeID,
+            "name": (name?.isEmpty == false ? name! : nodeID),
+        ]
+    }
 }
 
 struct LiveProjectRecord: Sendable {
@@ -69,6 +85,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
     var onThreadChanged: (@Sendable (_ environmentID: String, _ rawThreadID: String) -> Void)?
+    var onPushTargetUpdated: (@Sendable (_ environmentID: String, _ target: HostPushTarget) -> Void)?
+    var onNotificationDismissed: (@Sendable (_ environmentID: String, _ socketID: String, _ event: HostNotificationDismissEvent) -> Void)?
 
     static func buildPongReplyIfPing(_ rawJSON: String) -> String? {
         guard rawJSON.contains("\"ping\""),
@@ -186,6 +204,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
             catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
+            if let pushObj = root["push"] as? [String: Any],
+               let baseURL = (pushObj["baseUrl"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+               let accountID = (pushObj["accountId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+                let entitlement = (pushObj["entitlement"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                onPushTargetUpdated?(environmentID, HostPushTarget(baseURL: baseURL, accountID: accountID, entitlement: entitlement))
+            }
             onPhoneHello?(environmentID, socketID)
             memory.notifyAccessChanged(environmentID)
             onWorkspaceChanged?()
@@ -306,6 +330,27 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rawThreadID.isEmpty {
                 onThreadChanged?(environmentID, rawThreadID)
+            }
+
+        case "notification_dismissed":
+            if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !threadID.isEmpty,
+               let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]),
+               let rawReason = (root["reason"] as? String)?.lowercased(),
+               let reason = HostNotificationDismissEvent.Reason(rawValue: rawReason) {
+                let requestID = (root["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let openAsks = UInt32(clamping: LiveGoatCoreClientProjections.uint64Value(root["threadOpenAsks"]) ?? 0)
+                let badgeCount = LiveGoatCoreClientProjections.uint64Value(root["badgeCount"]).map { UInt32(clamping: $0) }
+                let event = HostNotificationDismissEvent(
+                    environmentID: environmentID,
+                    sequence: seq,
+                    threadID: threadID,
+                    requestID: requestID,
+                    reason: reason,
+                    threadOpenAsks: openAsks,
+                    badgeCount: badgeCount
+                )
+                onNotificationDismissed?(environmentID, socketID, event)
             }
 
         case "error":

@@ -60,12 +60,16 @@ extension LiveGoatCoreClient {
         return scopes.contains("filesystem:write")
     }
 
-    public func loadFilesSnapshot(scope: FilesScope, dirPath: String) async throws -> FilesSnapshot {
-        let (envID, cwd, rawThreadID) = try resolveFilesScopeTarget(scope)
-        let normalizedDir = dirPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func fetchWorkspaceDirectoryEntries(
+        envID: String,
+        cwd: String,
+        rawThreadID: String?,
+        dirPath: String
+    ) async throws -> (entries: [FileTreeEntryItem], revision: UInt64?) {
+        let normalizedDir = LiveFileTreeCache.normalizeDirPath(dirPath)
         var payload: [String: Any] = [
             "cwd": cwd,
-            "directoryPath": normalizedDir == "." ? "" : normalizedDir,
+            "directoryPath": normalizedDir,
         ]
         if let rawThreadID, !rawThreadID.isEmpty {
             payload["threadId"] = rawThreadID
@@ -76,40 +80,67 @@ extension LiveGoatCoreClient {
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
-        let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
-        let listing = (root?["workspaceListing"] as? [String: Any]) ?? root
-        let entriesArr = (listing?["entries"] as? [[String: Any]]) ?? []
-        let items: [FileTreeEntryItem] = entriesArr.compactMap { dict in
-            guard let path = (dict["path"] as? String) ?? (dict["relativePath"] as? String), !path.isEmpty else {
-                return nil
-            }
-            let name = (dict["name"] as? String) ?? URL(fileURLWithPath: path).lastPathComponent
-            let kindStr = ((dict["kind"] as? String) ?? "file").lowercased()
-            let kind: FileEntryKind = (kindStr == "directory" || kindStr == "dir")
-                ? .directory
-                : (kindStr == "symlink" ? .symlink : .file)
-            let depth = max(0, path.split(separator: "/").count - 1)
-            return FileTreeEntryItem(
-                path: path,
-                name: name,
-                kind: kind,
-                depth: depth,
-                sizeBytes: LiveGoatCoreClientProjections.uint64Value(dict["sizeBytes"]),
-                ignored: (dict["ignored"] as? Bool) ?? false,
-                expanded: false,
-                loaded: true
-            )
-        }
-        return FilesSnapshot(
-            revision: LiveGoatCoreClientProjections.uint64Value(listing?["revision"]) ?? 1,
-            cachedDirectoryCount: 1,
-            cachedPreviewCount: 0,
-            visibleEntries: items
+        let listing = LiveDevSurfacesCodec.unwrapObject(raw, keys: ["workspaceListing"])
+        let items = LiveDevSurfacesCodec.parseEntries(from: listing)
+        return (items, LiveGoatCoreClientProjections.uint64Value(listing?["revision"]))
+    }
+
+    public func loadFilesSnapshot(scope: FilesScope, dirPath: String) async throws -> FilesSnapshot {
+        let (envID, cwd, rawThreadID) = try resolveFilesScopeTarget(scope)
+        let key = LiveFileTreeCache.scopeKey(environmentID: envID, cwd: cwd, rawThreadID: rawThreadID)
+        let fetched = try await fetchWorkspaceDirectoryEntries(
+            envID: envID,
+            cwd: cwd,
+            rawThreadID: rawThreadID,
+            dirPath: dirPath
+        )
+        return fileTreeCache.storeListing(
+            scopeKey: key,
+            dirPath: dirPath,
+            entries: fetched.entries,
+            serverRevision: fetched.revision,
+            markExpanded: false
         )
     }
 
     public func setDirectoryExpanded(scope: FilesScope, dirPath: String, expanded: Bool) async throws -> FilesSnapshot {
-        try await loadFilesSnapshot(scope: scope, dirPath: expanded ? dirPath : "")
+        let (envID, cwd, rawThreadID) = try resolveFilesScopeTarget(scope)
+        let key = LiveFileTreeCache.scopeKey(environmentID: envID, cwd: cwd, rawThreadID: rawThreadID)
+        let normalizedDir = LiveFileTreeCache.normalizeDirPath(dirPath)
+        if !expanded {
+            if let collapsed = fileTreeCache.setCollapsed(scopeKey: key, dirPath: normalizedDir) {
+                return collapsed
+            }
+            return try await loadFilesSnapshot(scope: scope, dirPath: "")
+        }
+        if !fileTreeCache.hasDirectory(scopeKey: key, dirPath: "") {
+            let rootFetched = try await fetchWorkspaceDirectoryEntries(
+                envID: envID,
+                cwd: cwd,
+                rawThreadID: rawThreadID,
+                dirPath: ""
+            )
+            _ = fileTreeCache.storeListing(
+                scopeKey: key,
+                dirPath: "",
+                entries: rootFetched.entries,
+                serverRevision: rootFetched.revision,
+                markExpanded: false
+            )
+        }
+        let fetched = try await fetchWorkspaceDirectoryEntries(
+            envID: envID,
+            cwd: cwd,
+            rawThreadID: rawThreadID,
+            dirPath: normalizedDir
+        )
+        return fileTreeCache.storeListing(
+            scopeKey: key,
+            dirPath: normalizedDir,
+            entries: fetched.entries,
+            serverRevision: fetched.revision,
+            markExpanded: true
+        )
     }
 
     public func searchFiles(scope: FilesScope, query: String, limit: Int) async throws -> [FileSearchMatchItem] {

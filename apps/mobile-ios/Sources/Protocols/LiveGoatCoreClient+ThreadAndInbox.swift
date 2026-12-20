@@ -8,22 +8,22 @@ extension LiveGoatCoreClient {
     // MARK: - Path 5: Priority Inbox
 
     public func resolveDecision(decisionID: String, action: InboxDecisionAction) async throws {
-        let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
+        let target = try resolveInboxRPCTarget(decisionID: decisionID)
         let outcome = action.providerDecision.rawValue
         let clientRequestID = UUID().uuidString
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "requestId": requestID,
+        var payload: [String: Any] = [
+            "threadId": target.rawThreadID,
+            "requestId": target.requestID,
             "outcome": outcome,
-        ])
-        if lock.withLock({ socketIDByEnv[envID] == nil }) {
+        ]
+        if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        if lock.withLock({ socketIDByEnv[target.environmentID] == nil }) {
             _ = try bridge.enqueueOutbox(
-                entryID: "approval-\(requestID)-\(clientRequestID)",
+                entryID: "approval-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
-                environmentID: envID,
-                scopeID: rawThreadID,
+                environmentID: target.environmentID,
+                scopeID: target.rawThreadID,
                 kind: .offlineApproval,
                 payloadJSON: paramsJSON,
                 attachmentPaths: []
@@ -31,7 +31,7 @@ extension LiveGoatCoreClient {
             return
         }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.environmentID,
             method: "resolve_request",
             paramsJSON: paramsJSON,
             clientRequestID: clientRequestID
@@ -43,22 +43,31 @@ extension LiveGoatCoreClient {
         guard !trimmed.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
         }
-        let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
+        let target = try resolveInboxRPCTarget(decisionID: decisionID)
+        let meta = target.meta
         let matchedOption = meta?.options.first(where: {
             $0.id.caseInsensitiveCompare(trimmed) == .orderedSame
                 || $0.label.caseInsensitiveCompare(trimmed) == .orderedSame
         })?.id
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
-            "requestId": requestID,
-            "text": trimmed,
+            "threadId": target.rawThreadID,
+            "requestId": target.requestID,
         ]
-        if meta?.source == "decision", let matchedOption {
+        if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        if meta?.requestKind == "resend" {
+            let lower = (matchedOption ?? trimmed).lowercased()
+            switch lower {
+            case "resend": payload["outcome"] = "resend"
+            case "dropped", "drop": payload["outcome"] = "dropped"
+            default:
+                throw GoatCoreError.rpcFailure(message: "Resend answer requires 'resend' or 'dropped'.")
+            }
+        } else if meta?.source == "decision", let matchedOption {
+            payload["text"] = trimmed
             payload["outcome"] = "decided"
             payload["optionId"] = matchedOption
         } else {
+            payload["text"] = trimmed
             payload["outcome"] = "answered"
             if let qID = meta?.firstQuestionID, !qID.isEmpty {
                 payload["answers"] = [qID: trimmed]
@@ -66,7 +75,7 @@ extension LiveGoatCoreClient {
         }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.environmentID,
             method: "resolve_request",
             paramsJSON: paramsJSON,
             clientRequestID: UUID().uuidString
@@ -77,14 +86,12 @@ extension LiveGoatCoreClient {
         guard !answers.isEmpty else {
             throw GoatCoreError.rpcFailure(message: "Enter an answer before submitting.")
         }
-        let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
-
+        let target = try resolveInboxRPCTarget(decisionID: decisionID)
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
-            "requestId": requestID,
+            "threadId": target.rawThreadID,
+            "requestId": target.requestID,
         ]
+        if let machine = target.remoteMachineWire { payload["machine"] = machine }
         if answers.count == 1, let (questionID, value) = answers.first, questionID == "goat2:resend" {
             let single = singleAnswerValue(value).lowercased()
             let outcome: String
@@ -117,7 +124,7 @@ extension LiveGoatCoreClient {
         }
         let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.environmentID,
             method: "resolve_request",
             paramsJSON: paramsJSON,
             clientRequestID: UUID().uuidString
@@ -125,21 +132,21 @@ extension LiveGoatCoreClient {
     }
 
     public func dismissDecisionQuestion(decisionID: String) async throws {
-        let meta = frames.inboxResolutionMeta(for: decisionID)
-        let (envID, rawThreadID) = try resolveDecisionTarget(decisionID: decisionID)
-        let requestID = meta?.requestID ?? decisionID
+        let target = try resolveInboxRPCTarget(decisionID: decisionID)
         let clientRequestID = UUID().uuidString
-        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON([
-            "threadId": rawThreadID,
-            "requestId": requestID,
+        var payload: [String: Any] = [
+            "threadId": target.rawThreadID,
+            "requestId": target.requestID,
             "outcome": ThreadApprovalDecision.cancel.rawValue,
-        ])
-        if lock.withLock({ socketIDByEnv[envID] == nil }) {
+        ]
+        if let machine = target.remoteMachineWire { payload["machine"] = machine }
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(payload)
+        if lock.withLock({ socketIDByEnv[target.environmentID] == nil }) {
             _ = try bridge.enqueueOutbox(
-                entryID: "dismiss-\(requestID)-\(clientRequestID)",
+                entryID: "dismiss-\(target.requestID)-\(clientRequestID)",
                 clientRequestID: clientRequestID,
-                environmentID: envID,
-                scopeID: rawThreadID,
+                environmentID: target.environmentID,
+                scopeID: target.rawThreadID,
                 kind: .offlineApproval,
                 payloadJSON: paramsJSON,
                 attachmentPaths: []
@@ -147,7 +154,7 @@ extension LiveGoatCoreClient {
             return
         }
         _ = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.environmentID,
             method: "resolve_request",
             paramsJSON: paramsJSON,
             clientRequestID: clientRequestID

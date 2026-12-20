@@ -469,6 +469,25 @@ public protocol NativeClientBridgeProtocol: AnyObject, Sendable {
     func penHttpRequest(request: PenHttpRequest) async throws -> PenHttpUploadResponse
     func penHttpUploadBytes(request: PenHttpRequest, body: Data) async throws -> PenHttpUploadResponse
     func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse
+    func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws
+    func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws
 }
 
 public extension NativeClientBridgeProtocol {
@@ -491,6 +510,29 @@ public extension NativeClientBridgeProtocol {
     }
     func penHttpFetchData(request: PenHttpRequest, maxBytes: UInt64) async throws -> PenHttpBinaryResponse {
         throw GoatCoreError.coreBindingNotAttached(operation: "penHttpFetchData")
+    }
+    func registerPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        platform: String,
+        pushToken: String,
+        environment: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "registerPushDevice")
+    }
+    func unregisterPushDevice(
+        noiseKeyB64: String,
+        baseUrl: String,
+        accountId: String,
+        deviceId: String,
+        entitlement: String,
+        timeoutMs: UInt64
+    ) throws {
+        throw GoatCoreError.coreBindingNotAttached(operation: "unregisterPushDevice")
     }
 }
 

@@ -35,30 +35,35 @@ final class InboxUnavailableActionsTests: XCTestCase {
         XCTAssertNil(model.itemErrors["q1"], "Nothing to send is not an error the person caused")
     }
 
-    /// P4S3-07: no secret answer call yet, so no fields, Save securely or Decline.
+    /// P4S3-07: the secret form follows the secret answer call; routes now provide it (`answerSecretRequest`),
+    /// and routes without it hide the form and send nothing.
     func testSecretFormNeedsTheSecretAnswerCall() async throws {
-        XCTAssertNil(routes.answerSecretRequest)
+        XCTAssertNotNil(routes.answerSecretRequest)
         XCTAssertTrue(try source("InboxRowBodies.swift").contains("if routes.answerSecretRequest != nil {"))
+        var withoutCall = routes
+        withoutCall.answerSecretRequest = nil
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let secret = InboxDecisionItem(
             id: "s1", threadID: "t", kind: .secret, title: "token", summary: "", requiresBiometricApproval: false, machineID: "m",
             secret: InboxSecretRequest(label: "token", reason: "", requestKind: .value)
         )
         model.secretValues["s1"] = "npm_abc"
-        let sent = await model.submitSecret(item: secret, routes: routes, declined: false)
+        let sent = await model.submitSecret(item: secret, routes: withoutCall, declined: false)
         XCTAssertFalse(sent)
     }
 
-    /// P4S3-08: no handoff response call yet, so no Review request, Decline or Cancel request (and no
-    /// "confirm below" hint pointing at them).
+    /// P4S3-08: handoff actions follow the handoff response call; routes now provide it (`respondHandoff`),
+    /// and routes without it hide the actions and send nothing.
     func testHandoffActionsNeedTheHandoffCall() async throws {
-        XCTAssertNil(routes.respondHandoff)
+        XCTAssertNotNil(routes.respondHandoff)
         XCTAssertTrue(try source("InboxRowBodies.swift").contains("if routes.respondHandoff != nil {"))
+        var withoutCall = routes
+        withoutCall.respondHandoff = nil
         let model = InboxViewModel(scheduler: ManualInboxUndoScheduler())
         let handoff = InboxDecisionItem(
             id: "h1", threadID: "t", kind: .handoff, title: "probe", summary: "", requiresBiometricApproval: false, machineID: "m"
         )
-        let sent = await model.respondHandoff(item: handoff, response: .review, routes: routes)
+        let sent = await model.respondHandoff(item: handoff, response: .review, routes: withoutCall)
         XCTAssertFalse(sent)
     }
 }
