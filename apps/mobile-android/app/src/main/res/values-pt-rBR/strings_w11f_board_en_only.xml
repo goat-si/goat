@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_board_unavailable">O quadro está indisponível.</string>
+    <string name="w11f_board_conflicting_machine">A conversa e o quadro devem estar na mesma máquina.</string>
+</resources>
