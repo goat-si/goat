@@ -22,6 +22,7 @@ public struct IPadAdaptiveWorkspaceView<
     private let inspector: () -> Inspector
     private let settings: () -> Settings
     private let keyboard: AdaptiveKeyboardBinding?
+    private let onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
 
     public init(
         state: AdaptiveWorkspaceState,
@@ -35,7 +36,8 @@ public struct IPadAdaptiveWorkspaceView<
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
-        keyboard: AdaptiveKeyboardBinding? = nil
+        keyboard: AdaptiveKeyboardBinding? = nil,
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -49,7 +51,8 @@ public struct IPadAdaptiveWorkspaceView<
             detail: detail,
             inspector: inspector,
             settings: settings,
-            keyboard: keyboard
+            keyboard: keyboard,
+            onDropAttachments: onDropAttachments
         )
     }
 
@@ -66,7 +69,8 @@ public struct IPadAdaptiveWorkspaceView<
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
-        keyboard: AdaptiveKeyboardBinding? = nil
+        keyboard: AdaptiveKeyboardBinding? = nil,
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -80,7 +84,8 @@ public struct IPadAdaptiveWorkspaceView<
             detail: detail,
             inspector: inspector,
             settings: settings,
-            keyboard: keyboard
+            keyboard: keyboard,
+            onDropAttachments: onDropAttachments
         )
     }
 
@@ -96,7 +101,8 @@ public struct IPadAdaptiveWorkspaceView<
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
         settings: @escaping () -> Settings,
-        keyboard: AdaptiveKeyboardBinding?
+        keyboard: AdaptiveKeyboardBinding?,
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)?
     ) {
         self.state = state
         self.viewportSource = viewportSource
@@ -110,6 +116,7 @@ public struct IPadAdaptiveWorkspaceView<
         self.inspector = inspector
         self.settings = settings
         self.keyboard = keyboard
+        self.onDropAttachments = onDropAttachments
     }
 
     public var body: some View {
@@ -333,6 +340,11 @@ public struct IPadAdaptiveWorkspaceView<
             detail(threadID)
                 .frame(maxWidth: layout.chatContentWidth, maxHeight: .infinity, alignment: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .adaptiveSplitDropTarget(
+                    threadID: threadID,
+                    state: state,
+                    onDropAttachments: onDropAttachments
+                )
         } else if let content = AdaptiveEmptyDetailContent.make(
             tab: state.selectedTab,
             settingsOpen: state.isSettingsOpen
@@ -493,7 +505,8 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
         sidebarList: @escaping (WorkspaceTab) -> SidebarList,
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
-        keyboard: AdaptiveKeyboardBinding? = nil
+        keyboard: AdaptiveKeyboardBinding? = nil,
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -507,7 +520,8 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
             detail: detail,
             inspector: inspector,
             settings: { EmptyView() },
-            keyboard: keyboard
+            keyboard: keyboard,
+            onDropAttachments: onDropAttachments
         )
     }
 
@@ -523,7 +537,8 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
         sidebarList: @escaping (WorkspaceTab) -> SidebarList,
         detail: @escaping (String) -> Detail,
         inspector: @escaping () -> Inspector,
-        keyboard: AdaptiveKeyboardBinding? = nil
+        keyboard: AdaptiveKeyboardBinding? = nil,
+        onDropAttachments: ((String, AdaptiveDropBatchResult) -> Void)? = nil
     ) {
         self.init(
             state: state,
@@ -538,7 +553,8 @@ extension IPadAdaptiveWorkspaceView where Settings == EmptyView {
             detail: detail,
             inspector: inspector,
             settings: { EmptyView() },
-            keyboard: keyboard
+            keyboard: keyboard,
+            onDropAttachments: onDropAttachments
         )
     }
 }

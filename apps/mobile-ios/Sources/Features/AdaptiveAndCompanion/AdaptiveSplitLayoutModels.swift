@@ -243,6 +243,10 @@ public final class AdaptiveWorkspaceState {
     /// True while Settings is the selected destination. The underlying `selectedTab` stays put,
     /// matching RN (`useSelectWorkspaceTab.ts` opens Settings without dispatching `select`).
     public var isSettingsOpen: Bool
+    /// Thread currently highlighted as an active iPad Split View drag-and-drop target.
+    public var dropTargetedThreadID: String?
+    /// Most recent normalized drag-and-drop batch per thread for composer staging/feedback.
+    public private(set) var lastDropResultByThread: [String: AdaptiveDropBatchResult]
     private var drafts: [String: String]
 
     public init(
@@ -256,6 +260,8 @@ public final class AdaptiveWorkspaceState {
         self.preferences = preferences
         self.inspectorRequested = inspectorRequested
         self.isSettingsOpen = false
+        self.dropTargetedThreadID = nil
+        self.lastDropResultByThread = [:]
         self.drafts = [:]
     }
 
@@ -347,6 +353,26 @@ public final class AdaptiveWorkspaceState {
             get: { self.draft(for: threadID) },
             set: { self.setDraft($0, for: threadID) }
         )
+    }
+
+    /// Merges dropped text fragments into the thread draft (preserving existing unsent text)
+    /// and stores the normalized drop batch for composer attachment staging and feedback.
+    public func applyDropBatch(_ result: AdaptiveDropBatchResult, to threadID: String) {
+        if !result.insertedTextFragments.isEmpty {
+            let joined = result.insertedTextFragments.joined(separator: "\n")
+            let existing = draft(for: threadID)
+            let updated = existing.isEmpty ? joined : "\(existing)\n\(joined)"
+            setDraft(updated, for: threadID)
+        }
+        var next = lastDropResultByThread
+        next[threadID] = result
+        lastDropResultByThread = next
+    }
+
+    public func clearDropFeedback(for threadID: String) {
+        var next = lastDropResultByThread
+        next.removeValue(forKey: threadID)
+        lastDropResultByThread = next
     }
 
     private func updatePreferences(_ body: (inout AdaptivePanePreferences) -> Void) {
