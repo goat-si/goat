@@ -55,7 +55,7 @@ private enum WatchSessionDispatcher {
                     },
                     errorHandler: { _ in
                         queue.async {
-                            session.transferUserInfo(box.payload)
+                            WCSession.default.transferUserInfo(box.payload)
                             onStatus("queued")
                         }
                     }
