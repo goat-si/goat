@@ -49,6 +49,7 @@ internal class PhoneAlertPoster(
 ) {
     private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator(coalesceWindowMs = 0L)
     private val seen = LinkedHashSet<String>()
+    private var lastDismissFallbackSeq = 0L
     private fun safeCoordinatorId(raw: String): String =
         raw.replace('/', '_').replace('\\', '_').let { if (it == "." || it == "..") "id_$it" else it }.take(256)
 
@@ -57,11 +58,18 @@ internal class PhoneAlertPoster(
     @Synchronized private fun dismiss(host: String, frame: JSONObject) {
         val thread = frame.id("threadId") ?: return
         val request = frame.id("requestId")
-        val seq = frame.optLong("sequence", System.currentTimeMillis()).coerceAtLeast(1L)
+        val explicitSeq = if (frame.has("sequence") && !frame.isNull("sequence")) frame.optLong("sequence", 0L) else 0L
+        val seq = if (explicitSeq > 0L) {
+            lastDismissFallbackSeq = maxOf(lastDismissFallbackSeq, explicitSeq)
+            explicitSeq
+        } else {
+            maxOf(System.currentTimeMillis(), lastDismissFallbackSeq + 1L).also { lastDismissFallbackSeq = it }
+        }
+        val reason = frame.optString("reason", "")
         val dismissAction = runCatching {
             coordinator.evaluateDismiss(
                 RustDismissDirective(
-                    eventId = safeCoordinatorId(frame.id("eventId") ?: "dismiss-$host-$thread"),
+                    eventId = safeCoordinatorId(frame.id("eventId") ?: "dismiss-$host-$thread-$reason-${request.orEmpty()}-$seq"),
                     environmentId = safeCoordinatorId(host),
                     threadId = safeCoordinatorId(thread),
                     requestId = request?.let(::safeCoordinatorId),

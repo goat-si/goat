@@ -267,8 +267,10 @@ private class InProcessNotificationCoordinator(private val coalesceWindowMs: Lon
         RustNotificationDecision(RustNotificationActionKind.DISPLAY, proj)
     }
     override fun evaluateDismiss(directive: RustDismissDirective) = synchronized(lock) {
+        val dedup = "dismiss/${directive.environmentId}/${directive.eventId}"
+        if (!seenEvents.add(dedup)) return@synchronized RustNotificationActionKind.IGNORE
         val k = "${directive.environmentId}/${directive.threadId}"
-        if (directive.sequence < (lastDismissSeq[k] ?: -1L)) RustNotificationActionKind.IGNORE
+        if (directive.sequence <= (lastDismissSeq[k] ?: 0L)) RustNotificationActionKind.IGNORE
         else { lastDismissSeq[k] = directive.sequence; RustNotificationActionKind.DISMISS_EXISTING }
     }
     override fun routeTapWithCatalog(tap: RustNotificationTap, knownEnvironmentIds: List<String>, catalogReady: Boolean) = synchronized(lock) {

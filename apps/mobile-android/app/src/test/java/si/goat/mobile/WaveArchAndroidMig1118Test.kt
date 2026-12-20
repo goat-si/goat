@@ -283,7 +283,7 @@ class WaveArchAndroidMig1118Test {
 
         val dismissAction = coord.evaluateDismiss(
             RustDismissDirective(
-                eventId = "ev-1",
+                eventId = "dismiss-env-1-thr-1-thread_read-10",
                 environmentId = "env-1",
                 threadId = "thr-1",
                 requestId = "req-1",
@@ -292,6 +292,25 @@ class WaveArchAndroidMig1118Test {
             ),
         )
         assertEquals(RustNotificationActionKind.DISMISS_EXISTING, dismissAction)
+        // Second distinct dismiss on same (host, thread) with higher monotonic sequence must also apply.
+        val secondDismiss = coord.evaluateDismiss(
+            RustDismissDirective(
+                eventId = "dismiss-env-1-thr-1-request_resolved-req-2-11",
+                environmentId = "env-1",
+                threadId = "thr-1",
+                requestId = "req-2",
+                sequence = 11L,
+                badgeCount = 0,
+            ),
+        )
+        assertEquals(RustNotificationActionKind.DISMISS_EXISTING, secondDismiss)
+        // Stale or duplicate dismiss sequence must be ignored.
+        assertEquals(
+            RustNotificationActionKind.IGNORE,
+            coord.evaluateDismiss(
+                RustDismissDirective("dismiss-stale-10", "env-1", "thr-1", null, 10L, 0),
+            ),
+        )
 
         val tap = RustNotificationTap(
             notificationId = "tap-1",
@@ -472,7 +491,7 @@ class WaveArchAndroidMig1118Test {
 
         // 5. wire_sort_priority_threads_json (requires environmentId & threadId)
         val prioJson = RustWave2WireAndFindAdapter.sortPriorityThreadsJson(
-            """{"schemaVersion":1,"nowMs":10000,"candidates":[{"environmentId":"env-1","threadId":"t1","runtimeStatus":"running","updatedAtMs":1000},{"environmentId":"env-1","threadId":"t2","hasPendingApproval":true,"updatedAtMs":900}],"holds":{}}""",
+            """{"schemaVersion":1,"nowMs":10000,"candidates":[{"environmentId":"env-1","threadId":"t1","runtimeStatus":"running","updatedAtMs":1000},{"environmentId":"env-1","threadId":"t2","hasPendingApprovals":true,"updatedAtMs":900}],"holds":{}}""",
         )
         assertTrue(prioJson.contains("\"ok\":true"))
         assertTrue(prioJson.contains("env-1::t2"))

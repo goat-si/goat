@@ -133,7 +133,8 @@ object RustWave2WireAndFindAdapter {
             }
         }
         fun rank(c: Map<*, *>): Int = when {
-            (c["hasPendingApproval"] as? Boolean) == true || ((c["pendingAskCount"] as? Number)?.toInt() ?: 0) > 0 -> 0
+            (c["hasPendingApprovals"] as? Boolean) == true || (c["hasPendingApproval"] as? Boolean) == true ||
+                ((c["pendingAskCount"] as? Number)?.toInt() ?: 0) > 0 -> 0
             (c["runtimeStatus"] as? String)?.lowercase(Locale.US) in setOf("running", "working", "streaming") -> 1
             (c["runtimeStatus"] as? String)?.lowercase(Locale.US) in setOf("failed", "error") -> 2
             else -> 3
