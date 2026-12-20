@@ -5,6 +5,7 @@ import SwiftUI
 /// while preserving the single-generic `WorkspaceTabHeader<CenterContent>` public API signature.
 public struct WorkspaceTabHeader<CenterContent: View>: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     public let accountInitials: String
     public let trailingSymbol: String
@@ -53,7 +54,12 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Account and connections")
+            .accessibilityLabel(
+                GoatL10n.string(
+                    .actionOpenAccount,
+                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                )
+            )
 
             center()
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -237,6 +243,7 @@ public struct WorkspaceSearchField: View {
 /// Exact RN `MachinePill` (`<Name> · <online>/<total>` with 8pt dot, 14pt laptop/server icon, 11pt chevron).
 public struct WorkspaceMachinePill: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
 
     public let machine: MachineSummary?
     public let machines: [MachineSummary]
@@ -276,8 +283,12 @@ public struct WorkspaceMachinePill: View {
     }
 
     var displayLabel: String {
-        guard totalCount > 0 else { return "Pair machine" }
-        let baseName = selectedMachineName ?? machine?.name ?? "All machines"
+        displayLabel(locale: GoatL10n.activeLocale)
+    }
+
+    func displayLabel(locale: Locale) -> String {
+        guard totalCount > 0 else { return GoatL10n.string(.actionPairMachine, locale: locale) }
+        let baseName = selectedMachineName ?? machine?.name ?? GoatL10n.string(.machinesAll, locale: locale)
         return "\(baseName) · \(onlineCount)/\(totalCount)"
     }
 
@@ -289,9 +300,10 @@ public struct WorkspaceMachinePill: View {
     }
 
     public var body: some View {
+        let effectiveLocale = GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
         Button(action: onTap) {
             RNCompactChip(
-                label: displayLabel,
+                label: displayLabel(locale: effectiveLocale),
                 isSelected: isActive,
                 trailingSymbol: "chevron.down",
                 isGlass: true
@@ -309,13 +321,20 @@ public struct WorkspaceMachinePill: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel(locale: effectiveLocale))
         .accessibilityHint("Opens host switcher")
     }
 
     var accessibilityLabel: String {
-        guard totalCount > 0 else { return "Pair machine" }
-        let baseName = selectedMachineName ?? machine?.name ?? "All machines"
+        accessibilityLabel(locale: GoatL10n.activeLocale)
+    }
+
+    func accessibilityLabel(locale: Locale) -> String {
+        guard totalCount > 0 else { return GoatL10n.string(.actionPairMachine, locale: locale) }
+        let baseName = selectedMachineName ?? machine?.name ?? GoatL10n.string(.machinesAll, locale: locale)
+        if GoatL10n.isKoreanLocale(locale) {
+            return "\(baseName), \(onlineCount)/\(totalCount) \(GoatL10n.string(.commonOnline, locale: locale))"
+        }
         return "\(baseName), \(onlineCount) of \(totalCount) online"
     }
 

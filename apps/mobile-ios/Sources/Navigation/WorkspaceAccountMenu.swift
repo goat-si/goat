@@ -18,14 +18,29 @@ public enum AccountMenuItem: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 
     public var title: String {
+        localizedTitle(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedTitle(locale: Locale) -> String {
         switch self {
-        case .account: return "Account"
-        case .pairedHosts: return "Paired hosts"
-        case .pullRequests: return "Pull requests"
-        case .mediaStudio: return "Media Studio"
-        case .usage: return "Usage"
-        case .settings: return "Settings"
-        case .pairMachine: return "Pair a machine"
+        case .account:
+            return GoatL10n.string(.settingsAccount, locale: locale)
+        case .pairedHosts:
+            return GoatL10n.isKoreanLocale(locale)
+                ? GoatL10n.string(.machinesTitle, locale: locale)
+                : "Paired hosts"
+        case .pullRequests:
+            return GoatL10n.string(.prTitle, locale: locale)
+        case .mediaStudio:
+            return GoatL10n.string(.mediaStudioTitle, locale: locale)
+        case .usage:
+            return GoatL10n.string(.usageTitle, locale: locale)
+        case .settings:
+            return GoatL10n.string(.settingsTitle, locale: locale)
+        case .pairMachine:
+            return GoatL10n.isKoreanLocale(locale)
+                ? GoatL10n.string(.actionPairMachine, locale: locale)
+                : "Pair a machine"
         }
     }
 
@@ -79,9 +94,20 @@ extension WorkspaceViewModel {
     }
 
     public var accountMenuSubtitle: String {
+        localizedAccountMenuSubtitle(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedAccountMenuSubtitle(locale: Locale) -> String {
         let machines = snapshot?.machines ?? []
-        guard !machines.isEmpty else { return "No hosts paired" }
+        guard !machines.isEmpty else {
+            return GoatL10n.isKoreanLocale(locale)
+                ? GoatL10n.string(.libraryNoPairedMachines, locale: locale)
+                : "No hosts paired"
+        }
         let online = machines.onlineCount
+        if GoatL10n.isKoreanLocale(locale) {
+            return "\(online)/\(machines.count) \(GoatL10n.string(.commonOnline, locale: locale))"
+        }
         let noun = machines.count == 1 ? "paired host" : "paired hosts"
         return "\(online) of \(machines.count) \(noun) online"
     }
@@ -185,12 +211,23 @@ extension WorkspaceViewModel {
     /// offers a control that cannot open (Message GOAT needs `GoatBot`; New thread needs a draft resolver or
     /// `NewTaskProject`).
     public var dockComposerPlaceholder: String? {
+        localizedDockComposerPlaceholder(locale: GoatL10n.activeLocale)
+    }
+
+    public func localizedDockComposerPlaceholder(locale: Locale) -> String? {
         guard !navigator.isSettingsOpen else { return nil }
         switch selectedTab {
-        case .bots: return navigator.canOpen(.goatBot) ? "Message GOAT" : nil
+        case .bots:
+            return navigator.canOpen(.goatBot)
+                ? WorkspaceTab.bots.localizedMuseComposerPlaceholder(locale: locale)
+                : nil
         case .threads:
-            if usesTerminalComposer { return "New terminal" }
-            return canStartNewTask ? "New thread" : nil
+            if usesTerminalComposer {
+                return GoatL10n.isKoreanLocale(locale)
+                    ? GoatL10n.string(.terminalNewSession, locale: locale)
+                    : "New terminal"
+            }
+            return canStartNewTask ? GoatL10n.string(.actionNewThread, locale: locale) : nil
         case .inbox, .library: return nil
         }
     }

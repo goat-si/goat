@@ -6,6 +6,7 @@ import SwiftUI
 /// Without room for columns the primary column shows alone and pages push over it.
 struct WorkspacePadShell: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let viewModel: WorkspaceViewModel
     let collapsed: Bool
     @State private var columnVisibility: NavigationSplitViewVisibility = WorkspaceSidebarChoice.visible
@@ -134,7 +135,12 @@ struct WorkspacePadShell: View {
                                     .workspaceFloatingGlass(palette, in: Circle(), interactive: true)
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("New thread")
+                            .accessibilityLabel(
+                                GoatL10n.string(
+                                    .actionNewThread,
+                                    locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+                                )
+                            )
                         }
                     }
                 }
@@ -154,20 +160,29 @@ struct WorkspacePadShell: View {
 /// blank detail; Settings asks for a page; the other tabs ask for a thread and offer New thread.
 struct WorkspaceEmptyDetail: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let slot: WorkspaceSlot
     /// `nil` while New thread has no screen to open; the button then stays hidden.
     let onStartNewTask: (() -> Void)?
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         switch slot {
         case .tab(.inbox), .tab(.library):
             palette.screen.color.ignoresSafeArea()
         case .settings:
-            prompt(title: "Select a setting", detail: "Choose a page from the sidebar.", showsNewThread: false)
+            prompt(
+                title: GoatL10n.string(.adaptiveEmptySettingTitle, locale: effectiveLocale),
+                detail: GoatL10n.string(.adaptiveEmptySettingDetail, locale: effectiveLocale),
+                showsNewThread: false
+            )
         case .tab:
             prompt(
-                title: "Select a thread",
-                detail: "Choose a thread from the sidebar or start a new thread.",
+                title: GoatL10n.string(.adaptiveEmptyThreadTitle, locale: effectiveLocale),
+                detail: GoatL10n.string(.adaptiveEmptyThreadDetail, locale: effectiveLocale),
                 showsNewThread: true
             )
         }
@@ -190,7 +205,7 @@ struct WorkspaceEmptyDetail: View {
                 .multilineTextAlignment(.center)
             if showsNewThread, let onStartNewTask {
                 Button(action: onStartNewTask) {
-                    Text("New thread")
+                    Text(GoatL10n.string(.actionNewThread, locale: effectiveLocale))
                         .font(.body.weight(.semibold))
                         .foregroundStyle(palette.primaryForeground.color)
                         .padding(.horizontal, 20)

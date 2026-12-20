@@ -71,12 +71,17 @@ extension View {
 /// selected slot on a sliding capsule, the Inbox attention dot.
 struct WorkspaceTabStrip: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Namespace private var pillNamespace
     let slots: [WorkspaceSlot]
     /// `nil` shows no selection (RN's dock while Settings is open).
     let selected: WorkspaceSlot?
     let needsYouCount: Int
     let onSelect: (WorkspaceSlot) -> Void
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -139,14 +144,18 @@ struct WorkspaceTabStrip: View {
 
     private func title(_ slot: WorkspaceSlot) -> String {
         switch slot {
-        case .tab(let tab): return tab.title
-        case .settings: return "Settings"
+        case .tab(let tab): return tab.localizedTitle(locale: effectiveLocale)
+        case .settings: return GoatL10n.string(.settingsTitle, locale: effectiveLocale)
         }
     }
 
     private func accessibilityLabel(_ slot: WorkspaceSlot) -> String {
         if case .tab(let tab) = slot, tab.showsAttentionDot(needsYouCount: needsYouCount) {
-            return "\(tab.title), \(needsYouCount) waiting"
+            let tabTitle = tab.localizedTitle(locale: effectiveLocale)
+            if GoatL10n.isKoreanLocale(effectiveLocale) {
+                return "\(tabTitle), \(GoatL10n.format(.adaptivePendingBadge, locale: effectiveLocale, needsYouCount))"
+            }
+            return "\(tabTitle), \(needsYouCount) waiting"
         }
         return title(slot)
     }

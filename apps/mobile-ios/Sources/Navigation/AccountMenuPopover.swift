@@ -7,7 +7,12 @@ import SwiftUI
 /// machines and none chosen, Media Studio swaps the rows for a machine list with Back.
 public struct AccountMenuPopover: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable public var workspace: WorkspaceViewModel
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -22,7 +27,7 @@ public struct AccountMenuPopover: View {
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture { workspace.dismissAccountMenu() }
-                    .accessibilityLabel("Close account menu")
+                    .accessibilityLabel(GoatL10n.string(.actionClose, locale: effectiveLocale))
                     .accessibilityAddTraits(.isButton)
 
                 card
@@ -47,7 +52,7 @@ public struct AccountMenuPopover: View {
             hairline
             if workspace.isPickingMediaMachine {
                 VStack(spacing: 0) {
-                    row(symbol: "chevron.left", title: "Back", badge: nil) {
+                    row(symbol: "chevron.left", title: GoatL10n.string(.actionBack, locale: effectiveLocale), badge: nil) {
                         workspace.isPickingMediaMachine = false
                     }
                     ForEach(workspace.snapshot?.machines ?? []) { machine in
@@ -82,7 +87,7 @@ public struct AccountMenuPopover: View {
     private func group(_ items: [AccountMenuItem]) -> some View {
         VStack(spacing: 0) {
             ForEach(items) { item in
-                row(symbol: item.sfSymbol, title: item.title, badge: workspace.accountMenuBadge(for: item)) {
+                row(symbol: item.sfSymbol, title: item.localizedTitle(locale: effectiveLocale), badge: workspace.accountMenuBadge(for: item)) {
                     workspace.selectAccountMenuItem(item)
                 }
             }
@@ -104,7 +109,7 @@ public struct AccountMenuPopover: View {
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
-                Text(workspace.accountMenuSubtitle)
+                Text(workspace.localizedAccountMenuSubtitle(locale: effectiveLocale))
                     .font(.system(size: 12, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
