@@ -151,7 +151,7 @@ class PreviewGoatCoreClient private constructor(
         // Pull request calls answer for this workspace's machines, online as the workspace says.
         pullRequestHosts.attach { _workspace.value.hosts }
     }
-    private val threadStore = PreviewThreadStore(
+    internal val threadStore = PreviewThreadStore(
         sequence = sequence,
         activeEnvironmentProvider = { _workspace.value.activeEnvironmentName.orEmpty() },
         isOfflineProvider = { _workspace.value.isOffline },
@@ -167,6 +167,9 @@ class PreviewGoatCoreClient private constructor(
             }
         },
     )
+    private val threadRequests = PreviewThreadRequests(threadStore) { item, thread, label ->
+        resolveInboxDecision(item, thread, label)
+    }
     private val hostStore = PreviewHostStore(
         penChannel = penChannel,
         sequence = sequence,
@@ -366,7 +369,7 @@ class PreviewGoatCoreClient private constructor(
             return CoreActionResult.Rejected("Inbox item already resolved.")
         }
         if (target.kind == InboxItemKind.APPROVAL) {
-            threadStore.respondToInlineApproval(target.threadId, itemId, approve)
+            threadRequests.respondToInlineApproval(target.threadId, itemId, approve)
         }
         resolveInboxDecision(itemId, target.threadId, if (approve) "Approved" else "Denied")
         return CoreActionResult.Accepted
@@ -380,7 +383,7 @@ class PreviewGoatCoreClient private constructor(
             return CoreActionResult.Rejected("Question already answered.")
         }
         if (target.kind == InboxItemKind.QUESTION) {
-            threadStore.answerInlineAsk(target.threadId, itemId, trimmed)
+            threadRequests.answerInlineAsk(target.threadId, itemId, trimmed)
         }
         resolveInboxDecision(itemId, target.threadId, "Answered: $trimmed")
         return CoreActionResult.Accepted
@@ -453,12 +456,18 @@ class PreviewGoatCoreClient private constructor(
         threadId: String,
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
+    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
+        threadStore.respondToApproval(threadId, requestId, decision)
+    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
+        threadStore.submitUserInput(threadId, requestId, answers, dismiss = false)
+    override suspend fun dismissUserInput(threadId: String, requestId: String) =
+        threadStore.submitUserInput(threadId, requestId, null, dismiss = true)
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,
         approve: Boolean,
     ): CoreActionResult {
-        val result = threadStore.respondToInlineApproval(threadId, approvalId, approve)
+        val result = threadRequests.respondToInlineApproval(threadId, approvalId, approve)
         if (result is CoreActionResult.Accepted) {
             resolveInboxDecision(approvalId, threadId, if (approve) "Approved" else "Denied")
         }
@@ -470,7 +479,7 @@ class PreviewGoatCoreClient private constructor(
         answer: String,
         attachments: List<ComposerAttachment>,
     ): CoreActionResult {
-        val result = threadStore.answerInlineAsk(threadId, askId, answer, attachments)
+        val result = threadRequests.answerInlineAsk(threadId, askId, answer, attachments)
         if (result is CoreActionResult.Accepted) {
             val summary = answer.trim().ifEmpty {
                 "${attachments.size} attachment${if (attachments.size == 1) "" else "s"}"

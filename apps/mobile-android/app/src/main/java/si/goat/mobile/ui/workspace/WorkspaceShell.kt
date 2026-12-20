@@ -64,6 +64,8 @@ import si.goat.mobile.ui.features.inbox.FailClosedInboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxScreen
 import si.goat.mobile.ui.features.library.LibraryScreen
+import si.goat.mobile.ui.features.library.LibraryDestination
+import si.goat.mobile.ui.features.library.LibrarySearchState
 import si.goat.mobile.features.voiceinput.GlobalVoiceInputControl
 import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
 import si.goat.mobile.ui.components.GoatFloatingDockLayout
@@ -153,7 +155,7 @@ private fun WorkspaceContent(
 
     val snapshot by coreClient.workspace.collectAsStateWithLifecycle()
     val threadsState by tabs.threads.uiState.collectAsStateWithLifecycle()
-    val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId, threadsState.selectedMachine)
+    val hooks = rememberWorkspaceComposerHooks(navigator, coreClient, fleet.selection.selectedMachineId, threadsState.selectedMachineLabel)
     var menuOpen by rememberSaveable { mutableStateOf(false) }
     // What the phone dock covers at the bottom, for the dictation pill's floor (0 without a dock).
     var dockCovers by remember { mutableStateOf(0.dp) }
@@ -425,7 +427,7 @@ internal fun TabContentHost(
     when (selectedTab) {
         WorkspaceTab.BOTS -> BotsScreen(
             coreClient = coreClient,
-            onOpenPairing = pairNoIntent,
+            onOpenPairing = { pairNoIntent?.invoke() },
             state = tabViewModels.bots,
             onManageMachines = if (navigator.canOpen(GoatRouteName.SettingsEnvironments) &&
                 navigator.canOpen(GoatRouteName.Settings)
@@ -444,21 +446,11 @@ internal fun TabContentHost(
 
         WorkspaceTab.INBOX -> InboxScreen(
             coreClient = coreClient,
-            onOpenPairing = pairNoIntent,
+            onOpenPairing = { pairNoIntent?.invoke() },
             onOpenThread = onOpenThread,
             viewModel = tabViewModels.inbox,
         )
 
-        WorkspaceTab.LIBRARY -> LibraryScreen(
-            coreClient = coreClient,
-            cutoverStateFlow = cutoverStateFlow,
-            onRetryCutover = onRetryCutover,
-            onOpenPairing = onOpenPairing,
-            isPreviewDemoActive = isPreviewDemoActive,
-            onTogglePreviewDemo = onTogglePreviewDemo,
-            onSelectSectionCallback = onSelectLibrarySection,
-            navigableSections = navigableLibrarySections,
-            viewModel = tabViewModels.library,
-        )
+        WorkspaceTab.LIBRARY -> LibraryDestination(coreClient, remember { LibrarySearchState() })
     }
 }

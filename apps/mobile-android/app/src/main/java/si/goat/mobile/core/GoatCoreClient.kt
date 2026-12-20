@@ -31,6 +31,9 @@ interface GoatCoreClient :
 
     val workspace: StateFlow<WorkspaceSnapshot>
 
+    /** Native live subscriptions use environment::thread. Preview keeps local ids. */
+    fun threadKey(environmentId: String, threadId: String): String = threadId
+
     val pairingState: StateFlow<PairingState>
 
     val preferences: StateFlow<AppPreferences>
@@ -54,8 +57,6 @@ interface GoatCoreClient :
     suspend fun removeHost(hostId: String): CoreActionResult
 
     // Bots
-    suspend fun launchBotQuickPrompt(botId: String, prompt: String): Pair<CoreActionResult, String?>
-
     // Threads
     suspend fun createThread(title: String? = null, botId: String? = null): Pair<CoreActionResult, String?>
 
@@ -95,24 +96,10 @@ interface GoatCoreClient :
         selection: ComposerSelection,
     ): CoreActionResult
 
-    suspend fun respondToInlineApproval(
-        threadId: String,
-        approvalId: String,
-        approve: Boolean,
-    ): CoreActionResult
-
-    suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-        attachments: List<ComposerAttachment> = emptyList(),
-    ): CoreActionResult
-
-    suspend fun dismissInlineAsk(
-        threadId: String,
-        askId: String,
-    ): CoreActionResult =
-        CoreActionResult.Unavailable("Dismissing inline questions is not attached to this runtime yet.")
+    suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED) to null
+    suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        CoreActionResult.Unavailable(HOST_CALL_NOT_ATTACHED)
 
     suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult
 

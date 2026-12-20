@@ -548,6 +548,7 @@ class LiveGoatCoreClient(
 
     override fun didEnterBackground() {
         visible = false
+        runtime.reportVisibility(false)
         runtime.reconnect.setForeground(false)
         runCatching {
             bridge.setActiveSurface(NativeClientSurface.Background, clockMs())
@@ -555,10 +556,15 @@ class LiveGoatCoreClient(
         }
     }
 
-    override fun willEnterForeground() { runCatching { bridge.resumeWrites(clockMs()) } }
+    override fun willEnterForeground() {
+        visible = true
+        runtime.reportVisibility(true)
+        runCatching { bridge.resumeWrites(clockMs()) }
+    }
 
     override fun didBecomeActive() {
         visible = true
+        runtime.reportVisibility(true)
         runtime.reconnect.setForeground(true)
         runCatching { bridge.resumeWrites(clockMs()); bridge.setActiveSurface(lastForegroundSurface, clockMs()) }
         runtime.retryOfflineHostsImmediately(reason = "foreground")

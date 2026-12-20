@@ -21,6 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 internal class LiveGoatCoreClientRuntime(
     private val penChannel: PenChannel,
+    private val onAlertFrame: ((String, String) -> Unit)? = null,
     val bridge: NativeClientBridge,
     val workspaceFlow: MutableStateFlow<WorkspaceSnapshot>,
     val pairingFlow: MutableStateFlow<PairingState>,
@@ -105,6 +106,7 @@ internal class LiveGoatCoreClientRuntime(
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 frames.handleInboundFrame(envId, socketId, rawJson)
+                onAlertFrame?.invoke(envId, rawJson)
             }
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
@@ -427,6 +429,25 @@ internal class LiveGoatCoreClientRuntime(
             reconnect.scheduleBackoffIfEligible(envId)
         }
         rebuildHostList()
+    }
+
+    @Volatile private var visible = true
+    private val presenceSequence = AtomicLong()
+
+    fun reportVisibility(value: Boolean) {
+        visible = value
+        attachedSockets.values.forEach(::reportPresence)
+    }
+
+    @Synchronized private fun reportPresence(attached: AttachedSocket) {
+        if (onAlertFrame == null || attachedSockets[attached.environmentId] != attached) return
+        val frame = JSONObject().put("type", "set_client_presence")
+            .put("seq", presenceSequence.incrementAndGet()).put("deviceKind", "mobile")
+            .put("focused", visible).put("visible", visible)
+            .put("activeThreadIds", org.json.JSONArray()).put("voiceActive", false)
+            .put("bannersDeliverable", true)
+        runCatching { bridge.sendRawTextFrame(attached.socketId, frame.toString()) }
+            .onFailure { GoatCoreLog.w("Could not send phone presence") }
     }
 
     fun onHostConnected(attached: AttachedSocket) {

@@ -93,6 +93,10 @@ import si.goat.mobile.ui.theme.GoatColorTokens
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
+/** Identical model slugs on separate signed-in accounts remain distinct selections. */
+internal fun ComposerModelOption.matchesSelection(selection: ComposerSelection): Boolean =
+    id == selection.modelId && providerInstanceId == selection.providerInstanceId
+
 /** The two stages of the Option A one-sheet picker (DESIGN.md §5.1, PHIL-07). */
 internal enum class ModelPickerStage {
     /** Stage 1: model hero row, effort rail and one options row. */

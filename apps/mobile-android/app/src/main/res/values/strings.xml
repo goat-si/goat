@@ -1,4 +1,3 @@
-<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="tab_bots">Bots</string>
     <string name="tab_threads">Threads</string>
@@ -9,7 +8,7 @@
     <string name="action_open_account">Account and connections</string>
     <string name="action_back">Back</string>
 
-    <!-- Common Actions -->
+
     <string name="action_send">Send</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_save">Save</string>
@@ -33,7 +32,7 @@
     <string name="action_open">Open</string>
     <string name="action_apply">Apply</string>
 
-    <!-- Common States & Errors -->
+
     <string name="common_loading">Loading</string>
     <string name="common_offline">Offline</string>
     <string name="common_online">Online</string>
@@ -59,7 +58,7 @@
     <string name="error_request_timed_out">Request timed out.</string>
     <string name="error_not_found">Not found</string>
 
-    <!-- Threads -->
+
     <string name="threads_title">Threads</string>
     <string name="threads_search_placeholder">Search threads</string>
     <string name="threads_all_hosts">All hosts</string>
@@ -79,7 +78,7 @@
     <string name="threads_on_host">Thread on %1$s</string>
     <string name="threads_streaming_response">Streaming response</string>
 
-    <!-- Bots -->
+
     <string name="bots_title">Bots</string>
     <string name="bots_all">All bots</string>
     <string name="bots_shared">Shared</string>
@@ -94,7 +93,7 @@
     <string name="bots_status_idle">Idle</string>
     <string name="bots_status_running">Running</string>
 
-    <!-- Inbox -->
+
     <string name="inbox_title">Inbox</string>
     <string name="inbox_needs_you">Needs you</string>
     <string name="inbox_snoozed">Snoozed</string>
@@ -113,7 +112,7 @@
     <string name="inbox_inspect_live_run">Inspect live run</string>
     <string name="inbox_requires_biometric">Requires Face ID</string>
 
-    <!-- Library -->
+
     <string name="library_title">Library</string>
     <string name="library_workspace_title">Workspace library</string>
     <string name="library_connected_machines">Connected machines</string>
@@ -124,7 +123,7 @@
     <string name="library_switch_manage">Switch / Manage</string>
     <string name="library_no_paired_machines">No paired machines yet. Pair a computer to sync bots and threads.</string>
 
-    <!-- Pairing -->
+
     <string name="pairing_title">Pair a GOAT 2 host</string>
     <string name="pairing_add_host">Add host</string>
     <string name="pairing_scan_qr">Scan QR code</string>
@@ -139,7 +138,7 @@
     <string name="pairing_remove_host">Remove host</string>
     <string name="pairing_retry_migration">Retry migration</string>
 
-    <!-- Composer -->
+
     <string name="composer_placeholder">Reply, @mention, or /command</string>
     <string name="composer_stop">Stop</string>
     <string name="composer_attachments">Attachments</string>
@@ -151,7 +150,7 @@
     <string name="composer_queued_notice">Your message waits and runs after the current turn finishes.</string>
     <string name="composer_queue_failed">Could not queue message. Try again.</string>
 
-    <!-- Model Picker -->
+
     <string name="model_picker_model">Model</string>
     <string name="model_picker_choose_model">Choose model</string>
     <string name="model_picker_effort">Effort</string>
@@ -166,7 +165,7 @@
     <string name="model_picker_effort_medium">Medium</string>
     <string name="model_picker_effort_high">High</string>
 
-    <!-- Usage -->
+
     <string name="usage_title">Usage</string>
     <string name="usage_tokens">Tokens</string>
     <string name="usage_cached_input">Cached input</string>
@@ -180,7 +179,7 @@
     <string name="usage_resets_time">Resets %1$s</string>
     <string name="usage_context_window">Context window</string>
 
-    <!-- Diff Viewer -->
+
     <string name="diff_title">Diff Viewer</string>
     <string name="diff_copy_hunk">Copy hunk</string>
     <string name="diff_refresh">Refresh diff</string>
@@ -190,7 +189,7 @@
     <string name="diff_split">Split</string>
     <string name="diff_files_changed_count">Files changed: %1$d</string>
 
-    <!-- Files Browser -->
+
     <string name="files_title">Files</string>
     <string name="files_refresh">Refresh files</string>
     <string name="files_search_placeholder">Search files</string>
@@ -199,7 +198,7 @@
     <string name="files_close_preview">Close file preview</string>
     <string name="files_empty_directory">Empty directory</string>
 
-    <!-- Terminal -->
+
     <string name="terminal_title">Terminal</string>
     <string name="terminal_command">Command</string>
     <string name="terminal_new_session">New terminal session</string>
@@ -209,7 +208,7 @@
     <string name="terminal_run_command_placeholder">Run shell command…</string>
     <string name="terminal_run">Run</string>
 
-    <!-- Pull Requests -->
+
     <string name="pr_title">Pull requests</string>
     <string name="pr_status_open">Open</string>
     <string name="pr_status_merged">Merged</string>
@@ -225,7 +224,7 @@
     <string name="pr_no_checks">No check runs reported yet.</string>
     <string name="pr_no_comments">No review comments yet.</string>
 
-    <!-- Git Write -->
+
     <string name="gitwrite_title">Git Write</string>
     <string name="gitwrite_branch">Branch</string>
     <string name="gitwrite_worktree">Worktree</string>
@@ -241,7 +240,7 @@
     <string name="gitwrite_working_tree">Working tree</string>
     <string name="gitwrite_applying_change">Applying Git change…</string>
 
-    <!-- Notes -->
+
     <string name="notes_title">Notes</string>
     <string name="notes_preview">Preview</string>
     <string name="notes_delete">Delete note</string>
@@ -253,7 +252,7 @@
     <string name="notes_revision_conflict">Revision conflict detected</string>
     <string name="notes_nothing_to_preview">Nothing to preview yet.</string>
 
-    <!-- Memory -->
+
     <string name="memory_title">Memory</string>
     <string name="memory_plural">Memories</string>
     <string name="memory_refresh">Refresh memory</string>
@@ -265,7 +264,7 @@
     <string name="memory_retry_scan">Retry scan</string>
     <string name="memory_tags_label">Tags</string>
 
-    <!-- Media Studio -->
+
     <string name="media_studio_title">Media Studio</string>
     <string name="media_studio_prompt">Prompt</string>
     <string name="media_studio_generate">Generate</string>
@@ -279,7 +278,7 @@
     <string name="media_studio_asset_preview">Asset Preview</string>
     <string name="media_studio_delete_asset">Delete Asset</string>
 
-    <!-- Settings -->
+
     <string name="settings_title">Settings</string>
     <string name="settings_appearance">Appearance</string>
     <string name="settings_theme_light">Light</string>
@@ -298,7 +297,7 @@
     <string name="settings_privacy_and_security">Privacy &amp; Security</string>
     <string name="settings_host_setting_not_saved">The computer did not save the setting.</string>
 
-    <!-- Machines -->
+
     <string name="machines_title">Machines</string>
     <string name="machines_all">All machines</string>
     <string name="machines_choose">Choose a machine</string>
@@ -311,7 +310,7 @@
     <string name="machines_re_add">Re-add</string>
     <string name="machines_recently_forgotten">Recently forgotten</string>
 
-    <!-- Fleet Control -->
+
     <string name="fleet_title">Fleet</string>
     <string name="fleet_control_title">Bot &amp; Fleet Control</string>
     <string name="fleet_run_now">Run now</string>
@@ -324,7 +323,7 @@
     <string name="fleet_active_bots">Active Bots</string>
     <string name="fleet_scheduled_runs">Scheduled Runs</string>
 
-    <!-- Notifications -->
+
     <string name="notifications_title">Notifications</string>
     <string name="notifications_allow">Allow notifications</string>
     <string name="notifications_enable">Enable notifications</string>
@@ -346,7 +345,7 @@
     <string name="notifications_generic_turn_finished">Turn finished</string>
     <string name="notifications_generic_turn_failed">Turn failed</string>
 
-    <!-- Diagnostics -->
+
     <string name="diagnostics_title">Diagnostics</string>
     <string name="diagnostics_copy">Copy diagnostics</string>
     <string name="diagnostics_crash_log_unavailable">Crash log unavailable</string>
@@ -398,7 +397,7 @@
     <string name="palette_hint_environment">Environment</string>
     <string name="palette_hint_branch">Branch</string>
 
-    <!-- Lane A12: Artifacts, Rich Content, Media & MCP Apps -->
+
     <string name="artifacts_default_title">Artifact</string>
     <string name="artifacts_load_failed">Could not load artifacts</string>
     <string name="artifacts_loading">Loading artifacts...</string>
@@ -713,4 +712,34 @@
     <string name="goat_bot_routine_delete_title">Delete routine?</string>
     <string name="goat_bot_routine_delete_failed">Couldn\'t delete this routine: %1$s</string>
     <string name="goat_bot_routine_rotate_from_edit">Rotate its signing secret from Edit.</string>
+<string name="genui_copied">Copied</string>
+    <string name="genui_copy">Copy</string>
+    <string name="genui_dismiss">Dismiss</string>
+    <string name="genui_dismissed">Dismissed</string>
+    <string name="genui_hide">Hide</string>
+    <string name="genui_preparing">Preparing</string>
+    <string name="genui_reset">Reset</string>
+    <string name="genui_restore">Restore</string>
+    <string name="genui_show">Show</string>
+    <string name="bot_profile_face">Face</string>
+    <string name="bot_profile_generate_ai">Generate with AI</string>
+    <string name="bot_profile_upload">Upload</string>
+    <string name="bot_profile_color">Color</string>
+    <string name="bot_profile_neutral">Neutral</string>
+    <string name="bot_profile_model">Model</string>
+    <string name="bot_profile_inherit_model">Same as %1$s</string>
+    <string name="bot_profile_describe">Describe the bot face</string>
+    <string name="bot_profile_describe_hint">Describe a character or portrait…</string>
+    <string name="bot_profile_style_minimal">Minimal mascot</string>
+    <string name="bot_profile_style_soft">Soft 3D</string>
+    <string name="bot_profile_style_pixel">Pixel art</string>
+    <string name="bot_profile_style_ink">Ink line</string>
+    <string name="bot_profile_style_watercolor">Watercolor</string>
+    <string name="bot_profile_generate">Generate</string>
+    <string name="bot_profile_apply">Apply as bot face</string>
+    <string name="bot_profile_discard">Discard</string>
+    <string name="bot_profile_regenerate">Regenerate</string>
+    <string name="bot_profile_choose_image">Choose image</string>
+    <string name="bot_profile_image_unavailable">Image unavailable</string>
+    <string name="bot_profile_use_face">Use animated face</string>
 </resources>
