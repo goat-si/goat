@@ -8,6 +8,16 @@ use super::usage_types::{
     UsageProviderKind, UsageTotals,
 };
 
+fn add_finite_nonneg(acc: f64, delta: f64) -> f64 {
+    let clean = if delta.is_finite() && delta > 0.0 {
+        delta
+    } else {
+        0.0
+    };
+    let sum = acc + clean;
+    if sum.is_finite() { sum } else { f64::MAX }
+}
+
 /// Aggregates usage, quota limits, and fleet execution metrics across multiple environments.
 pub fn aggregate_fleet_usage(
     environments: &[UsageEnvironmentSummary],
@@ -29,29 +39,38 @@ pub fn aggregate_fleet_usage(
         if env.connected {
             connected_count = connected_count.saturating_add(1);
         }
-        totals.total_tokens = totals.total_tokens.saturating_add(env.totals.total_tokens);
-        totals.cost_usd += env.totals.cost_usd;
-        totals.sessions = totals.sessions.saturating_add(env.totals.sessions);
+        totals.total_tokens = totals
+            .total_tokens
+            .saturating_add(env.totals.total_tokens.max(0));
+        totals.cost_usd = add_finite_nonneg(totals.cost_usd, env.totals.cost_usd);
+        totals.sessions = totals.sessions.saturating_add(env.totals.sessions.max(0));
         totals.cached_input_tokens = totals
             .cached_input_tokens
-            .saturating_add(env.totals.cached_input_tokens);
+            .saturating_add(env.totals.cached_input_tokens.max(0));
         totals.uncached_input_tokens = totals
             .uncached_input_tokens
-            .saturating_add(env.totals.uncached_input_tokens);
+            .saturating_add(env.totals.uncached_input_tokens.max(0));
         totals.cache_creation_tokens = totals
             .cache_creation_tokens
-            .saturating_add(env.totals.cache_creation_tokens);
+            .saturating_add(env.totals.cache_creation_tokens.max(0));
         totals.output_tokens = totals
             .output_tokens
-            .saturating_add(env.totals.output_tokens);
+            .saturating_add(env.totals.output_tokens.max(0));
         totals.reasoning_tokens = totals
             .reasoning_tokens
-            .saturating_add(env.totals.reasoning_tokens);
-        totals.cache_savings_usd += env.totals.cache_savings_usd;
-        totals.records = totals.records.saturating_add(env.totals.records);
-        let env_records = i64::from(env.totals.records.max(0));
+            .saturating_add(env.totals.reasoning_tokens.max(0));
+        totals.cache_savings_usd =
+            add_finite_nonneg(totals.cache_savings_usd, env.totals.cache_savings_usd);
+        let env_records_i32 = env.totals.records.max(0);
+        totals.records = totals.records.saturating_add(env_records_i32);
+        let env_records = i64::from(env_records_i32);
         total_events = total_events.saturating_add(env_records);
-        weighted_unpriced += env.totals.unpriced_share.clamp(0.0, 1.0) * (env_records as f64);
+        let share = if env.totals.unpriced_share.is_finite() {
+            env.totals.unpriced_share.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        weighted_unpriced = add_finite_nonneg(weighted_unpriced, share * (env_records as f64));
 
         for p in &env.providers {
             let entry = providers_map
@@ -62,9 +81,9 @@ pub fn aggregate_fleet_usage(
                     cost_usd: 0.0,
                     sessions: 0,
                 });
-            entry.total_tokens = entry.total_tokens.saturating_add(p.total_tokens);
-            entry.cost_usd += p.cost_usd;
-            entry.sessions = entry.sessions.saturating_add(p.sessions);
+            entry.total_tokens = entry.total_tokens.saturating_add(p.total_tokens.max(0));
+            entry.cost_usd = add_finite_nonneg(entry.cost_usd, p.cost_usd);
+            entry.sessions = entry.sessions.saturating_add(p.sessions.max(0));
         }
 
         for m in &env.models {
@@ -77,8 +96,8 @@ pub fn aggregate_fleet_usage(
                     total_tokens: 0,
                     cost_usd: 0.0,
                 });
-            entry.total_tokens = entry.total_tokens.saturating_add(m.total_tokens);
-            entry.cost_usd += m.cost_usd;
+            entry.total_tokens = entry.total_tokens.saturating_add(m.total_tokens.max(0));
+            entry.cost_usd = add_finite_nonneg(entry.cost_usd, m.cost_usd);
         }
 
         merge_buckets(&mut daily_map, &env.daily);
@@ -102,8 +121,12 @@ pub fn aggregate_fleet_usage(
                     } else {
                         existing.clone()
                     };
-                    if winner.name.trim().is_empty() && !existing.name.trim().is_empty() {
-                        winner.name = existing.name.clone();
+                    if winner.name.trim().is_empty() {
+                        if !existing.name.trim().is_empty() {
+                            winner.name = existing.name.clone();
+                        } else if !acct.name.trim().is_empty() {
+                            winner.name = acct.name.clone();
+                        }
                     }
                     if winner.email.is_none() {
                         winner.email = existing.email.clone().or_else(|| acct.email.clone());
@@ -222,20 +245,29 @@ fn merge_buckets(target: &mut BTreeMap<String, UsageBucket>, incoming: &[UsageBu
                 sessions: 0,
                 by_provider: Vec::new(),
             });
-        entry.total_tokens = entry.total_tokens.saturating_add(bucket.total_tokens);
-        entry.cost_usd += bucket.cost_usd;
-        entry.sessions = entry.sessions.saturating_add(bucket.sessions);
+        entry.total_tokens = entry
+            .total_tokens
+            .saturating_add(bucket.total_tokens.max(0));
+        entry.cost_usd = add_finite_nonneg(entry.cost_usd, bucket.cost_usd);
+        entry.sessions = entry.sessions.saturating_add(bucket.sessions.max(0));
         for slice in &bucket.by_provider {
             if let Some(existing) = entry
                 .by_provider
                 .iter_mut()
                 .find(|p| p.provider == slice.provider)
             {
-                existing.total_tokens = existing.total_tokens.saturating_add(slice.total_tokens);
-                existing.cost_usd += slice.cost_usd;
-                existing.sessions = existing.sessions.saturating_add(slice.sessions);
+                existing.total_tokens = existing
+                    .total_tokens
+                    .saturating_add(slice.total_tokens.max(0));
+                existing.cost_usd = add_finite_nonneg(existing.cost_usd, slice.cost_usd);
+                existing.sessions = existing.sessions.saturating_add(slice.sessions.max(0));
             } else {
-                entry.by_provider.push(slice.clone());
+                entry.by_provider.push(UsageProviderAmount {
+                    provider: slice.provider,
+                    total_tokens: slice.total_tokens.max(0),
+                    cost_usd: add_finite_nonneg(0.0, slice.cost_usd),
+                    sessions: slice.sessions.max(0),
+                });
             }
         }
         entry.by_provider.sort_by_key(|p| p.provider.display_rank());

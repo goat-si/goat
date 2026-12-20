@@ -14,7 +14,7 @@ use goat2_client_core::domains::usage_queue::{
     UsageFleetOverview, UsageProviderKind, UsageQueueEnvelope, UsageQueueError, WireFrameOutput,
     aggregate_fleet_usage, build_client_frame, build_subscription_frame, build_thread_queue_frame,
     build_vcs_memory_frame, calculate_reset_countdown, project_usage_environment_ledger,
-    project_widget_summary, sanitize_widget_deep_link, supported_wire_frame_types,
+    project_widget_summary_with_offset, sanitize_widget_deep_link, supported_wire_frame_types,
 };
 use goat2_contracts::ClientFrame;
 use serde::Serialize;
@@ -227,6 +227,7 @@ impl UsageAndQueueOpsHandle {
         deep_link_url: String,
         max_windows_per_provider: i32,
         include_account_breakdown: bool,
+        tz_offset_minutes: Option<i32>,
     ) -> Result<FfiUsageQueueEnvelope, FfiUsageQueueError> {
         let guard = self
             .inner
@@ -237,6 +238,7 @@ impl UsageAndQueueOpsHandle {
             &deep_link_url,
             max_windows_per_provider,
             include_account_breakdown,
+            tz_offset_minutes,
         );
         wrap_envelope("widget_usage_summary", widget)
     }
@@ -370,17 +372,19 @@ pub fn usage_project_widget_summary_json(
     deep_link_url: String,
     max_windows_per_provider: i32,
     include_account_breakdown: bool,
+    tz_offset_minutes: Option<i32>,
 ) -> Result<FfiUsageQueueEnvelope, FfiUsageQueueError> {
     let environments: Vec<UsageEnvironmentSummary> = serde_json::from_str(&environments_json)
         .map_err(|err| FfiUsageQueueError::InvalidJson {
             reason: err.to_string(),
         })?;
-    let widget = project_widget_summary(
+    let widget = project_widget_summary_with_offset(
         &environments,
         now_epoch_ms,
         &deep_link_url,
         max_windows_per_provider,
         include_account_breakdown,
+        tz_offset_minutes,
     );
     wrap_envelope("widget_usage_summary", widget)
 }
@@ -467,6 +471,7 @@ mod tests {
                 "goat2://settings/usage?tab=limits".to_owned(),
                 6,
                 true,
+                Some(540), // KST (+09:00)
             )
             .expect("widget");
         assert_eq!(widget.schema_version, 1);
@@ -479,6 +484,18 @@ mod tests {
         assert_eq!(
             widget_val["data"]["providers"][0]["windows"][0]["remaining"],
             75
+        );
+        assert_eq!(
+            widget_val["data"]["providers"][0]["windows"][0]["resetsAtEpochMs"],
+            1_797_778_800_000_i64
+        );
+        assert_eq!(
+            widget_val["data"]["providers"][0]["windows"][0]["isUpcomingReset"],
+            true
+        );
+        assert_eq!(
+            widget_val["data"]["providers"][0]["windows"][0]["reset"],
+            "Next reset Dec 21, 12:00 AM"
         );
 
         assert!(
@@ -629,6 +646,7 @@ mod tests {
             "goat2-dev://settings/usage".to_owned(),
             6,
             true,
+            None,
         )
         .expect("pure widget");
         let widget_val: Value =

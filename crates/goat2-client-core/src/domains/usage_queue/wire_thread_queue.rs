@@ -12,7 +12,7 @@ use super::wire_common::{
     MAX_STOP_AGENTS_TARGETS, WireFrameOutput, WireMachineRef, build_frame_output,
     parse_closed_params, validate_absolute_worktree_path, validate_frame_id,
     validate_lowercase_sha256, validate_optional_frame_id, validate_optional_machine,
-    validate_safe_nonneg_i64, validate_trimmed_bounded,
+    validate_safe_nonneg_i64, validate_trimmed_bounded, validate_u32_from_i64,
 };
 use super::wire_thread_queue_types::*;
 
@@ -294,13 +294,8 @@ pub fn build_thread_queue_frame(
                 json!(validate_frame_id(&p.thread_id, "threadId")?),
             );
             if let Some(turn) = p.turn {
-                if turn < 0 {
-                    return Err(UsageQueueError::invalid_input(
-                        "turn",
-                        "must be non-negative",
-                    ));
-                }
-                obj.insert("turn".to_owned(), json!(turn));
+                let valid_turn = validate_u32_from_i64(turn, "turn", 0)?;
+                obj.insert("turn".to_owned(), json!(valid_turn));
             }
             obj.insert("restoreFiles".to_owned(), json!(p.restore_files));
             if let Some(undo) = p.undo {

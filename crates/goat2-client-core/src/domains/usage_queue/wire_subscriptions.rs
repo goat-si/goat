@@ -5,8 +5,9 @@ use serde_json::{Map, Value, json};
 
 use super::UsageQueueError;
 use super::wire_common::{
-    WireFrameOutput, WireMachineRef, build_frame_output, parse_closed_params, validate_frame_id,
-    validate_optional_frame_id, validate_optional_machine, validate_project_text,
+    WireFrameOutput, WireMachineRef, build_frame_output, deserialize_present_nonnull,
+    parse_closed_params, validate_frame_id, validate_optional_frame_id, validate_optional_machine,
+    validate_project_text,
 };
 use super::wire_vcs_memory_types::WirePullRequestRef;
 
@@ -34,9 +35,9 @@ struct SubscribePullRequestParams {
     sub_id: String,
     cwd: String,
     pull_request: WirePullRequestRef,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     thread_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     machine: Option<WireMachineRef>,
 }
 
@@ -45,9 +46,9 @@ struct SubscribePullRequestParams {
 struct SubscribeVcsBranchParams {
     sub_id: String,
     cwd: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     thread_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     machine: Option<WireMachineRef>,
 }
 
@@ -56,13 +57,13 @@ struct SubscribeVcsBranchParams {
 struct SubscribeVcsStatusParams {
     sub_id: String,
     cwd: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     thread_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     include_pr: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     include_branch_changes: Option<bool>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     machine: Option<WireMachineRef>,
 }
 
@@ -72,9 +73,9 @@ struct SubscribeWorkspaceParams {
     sub_id: String,
     cwd: String,
     directories: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     thread_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_nonnull")]
     machine: Option<WireMachineRef>,
 }
 

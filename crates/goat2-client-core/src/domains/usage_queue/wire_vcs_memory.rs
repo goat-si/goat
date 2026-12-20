@@ -7,8 +7,8 @@ use super::wire_common::{
     MAX_SEARCH_CONTENTS_LIMIT, MAX_VCS_PATCH_PATHS, MAX_WORKSPACE_FILE_CONTENTS_BYTES,
     MAX_WORKSPACE_FILE_VERSION_BYTES, WireFrameOutput, WireMachineRef, build_frame_output,
     parse_closed_params, validate_browse_path, validate_frame_id, validate_optional_frame_id,
-    validate_optional_machine, validate_positive_i32_bounded, validate_project_text,
-    validate_trimmed_bounded, validate_workspace_relative_path,
+    validate_optional_machine, validate_project_text, validate_trimmed_bounded,
+    validate_trimmed_non_empty_exact, validate_u32_from_i64, validate_workspace_relative_path,
 };
 use super::wire_vcs_memory_types::*;
 
@@ -136,11 +136,11 @@ pub fn build_vcs_memory_frame(
             obj.insert("changeType".to_owned(), json!(p.change_type));
             obj.insert(
                 "oldPath".to_owned(),
-                json!(validate_workspace_relative_path(&p.old_path, "oldPath")?),
+                json!(validate_trimmed_non_empty_exact(&p.old_path, "oldPath")?),
             );
             obj.insert(
                 "newPath".to_owned(),
-                json!(validate_workspace_relative_path(&p.new_path, "newPath")?),
+                json!(validate_trimmed_non_empty_exact(&p.new_path, "newPath")?),
             );
             if let Some(tid) = validate_optional_frame_id(p.thread_id, "threadId")? {
                 obj.insert("threadId".to_owned(), json!(tid));
@@ -480,7 +480,7 @@ pub fn build_vcs_memory_frame(
                 obj.insert("threadId".to_owned(), json!(tid));
             }
             if let Some(limit) = p.limit {
-                let valid = validate_positive_i32_bounded(limit, "limit", i32::MAX)?;
+                let valid = validate_u32_from_i64(limit, "limit", 1)?;
                 obj.insert("limit".to_owned(), json!(valid));
             }
             insert_opt_machine(&mut obj, p.machine)?;
@@ -532,7 +532,7 @@ pub fn build_vcs_memory_frame(
                 json!(validate_frame_id(&p.client_request_id, "clientRequestId")?),
             );
             if let Some(limit) = p.limit {
-                let valid = validate_positive_i32_bounded(limit, "limit", i32::MAX)?;
+                let valid = validate_u32_from_i64(limit, "limit", 1)?;
                 obj.insert("limit".to_owned(), json!(valid));
             }
             if let Some(kind) = p.kind {

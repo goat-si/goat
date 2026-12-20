@@ -315,12 +315,15 @@ pub fn format_quota_reset_suffix(delay_ms: i64) -> String {
     }
 }
 
-/// Formats a UTC epoch-ms timestamp as `"MMM d, h:mm a"` (matching Android `WIDGET_TIME_FORMATTER`).
-pub fn format_widget_timestamp_utc(epoch_ms: i64) -> String {
+/// Formats a UTC epoch-ms timestamp shifted by `tz_offset_minutes` (clamped to ±14h) as
+/// `"MMM d, h:mm a"` (matching Android `WIDGET_TIME_FORMATTER`).
+pub fn format_widget_timestamp_with_offset(epoch_ms: i64, tz_offset_minutes: i32) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
-    let dt = epoch_ms_to_utc_components(epoch_ms);
+    let clamped_offset_ms = i64::from(tz_offset_minutes.clamp(-840, 840)) * MS_PER_MINUTE;
+    let shifted_ms = epoch_ms.saturating_add(clamped_offset_ms);
+    let dt = epoch_ms_to_utc_components(shifted_ms);
     let month_str = MONTHS
         .get(usize::from(dt.month.saturating_sub(1)))
         .copied()
@@ -332,4 +335,9 @@ pub fn format_widget_timestamp_utc(epoch_ms: i64) -> String {
         h => (h - 12, "PM"),
     };
     format!("{month_str} {}, {hour12}:{:02} {am_pm}", dt.day, dt.minute)
+}
+
+/// Formats a UTC epoch-ms timestamp as `"MMM d, h:mm a"` in UTC.
+pub fn format_widget_timestamp_utc(epoch_ms: i64) -> String {
+    format_widget_timestamp_with_offset(epoch_ms, 0)
 }

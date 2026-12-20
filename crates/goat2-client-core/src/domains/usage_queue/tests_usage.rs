@@ -370,7 +370,8 @@ fn fleet_aggregation_and_widget_projection_match_mobile_contracts() {
 
     // Widget projection: Alpha's weekly is 100% spent -> cascades onto Alpha's session (100% used).
     // Pooled session avg used = (100 + 40) / 2 = 70% -> 30% remaining!
-    let widget = ops.project_widget_summary(now_ms, "goat2://settings/usage?tab=limits", 6, true);
+    let widget =
+        ops.project_widget_summary(now_ms, "goat2://settings/usage?tab=limits", 6, true, None);
     assert_eq!(widget.url, "goat2://settings/usage?tab=limits");
     assert_eq!(widget.checked_at, obs_ms);
     let providers = widget.providers.expect("providers");
@@ -383,7 +384,24 @@ fn fleet_aggregation_and_widget_projection_match_mobile_contracts() {
     );
     assert_eq!(providers[0].windows[0].kind, UsageLimitWindowKind::Session);
     assert_eq!(providers[0].windows[0].remaining, 30);
+    assert_eq!(providers[0].windows[0].resets_at_epoch_ms, Some(reset_ms));
+    assert!(providers[0].windows[0].is_upcoming_reset);
+    assert!(providers[0].windows[0].reset.ends_with(" UTC"));
     assert_eq!(providers[0].windows[0].accounts.len(), 2);
+
+    // Passing explicit timezone offset (+09:00 = 540 min) formats local time without UTC suffix.
+    let kst_widget = ops.project_widget_summary(
+        now_ms,
+        "goat2://settings/usage?tab=limits",
+        6,
+        true,
+        Some(540),
+    );
+    let kst_providers = kst_widget.providers.expect("kst providers");
+    assert_eq!(
+        kst_providers[0].windows[0].reset,
+        "Next reset Dec 20, 11:00 PM"
+    );
 
     // Deep link sanitization rejects traversal, unknown schemes, and arbitrary queries.
     assert_eq!(
@@ -399,4 +417,181 @@ fn fleet_aggregation_and_widget_projection_match_mobile_contracts() {
         sanitize_widget_deep_link("goat2-native://settings/usage?tab=limits"),
         "goat2-native://settings/usage?tab=limits"
     );
+}
+
+#[test]
+fn cgate_regression_rfc3339_century_leap_years_and_leap_second() {
+    assert!(parse_rfc3339_epoch_ms("1900-02-29T00:00:00Z").is_err());
+    assert!(parse_rfc3339_epoch_ms("2000-02-29T00:00:00Z").is_ok());
+    let leap_sec = parse_rfc3339_epoch_ms("2026-12-20T23:59:60Z").expect("leap second");
+    let prev_sec = parse_rfc3339_epoch_ms("2026-12-20T23:59:59Z").expect("59s");
+    assert_eq!(leap_sec, prev_sec);
+}
+
+#[test]
+fn cgate_regression_ledger_models_dedup_null_restores_and_blank_account_key() {
+    let now_ms = parse_rfc3339_epoch_ms("2026-12-20T12:00:00Z").expect("now");
+    let raw = serde_json::json!({
+        "today": {
+            "totals": { "totalTokens": 3000, "effectiveCostUsd": 0.30, "eventCount": 2 },
+            "byModel": [
+                { "provider": "openai", "model": "gpt-5", "aggregate": { "totalTokens": 1000, "effectiveCostUsd": 0.10 } },
+                { "provider": "codex", "model": "gpt-5", "aggregate": { "totalTokens": 2000, "effectiveCostUsd": 0.20 } }
+            ]
+        },
+        "limits": [
+            {
+                "accountKey": "   ",
+                "id": "real-id",
+                "provider": "codex",
+                "name": "Primary",
+                "status": "ready",
+                "checkedAt": "2026-12-20T11:59:00Z",
+                "windows": [{
+                    "id": "5h",
+                    "label": "5-hour",
+                    "kind": "session",
+                    "usedPercent": 10.0,
+                    "restoresPercent": null
+                }]
+            }
+        ]
+    })
+    .to_string();
+    let fallback = serde_json::json!([
+        {
+            "accountKey": "REAL-ID",
+            "provider": "codex",
+            "name": "Duplicate Different Case",
+            "status": "ready",
+            "windows": []
+        },
+        {
+            "accountKey": "real-id",
+            "provider": "claude",
+            "name": "Different Provider Same Id",
+            "status": "ready",
+            "windows": []
+        }
+    ])
+    .to_string();
+
+    let summary = project_usage_environment_ledger(
+        "env-1",
+        "Mac",
+        &raw,
+        "2026-12-20",
+        "2026-12-20",
+        now_ms,
+        Some(&fallback),
+    )
+    .expect("summary");
+    assert_eq!(summary.models.len(), 1);
+    assert_eq!(summary.models[0].id, "codex:gpt-5");
+    assert_eq!(summary.models[0].total_tokens, 3000);
+    assert!((summary.models[0].cost_usd - 0.30).abs() < 1e-9);
+    assert_eq!(summary.limits.len(), 2);
+    assert_eq!(summary.limits[0].id, "real-id");
+    assert_eq!(summary.limits[0].windows[0].restores_percent, None);
+    assert_eq!(summary.limits[1].provider, UsageProviderKind::Claude);
+}
+
+#[test]
+fn cgate_regression_duplicate_account_blank_name_fleet_clamp_and_widget_edge_cases() {
+    let now_ms = parse_rfc3339_epoch_ms("2026-12-20T12:00:00Z").expect("now");
+    let obs_ms = now_ms - 60_000;
+    let reset_ms = now_ms + 3_600_000;
+
+    let env1 = UsageEnvironmentSummary {
+        environment_id: "e1".to_owned(),
+        label: "A".to_owned(),
+        connected: true,
+        enabled: true,
+        totals: UsageTotals {
+            total_tokens: -500,
+            cost_usd: f64::NAN,
+            sessions: -2,
+            records: -1,
+            ..UsageTotals::default()
+        },
+        limits: vec![UsageLimitAccount {
+            id: "shared".to_owned(),
+            provider: UsageProviderKind::Codex,
+            name: "   ".to_owned(), // blank name on existing winner!
+            email: None,
+            plan: None,
+            status: UsageLimitStatus::Ready,
+            release_at_epoch_ms: None,
+            note: None,
+            windows: vec![UsageLimitWindow {
+                id: "5h".to_owned(),
+                label: "5-hour".to_owned(),
+                kind: UsageLimitWindowKind::Session,
+                used_percent: 20.0,
+                remaining_percent: 80,
+                resets_at_epoch_ms: Some(reset_ms),
+                window_duration_mins: Some(300),
+                restores_percent: None,
+                observed_at_epoch_ms: Some(obs_ms),
+                exhausted: None,
+                countdown: None,
+            }],
+            reset_credits: None,
+            signed_in_labels: vec!["A".to_owned()],
+            source_label: Some("A".to_owned()),
+            zero_spend_cap: None,
+            checked_at_epoch_ms: Some(obs_ms),
+            aggregated: true,
+            accent_hex: None,
+        }],
+        ..UsageEnvironmentSummary::default()
+    };
+
+    let mut env2 = env1.clone();
+    env2.environment_id = "e2".to_owned();
+    env2.totals.total_tokens = 1000;
+    env2.totals.cost_usd = f64::MAX;
+    env2.limits[0].name = "Recovered Name".to_owned();
+    env2.limits[0].signed_in_labels = vec!["B".to_owned()];
+
+    let mut env3 = env2.clone();
+    env3.environment_id = "e3".to_owned();
+    env3.totals.cost_usd = f64::MAX; // overflow guard -> stays finite f64::MAX, never INF!
+
+    let fleet = aggregate_fleet_usage(&[env1.clone(), env2.clone(), env3], None, now_ms);
+    assert_eq!(fleet.totals.total_tokens, 2000);
+    assert!(fleet.totals.cost_usd.is_finite());
+    assert_eq!(fleet.limits.len(), 1);
+    assert_eq!(fleet.limits[0].name, "Recovered Name");
+    assert_eq!(fleet.limits[0].signed_in_labels, vec!["A", "B"]);
+
+    // Widget empty/disconnected returns providers: None.
+    let empty_widget = project_widget_summary(&[], now_ms, "goat2://settings/usage", 6, true);
+    assert!(empty_widget.providers.is_none());
+    let mut disconnected = env1.clone();
+    disconnected.connected = false;
+    disconnected.limits.clear();
+    let disc_widget =
+        project_widget_summary(&[disconnected], now_ms, "goat2://settings/usage", 6, true);
+    assert!(disc_widget.providers.is_none());
+
+    // Expired widget snapshot (now >= checked_at + SNAPSHOT_MAX_AGE_MS) shows refresh message.
+    let expired_widget = project_widget_summary(
+        &[env1.clone(), env2.clone()],
+        obs_ms + SNAPSHOT_MAX_AGE_MS + 1,
+        "goat2://settings/usage",
+        6,
+        true,
+    );
+    let exp_providers = expired_widget.providers.expect("providers");
+    assert_eq!(exp_providers[0].detail, "Open GOAT to refresh");
+    assert!(exp_providers[0].windows.is_empty());
+
+    // Paused / Reauth accounts excluded from widget counts.
+    let mut paused = env2;
+    paused.limits[0].status = UsageLimitStatus::Paused;
+    let paused_widget =
+        project_widget_summary(&[paused], now_ms, "goat2://settings/usage", 6, true);
+    let paused_providers = paused_widget.providers.expect("paused providers");
+    assert_eq!(paused_providers[0].detail, "No limits available");
 }

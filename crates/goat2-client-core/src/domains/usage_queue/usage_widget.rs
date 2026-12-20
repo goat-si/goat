@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::time::format_widget_timestamp_utc;
+use super::time::{format_widget_timestamp_utc, format_widget_timestamp_with_offset};
 use super::usage_types::{
     UsageEnvironmentSummary, UsageLimitAccount, UsageLimitWindow, UsageLimitWindowKind,
     UsageProviderKind, WidgetAccount, WidgetProviderState, WidgetSnapshot, WidgetWindow,
@@ -72,13 +72,33 @@ pub(crate) fn is_valid_hex_color(raw: &str) -> bool {
         && bytes[1..].iter().all(u8::is_ascii_hexdigit)
 }
 
-/// Projects the home-screen widget snapshot matching Android `buildWidgetSnapshot`.
+/// Projects the home-screen widget snapshot matching Android `buildWidgetSnapshot` (UTC fallback).
 pub fn project_widget_summary(
     environments: &[UsageEnvironmentSummary],
     now_epoch_ms: i64,
     deep_link_url: &str,
     max_windows_per_provider: i32,
     include_account_breakdown: bool,
+) -> WidgetSnapshot {
+    project_widget_summary_with_offset(
+        environments,
+        now_epoch_ms,
+        deep_link_url,
+        max_windows_per_provider,
+        include_account_breakdown,
+        None,
+    )
+}
+
+/// Projects the home-screen widget snapshot with optional caller timezone offset in minutes
+/// (plus raw `resets_at_epoch_ms` & `is_upcoming_reset` for DST-exact native localization).
+pub fn project_widget_summary_with_offset(
+    environments: &[UsageEnvironmentSummary],
+    now_epoch_ms: i64,
+    deep_link_url: &str,
+    max_windows_per_provider: i32,
+    include_account_breakdown: bool,
+    tz_offset_minutes: Option<i32>,
 ) -> WidgetSnapshot {
     let sanitized_url = sanitize_widget_deep_link(deep_link_url);
     if environments.is_empty() {
@@ -118,7 +138,11 @@ pub fn project_widget_summary(
                     existing.clone()
                 };
                 if winner.name.trim().is_empty() {
-                    winner.name = existing.name.clone();
+                    if !existing.name.trim().is_empty() {
+                        winner.name = existing.name.clone();
+                    } else if !account.name.trim().is_empty() {
+                        winner.name = account.name.clone();
+                    }
                 }
                 if winner.email.is_none() {
                     winner.email = existing.email.clone().or_else(|| account.email.clone());
@@ -180,6 +204,7 @@ pub fn project_widget_summary(
                 now_epoch_ms,
                 limit_per_provider,
                 include_account_breakdown,
+                tz_offset_minutes,
             )
         })
         .collect();
@@ -205,6 +230,7 @@ fn build_widget_provider_state(
     now_epoch_ms: i64,
     max_windows: usize,
     include_account_breakdown: bool,
+    tz_offset_minutes: Option<i32>,
 ) -> WidgetProviderState {
     let name = provider.widget_label().to_owned();
     if accounts.is_empty() {
@@ -451,10 +477,16 @@ fn build_widget_provider_state(
         .into_iter()
         .map(|i| {
             let pooled = &pooled_windows[i];
-            let reset_line = match pooled.resets.first() {
-                None => "Reset time unavailable".to_owned(),
-                Some((at, true)) => format!("Next reset {}", format_widget_timestamp_utc(*at)),
-                Some((at, false)) => format!("Reset {}", format_widget_timestamp_utc(*at)),
+            let (reset_line, resets_at_epoch_ms, is_upcoming_reset) = match pooled.resets.first() {
+                None => ("Reset time unavailable".to_owned(), None, false),
+                Some(&(at, upcoming)) => {
+                    let formatted = match tz_offset_minutes {
+                        Some(offset) => format_widget_timestamp_with_offset(at, offset),
+                        None => format!("{} UTC", format_widget_timestamp_utc(at)),
+                    };
+                    let prefix = if upcoming { "Next reset" } else { "Reset" };
+                    (format!("{prefix} {formatted}"), Some(at), upcoming)
+                }
             };
             let accounts = if include_account_breakdown && (2..=5).contains(&pooled.columns.len()) {
                 derive_widget_account_labels(&pooled.columns)
@@ -467,6 +499,8 @@ fn build_widget_provider_state(
                 remaining: pooled.remaining,
                 is_low_remaining: pooled.remaining <= LOW_REMAINING_THRESHOLD,
                 reset: reset_line,
+                resets_at_epoch_ms,
+                is_upcoming_reset,
                 accounts,
             }
         })

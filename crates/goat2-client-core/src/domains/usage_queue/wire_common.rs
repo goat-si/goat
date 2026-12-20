@@ -15,8 +15,8 @@ pub const MAX_WORKSPACE_FILE_PATH_UTF16: usize = 4096;
 pub const MAX_WORKSPACE_FILE_CONTENTS_BYTES: usize = 1024 * 1024;
 /// Maximum UTF-8 bytes allowed for `workspace_write_file.expected_version`.
 pub const MAX_WORKSPACE_FILE_VERSION_BYTES: usize = 128;
-/// Maximum UTF-16 code units allowed for `browse_directory` paths.
-pub const MAX_BROWSE_PATH_UTF16: usize = 4096;
+/// Maximum UTF-16 code units allowed for `browse_directory` paths (`BROWSE_PATH_MAX_UTF16`).
+pub const MAX_BROWSE_PATH_UTF16: usize = 512;
 /// Maximum number of targets in `stop_agents`.
 pub const MAX_STOP_AGENTS_TARGETS: usize = 256;
 /// Maximum number of paths in `vcs_patch`.
@@ -60,10 +60,11 @@ impl WireMachineRef {
             ));
         }
 
-        let name = self.name.trim().to_owned();
+        let name = self.name.trim_matches(is_ecmascript_whitespace).to_owned();
         if name.is_empty()
             || name.encode_utf16().count() > MAX_CLIENT_FRAME_ID_UTF16
-            || has_disallowed_machine_name_char(&name)
+            || name.chars().any(char::is_control)
+            || name.contains(['\u{2028}', '\u{2029}'])
         {
             return Err(UsageQueueError::invalid_input(
                 format!("{field}.name"),
@@ -72,13 +73,6 @@ impl WireMachineRef {
         }
         Ok(Self { node_id, name })
     }
-}
-
-fn has_disallowed_machine_name_char(s: &str) -> bool {
-    s.chars().any(|c| {
-        let cp = c as u32;
-        cp <= 0x1F || (0x7F..=0x9F).contains(&cp) || cp == 0x2028 || cp == 0x2029
-    })
 }
 
 pub fn is_ecmascript_whitespace(c: char) -> bool {
@@ -170,10 +164,25 @@ pub fn validate_browse_path(raw: &str, field: &str) -> Result<String, UsageQueue
     if units == 0 || units > MAX_BROWSE_PATH_UTF16 || trimmed.contains('\0') {
         return Err(UsageQueueError::invalid_input(
             field,
-            "must be 1..=4096 UTF-16 units without NUL",
+            format!("must be 1..={MAX_BROWSE_PATH_UTF16} UTF-16 units without NUL"),
         ));
     }
     Ok(trimmed.to_owned())
+}
+
+pub fn validate_trimmed_non_empty_exact(raw: &str, field: &str) -> Result<String, UsageQueueError> {
+    let units = raw.encode_utf16().count();
+    if raw.is_empty()
+        || raw.trim() != raw
+        || units > MAX_WORKSPACE_FILE_PATH_UTF16
+        || raw.contains('\0')
+    {
+        return Err(UsageQueueError::invalid_input(
+            field,
+            "must be non-empty without leading/trailing whitespace or NUL",
+        ));
+    }
+    Ok(raw.to_owned())
 }
 
 pub fn validate_workspace_relative_path(raw: &str, field: &str) -> Result<String, UsageQueueError> {
@@ -234,18 +243,16 @@ pub fn validate_safe_nonneg_i64(raw: i64, field: &str) -> Result<u64, UsageQueue
     u64::try_from(raw).map_err(|_| UsageQueueError::invalid_input(field, "must be non-negative"))
 }
 
-pub fn validate_positive_i32_bounded(
-    raw: i32,
-    field: &str,
-    max: i32,
-) -> Result<u32, UsageQueueError> {
-    if raw < 1 || raw > max {
+pub fn validate_u32_from_i64(raw: i64, field: &str, min: i64) -> Result<u32, UsageQueueError> {
+    let max = i64::from(u32::MAX);
+    if raw < min || raw > max {
         return Err(UsageQueueError::invalid_input(
             field,
-            format!("must be in 1..={max}"),
+            format!("must be in {min}..={max}"),
         ));
     }
-    u32::try_from(raw).map_err(|_| UsageQueueError::invalid_input(field, "must be positive"))
+    u32::try_from(raw)
+        .map_err(|_| UsageQueueError::invalid_input(field, format!("must be in {min}..={max}")))
 }
 
 pub fn parse_closed_params<T: for<'de> Deserialize<'de>>(
@@ -266,6 +273,16 @@ pub fn build_frame_output(
         frame_type: frame_type.to_owned(),
         frame_json,
     })
+}
+
+/// Deserializer helper matching `goat2_contracts::serde_util::present_nonnull`: rejects explicit
+/// `null` on optional non-nullable fields while allowing omission via `#[serde(default)]`.
+pub fn deserialize_present_nonnull<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 /// Deserializer helper that distinguishes omitted field (`None`), explicit `null` (`Some(None)`),

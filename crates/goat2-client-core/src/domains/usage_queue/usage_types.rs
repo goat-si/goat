@@ -417,6 +417,10 @@ pub struct WidgetWindow {
     pub remaining: i32,
     pub is_low_remaining: bool,
     pub reset: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_epoch_ms: Option<i64>,
+    #[serde(default)]
+    pub is_upcoming_reset: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<WidgetAccount>,
 }

@@ -301,7 +301,7 @@ fn parse_usage_providers(rows: Option<&Vec<Value>>) -> Vec<UsageProviderAmount> 
 }
 
 fn parse_usage_models(rows: Option<&Vec<Value>>) -> Vec<UsageModelRow> {
-    let mut out = Vec::new();
+    let mut by_id: BTreeMap<String, UsageModelRow> = BTreeMap::new();
     for row in rows.into_iter().flatten() {
         let Some(obj) = row.as_object() else { continue };
         let Some(provider) = obj
@@ -322,14 +322,21 @@ fn parse_usage_models(rows: Option<&Vec<Value>>) -> Vec<UsageModelRow> {
         let Some(agg) = obj.get("aggregate").and_then(Value::as_object) else {
             continue;
         };
-        out.push(UsageModelRow {
-            id: format!("{}:{model}", provider.id()),
+        let id = format!("{}:{model}", provider.id());
+        let tokens = json_i64(agg.get("totalTokens")).max(0);
+        let cost = resolved_cost_usd(agg);
+        let entry = by_id.entry(id.clone()).or_insert_with(|| UsageModelRow {
+            id,
             provider,
             model: model.to_owned(),
-            total_tokens: json_i64(agg.get("totalTokens")).max(0),
-            cost_usd: resolved_cost_usd(agg),
+            total_tokens: 0,
+            cost_usd: 0.0,
         });
+        entry.total_tokens = entry.total_tokens.saturating_add(tokens);
+        let sum = entry.cost_usd + cost;
+        entry.cost_usd = if sum.is_finite() { sum } else { f64::MAX };
     }
+    let mut out: Vec<UsageModelRow> = by_id.into_values().collect();
     out.sort_by(|a, b| {
         b.total_tokens
             .cmp(&a.total_tokens)
@@ -488,13 +495,16 @@ fn parse_usage_limits(
         let Some(provider) = provider_raw.and_then(UsageProviderKind::parse_alias) else {
             continue;
         };
-        let id = obj
-            .get("accountKey")
-            .and_then(Value::as_str)
-            .or_else(|| obj.get("id").and_then(Value::as_str))
-            .or_else(|| obj.get("providerInstanceId").and_then(Value::as_str))
+        let non_empty_str = |key: &str| {
+            obj.get(key)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        };
+        let id = non_empty_str("accountKey")
+            .or_else(|| non_empty_str("id"))
+            .or_else(|| non_empty_str("providerInstanceId"))
             .unwrap_or_else(|| provider.id())
-            .trim()
             .to_owned();
         let name_raw = obj
             .get("name")
@@ -639,6 +649,7 @@ fn parse_limit_window(
     });
     let restores_percent = obj
         .get("restoresPercent")
+        .filter(|v| v.is_number())
         .map(|v| json_i32(Some(v)).clamp(0, 100));
     let kind = UsageLimitWindowKind::parse_opt(obj.get("kind").and_then(Value::as_str));
     let exhausted = obj.get("exhausted").and_then(Value::as_bool);
@@ -672,9 +683,17 @@ fn merge_usage_limits(
     mut primary: Vec<UsageLimitAccount>,
     fallback: Vec<UsageLimitAccount>,
 ) -> Vec<UsageLimitAccount> {
-    let mut seen: HashSet<String> = primary.iter().map(|a| a.id.clone()).collect();
+    let mut seen: HashSet<String> = primary
+        .iter()
+        .map(|a| format!("{}:{}", a.provider.id(), a.id.trim().to_ascii_lowercase()))
+        .collect();
     for item in fallback {
-        if seen.insert(item.id.clone()) {
+        let key = format!(
+            "{}:{}",
+            item.provider.id(),
+            item.id.trim().to_ascii_lowercase()
+        );
+        if seen.insert(key) {
             primary.push(item);
         }
     }
