@@ -94,24 +94,11 @@ internal class LiveNotesHostCalls(
         environmentId: String,
         path: String,
         baseRevision: String,
-    ): CoreValueResult<NoteDeleteOutcome> {
-        val params = JSONObject().apply {
-            put("path", path)
-            put("baseRevision", baseRevision)
-        }
-        return when (val res = runtime.performCanonicalRpc(environmentId, METHOD_MEMORY_REMOVE_FILE, params, freshCid())) {
-            is CoreValueResult.Failure -> res
-            is CoreValueResult.Success -> {
-                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-                if (root.optBoolean("conflict", false)) {
-                    val current = parseNoteDocument(path, root.optJSONObject("current")?.toString() ?: res.value)
-                    CoreValueResult.Success(NoteDeleteOutcome.Conflict(current))
-                } else {
-                    CoreValueResult.Success(NoteDeleteOutcome.Deleted(path))
-                }
-            }
-        }
-    }
+    ): CoreValueResult<NoteDeleteOutcome> =
+        CoreValueResult.Failure(
+            "Deleting workspace notes is not supported by this host yet.",
+            isUnavailable = false,
+        )
 
     override suspend fun loadNoteWorkTargets(environmentId: String): CoreValueResult<NoteWorkTargetsSnapshot> {
         val projects = runtime.frames.projectsForEnvironment(environmentId).map { proj ->
@@ -273,7 +260,6 @@ internal class LiveNotesHostCalls(
         private const val NOTES_ROOT = ".goat/notes"
         const val METHOD_WORKSPACE_WRITE_FILE = "workspace_write_file"
         const val METHOD_WORKSPACE_ASSET_URL = "workspace_asset_url"
-        const val METHOD_MEMORY_REMOVE_FILE = "memory_remove_file"
         const val METHOD_GET_MACHINE_NEW_THREAD_OPTIONS = "get_machine_new_thread_options"
     }
 }

@@ -16,6 +16,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ConnectionRouteKind
 import si.goat.mobile.core.CoreActionResult
@@ -55,6 +57,7 @@ import si.goat.mobile.core.UnboundGoatCoreClient
 import si.goat.mobile.core.UsageScopedTarget
 import si.goat.mobile.features.devicepreview.DeviceInput
 import si.goat.mobile.features.devicepreview.DevicePreviewKey
+import si.goat.mobile.features.goatbotfull.GoatBotDraftAttachment
 import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
 import si.goat.mobile.features.pullrequests.data.PullRequestAction
 import si.goat.mobile.features.pullrequests.data.PullRequestActionInput
@@ -754,6 +757,101 @@ class LiveTF2AndroidUnwiredSweepTest {
         val inspectReq = lastRpcParams("device_settings").getJSONObject("request")
         assertEquals("list", inspectReq.getString("kind"))
         assertTrue(inspectReq.getBoolean("inspectOnly"))
+    }
+
+    @Test
+    fun p1FixesPreserveNewestFirstOrderAndRejectUnsupportedOperationsHonestly() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val bridge = FakeNativeClientBridge()
+        var pageCall = 0
+        bridge.rpcResponder = { rpc ->
+            when (rpc.method) {
+                "read_page" -> {
+                    pageCall += 1
+                    val line = if (pageCall == 1) {
+                        JSONObject()
+                            .put("seq", 10L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "msg-new")
+                                    .put("type", "assistant_message")
+                                    .put("text", "Newest reply"),
+                            )
+                    } else {
+                        JSONObject()
+                            .put("seq", 2L)
+                            .put("type", "item.completed")
+                            .put(
+                                "item",
+                                JSONObject()
+                                    .put("id", "msg-old")
+                                    .put("type", "assistant_message")
+                                    .put("text", "Older reply"),
+                            )
+                    }
+                    true to JSONObject().put("lines", JSONArray().put(line)).toString()
+                }
+                "change_thread" -> false to JSONObject().put("message", "Denied").toString()
+                else -> true to JSONObject().put("ok", true).toString()
+            }
+        }
+        val live = attachLiveClient(bridge, dispatcher)
+        runCurrent()
+
+        // P1-1: loadOlderThreadHistory appends older history at the tail of newest-first items
+        val threadKey = "env-hub-1::thr-order"
+        live.observeThread(threadKey)
+        runCurrent()
+        assertEquals(CoreActionResult.Accepted, live.loadOlderThreadHistory(threadKey))
+        val orderedIds = live.observeThread(threadKey).value?.items?.map { it.id }.orEmpty()
+        assertEquals(
+            "Newest message must remain at index 0 with older history appended at tail",
+            listOf("msg-new", "msg-old"),
+            orderedIds,
+        )
+
+        // P1-2a: deleteNote must fail honestly and NEVER invoke memory_remove_file
+        val delNote = live.deleteNote("env-hub-1", "idea.md", "rev-1")
+        assertTrue("deleteNote must return Failure when unsupported", delNote is CoreValueResult.Failure)
+        assertFalse(
+            "deleteNote must never touch host memory_remove_file",
+            bridge.sentRpcs.any { it.method == "memory_remove_file" },
+        )
+
+        // P1-2b: prepareFleetStartAttachments & bot attachments refuse non-empty honestly
+        val fleetAtt = ComposerAttachment("a1", "shot.png", AttachmentKind.IMAGE, "1 KB", uriString = "content://a1")
+        assertTrue(live.prepareFleetStartAttachments("env-hub-1", "r1", emptyList()) is CoreValueResult.Success)
+        assertTrue(live.prepareFleetStartAttachments("env-hub-1", "r2", listOf(fleetAtt)) is CoreValueResult.Failure)
+
+        val bot = live.goatBotFull("bot-1", "env-hub-1")
+        val botAtt = GoatBotDraftAttachment("b1", "a.png", "image/png", 128L)
+        assertTrue(bot.uploadAttachments(listOf(botAtt)) is M4CResult.Failure)
+        assertTrue(bot.sendMessageWithAttachments("hello", listOf(botAtt)) is M4CResult.Failure)
+
+        // P1-2c: setThreadPersistenceEnabled propagates change_thread failure without mutating state
+        assertTrue(live.setThreadPersistenceEnabled(threadKey, true) is CoreValueResult.Failure)
+        val afterFailedPersist = live.getThreadPersistenceState(threadKey) as CoreValueResult.Success
+        assertFalse("Failed change_thread must not flip cached persistence state", afterFailedPersist.value.enabled)
+
+        // P1-2d: cloud, voice, web-session, test-notification, and reconnect failures propagate honestly
+        assertTrue(live.refreshCloudAccount() is CoreValueResult.Failure)
+        assertTrue(live.signInCloudAccount() is CoreValueResult.Failure)
+        assertTrue(live.signOutCloudAccount() is CoreActionResult.Unavailable)
+        assertTrue(live.consumeUsageResetCredit("env-hub-1", "acc-1", null) is CoreValueResult.Failure)
+        assertTrue(live.settingsSuite.revokeWebSession("s1") is M4CResult.Failure)
+        assertTrue(live.settingsSuite.revokeAllWebSessions() is M4CResult.Failure)
+        assertTrue(live.settingsSuite.sendTestNotification() is M4CResult.Failure)
+        assertTrue(live.settingsSuite.loadVoiceModels("env-hub-1") is M4CResult.Failure)
+        assertTrue(
+            "reconnectMachine must propagate Unavailable error instead of returning Success",
+            live.settingsSuite.reconnectMachine("missing-host-id") is M4CResult.Failure,
+        )
+        assertTrue(
+            "reconnectEnvironment must propagate Unavailable error instead of returning Success",
+            live.settingsSuite.reconnectEnvironment("missing-host-id") is M4CResult.Failure,
+        )
     }
 
     private fun assertNotEqualsNotAttached(result: CoreValueResult<*>) {

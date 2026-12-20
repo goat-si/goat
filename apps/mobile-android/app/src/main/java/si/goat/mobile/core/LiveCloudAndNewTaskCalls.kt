@@ -259,9 +259,14 @@ internal class LiveCloudAndNewTaskCalls(
         requestId: String,
         attachments: List<ComposerAttachment>,
     ): CoreValueResult<List<NewTaskUploadedAttachment>> =
-        CoreValueResult.Success(
-            attachments.map { att -> NewTaskUploadedAttachment(attachmentId = att.id, reference = att.uriString ?: att.id) },
-        )
+        if (attachments.isEmpty()) {
+            CoreValueResult.Success(emptyList())
+        } else {
+            CoreValueResult.Failure(
+                "Uploading attachments for remote fleet thread starts is not supported on this host yet.",
+                isUnavailable = false,
+            )
+        }
 
     suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult {
         val params = JSONObject().apply {
@@ -388,7 +393,10 @@ internal class LiveCloudAndNewTaskCalls(
         accountId: String,
         creditId: String?,
     ): CoreValueResult<UsageResetCreditOutcome> =
-        CoreValueResult.Success(UsageResetCreditOutcome(UsageResetCreditStatus.NOTHING_TO_RESET))
+        CoreValueResult.Failure(
+            "Usage reset credit redemption is not supported on this host.",
+            isUnavailable = false,
+        )
 
     suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
         actions.rpcToAction(environmentId, "refresh_providers", JSONObject().put("refreshModels", false))
@@ -455,7 +463,9 @@ internal class LiveCloudAndNewTaskCalls(
                     val existingIds = current.items.mapTo(HashSet()) { it.id }
                     val olderUnique = page.items.filterNot { it.id in existingIds }
                     if (olderUnique.isNotEmpty()) {
-                        flow.value = current.copy(items = olderUnique + current.items)
+                        // Feed items are stored newest-first (index 0 renders at the bottom of
+                        // LazyColumn(reverseLayout = true)), so older history appends at the tail.
+                        flow.value = current.copy(items = current.items + olderUnique)
                     }
                 }
                 CoreActionResult.Accepted
@@ -466,21 +476,22 @@ internal class LiveCloudAndNewTaskCalls(
     // ---- Wave12GCloudCoreCalls ----
 
     override suspend fun refreshCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Success(CloudAccountSnapshot(status = CloudAccountStatus.SIGNED_OUT))
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
     override suspend fun signInCloudAccount(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Success(CloudAccountSnapshot(status = CloudAccountStatus.SIGNING_IN))
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
     override suspend fun cancelCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Success(CloudAccountSnapshot(status = CloudAccountStatus.SIGNED_OUT))
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
     override suspend fun continueCloudSignIn(): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Success(CloudAccountSnapshot(status = CloudAccountStatus.SIGNING_IN))
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
-    override suspend fun signOutCloudAccount(): CoreActionResult = CoreActionResult.Accepted
+    override suspend fun signOutCloudAccount(): CoreActionResult =
+        CoreActionResult.Unavailable(CLOUD_UNAVAILABLE_MESSAGE)
 
     override suspend fun requestCloudMachineApproval(nodeId: String): CoreValueResult<CloudAccountSnapshot> =
-        CoreValueResult.Success(CloudAccountSnapshot(status = CloudAccountStatus.SIGNED_OUT))
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
     override suspend fun loadLatestCloudRun(threadId: String): CoreValueResult<CloudRunCard?> =
         CoreValueResult.Success(null)
@@ -574,7 +585,8 @@ internal class LiveCloudAndNewTaskCalls(
     override suspend fun requestApprovalKeyBinding(
         nodeId: String,
         body: BindApprovalKeyRequest,
-    ): CoreValueResult<ApprovalKeyBindResult> = CoreValueResult.Success(ApprovalKeyBindResult(alreadyBoundSameKey = false))
+    ): CoreValueResult<ApprovalKeyBindResult> =
+        CoreValueResult.Failure(CLOUD_UNAVAILABLE_MESSAGE, isUnavailable = true)
 
     override suspend fun loadPendingIncomingShares(ingestNative: Boolean): CoreValueResult<List<IncomingShareDraft>> =
         CoreValueResult.Success(pendingShares.values.toList())
@@ -612,10 +624,25 @@ internal class LiveCloudAndNewTaskCalls(
         threadId: String,
         enabled: Boolean,
     ): CoreValueResult<ThreadPersistenceState> {
-        persistenceByThread[threadId] = enabled
         val scoped = runtime.resolveScopedThreadId(threadId)
         val params = JSONObject().put("threadId", scoped.threadId).put("followUpMode", if (enabled) "steer" else "queue")
-        runtime.performCanonicalRpc(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_CHANGE_THREAD, params, freshCid())
-        return CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
+        return when (
+            val res = runtime.performCanonicalRpc(
+                scoped.environmentId.ifBlank { null },
+                LiveGoatCoreClient.METHOD_CHANGE_THREAD,
+                params,
+                freshCid(),
+            )
+        ) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> {
+                persistenceByThread[threadId] = enabled
+                CoreValueResult.Success(ThreadPersistenceState(supported = true, enabled = enabled, disabled = false))
+            }
+        }
+    }
+
+    companion object {
+        private const val CLOUD_UNAVAILABLE_MESSAGE = "GOAT Cloud account transport is not configured on this build."
     }
 }

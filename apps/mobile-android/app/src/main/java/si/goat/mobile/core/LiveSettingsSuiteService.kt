@@ -103,6 +103,12 @@ internal class LiveSettingsSuiteService(
     private fun CoreValueResult.Failure.toM4c(): M4CResult.Failure =
         M4CResult.Failure(if (isUnavailable) M4CServiceError.Offline(message) else M4CServiceError.ValidationFailed(message))
 
+    private fun CoreActionResult.toM4cFailureOrNull(): M4CResult.Failure? = when (this) {
+        CoreActionResult.Accepted, is CoreActionResult.QueuedOffline -> null
+        is CoreActionResult.Unavailable -> M4CResult.Failure(M4CServiceError.Offline(reason))
+        is CoreActionResult.Rejected -> M4CResult.Failure(M4CServiceError.ValidationFailed(message))
+    }
+
     override suspend fun loadSnapshot(): M4CResult<SettingsSuiteSnapshot> {
         val envId = runtime.activeEnvironmentId
         val tasks = mutableListOf<SettingsScheduledTask>()
@@ -212,9 +218,11 @@ internal class LiveSettingsSuiteService(
     override suspend fun deleteAccount(email: String, phrase: String): M4CResult<SettingsSuiteSnapshot> =
         M4CResult.Failure(M4CServiceError.ValidationFailed("Account deletion requires a signed-in GOAT Cloud session."))
 
-    override suspend fun revokeWebSession(sessionId: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun revokeWebSession(sessionId: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Web session revocation requires a signed-in GOAT Cloud session."))
 
-    override suspend fun revokeAllWebSessions(): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun revokeAllWebSessions(): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Web session revocation requires a signed-in GOAT Cloud session."))
 
     override suspend fun setChecklistDismissed(dismissed: Boolean): M4CResult<SettingsSuiteSnapshot> {
         synchronized(localPreferencesLock) { localToggles["onboarding.checklistDismissed"] = dismissed }
@@ -238,7 +246,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun reconnectMachine(machineId: String): M4CResult<SettingsSuiteSnapshot> {
-        reconnectHost(machineId)
+        reconnectHost(machineId).toM4cFailureOrNull()?.let { return it }
         return loadSnapshot()
     }
 
@@ -264,7 +272,8 @@ internal class LiveSettingsSuiteService(
             },
         )
 
-    override suspend fun sendTestNotification(): M4CResult<Unit> = M4CResult.Success(Unit)
+    override suspend fun sendTestNotification(): M4CResult<Unit> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Local test notification dispatch is not attached."))
 
     override suspend fun setAgentAlertScope(scope: SettingsAgentAlertScope): M4CResult<SettingsSuiteSnapshot> {
         val params = JSONObject().put("notifications", JSONObject().put("agentScope", scope.wire))
@@ -274,15 +283,20 @@ internal class LiveSettingsSuiteService(
         }
     }
 
-    override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun loadVoiceModels(environmentId: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Host voice model management is not supported on this host."))
 
-    override suspend fun downloadVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun downloadVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Host voice model management is not supported on this host."))
 
-    override suspend fun selectVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun selectVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Host voice model management is not supported on this host."))
 
-    override suspend fun removeVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun removeVoiceModel(environmentId: String, modelId: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Host voice model management is not supported on this host."))
 
-    override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> = loadSnapshot()
+    override suspend fun linkVoiceModels(environmentId: String, path: String): M4CResult<SettingsSuiteSnapshot> =
+        M4CResult.Failure(M4CServiceError.ValidationFailed("Host voice model management is not supported on this host."))
 
     override suspend fun deleteArchivedThread(environmentId: String, threadId: String): M4CResult<SettingsSuiteSnapshot> {
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
@@ -356,7 +370,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun setEnvironmentAsHub(environmentId: String): M4CResult<EnvironmentDetailData> {
-        switchActiveHost(environmentId)
+        switchActiveHost(environmentId).toM4cFailureOrNull()?.let { return it }
         return when (val detail = loadEnvironmentDetail(environmentId)) {
             is M4CResult.Failure -> detail
             is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }
@@ -365,7 +379,7 @@ internal class LiveSettingsSuiteService(
     }
 
     override suspend fun reconnectEnvironment(environmentId: String): M4CResult<EnvironmentDetailData> {
-        reconnectHost(environmentId)
+        reconnectHost(environmentId).toM4cFailureOrNull()?.let { return it }
         return when (val detail = loadEnvironmentDetail(environmentId)) {
             is M4CResult.Failure -> detail
             is M4CResult.Success -> detail.value?.let { M4CResult.Success(it) }

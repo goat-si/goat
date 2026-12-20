@@ -171,11 +171,25 @@ internal class LiveGoatBotFullService(
     override suspend fun sendMessageWithAttachments(
         text: String,
         attachments: List<GoatBotDraftAttachment>,
-    ): M4CResult<GoatBotFullSnapshot> = sendMessage(text)
+    ): M4CResult<GoatBotFullSnapshot> =
+        if (attachments.isEmpty()) {
+            sendMessage(text)
+        } else {
+            M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Bot chat attachments are not supported yet; remove attachments to send."),
+            )
+        }
 
     override suspend fun uploadAttachments(
         attachments: List<GoatBotDraftAttachment>,
-    ): M4CResult<List<GoatBotDraftAttachment>> = M4CResult.Success(attachments)
+    ): M4CResult<List<GoatBotDraftAttachment>> =
+        if (attachments.isEmpty()) {
+            M4CResult.Success(emptyList())
+        } else {
+            M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Bot chat attachment upload is not supported on this host yet."),
+            )
+        }
 
     override suspend fun resetSession(): M4CResult<GoatBotFullSnapshot> = openNewChat()
 
