@@ -473,6 +473,12 @@ class ZeroSdkCrashCaptureTest {
         )
         assertEquals(plainText, plainResult.text)
         assertEquals(null, plainResult.binaryBytes)
+
+        // Read-only operations on a missing directory must not eagerly create it.
+        val nonExistentDir = File(tempRoot, "never-created")
+        val readOnlyStore = AtomicBoundedCrashStore(storeDirProvider = { nonExistentDir })
+        assertTrue(readOnlyStore.listReports().isEmpty())
+        assertFalse(nonExistentDir.exists())
     }
 
     private class FakeDefaultHandlerAccessor(

@@ -217,19 +217,22 @@ class CrashCaptureManager(
         val disabled = AtomicBoolean(false)
 
         override fun uncaughtException(thread: Thread, throwable: Throwable) {
-            val alreadyHandling = handlingCrash.get() == true
+            var entered = false
             try {
-                if (!disabled.get() && !alreadyHandling) {
+                if (!disabled.get() && handlingCrash.get() != true) {
                     handlingCrash.set(true)
-                    try {
-                        owner.captureUncaughtException(thread, throwable)
-                    } catch (_: Throwable) {
-                        // Never suppress or break propagation if disk I/O or OOM occurs during capture.
-                    }
+                    entered = true
+                    owner.captureUncaughtException(thread, throwable)
                 }
+            } catch (_: Throwable) {
+                // Never suppress or break propagation on OOM, SOE, or disk I/O failure.
             } finally {
-                if (!alreadyHandling) {
-                    handlingCrash.remove()
+                if (entered) {
+                    try {
+                        handlingCrash.remove()
+                    } catch (_: Throwable) {
+                        // Best-effort cleanup; never block delegation to previousHandler.
+                    }
                 }
                 val next = previousHandler
                 if (next != null && next !== this) {

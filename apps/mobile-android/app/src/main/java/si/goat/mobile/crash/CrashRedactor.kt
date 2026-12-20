@@ -286,6 +286,13 @@ object CrashRedactor {
                 break
             }
             val label = input.substring(start + beginMarker.length, headerEnd)
+            // A real PEM header label stays on a single line; if CR/LF appears before closing "-----",
+            // treat this as a malformed prefix so it cannot shadow a subsequent real PEM block.
+            if (label.indexOf('\n') >= 0 || label.indexOf('\r') >= 0) {
+                out.append(input, cursor, start + beginMarker.length)
+                cursor = start + beginMarker.length
+                continue
+            }
             val isPrivateKey = label.contains("PRIVATE KEY", ignoreCase = true)
             if (!isPrivateKey) {
                 out.append(input, cursor, headerEnd + 5)

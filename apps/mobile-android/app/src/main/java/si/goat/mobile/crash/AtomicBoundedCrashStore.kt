@@ -3,6 +3,7 @@ package si.goat.mobile.crash
 import android.content.Context
 import android.os.Build
 import android.system.Os
+import android.system.OsConstants
 import androidx.annotation.RequiresApi
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -30,6 +31,7 @@ import java.util.concurrent.locks.ReentrantLock
 class AtomicBoundedCrashStore(
     private val storeDirProvider: () -> File,
     val config: CrashCaptureConfig = CrashCaptureConfig(),
+    private val fallbackDirProvider: (() -> File)? = null,
 ) {
     private val lock = ReentrantLock()
     private val writeSeq = AtomicLong(0L)
@@ -155,7 +157,14 @@ class AtomicBoundedCrashStore(
     }
 
     private fun resolveVerifiedDirectory(createIfMissing: Boolean): File? {
-        val dir = runCatching { storeDirProvider() }.getOrNull() ?: return null
+        val primary = runCatching { storeDirProvider() }.getOrNull()
+        val verifiedPrimary = primary?.let { verifyDirectory(it, createIfMissing) }
+        if (verifiedPrimary != null) return verifiedPrimary
+        val fallback = fallbackDirProvider?.let { runCatching { it() }.getOrNull() } ?: return null
+        return verifyDirectory(fallback, createIfMissing)
+    }
+
+    private fun verifyDirectory(dir: File, createIfMissing: Boolean): File? {
         if (isSymbolicLinkCompat(dir)) return null
         if (!dir.exists()) {
             if (!createIfMissing) return null
@@ -250,12 +259,15 @@ class AtomicBoundedCrashStore(
         return runCatching { tmpFile.renameTo(targetFile) }.getOrDefault(false)
     }
 
-    private fun isSymbolicLinkCompat(file: File): Boolean =
+    private fun isSymbolicLinkCompat(file: File): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Api26FileOps.isSymbolicLink(file)
-        } else {
-            false
+            return Api26FileOps.isSymbolicLink(file)
         }
+        // API 21+ POSIX lstat fallback for API 24-25 parity.
+        return runCatching {
+            OsConstants.S_ISLNK(Os.lstat(file.path).st_mode)
+        }.getOrDefault(false)
+    }
 
     private fun fileNameForId(id: String): String = "$FILE_PREFIX$id$JSON_SUFFIX"
 
@@ -316,14 +328,12 @@ class AtomicBoundedCrashStore(
                 storeDirProvider = {
                     val base = runCatching { appContext.noBackupFilesDir }.getOrNull()
                         ?: appContext.cacheDir
-                    val preferred = File(base, CRASH_REPORTS_DIR_NAME)
-                    if (preferred.isDirectory || runCatching { preferred.mkdirs() }.getOrDefault(false)) {
-                        preferred
-                    } else {
-                        File(appContext.cacheDir, CRASH_REPORTS_DIR_NAME)
-                    }
+                    File(base, CRASH_REPORTS_DIR_NAME)
                 },
                 config = config,
+                fallbackDirProvider = {
+                    File(appContext.cacheDir, CRASH_REPORTS_DIR_NAME)
+                },
             )
         }
     }

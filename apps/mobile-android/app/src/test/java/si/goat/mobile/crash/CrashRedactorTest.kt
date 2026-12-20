@@ -77,6 +77,19 @@ class CrashRedactorTest {
         assertFalse(redactedTruncated.contains("MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj"))
         assertFalse(redactedTruncated.contains("unclosedSecretBodyWithoutFooter"))
         assertTrue(redactedTruncated.contains("[REDACTED_PRIVATE_KEY]"))
+
+        // Malformed unclosed prefix line must not shadow a subsequent real private key block.
+        val shadowedPem = """
+            -----BEGIN MALFORMED PREFIX WITHOUT CLOSING DASHES
+            -----BEGIN PRIVATE KEY-----
+            ShadowedSecretKeyBody123456
+            -----END PRIVATE KEY-----
+            tail
+        """.trimIndent()
+        val redactedShadowed = CrashRedactor.redactText(shadowedPem)
+        assertFalse(redactedShadowed.contains("ShadowedSecretKeyBody123456"))
+        assertTrue(redactedShadowed.contains("[REDACTED_PRIVATE_KEY]"))
+        assertTrue(redactedShadowed.contains("tail"))
     }
 
     @Test
