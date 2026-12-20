@@ -34,6 +34,7 @@ import si.goat.mobile.core.transport.PersistedPairedHost
 import si.goat.mobile.features.bots.BotRosterPhase
 import si.goat.mobile.features.bots.BotRosterPersistence
 import si.goat.mobile.features.bots.LiveBotRoster
+import si.goat.mobile.features.bots.newBotUnavailable
 import si.goat.mobile.features.devtools.LiveThreadsTerminalsStore
 import si.goat.mobile.features.devtools.TerminalStatus
 import si.goat.mobile.features.inbox.InboxQueueKind
@@ -768,6 +769,312 @@ class Beta10RealPhoneFixesTest {
             assertTrue(
                 "LiveGoatCoreClient must wire runtime.frames.onCardsCaughtUp to terminalsStore",
                 liveClientSrc.contains("onCardsCaughtUp") && liveClientSrc.contains("terminalsStore"),
+            )
+        }
+
+    // -------------------------------------------------------------------------
+    // C-Gate R1 P0-1, P1-1, P1-2, P1-3, P1-4, P1-5 regressions
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun cGateR1_p0_1_loadNextCardPageSendsSortSettledForProjectNextCursor() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = pairedHost(envId = "env-hub", label = "Hub")
+            val bridge = FakeNativeClientBridge()
+            val rt = makeRuntime(hosts = listOf(host), bridge = bridge)
+            rt.attachedSockets["env-hub"] = LiveGoatCoreClientRuntime.AttachedSocket("env-hub", "sock-1", 1L)
+
+            val cardPageFrame = JSONObject()
+                .put("type", "card_page")
+                .put("subId", "sub-1")
+                .put(
+                    "pages",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("projectId", "proj-1")
+                            .put("before", "settled-cursor-anchor-1")
+                            .put("totalCount", 120)
+                            .put("remaining", 100),
+                    ),
+                )
+            rt.frames.handleInboundFrame("env-hub", "sock-1", cardPageFrame.toString())
+
+            bridge.sentSubscriptions.clear()
+            assertTrue(rt.loadNextCardPage("env-hub", "proj-1"))
+
+            val pageSub = bridge.sentSubscriptions.last { it.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS }
+            assertNull("Pagination subscribe_cards must keep cursor null", pageSub.cursor)
+            val pageObj = JSONObject(pageSub.paramsJson!!).getJSONObject("projectPage")
+            assertEquals("next", pageObj.getString("kind"))
+            assertEquals(
+                "P0-1: kind=next MUST pass sort=settled to match initial projectPage anchor encoding",
+                "settled",
+                pageObj.getString("sort"),
+            )
+            assertEquals("settled-cursor-anchor-1", pageObj.getString("before"))
+        }
+
+    @Test
+    fun cGateR1_p1_1_relayedInboxReplyPreservesWireNodeIdPrefersDirectAndResetsCanonicalCards() =
+        runTest(UnconfinedTestDispatcher()) {
+            val hostStudio = pairedHost(envId = "env-mac-studio", label = "Mac Studio", nodeId = "pen-studio")
+            val hostMini = pairedHost(envId = "env-mac-mini", label = "Mac mini", nodeId = "pen-mini")
+            val bridge = FakeNativeClientBridge()
+            val rt = makeRuntime(hosts = listOf(hostStudio, hostMini), bridge = bridge)
+            rt.activeEnvironmentId = "env-mac-studio"
+            rt.attachedSockets["env-mac-studio"] = LiveGoatCoreClientRuntime.AttachedSocket("env-mac-studio", "sock-studio", 1L)
+
+            // Both hosts announced local mesh nodeIds, then Mini goes offline so Studio relays for it
+            rt.frames.handleInboundFrame(
+                "env-mac-studio",
+                "sock-studio",
+                JSONObject()
+                    .put("type", "phone_hello")
+                    .put("environmentId", "node-studio-uuid")
+                    .put("label", "Mac Studio")
+                    .put("phoneId", "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+                    .put("hello", JSONObject().put("nodeId", "node-studio-uuid"))
+                    .toString(),
+            )
+            rt.frames.handleInboundFrame(
+                "env-mac-mini",
+                "sock-mini",
+                JSONObject()
+                    .put("type", "phone_hello")
+                    .put("environmentId", "node-mini-uuid")
+                    .put("label", "Mac mini")
+                    .put("phoneId", "aaaaaaaaaaaaaaaaaaaaaaaaaa")
+                    .put("hello", JSONObject().put("nodeId", "node-mini-uuid"))
+                    .toString(),
+            )
+            rt.attachedSockets.remove("env-mac-mini")
+
+            // Studio relays an inbox item from Mini (Mini's direct socket is OFFLINE right now)
+            val relayedInbox = JSONObject()
+                .put("type", "inbox")
+                .put(
+                    "items",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("id", "req-mini-1")
+                            .put("status", "open")
+                            .put("kind", "approval")
+                            .put("title", "Deploy on Mini")
+                            .put("machine", JSONObject().put("nodeId", "node-mini-uuid").put("name", "Mac mini"))
+                            .put(
+                                "pending",
+                                JSONObject()
+                                    .put("threadId", "thr-mini-1")
+                                    .put("requestId", "req-mini-1")
+                                    .put("approval", JSONObject().put("kind", "command").put("prompt", "deploy")),
+                            ),
+                    ),
+                )
+            rt.frames.handleInboundFrame("env-mac-studio", "sock-studio", relayedInbox.toString())
+
+            val meta = rt.frames.inboxResolutionMeta("req-mini-1")!!
+            assertEquals("env-mac-mini", meta.remoteMachineNodeId)
+            assertEquals("node-mini-uuid", meta.wireRemoteMachineNodeId)
+
+            // Case A: Mini direct socket offline -> relay via Studio using RAW wire nodeId ("node-mini-uuid")!
+            val (relayTransport, relayRef) = rt.resolveTransportAndMachine(
+                targetEnvironmentId = meta.environmentId,
+                remoteMachineNodeId = meta.remoteMachineNodeId,
+                remoteMachineName = meta.remoteMachineName,
+                wireRemoteMachineNodeId = meta.wireRemoteMachineNodeId,
+            )
+            assertEquals("env-mac-studio", relayTransport)
+            assertEquals("node-mini-uuid", relayRef?.optString("nodeId"))
+
+            // Case B: Mini direct socket online -> route DIRECTLY to env-mac-mini with machineRef == null!
+            rt.attachedSockets["env-mac-mini"] = LiveGoatCoreClientRuntime.AttachedSocket("env-mac-mini", "sock-mini", 1L)
+            val (directTransport, directRef) = rt.resolveTransportAndMachine(
+                targetEnvironmentId = meta.environmentId,
+                remoteMachineNodeId = meta.remoteMachineNodeId,
+                remoteMachineName = meta.remoteMachineName,
+                wireRemoteMachineNodeId = meta.wireRemoteMachineNodeId,
+            )
+            assertEquals("env-mac-mini", directTransport)
+            assertNull("When directly paired peer is attached, route directly without machine relay ref", directRef)
+
+            // Case C: Remote cards_reset carrying raw wire nodeId ("node-mini-uuid") clears canonicalized peer cards
+            rt.frames.handleInboundFrame(
+                "env-mac-studio",
+                "sock-studio",
+                JSONObject()
+                    .put("type", "card_changed")
+                    .put(
+                        "card",
+                        JSONObject()
+                            .put("id", "thr-stale-mini")
+                            .put("title", "Stale Mini Card")
+                            .put("machine", JSONObject().put("nodeId", "node-mini-uuid").put("name", "Mac mini")),
+                    )
+                    .toString(),
+            )
+            rt.frames.flushCardsNow(forceIfDirtyOnly = false)
+            assertTrue(rt.workspaceFlow.value.threads.any { it.title == "Stale Mini Card" })
+
+            rt.frames.handleInboundFrame(
+                "env-mac-studio",
+                "sock-studio",
+                JSONObject()
+                    .put("type", "cards_reset")
+                    .put("machine", JSONObject().put("nodeId", "node-mini-uuid").put("name", "Mac mini"))
+                    .toString(),
+            )
+            rt.frames.flushCardsNow(forceIfDirtyOnly = false)
+            assertFalse(
+                "Remote cards_reset with wire nodeId must clear canonicalized cards for that peer",
+                rt.workspaceFlow.value.threads.any { it.title == "Stale Mini Card" },
+            )
+        }
+
+    @Test
+    fun cGateR1_p1_2_p1_3_p1_4_botsFailTimerOpaquePageSubIdAndSyncingNewBotMessage() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host = pairedHost(envId = "env-fast", label = "Fast Mac")
+            val rt = makeRuntime(hosts = listOf(host))
+            rt.activeEnvironmentId = "env-fast"
+            rt.attachedSockets["env-fast"] = LiveGoatCoreClientRuntime.AttachedSocket("env-fast", "sock-fast", 1L)
+            rt.rebuildHostList()
+            rt.frames.botRoster.connect("env-fast", "sock-fast", "Fast Mac")
+
+            val persistence = BotRosterPersistence(clockMs = rt.clockMs, minPersistIntervalMs = 0L)
+            val http = LivePenHttp(
+                channel = PenChannel.DEV,
+                hostFor = { null },
+                identityFor = { error("unused") },
+                socketFor = { null },
+                ioDispatcher = UnconfinedTestDispatcher(),
+                execute = { _, _ -> JSONObject() },
+            )
+            val roster = LiveBotRoster(
+                runtime = rt,
+                workspace = rt.workspaceFlow,
+                paired = { true },
+                reconnect = { CoreActionResult.Accepted },
+                http = http,
+                persistence = persistence,
+            )
+
+            // P1-3: Mark opaque Rust FFI pagination subId ("sub-2") ignored BEFORE main bot_changed arrives
+            rt.frames.botRoster.markIgnoredSubscriptionId("sub-2")
+            rt.frames.handleInboundFrame(
+                "env-fast",
+                "sock-fast",
+                JSONObject().put("type", "cards_caught_up").put("subId", "sub-2").toString(),
+            )
+            assertNull(
+                "Ignored opaque pagination subId must not hijack botRoster subscription",
+                rt.frames.botRoster.machines.value["env-fast"]?.subscription,
+            )
+
+            // Main bot_changed arrives on sub-1 while cards_caught_up is delayed >45s
+            rt.frames.handleInboundFrame(
+                "env-fast",
+                "sock-fast",
+                JSONObject()
+                    .put("type", "bot_changed")
+                    .put("subId", "sub-1")
+                    .put(
+                        "bot",
+                        JSONObject()
+                            .put("botId", "bot-main")
+                            .put("role", "main")
+                            .put("name", "GOAT Bot")
+                            .put("sessionThreadId", "thr-bot-main"),
+                    )
+                    .toString(),
+            )
+
+            // P1-2: 45s fail timer firing MUST NOT wipe already-arrived bots
+            rt.frames.botRoster.fail("env-fast", "sock-fast")
+            val snap = roster.botRoster.value
+            assertEquals(BotRosterPhase.READY, snap.phase)
+            assertNull("45s timer must not overwrite arrived bots with error", snap.error)
+            assertEquals(listOf("bot-main"), snap.entries.map { it.id })
+
+            // P1-4: While reading == true and canCreate == false, newBotUnavailable must show syncing, NOT false permission error
+            assertEquals(
+                "Syncing your bots and recent activity.",
+                newBotUnavailable(snap),
+            )
+        }
+
+    @Test
+    fun cGateR1_p1_5_multiHostColdStartTerminalsDoNotStarveSecondHost() =
+        runTest(UnconfinedTestDispatcher()) {
+            val host1 = pairedHost(envId = "env-1", label = "Host 1")
+            val host2 = pairedHost(envId = "env-2", label = "Host 2")
+            val nowMs = AtomicLong(1_770_000_000_000L)
+            val bridge = FakeNativeClientBridge()
+            bridge.rpcResponder = { rpc ->
+                if (rpc.method == "terminal_list") {
+                    val termId = if (rpc.environmentId == "env-1") "term-h1" else "term-h2"
+                    val thrId = if (rpc.environmentId == "env-1") "thr-h1" else "thr-h2"
+                    true to JSONObject()
+                        .put(
+                            "terminals",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("terminalId", termId)
+                                    .put("threadId", thrId)
+                                    .put("title", "zsh")
+                                    .put("cwd", "/repo")
+                                    .put("status", "running")
+                                    .put("live", true),
+                            ),
+                        )
+                        .toString()
+                } else {
+                    true to "{}"
+                }
+            }
+            val rt = makeRuntime(hosts = listOf(host1, host2), bridge = bridge, clockMs = { nowMs.get() })
+            bridge.subscribeWake { _, _ -> rt.scheduleDrain() }
+            rt.attachedSockets["env-1"] = LiveGoatCoreClientRuntime.AttachedSocket("env-1", "sock-1", 1L)
+            rt.attachedSockets["env-2"] = LiveGoatCoreClientRuntime.AttachedSocket("env-2", "sock-2", 1L)
+            rt.rebuildHostList()
+
+            val store = LiveThreadsTerminalsStore(rt)
+            rt.frames.onCardsCaughtUp = store::onCardsCaughtUp
+
+            // Both Host 1 and Host 2 catch up within 100ms (well inside 15s cooldown!)
+            rt.frames.handleInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject().put("type", "card_changed").put(
+                    "card",
+                    JSONObject().put("id", "thr-h1").put("title", "H1").put("canOpenTerminal", true),
+                ).toString(),
+            )
+            rt.frames.handleInboundFrame(
+                "env-1",
+                "sock-1",
+                JSONObject().put("type", "cards_caught_up").put("subId", "sub-1").toString(),
+            )
+
+            nowMs.addAndGet(100L)
+            rt.frames.handleInboundFrame(
+                "env-2",
+                "sock-2",
+                JSONObject().put("type", "card_changed").put(
+                    "card",
+                    JSONObject().put("id", "thr-h2").put("title", "H2").put("canOpenTerminal", true),
+                ).toString(),
+            )
+            rt.frames.handleInboundFrame(
+                "env-2",
+                "sock-2",
+                JSONObject().put("type", "cards_caught_up").put("subId", "sub-2").toString(),
+            )
+
+            val discoveredIds = store.threadsTerminals.value.map { it.sessionId }.toSet()
+            assertEquals(
+                "Both Host 1 and Host 2 must discover terminals on cold start without global cooldown starvation",
+                setOf("term-h1", "term-h2"),
+                discoveredIds,
             )
         }
 }

@@ -349,6 +349,7 @@ internal object LiveGoatCoreClientProjections {
         val rawRemoteMachineNodeId = machineObj?.optNonNullString("nodeId")?.trim()?.takeIf { it.isNotEmpty() }
         val canonicalRemoteEnvId = canonicalizeMachineNodeId(rawRemoteMachineNodeId, localNodeIdToEnvId)
         val remoteMachineNodeId = canonicalRemoteEnvId?.takeIf { it != environmentId }
+        val wireRemoteMachineNodeId = if (remoteMachineNodeId != null) rawRemoteMachineNodeId else null
         val remoteMachineName = if (remoteMachineNodeId != null) {
             machineObj?.optNonNullString("name")?.trim()?.takeIf { it.isNotEmpty() }
         } else {
@@ -509,6 +510,7 @@ internal object LiveGoatCoreClientProjections {
             secretPendingHandoff = secretPendingHandoff,
             remoteMachineNodeId = remoteMachineNodeId,
             remoteMachineName = remoteMachineName,
+            wireRemoteMachineNodeId = wireRemoteMachineNodeId,
         )
         return inboxItem to meta
     }

@@ -66,6 +66,7 @@ internal data class InboxResolutionMeta(
     val secretPendingHandoff: Boolean = false,
     val remoteMachineNodeId: String? = null,
     val remoteMachineName: String? = null,
+    val wireRemoteMachineNodeId: String? = null,
 )
 
 internal data class PhonePushTargetRecord(
@@ -200,7 +201,6 @@ internal class LiveGoatCoreClientFrames(
             if (host.environmentId.isNotBlank()) {
                 map[host.environmentId] = host.environmentId
                 if (host.nodeId.isNotBlank()) map[host.nodeId] = host.environmentId
-                if (host.deviceId.isNotBlank()) map[host.deviceId] = host.environmentId
             }
         }
         for (machine in fleetState.allMachines()) {
@@ -237,6 +237,7 @@ internal class LiveGoatCoreClientFrames(
     fun allNewTaskProjects(): List<NewTaskProject> = cardsStore.allNewTaskProjects()
     fun hasAuthoritativeCards(): Boolean = cardsStore.hasAuthoritativeCards()
     fun remoteCardHub(nodeId: String): Pair<String, String>? = cardsStore.remoteCardHub(nodeId)
+    fun remoteCardWireNodeId(canonicalNodeId: String): String? = cardsStore.remoteCardWireNodeId(canonicalNodeId)
     internal fun flushCardsNow(forceIfDirtyOnly: Boolean = true) = cardsStore.flushCardsNow(forceIfDirtyOnly)
 
     fun isNonAssistantStreamItem(environmentId: String, threadId: String, itemId: String): Boolean =
@@ -618,7 +619,19 @@ internal class LiveGoatCoreClientFrames(
     }
 
     private fun publishInbox() {
-        val all = synchronized(inboxLock) { inboxByEnv.values.flatten() }
+        val all = synchronized(inboxLock) {
+            val deduped = LinkedHashMap<Pair<String, String>, InboxItem>()
+            for (items in inboxByEnv.values) {
+                for (item in items) {
+                    val key = item.threadId to item.id
+                    val existing = deduped[key]
+                    if (existing == null || inboxMetaById[item.id]?.remoteMachineNodeId == null) {
+                        deduped[key] = item
+                    }
+                }
+            }
+            deduped.values.toList()
+        }
         val needsYou = all.count { it.requiresAction }
         workspaceFlow.update { current -> current.copy(inboxItems = all, needsYouCount = needsYou) }
     }

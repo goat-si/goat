@@ -302,7 +302,13 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         if (totalCount <= 0) return
         val parentKey = threadScopeKey(thread)
         val expanded = input.launchGroupsExpanded[parentKey] == true
-        val loadedStates = children.map { childState(it, metaMap[it.id]) }
+        val loadedStates = children.map { child ->
+            when (subtreeLiftById[child.id]) {
+                ThreadListV2LaunchLift.APPROVAL, ThreadListV2LaunchLift.INPUT -> ThreadListV2LaunchChildState.ATTENTION
+                ThreadListV2LaunchLift.WORKING -> ThreadListV2LaunchChildState.WORKING
+                ThreadListV2LaunchLift.UNSEEN, null -> childState(child, metaMap[child.id])
+            }
+        }
         var loadedAttentionCount = 0
         var loadedWorkingCount = 0
         for (state in loadedStates) {

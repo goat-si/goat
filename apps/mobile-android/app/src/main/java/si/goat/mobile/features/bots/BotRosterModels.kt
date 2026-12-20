@@ -166,7 +166,8 @@ fun botTapAction(bot: BotRosterEntry, error: String?, environmentId: String?): B
 fun newBotUnavailable(roster: BotRosterSnapshot): String? {
     val computer = roster.computerLabel ?: "its computer"
     return when {
-        roster.phase == BotRosterPhase.PENDING || roster.displayOnlyRefresh -> "Syncing your bots and recent activity."
+        roster.phase == BotRosterPhase.PENDING || roster.displayOnlyRefresh || (roster.reading && !roster.canCreate) ->
+            "Syncing your bots and recent activity."
         roster.environmentId == null -> "Unavailable until a computer with GOAT Bot connects"
         !roster.connected -> "Unavailable while $computer is offline"
         !roster.supportsMembers && !roster.membersUnknown -> "Update GOAT on $computer to add bots"

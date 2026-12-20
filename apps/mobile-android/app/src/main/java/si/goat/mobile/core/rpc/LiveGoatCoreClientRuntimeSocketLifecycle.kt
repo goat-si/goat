@@ -236,6 +236,11 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
         val replayedScopes = HashSet<String>(replayed.size)
         var cardsSubOk = false
         for (sub in replayed) {
+            // Never replay one-shot card pagination scopes on reconnect (P2-1).
+            if (sub.scopeId.startsWith("ws:cards:list:") || sub.scopeId.startsWith("ws:cards:page:")) {
+                rt.rpcCoordinator.removeScope(id, sub.scopeId)
+                continue
+            }
             if (sub.scopeId.isNotBlank()) replayedScopes.add(sub.scopeId)
             val isMainCardsScope = sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS &&
                 (sub.scopeId.isBlank() || sub.scopeId == "ws:cards:$id")
@@ -263,7 +268,7 @@ internal object LiveGoatCoreClientRuntimeSocketLifecycle {
             }.getOrNull()
             if (dispatchedSubId != null) {
                 if (sub.scopeId.isNotBlank()) rt.rpcCoordinator.bindSubscriptionId(id, sub.scopeId, dispatchedSubId)
-                if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS) cardsSubOk = true
+                if (isMainCardsScope) cardsSubOk = true
                 if (sub.topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD && sub.scopeId.startsWith("thread:")) {
                     val scopedId = sub.scopeId.removePrefix("thread:")
                     rt.subscribedThreads.add(scopedId)

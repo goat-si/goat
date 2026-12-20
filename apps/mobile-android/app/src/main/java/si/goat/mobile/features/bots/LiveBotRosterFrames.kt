@@ -106,6 +106,12 @@ internal data class BotMachine(
 internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<WorkspaceSnapshot>) {
     val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
     private val summariesByMachine = LinkedHashMap<String, List<BotSummary>>()
+    private val ignoredSubIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Marks one-shot pagination `subId`s (including opaque Rust FFI `sub-{seq}` IDs) so they never hijack bot roster tracking. */
+    fun markIgnoredSubscriptionId(subId: String) {
+        if (subId.isNotBlank()) ignoredSubIds.add(subId)
+    }
 
     @Synchronized
     fun connect(id: String, socket: String, label: String) {
@@ -178,7 +184,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     @Synchronized
     fun fail(id: String, socket: String) {
         val current = machines.value[id] ?: return
-        if (socket == current.socket && !current.ready) {
+        // P1-2: Never wipe already-arrived live bots when 1 slow peer delays cards_caught_up past 45s.
+        if (socket == current.socket && !current.ready && (current.profiles.isEmpty() || current.resetAfterReady)) {
             publish(id, current.failed(), workspaceChanged = id in summariesByMachine)
         }
     }
@@ -208,8 +215,9 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             return
         }
         val sub = frame.string("subId") ?: return
-        // Ignore one-shot card pagination subIds so list/page reads never hijack the main bot subscription.
-        if (sub.startsWith("sub-ws:cards:list:") || sub.startsWith("sub-ws:cards:page:") ||
+        // Ignore one-shot card pagination subIds (explicitly recorded opaque Rust FFI subIds + legacy prefixes).
+        if (sub in ignoredSubIds ||
+            sub.startsWith("sub-ws:cards:list:") || sub.startsWith("sub-ws:cards:page:") ||
             sub.startsWith("ws:cards:list:") || sub.startsWith("ws:cards:page:")
         ) {
             return

@@ -158,6 +158,7 @@ internal object LiveThreadCardParser {
                     ?: cardEnvId
                 return HostScopedThreadId.format(parentEnv, rawParent) to parentEnv
             }
+            return null to null
         }
         val parent = obj.optJSONObject("parent")
         if (parent != null) {
