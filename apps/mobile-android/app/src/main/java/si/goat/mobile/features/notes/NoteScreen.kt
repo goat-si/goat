@@ -449,7 +449,11 @@ fun NoteDestination(
                                         is CoreValueResult.Success -> {
                                             val mintedUrl = minted.value.url.trim()
                                             if (mintedUrl.startsWith("/")) {
-                                                when (val downloaded = coreClient.fetchMediaBytes(environmentId, mintedUrl)) {
+                                                val downloadEnvId = resolveNoteAssetDownloadEnvId(
+                                                    environmentId = environmentId,
+                                                    catalog = coreClient.newTaskCatalog.value,
+                                                )
+                                                when (val downloaded = coreClient.fetchMediaBytes(downloadEnvId, mintedUrl)) {
                                                     is CoreValueResult.Success -> {
                                                         val fileName = filePath.substringAfterLast('/').ifBlank { "attachment" }
                                                         val opened = AttachmentFileViewer.openBytesInFileViewer(
@@ -626,3 +630,17 @@ fun NoteDestination(
         },
     )
 }
+
+/**
+ * Resolves the paired transport hub environment ID for Pen HTTP `/api/assets/...` downloads when
+ * [environmentId] is a fleet-relayed peer (host serves remote-minted assets from its hub).
+ */
+internal fun resolveNoteAssetDownloadEnvId(
+    environmentId: String,
+    catalog: si.goat.mobile.core.NewTaskCatalog,
+): String = catalog.environments
+    .firstOrNull { it.environmentId == environmentId }
+    ?.fleet
+    ?.transportEnvironmentId
+    ?.takeIf { it.isNotBlank() }
+    ?: environmentId

@@ -369,10 +369,27 @@ class LiveTF5DWireAndHttpTest {
         assertTrue(feedRes is CoreValueResult.Failure)
         assertTrue(bridge.sentRpcs.none { it.paramsJson.contains(".goat/notes") })
 
-        // With project root + no thread -> writeNote must never send threadId="" or expectedVersion=""
+        // With project root -> loadNotesFeed sends required directoryPath="" (never ".") and absolute cwd
         val withProjBridge = FakeNativeClientBridge()
-        withProjBridge.rpcResponder = { _ -> true to JSONObject().put("ok", true).toString() }
+        withProjBridge.rpcResponder = { _ ->
+            true to JSONObject().put("workspaceListing", JSONObject().put("entries", JSONArray())).toString()
+        }
         val withProjClient = attachHubAndFleetClient(withProjBridge, dispatcher, registerProject = true)
+        val okFeed = withProjClient.loadNotesFeed("env-hub-1")
+        assertTrue("loadNotesFeed must succeed with absolute project root", okFeed is CoreValueResult.Success)
+        val feedParams = JSONObject(withProjBridge.sentRpcs.last { it.method == "workspace_list_entries" }.paramsJson)
+        assertEquals("/Users/jun/Developer/goat/.goat/notes", feedParams.getString("cwd"))
+        assertTrue("directoryPath must be present on workspace_list_entries", feedParams.has("directoryPath"))
+        assertEquals("", feedParams.getString("directoryPath"))
+
+        // P1 #3: fleet peer note asset downloads resolve to hub transportEnvironmentId
+        val peerDownloadEnv = si.goat.mobile.features.notes.resolveNoteAssetDownloadEnvId(
+            environmentId = "peer-linux-1",
+            catalog = withProjClient.newTaskCatalog.value,
+        )
+        assertEquals("env-hub-1", peerDownloadEnv)
+
+        // With project root + no thread -> writeNote must never send threadId="" or expectedVersion=""
         val writeRes = withProjClient.writeNote("env-hub-1", NoteWriteRequest("idea.md", "hello", baseRevision = ""))
         assertTrue("writeNote without active thread must fail cleanly", writeRes is CoreValueResult.Failure)
         assertTrue(
@@ -686,9 +703,11 @@ class LiveTF5DWireAndHttpTest {
         assertEquals("/home/dev/repo", remoteListParams.getString("cwd"))
         assertEquals("/home/dev/repo", remoteListRes.value.entries.single().projectId)
 
-        // S7-04 / P0-24: watch_thread_pull_request parses GitLab MR URL cleanly and rejects non-URL "#123"
+        // S7-04 / P0-24: watch_thread_pull_request parses HTTPS GitLab MR URL cleanly and rejects non-URL "#123" and http://
         val badWatch = live.setThreadPullRequestWatch("env-hub-1", "thr-1", "#123", true)
         assertTrue("Non-URL '#123' must be rejected before RPC", badWatch is CoreValueResult.Failure)
+        val httpWatch = live.setThreadPullRequestWatch("env-hub-1", "thr-1", "http://github.com/goat-si/goat/pull/99", true)
+        assertTrue("http:// PR URL must be rejected per Rust valid_pr_url", httpWatch is CoreValueResult.Failure)
         val okWatch = live.setThreadPullRequestWatch(
             "env-hub-1",
             "thr-1",

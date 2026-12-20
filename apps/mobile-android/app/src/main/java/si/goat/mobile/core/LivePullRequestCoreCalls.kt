@@ -746,7 +746,7 @@ internal class LivePullRequestCoreCalls(
                     input.title?.let { put("title", it) }
                     input.body?.let { put("body", it) }
                     input.maintainerCanModify?.let { put("maintainerCanModify", it) }
-                    baseBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("baseBranch", it) }
+                    baseBranch?.trim()?.takeIf { it.isNotEmpty() }?.let { put("baseRefName", it) }
                 },
             )
         }
@@ -1051,13 +1051,13 @@ internal class LivePullRequestCoreCalls(
         }
     }
 
-    internal suspend fun loadPullRequestCheckLog(ref: PullRequestRef, checkName: String): CoreValueResult<PullRequestCheckLogResult> {
+    internal suspend fun loadPullRequestCheckLog(ref: PullRequestRef, checkUrl: String): CoreValueResult<PullRequestCheckLogResult> {
         val cwd = projectCwdOrNull(ref.environmentId, ref.projectId)
             ?: return CoreValueResult.Failure("Project workspace root is unavailable.", isUnavailable = false)
         val params = JSONObject()
             .put("cwd", cwd)
             .put("pullRequest", refJson(ref))
-            .put("checkName", checkName)
+            .put("checkUrl", checkUrl)
         return rpc(ref.environmentId, "pull_request_check_log", params) { root ->
             val payload = root.optJSONObject("pullRequestCheckLog") ?: root
             PullRequestCheckLogResult(
@@ -1087,6 +1087,9 @@ internal class LivePullRequestCoreCalls(
     internal suspend fun setPullRequestMilestone(ref: PullRequestRef, milestoneNumber: Int?): CoreValueResult<Unit> {
         val cwd = projectCwdOrNull(ref.environmentId, ref.projectId)
             ?: return CoreValueResult.Failure("Project workspace root is unavailable.", isUnavailable = false)
+        if (milestoneNumber != null && milestoneNumber <= 0) {
+            return CoreValueResult.Failure("Milestone number must be positive.", isUnavailable = false)
+        }
         val inputObj = JSONObject().apply {
             if (milestoneNumber != null) put("milestone", milestoneNumber) else put("milestone", JSONObject.NULL)
         }
@@ -1210,7 +1213,8 @@ internal class LivePullRequestCoreCalls(
 
     internal fun parsePrRefFromUrl(input: String): JSONObject? {
         val trimmed = input.trim()
-        if (!trimmed.startsWith("https://", ignoreCase = true) && !trimmed.startsWith("http://", ignoreCase = true)) {
+        // Rust closed_forge.rs valid_pr_url strictly requires https:// (rejects http://).
+        if (!trimmed.startsWith("https://", ignoreCase = true)) {
             return null
         }
         val match = PR_URL_REGEX.find(trimmed) ?: return null
@@ -1678,6 +1682,6 @@ internal class LivePullRequestCoreCalls(
     companion object {
         private const val REMOTE_THREAD_PREFIX = "goat2-remote:"
         private val PR_URL_REGEX =
-            Regex("""^https?://([^/]+)/(.+?)/(?:-/)?(?:pull|merge_requests)/(\d+)(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
+            Regex("""^https://([^/]+)/(.+?)/(?:-/)?(?:pull|merge_requests)/(\d+)(?:[/?#].*)?$""", RegexOption.IGNORE_CASE)
     }
 }

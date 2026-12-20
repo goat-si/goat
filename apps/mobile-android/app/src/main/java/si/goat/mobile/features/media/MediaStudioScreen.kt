@@ -102,8 +102,10 @@ fun MediaStudioDestination(
         ?.fleet
         ?.transportEnvironmentId
         ?.takeIf { it.isNotBlank() && it != route.environmentId }
-    val routedHostCalls = remember(coreClient, route.environmentId, fleetTransportEnvId) {
-        if (fleetTransportEnvId != null && coreClient is si.goat.mobile.core.LiveGoatCoreClient) {
+    val isLiveClient = coreClient is si.goat.mobile.core.LiveGoatCoreClient ||
+        coreClient is si.goat.mobile.core.CutoverGatedGoatCoreClient
+    val routedHostCalls = remember(coreClient, isLiveClient, route.environmentId, fleetTransportEnvId) {
+        if (fleetTransportEnvId != null && isLiveClient) {
             val wireTarget = si.goat.mobile.core.LiveMediaHostCalls.encodeFleetTarget(
                 fleetTransportEnvId,
                 route.environmentId,
@@ -131,11 +133,11 @@ fun MediaStudioDestination(
         UnifiedMediaCache.initCacheDir(appContext.cacheDir)
         true
     }
-    val hostScopeTag = remember(coreClient) {
-        if (coreClient is si.goat.mobile.core.LiveGoatCoreClient) "live"
+    val hostScopeTag = remember(coreClient, isLiveClient) {
+        if (isLiveClient) "live"
         else "client@${System.identityHashCode(coreClient)}"
     }
-    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, hostScopeTag) {
+    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, routedHostCalls, hostScopeTag) {
         { path, targetWidthPx ->
             val bucketWidth = bucketDecodeWidthPx(targetWidthPx)
             val memKey = "$hostScopeTag:${mediaStudioTileCacheKey(route.environmentId, path, bucketWidth)}"

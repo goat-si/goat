@@ -92,6 +92,8 @@ internal class LiveNotesHostCalls(
             ?: return CoreValueResult.Failure("Workspace notes root is unavailable for this host.", isUnavailable = false)
         val params = JSONObject().apply {
             put("cwd", notesRoot)
+            // Rust closed_workspace_list_entries requires non-optional directoryPath; "" lists root of cwd (never ".").
+            put("directoryPath", "")
         }
         return when (val res = performNotesRpc(environmentId, LiveGoatCoreClientDevSurfaces.METHOD_WORKSPACE_LIST_ENTRIES, params)) {
             is CoreValueResult.Failure -> res
