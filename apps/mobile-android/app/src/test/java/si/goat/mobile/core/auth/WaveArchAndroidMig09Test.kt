@@ -311,6 +311,101 @@ class WaveArchAndroidMig09Test {
     }
 
     @Test
+    fun cGateRound1P1AndP2SecurityParityFixesFailClosed() {
+        // P1 #1: SecureSecretStore putString/remove returning false must fail closed (never fail open).
+        val failingStore = object : SecureSecretStore {
+            private val map = ConcurrentHashMap<String, String>()
+            var failPut = true
+            var failRemove = false
+            override fun getString(key: String): String? = map[key]
+            override fun putString(key: String, value: String): Boolean {
+                if (failPut) return false
+                map[key] = value
+                return true
+            }
+            override fun remove(key: String): Boolean {
+                if (failRemove) return false
+                return map.remove(key) != null
+            }
+            override fun contains(key: String): Boolean = map.containsKey(key)
+        }
+        val failingBridge = AndroidSecretStoreBridge(failingStore)
+        assertTrue(runCatching { failingBridge.setSecret("k", "v") }.exceptionOrNull() is FfiSecretStoreError.Storage)
+        val failingSigner = AndroidDpopSigner(failingStore)
+        assertTrue(runCatching { failingSigner.publicKeyJwk() }.exceptionOrNull() is FfiDpopSignerError.Unavailable)
+
+        failingStore.failPut = false
+        failingBridge.setSecret("k", "v")
+        failingStore.failRemove = true
+        assertTrue(runCatching { failingBridge.deleteSecret("k") }.exceptionOrNull() is FfiSecretStoreError.Storage)
+        // Idempotent delete when key is absent must still succeed.
+        failingBridge.deleteSecret("nonexistent")
+
+        // P2 #2: Corrupted stored DPoP key must fail closed instead of silently regenerating.
+        val corruptStore = InMemorySecretStore()
+        corruptStore.putString(AndroidDpopSigner.DEFAULT_DPOP_KEY_STORAGE_KEY, "not-valid-json")
+        assertTrue(runCatching { AndroidDpopSigner(corruptStore).publicKeyJwk() }.exceptionOrNull() is FfiDpopSignerError.InvalidPublicKey)
+
+        // P1 #2: commitRefresh enforces matching accountId AND bumps sessionGeneration.
+        val store = InMemorySecretStore()
+        val signer = AndroidDpopSigner(store)
+        val secretBridge = AndroidSecretStoreBridge(store)
+        val cfg = FfiCloudAuthConfig(vaultNamespace = "goat.mobile.android.p1test")
+        val mgr = RustCloudAuthManagerAdapter.open(secretBridge, signer, cfg)
+        val jkt = mgr.publicKeyThumbprint()
+        mgr.signIn(FfiCloudTokensInput("acct-a", "tok-1", "ref-1", 2_000_000L, jkt), 1_000_000L)
+
+        // P1 #3: Persisted vault key matches Rust TokenVault::tokens_key and includes v=1 schema.
+        val expectedVaultKey = "${MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY}.${cfg.vaultNamespace}"
+        val persistedRaw = store.getString(expectedVaultKey)
+        assertTrue("Expected persisted vault bundle under $expectedVaultKey", !persistedRaw.isNullOrBlank())
+        assertEquals(1, JSONObject(persistedRaw!!).getInt("v"))
+
+        val p = mgr.beginRefresh(1_000_000L, force = true) as FfiRefreshStartOutcome.Proceed
+        val wrongAcctErr = runCatching {
+            mgr.commitRefresh(
+                FfiRefreshTicket(p.sessionGeneration, p.refreshEpoch),
+                FfiCloudTokensInput("acct-other", "tok-2", null, 3_000_000L, jkt),
+                1_000_010L,
+            )
+        }.exceptionOrNull()
+        assertTrue("Mismatched accountId in commitRefresh must fail with Conflict", wrongAcctErr is FfiCloudAuthException.Conflict)
+
+        mgr.commitRefresh(
+            FfiRefreshTicket(p.sessionGeneration, p.refreshEpoch),
+            FfiCloudTokensInput("acct-a", "tok-2", null, 3_000_000L, jkt),
+            1_000_010L,
+        )
+        val pAfter = mgr.beginRefresh(1_000_020L, force = true) as FfiRefreshStartOutcome.Proceed
+        assertTrue("commitRefresh must bump sessionGeneration", pAfter.sessionGeneration > p.sessionGeneration)
+        mgr.abortRefresh(FfiRefreshTicket(pAfter.sessionGeneration, pAfter.refreshEpoch))
+
+        // P1 #4: Non-canonical/padded base64url JWK coordinates must fail closed.
+        val paddedSigner = object : RustDpopSignerBridge {
+            override fun publicKeyJwk(): FfiDpopPublicJwk {
+                val real = signer.publicKeyJwk()
+                return real.copy(x = real.x + "=")
+            }
+            override fun signEs256(signingInput: ByteArray): ByteArray = signer.signEs256(signingInput)
+        }
+        val paddedMgr = RustCloudAuthManagerAdapter.open(secretBridge, paddedSigner, FfiCloudAuthConfig(vaultNamespace = "goat.mobile.android.pad"))
+        assertTrue(runCatching { paddedMgr.publicKeyThumbprint() }.exceptionOrNull() is FfiCloudAuthException.DpopFailed)
+
+        // P2 #3: Trailing empty fragment rejected; signed-out markRevoked keeps sessionMeta == null; goat2-native allowed.
+        val validState = "0123456789abcdef01234567"
+        assertTrue(
+            runCatching {
+                mgr.verifyOAuthCallback("goat2://oauth/callback?state=$validState&handoff=h1#", "goat2://oauth/callback", validState)
+            }.exceptionOrNull() is FfiCloudAuthException.InvalidCallback,
+        )
+        assertEquals("h1", mgr.verifyOAuthCallback("goat2-native://oauth/callback?state=$validState&handoff=h1", "goat2-native://oauth/callback", validState).code())
+        val signedOutMgr = RustCloudAuthManagerAdapter.open(AndroidSecretStoreBridge(InMemorySecretStore()), signer, FfiCloudAuthConfig(vaultNamespace = "goat.mobile.android.rev"))
+        signedOutMgr.markRevoked()
+        assertEquals(FfiCloudSessionState.REVOKED, signedOutMgr.sessionState(1_000_000L))
+        assertNull(signedOutMgr.sessionMeta(1_000_000L))
+    }
+
+    @Test
     fun ownedAuthAndPairingFilesStayUnder800LinesWithZeroReflection() {
         val mainRoot = locateAndroidMainRoot()
         val ownedDirs = listOf(File(mainRoot, "core/auth"), File(mainRoot, "features/pairing"))
