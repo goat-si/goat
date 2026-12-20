@@ -3,10 +3,15 @@ import SwiftUI
 /// Account (SettingsAccountRouteScreen.tsx:150-554, SettingsAccount--default-anonymous.png).
 public struct SettingsAccountPage: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsAccountViewModel
 
     public init(model: SettingsAccountViewModel) {
         self.model = model
+    }
+
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
     }
 
     public var body: some View {
@@ -37,7 +42,7 @@ public struct SettingsAccountPage: View {
                     .padding(.vertical, 4)
                     .listRowBackground(palette.card.color)
                 } header: {
-                    sectionHeader("Account")
+                    sectionHeader(GoatL10n.string(.settingsAccount, locale: effectiveLocale))
                 }
             }
             if let error = model.errorMessage {
@@ -371,21 +376,21 @@ public struct SettingsAccountPage: View {
         #endif
         .scrollContentBackground(.hidden)
         .background(palette.screen.color)
-        .navigationTitle(SettingsRouteName.settingsAccount.title)
+        .navigationTitle(SettingsRouteName.settingsAccount.localizedTitle(locale: effectiveLocale))
         .alert(model.signOutPrompt?.title ?? "", isPresented: signOutPresented) {
-            Button(model.signOutPrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelSignOut() }
-            Button(model.signOutPrompt?.confirmTitle ?? "Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
+            Button(model.signOutPrompt?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelSignOut() }
+            Button(model.signOutPrompt?.confirmTitle ?? GoatL10n.string(.settingsSignOut, locale: effectiveLocale), role: .destructive) { Task { await model.confirmSignOut() } }
         } message: {
             Text(model.signOutPrompt?.message ?? "")
         }
         .alert(model.unbindPrompt?.title ?? "", isPresented: unbindPresented) {
-            Button(model.unbindPrompt?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelUnbind() }
+            Button(model.unbindPrompt?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelUnbind() }
             Button(model.unbindPrompt?.confirmTitle ?? "Unbind mesh", role: .destructive) { Task { await model.confirmUnbind() } }
         } message: {
             Text(model.unbindPrompt?.message ?? "")
         }
         .alert(model.meshDevices?.confirm?.title ?? "", isPresented: meshPresented) {
-            Button(model.meshDevices?.confirm?.cancelTitle ?? "Cancel", role: .cancel) { model.cancelMeshRevoke() }
+            Button(model.meshDevices?.confirm?.cancelTitle ?? GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { model.cancelMeshRevoke() }
             Button(model.meshDevices?.confirm?.confirmTitle ?? "Revoke", role: .destructive) { Task { await model.confirmMeshRevoke() } }
         } message: {
             Text(model.meshDevices?.confirm?.message ?? "")

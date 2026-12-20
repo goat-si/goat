@@ -110,17 +110,19 @@ struct FleetSectionHeaderRow: View {
 
 struct FleetAllMachinesRow: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     let total: Int
     let online: Int
     let isSelected: Bool
     let onSelect: () -> Void
 
     var body: some View {
+        let allMachinesLabel = GoatL10n.string(.machinesAll, locale: GoatL10n.effectiveTypographyLocale(environmentLocale: locale))
         Button(action: onSelect) {
             HStack(spacing: 12) {
                 Circle().fill(palette.statusOnline.color).frame(width: 10, height: 10)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("All machines")
+                    Text(allMachinesLabel)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.foreground.color)
                     Text("\(online) of \(total) online")
@@ -139,7 +141,7 @@ struct FleetAllMachinesRow: View {
         .buttonStyle(.plain)
         .padding(.horizontal, 12)
         .padding(.top, 8)
-        .accessibilityLabel("All machines")
+        .accessibilityLabel(allMachinesLabel)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 

@@ -4,6 +4,7 @@ import SwiftUI
 /// Never wraps its own `NavigationStack` and never shows inline Approve / Request Changes buttons.
 public struct PullRequestDetailView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
@@ -21,8 +22,14 @@ public struct PullRequestDetailView: View {
         )
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     private var subtitleText: String {
-        viewModel.isConnected ? viewModel.target.repository : "\(viewModel.target.repository) · Offline"
+        viewModel.isConnected
+            ? viewModel.target.repository
+            : "\(viewModel.target.repository) · \(GoatL10n.string(.commonOffline, locale: effectiveLocale))"
     }
 
     private var canDrawDraftThread: Bool {
@@ -99,7 +106,7 @@ public struct PullRequestDetailView: View {
                 Button(confirmation.confirmTitle, role: confirmation.isDestructive ? .destructive : nil) {
                     Task { await viewModel.confirmPendingAction() }
                 }
-                Button("Cancel", role: .cancel) { viewModel.pendingConfirmation = nil }
+                Button(GoatL10n.string(.actionCancel, locale: effectiveLocale), role: .cancel) { viewModel.pendingConfirmation = nil }
             }
         } message: {
             if let confirmation = viewModel.pendingConfirmation { Text(confirmation.message) }
@@ -297,7 +304,7 @@ public struct PullRequestDetailView: View {
                 } label: { Label("Copy link", systemImage: "link") }
             }
             if let prURL {
-                ShareLink(item: prURL) { Label("Share…", systemImage: "square.and.arrow.up") }
+                ShareLink(item: prURL) { Label(GoatL10n.string(.actionShare, locale: effectiveLocale), systemImage: "square.and.arrow.up") }
             }
 
             if entry != nil, !isMerged, viewModel.canWrite {

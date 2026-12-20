@@ -46,6 +46,7 @@ public final class PullRequestsViewModel {
     @ObservationIgnored private var cachedFilterSignature: FilterSignature?
     @ObservationIgnored private var filterGeneration: UInt64 = 0
     @ObservationIgnored private var filterTask: Task<Void, Never>?
+    @ObservationIgnored private var scheduledLoadTask: Task<Void, Never>?
     @ObservationIgnored private var listGeneration: UInt64 = 0
     @ObservationIgnored private var facetsEnvironmentID: String?
 
@@ -242,6 +243,26 @@ public final class PullRequestsViewModel {
 
     // MARK: - Loading & Pagination
 
+    /// Schedules a list reload, cancelling any superseded scheduled reload task first.
+    @discardableResult
+    public func scheduleLoad(refresh: Bool = false) -> Task<Void, Never> {
+        scheduledLoadTask?.cancel()
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.load(refresh: refresh)
+        }
+        scheduledLoadTask = task
+        return task
+    }
+
+    /// Cancels any pending scheduled reload or off-MainActor filter task (e.g. on view disappear).
+    public func cancelPendingLoad() {
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
+        filterTask?.cancel()
+        filterTask = nil
+    }
+
     public func load(refresh: Bool = false) async {
         listGeneration &+= 1
         let gen = listGeneration
@@ -291,6 +312,8 @@ public final class PullRequestsViewModel {
 
     public func pullToRefresh() async {
         guard !isRefreshing else { return }
+        scheduledLoadTask?.cancel()
+        scheduledLoadTask = nil
         isRefreshing = true
         defer { isRefreshing = false }
 
