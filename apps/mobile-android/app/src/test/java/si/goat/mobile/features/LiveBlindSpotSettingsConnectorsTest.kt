@@ -1,5 +1,6 @@
 package si.goat.mobile.features
 
+import android.content.Intent
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -15,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import si.goat.mobile.BuildConfig
 import si.goat.mobile.FakeNativeClientBridge
@@ -287,6 +289,12 @@ class LiveBlindSpotSettingsConnectorsTest {
         service.apply(SettingsMutation.UpdateBotProfile("Atlas Prime", "Chief orchestrator"))
         val botRpc = bridge.sentRpcs.last { it.method == "update_bot" }
         assertEquals("atlas-main", JSONObject(botRpc.paramsJson).getString("botId"))
+
+        // P0-22 / C-Gate P1: local paired host must NEVER send LocalUiOnly local list_bots {}
+        assertFalse(
+            "Local paired host must NEVER send LocalUiOnly list_bots without machine",
+            bridge.sentRpcs.any { it.method == "list_bots" && !JSONObject(it.paramsJson).has("machine") },
+        )
     }
 
     @Test
@@ -478,6 +486,7 @@ class LiveBlindSpotSettingsConnectorsTest {
                 "update_provider",
                 "rotate_webhook_token",
                 "update_settings",
+                "list_bots",
             )
         }
         assertTrue("Strictly LocalUiOnly frames must NEVER be sent over Pen! Sent: $forbiddenSent", forbiddenSent.isEmpty())
@@ -535,19 +544,33 @@ class LiveBlindSpotSettingsConnectorsTest {
                 method == "GET" && path == "/api/connectors/bots" -> 200 to JSONObject()
                     .put(
                         "bots",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("botId", "atlas-main")
-                                .put(
-                                    "connectors",
-                                    JSONObject()
-                                        .put("defaultAccess", "off")
-                                        .put(
-                                            "connectors",
-                                            JSONObject().put("github-mcp", JSONObject().put("access", "read_write")),
-                                        ),
-                                ),
-                        ),
+                        JSONArray()
+                            .put(
+                                JSONObject()
+                                    .put("botId", "atlas-main")
+                                    .put(
+                                        "connectors",
+                                        JSONObject()
+                                            .put("defaultAccess", "off")
+                                            .put(
+                                                "connectors",
+                                                JSONObject().put("github-mcp", JSONObject().put("access", "read_write")),
+                                            ),
+                                    ),
+                            )
+                            .put(
+                                JSONObject()
+                                    .put("botId", "bot-reviewer")
+                                    .put(
+                                        "connectors",
+                                        JSONObject()
+                                            .put("defaultAccess", "off")
+                                            .put(
+                                                "connectors",
+                                                JSONObject().put("linear-mcp", JSONObject().put("access", "read_write")),
+                                            ),
+                                    ),
+                            ),
                     )
                     .toString()
                 method == "POST" && path == "/api/connectors/update" -> 200 to JSONObject().put("connector", JSONObject().put("id", "github-mcp")).toString()
@@ -605,7 +628,10 @@ class LiveBlindSpotSettingsConnectorsTest {
         assertEquals("sha256-surface-abc", reconsentBody.getString("expectedSurfaceHash"))
 
         // OAuth login on NEEDS_SIGN_IN connector -> POST /api/connectors/oauth/login { server, returnToMobileApp: true, mobileScheme }
+        // AND launches Intent.ACTION_VIEW for the returned authorizationUrl!
         httpCalls.clear()
+        val shadowApp = Shadows.shadowOf(RuntimeEnvironment.getApplication())
+        while (shadowApp.nextStartedActivity != null) { /* drain prior intents */ }
         val oauthRes = service.apply(SettingsMutation.Act(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX + "linear-mcp"))
         assertTrue("OAuth login must succeed: $oauthRes", oauthRes is M4CResult.Success)
         val oauthCall = httpCalls.firstOrNull { it.method == "POST" && it.path == "/api/connectors/oauth/login" }
@@ -618,6 +644,11 @@ class LiveBlindSpotSettingsConnectorsTest {
             "https://linear.app/oauth/authorize?state=xyz",
             (service as LiveSettingsSuiteService).lastConnectorOAuthUrl("linear-mcp"),
         )
+        val startedIntent = shadowApp.nextStartedActivity
+        assertNotNull("OAuth login must launch browser Intent.ACTION_VIEW", startedIntent)
+        assertEquals(Intent.ACTION_VIEW, startedIntent.action)
+        assertEquals("https://linear.app/oauth/authorize?state=xyz", startedIntent.dataString)
+        assertTrue(startedIntent.hasCategory(Intent.CATEGORY_BROWSABLE))
 
         // Manual OAuth callback completion -> POST /api/connectors/oauth/complete { state, code }
         httpCalls.clear()
@@ -639,7 +670,7 @@ class LiveBlindSpotSettingsConnectorsTest {
         assertEquals("api_key", secretBody.getString("slotName"))
         assertEquals("lin_secret_val", secretBody.getString("value"))
 
-        // Explicit botId on SetConnectorAccess routes to /api/connectors/bot-scope for that bot
+        // Explicit botId on SetConnectorAccess routes to /api/connectors/bot-scope AND keeps selected bot's access on refresh
         httpCalls.clear()
         val scopedRes = service.apply(SettingsMutation.SetConnectorAccess("linear-mcp", SettingsConnectorAccess.READ_WRITE, botId = "bot-reviewer"))
         assertTrue(scopedRes is M4CResult.Success)
@@ -647,6 +678,12 @@ class LiveBlindSpotSettingsConnectorsTest {
         assertEquals("bot-reviewer", scopedBody.getString("botId"))
         assertEquals("linear-mcp", scopedBody.getString("connectorId"))
         assertEquals("read_write", scopedBody.getString("access"))
+        val scopedSnap = (scopedRes as M4CResult.Success).value
+        assertEquals(
+            "Selected non-main bot access must not revert to main bot access after mutation",
+            SettingsConnectorAccess.READ_WRITE,
+            scopedSnap.connectors.first { it.id == "linear-mcp" }.access,
+        )
 
         // 412 mobile_oauth_redirect_unconfigured surfaces a clean message (never "Device request failed")
         oauthLoginStatus = 412

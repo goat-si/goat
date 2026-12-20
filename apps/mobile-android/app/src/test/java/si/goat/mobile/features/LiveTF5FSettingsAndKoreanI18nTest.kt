@@ -1331,7 +1331,25 @@ class LiveTF5FSettingsAndKoreanI18nTest {
                         ),
                     ),
                 ).toString()
-                "update_bot", "update_settings", "pool_primary_set" ->
+                "update_bot" ->
+                    if (failNextUpdate) false to "rejected by host"
+                    else true to JSONObject().put(
+                        "bot",
+                        JSONObject()
+                            .put("botId", "goat")
+                            .put("sessionThreadId", "thr-goat-main")
+                            .put("fastRouting", JSONObject().put("enabled", true))
+                            .put(
+                                "approvedFallbacks",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "selection",
+                                        JSONObject().put("instanceId", "codex").put("model", "gpt-5"),
+                                    ),
+                                ),
+                            ),
+                    ).toString()
+                "update_settings", "pool_primary_set" ->
                     if (failNextUpdate) false to "rejected by host" else true to "{}"
                 else -> true to "{}"
             }
@@ -1340,12 +1358,17 @@ class LiveTF5FSettingsAndKoreanI18nTest {
         seedStandardHostFrames(bridge, socketId = socketId)
         val service = client.settingsSuite
 
-        // P1-2: list_bots hydrates pre-existing approvedFallbacks; P1-3: canonical connectionId/displayName
+        // P0-22 / P1-3: local paired host never sends LocalUiOnly local list_bots; canonical connectionId/displayName parsed
         val snap0 = (service.loadSnapshot() as M4CResult.Success).value
-        assertEquals(1, snap0.goatBot.backupModels.size)
-        assertEquals("gpt-5", snap0.goatBot.backupModels.first().model)
+        assertFalse("Local paired host must never send LocalUiOnly list_bots", bridge.sentRpcs.any { it.method == "list_bots" })
         assertEquals("conn-slack-42", snap0.channels.first().connectionId)
         assertEquals("Acme Corp", snap0.channels.first().workspaceLabel)
+
+        // P1-2: update_bot response hydrates approvedFallbacks without local list_bots
+        service.apply(SettingsMutation.AddBackupModel("codex:gpt-5", "gpt-5", "codex"))
+        val snapAfterAdd = (service.loadSnapshot() as M4CResult.Success).value
+        assertEquals(1, snapAfterAdd.goatBot.backupModels.size)
+        assertEquals("gpt-5", snapAfterAdd.goatBot.backupModels.first().model)
 
         // P1-1: fastRouting must be { "enabled": bool }, and reset session must call clear_session with threadId
         bridge.sentRpcs.clear()

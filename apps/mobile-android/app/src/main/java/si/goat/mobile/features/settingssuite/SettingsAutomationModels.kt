@@ -364,6 +364,7 @@ private fun handleAutomationAct(snapshot: SettingsSuiteSnapshot, id: String): M4
         val connectorId = id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)
         reconsentConnector(snapshot, connectorId)
     }
+    id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX) -> M4CResult.Success(snapshot)
     else -> null
 }
 

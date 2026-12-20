@@ -3,7 +3,9 @@ package si.goat.mobile.core
 import android.Manifest
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
@@ -147,6 +149,7 @@ internal class LiveSettingsSuiteService(
     private val liveViewHttpProvider: () -> LiveViewHostRpc? = { LiveSettingsSuiteRuntimeBindings.liveViewHttp },
     private val cloudCallsProvider: () -> Wave12GCloudCoreCalls? = { LiveSettingsSuiteRuntimeBindings.cloudCalls },
     private val testNotificationPoster: ((Context) -> Boolean)? = null,
+    private val browserUrlLauncher: ((String) -> Boolean)? = null,
     private val scopeProvider: () -> SettingsScope = { LiveSettingsSuiteRuntimeBindings.currentScope },
     private val versionLabelProvider: () -> String = { defaultVersionLabel() },
 ) : SettingsSuiteService {
@@ -188,6 +191,8 @@ internal class LiveSettingsSuiteService(
     private val knownDecisionsById = ConcurrentHashMap<String, SettingsDecisionItem>()
     private val cachedConnectorsByEnv = ConcurrentHashMap<String, List<SettingsConnector>>()
     private val cachedConnectorSurfaceHashByEnv = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    private val cachedBotConnectorAccessByEnv = ConcurrentHashMap<String, Map<String, Map<String, SettingsConnectorAccess>>>()
+    private val selectedConnectorBotIdByEnv = ConcurrentHashMap<String, String>()
     private val cachedConnectorOAuthUrlById = ConcurrentHashMap<String, String>()
     private val cachedApprovalsByEnv = ConcurrentHashMap<String, List<SettingsConnectorApproval>>()
     private val cachedChannelsByEnv = ConcurrentHashMap<String, List<SettingsChannel>>()
@@ -993,6 +998,18 @@ internal class LiveSettingsSuiteService(
     }
 
     private suspend fun hydrateBotsFromHost(envId: String) {
+        // phone_policy.rs:177 marks local ListBots (machine: None) as LocalUiOnly; phone.rs:844
+        // admits ONLY remote Pool Hub ListBots { machine: Some(_) }. Never dispatch local list_bots.
+        val (_, machineRef) = runtime.resolveTransportAndMachine(envId)
+        if (machineRef == null) {
+            runtime.frames.botRoster.machines.value[envId]?.profiles?.values?.forEach { profile ->
+                profile.session.takeIf { it.isNotBlank() }?.let { sid ->
+                    cachedBotSessionThreadByKey[botCacheKey(envId, profile.entry.id)] = sid
+                }
+            }
+            hydratedBotEnvs.add(envId)
+            return
+        }
         val botsRes = performScopedRpc(envId, "list_bots", JSONObject())
         if (botsRes is CoreValueResult.Success) {
             val root = runCatching { JSONObject(botsRes.value) }.getOrNull()
@@ -1095,7 +1112,14 @@ internal class LiveSettingsSuiteService(
         val snapPair = performHostHttp(envId, "GET", "/api/connectors/snapshot")
         if (snapPair != null && snapPair.first in 200..299) {
             runCatching { JSONObject(snapPair.second) }.getOrNull()?.let { root ->
-                val botAccessMap = fetchMainBotConnectorAccess(envId)
+                val allBotAccess = fetchAllBotConnectorAccess(envId)
+                if (allBotAccess.isNotEmpty()) {
+                    cachedBotConnectorAccessByEnv[envId] = allBotAccess
+                }
+                val activeBotId = selectedConnectorBotIdByEnv[envId] ?: resolvedMainBotId(envId)
+                val botAccessMap = cachedBotConnectorAccessByEnv[envId]?.get(activeBotId)
+                    ?: cachedBotConnectorAccessByEnv[envId]?.get(resolvedMainBotId(envId))
+                    ?: emptyMap()
                 val (connectors, approvals, surfaceHashes) = parseConnectorsSnapshot(root, botAccessMap)
                 cachedConnectorsByEnv[envId] = connectors
                 cachedApprovalsByEnv[envId] = approvals
@@ -1129,37 +1153,30 @@ internal class LiveSettingsSuiteService(
         }
     }
 
-    private suspend fun fetchMainBotConnectorAccess(envId: String): Map<String, SettingsConnectorAccess> {
+    private suspend fun fetchAllBotConnectorAccess(envId: String): Map<String, Map<String, SettingsConnectorAccess>> {
         val botsPair = performHostHttp(envId, "GET", "/api/connectors/bots") ?: return emptyMap()
         if (botsPair.first !in 200..299) return emptyMap()
         val root = runCatching { JSONObject(botsPair.second) }.getOrNull() ?: return emptyMap()
         val arr = root.optJSONArray("bots") ?: return emptyMap()
-        val mainBotId = resolvedMainBotId(envId)
-        var targetBot: JSONObject? = null
+        val perBot = LinkedHashMap<String, Map<String, SettingsConnectorAccess>>()
         for (i in 0 until arr.length()) {
             val b = arr.optJSONObject(i) ?: continue
-            val id = b.optString("botId")
-            if (id == mainBotId) {
-                targetBot = b
-                break
+            val id = b.optString("botId").ifBlank { continue }
+            val bindings = b.optJSONObject("connectors") ?: continue
+            val grants = bindings.optJSONObject("connectors") ?: continue
+            val map = LinkedHashMap<String, SettingsConnectorAccess>()
+            val keys = grants.keys()
+            while (keys.hasNext()) {
+                val connId = keys.next()
+                val grant = grants.optJSONObject(connId) ?: continue
+                val rawAccess = grant.optString("access")
+                if (rawAccess.isNotBlank()) {
+                    map[connId] = parseConnectorAccess(rawAccess, enabled = rawAccess != "off")
+                }
             }
-            if (targetBot == null && b.optString("role") == "main") {
-                targetBot = b
-            }
+            perBot[id] = map
         }
-        val bindings = targetBot?.optJSONObject("connectors") ?: return emptyMap()
-        val grants = bindings.optJSONObject("connectors") ?: return emptyMap()
-        val out = LinkedHashMap<String, SettingsConnectorAccess>()
-        val keys = grants.keys()
-        while (keys.hasNext()) {
-            val connId = keys.next()
-            val grant = grants.optJSONObject(connId) ?: continue
-            val rawAccess = grant.optString("access")
-            if (rawAccess.isNotBlank()) {
-                out[connId] = parseConnectorAccess(rawAccess, enabled = rawAccess != "off")
-            }
-        }
-        return out
+        return perBot
     }
 
     private data class PlannedHostRpc(
@@ -1208,6 +1225,17 @@ internal class LiveSettingsSuiteService(
                 if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)) {
                     val connectorId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_OAUTH_LOGIN_PREFIX)
                     return applyConnectorOAuthLogin(envId, connectorId)
+                }
+                if (mutation.id.startsWith(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX)) {
+                    val botId = mutation.id.removePrefix(SettingsControlIds.CONNECTOR_BOT_SELECT_PREFIX)
+                    if (envId != null && botId.isNotBlank()) {
+                        selectedConnectorBotIdByEnv[envId] = botId
+                        val accessMap = cachedBotConnectorAccessByEnv[envId]?.get(botId).orEmpty()
+                        cachedConnectorsByEnv[envId] = cachedConnectorsByEnv[envId].orEmpty().map { c ->
+                            accessMap[c.id]?.let { a -> c.copy(access = a) } ?: c
+                        }
+                    }
+                    return M4CResult.Success(buildSnapshot())
                 }
                 if (mutation.id.startsWith(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX)) {
                     val botId = mutation.id.removePrefix(SettingsControlIds.GOAT_BOT_RESET_SESSION_PREFIX)
@@ -1600,7 +1628,12 @@ internal class LiveSettingsSuiteService(
             SettingsConnectorAccess.READ -> "read_only"
             SettingsConnectorAccess.READ_WRITE -> "read_write"
         }
-        val botId = explicitBotId?.takeIf { it.isNotBlank() } ?: resolvedMainBotId(target)
+        val botId = explicitBotId?.takeIf { it.isNotBlank() }
+            ?: selectedConnectorBotIdByEnv[target]
+            ?: resolvedMainBotId(target)
+        if (!explicitBotId.isNullOrBlank()) {
+            selectedConnectorBotIdByEnv[target] = explicitBotId
+        }
         val httpRes = performHostHttp(
             target,
             "POST",
@@ -1616,6 +1649,10 @@ internal class LiveSettingsSuiteService(
                 else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, "Could not update connector access on this host.")),
             )
         }
+        val existingByBot = LinkedHashMap(cachedBotConnectorAccessByEnv[target].orEmpty())
+        val updatedBotMap = LinkedHashMap(existingByBot[botId].orEmpty()).apply { put(connectorId, access) }
+        existingByBot[botId] = updatedBotMap
+        cachedBotConnectorAccessByEnv[target] = existingByBot
         cachedConnectorsByEnv[target] = cachedConnectorsByEnv[target].orEmpty().map { c ->
             if (c.id == connectorId) c.copy(access = access) else c
         }
@@ -1722,12 +1759,35 @@ internal class LiveSettingsSuiteService(
                 else M4CServiceError.ValidationFailed(extractHttpError(httpRes.second, fallback)),
             )
         }
-        runCatching { JSONObject(httpRes.second) }.getOrNull()
+        val authUrl = runCatching { JSONObject(httpRes.second) }.getOrNull()
             ?.optString("authorizationUrl")
             ?.trim()
             ?.takeIf { it.startsWith("https://") }
-            ?.let { url -> cachedConnectorOAuthUrlById[connectorId] = url }
+            ?: return M4CResult.Failure(
+                M4CServiceError.ValidationFailed("Host did not return a valid OAuth sign-in URL."),
+            )
+        cachedConnectorOAuthUrlById[connectorId] = authUrl
+        val launched = launchBrowserUrl(authUrl)
+        if (!launched) {
+            return M4CResult.Failure(
+                M4CServiceError.ValidationFailed(
+                    "Could not open a browser for connector sign-in. Complete OAuth on GOAT Desktop or use the manual callback fallback.",
+                ),
+            )
+        }
         return loadSnapshot()
+    }
+
+    private fun launchBrowserUrl(url: String): Boolean {
+        browserUrlLauncher?.let { return runCatching { it(url) }.getOrDefault(false) }
+        val ctx = contextProvider() ?: return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 
     private suspend fun applyConnectorOAuthComplete(

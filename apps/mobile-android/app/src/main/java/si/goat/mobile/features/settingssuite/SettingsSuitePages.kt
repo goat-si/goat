@@ -218,6 +218,7 @@ object SettingsControlIds {
     const val CONNECTOR_TOGGLE_PREFIX = "connector.toggle."
     const val CONNECTOR_RECONSENT_PREFIX = "connector.reconsent."
     const val CONNECTOR_OAUTH_LOGIN_PREFIX = "connector.oauth.login."
+    const val CONNECTOR_BOT_SELECT_PREFIX = "connector.bot."
     const val ARCHIVED_REFRESH = "archived.refresh"
     const val ARCHIVED_UNARCHIVE_PREFIX = "archived.unarchive."
     const val PROJECT_PIN = "project.pin"
