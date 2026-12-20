@@ -325,6 +325,8 @@ public struct GoatMediaViewer: View {
     @GestureState private var isPinchGestureActive: Bool = false
     @GestureState private var isDragGestureActive: Bool = false
     @State private var retryNonce: Int = 0
+    @State private var decodedImages: [String: GoatCachedImage] = [:]
+    @State private var failedLoadIDs: Set<String> = []
 
     public init(
         items: [LightboxMediaItem],
@@ -585,8 +587,10 @@ public struct GoatMediaViewer: View {
     ) -> some View {
         let activeScale = isCurrent ? state.zoomScale : ImageLightboxPhysics.minZoomScale
         let activePan = isCurrent ? state.panOffset : .zero
-        let fittedSize = item.imageData
-            .flatMap { decodedImageSize(from: $0) }
+        let itemKey = cacheKey(for: item)
+        let cachedForPage = itemKey.flatMap { decodedImages[$0] ?? GoatImageCache.shared.cachedImage(forKey: $0) }
+        let knownImageSize = cachedForPage?.pixelSize ?? item.imageData.flatMap { GoatImageCache.imagePixelSize(in: $0) }
+        let fittedSize = knownImageSize
             .map { ImageLightboxPhysics.aspectFitSize(imageSize: $0, in: viewportSize) }
 
         return renderedMedia(item: item)
@@ -719,35 +723,35 @@ public struct GoatMediaViewer: View {
         return "Zoom \(zoomPercent) percent"
     }
 
+    private func cacheKey(for item: LightboxMediaItem) -> String? {
+        if let data = item.imageData, !data.isEmpty {
+            return GoatImageCache.dataCacheKey(for: data, maxPixelDimension: nil)
+        }
+        if let url = item.imageURL {
+            return GoatImageCache.urlCacheKey(for: url, maxPixelDimension: nil)
+        }
+        return nil
+    }
+
     @ViewBuilder
     private func renderedMedia(item: LightboxMediaItem) -> some View {
         let imageLabel = item.title.map { "\($0), \(item.accessibilityDescription)" } ?? item.accessibilityDescription
         let imageValue = accessibilityValue(for: item)
+        let key = cacheKey(for: item)
+        let loadID = "\(item.id)|\(key ?? "")|\(retryNonce)"
+        let cached = key.flatMap { decodedImages[$0] ?? GoatImageCache.shared.cachedImage(forKey: $0) }
 
-        if let data = item.imageData, let decoded = decodedImage(from: data) {
-            decoded
-                .resizable()
-                .scaledToFit()
-                .accessibilityElement(children: .ignore)
-                .accessibilityAddTraits(.isImage)
-                .accessibilityLabel(imageLabel)
-                .accessibilityValue(imageValue)
-        } else if let url = item.imageURL {
-            AsyncImage(url: url) { phase in
-                switch phase {
-                case .empty:
-                    ProgressView()
-                        .tint(obsidian.foreground.color)
-                        .accessibilityLabel("Loading image")
-                case .success(let image):
-                    image
-                        .resizable()
-                        .scaledToFit()
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityAddTraits(.isImage)
-                        .accessibilityLabel(imageLabel)
-                        .accessibilityValue(imageValue)
-                case .failure:
+        Group {
+            if let cached {
+                cached.swiftUIImage
+                    .resizable()
+                    .scaledToFit()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isImage)
+                    .accessibilityLabel(imageLabel)
+                    .accessibilityValue(imageValue)
+            } else if failedLoadIDs.contains(loadID) {
+                if item.imageURL != nil {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.system(size: 26, weight: .regular))
@@ -761,46 +765,58 @@ public struct GoatMediaViewer: View {
                         }
                     }
                     .environment(\.goatPalette, obsidian)
-                @unknown default:
-                    EmptyView()
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo")
+                            .font(.system(size: 28, weight: .regular))
+                            .foregroundStyle(obsidian.iconMuted.color)
+                            .accessibilityHidden(true)
+                        Text(item.title ?? "Image unavailable")
+                            .font(GoatTokens.Typography.caption)
+                            .foregroundStyle(obsidian.foregroundMuted.color)
+                    }
+                }
+            } else if key != nil {
+                ProgressView()
+                    .tint(obsidian.foreground.color)
+                    .accessibilityLabel("Loading image")
+            } else {
+                VStack(spacing: 10) {
+                    Image(systemName: "photo")
+                        .font(.system(size: 28, weight: .regular))
+                        .foregroundStyle(obsidian.iconMuted.color)
+                        .accessibilityHidden(true)
+                    Text(item.title ?? "Image unavailable")
+                        .font(GoatTokens.Typography.caption)
+                        .foregroundStyle(obsidian.foregroundMuted.color)
                 }
             }
-            .id("\(item.id)-\(retryNonce)")
-        } else {
-            VStack(spacing: 10) {
-                Image(systemName: "photo")
-                    .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(obsidian.iconMuted.color)
-                    .accessibilityHidden(true)
-                Text(item.title ?? "Image unavailable")
-                    .font(GoatTokens.Typography.caption)
-                    .foregroundStyle(obsidian.foregroundMuted.color)
+        }
+        .task(id: loadID) {
+            guard let key else { return }
+            if retryNonce > 0 && item.imageURL != nil {
+                GoatImageCache.shared.removeCachedImage(forKey: key)
+            } else if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedImages[key] = hit
+                failedLoadIDs.remove(loadID)
+                return
+            }
+            let decoded: GoatCachedImage?
+            if let data = item.imageData, !data.isEmpty {
+                decoded = await GoatImageCache.shared.decode(data: data, key: key, maxPixelDimension: nil)
+            } else if let url = item.imageURL {
+                decoded = await GoatImageCache.shared.load(url: url, key: key, maxPixelDimension: nil)
+            } else {
+                decoded = nil
+            }
+            guard !Task.isCancelled else { return }
+            if let decoded {
+                decodedImages[key] = decoded
+                failedLoadIDs.remove(loadID)
+            } else {
+                failedLoadIDs.insert(loadID)
             }
         }
-    }
-
-    private func decodedImage(from data: Data) -> Image? {
-        #if canImport(UIKit) && !os(macOS)
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data) else { return nil }
-        return Image(nsImage: nsImage)
-        #else
-        return nil
-        #endif
-    }
-
-    private func decodedImageSize(from data: Data) -> CGSize? {
-        #if canImport(UIKit) && !os(macOS)
-        guard let uiImage = UIImage(data: data), uiImage.size.width > 0, uiImage.size.height > 0 else { return nil }
-        return uiImage.size
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data), nsImage.size.width > 0, nsImage.size.height > 0 else { return nil }
-        return nsImage.size
-        #else
-        return nil
-        #endif
     }
 }
 

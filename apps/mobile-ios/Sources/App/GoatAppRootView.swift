@@ -1,4 +1,7 @@
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Debounces and serializes live-event refreshes WITHOUT cancelling an already in-flight refresh
 /// Task (preventing `CancellationError` from cancelling mid-flight `refreshSilently()` RPCs on send).
@@ -97,12 +100,15 @@ public struct GoatAppRootView: View {
     }
 
     public var body: some View {
-        // Settings > Appearance (device preferences): color scheme and the theme per appearance.
+        // Settings > Appearance & Language (device preferences): color scheme, theme per appearance, and locale.
         let appearance = SettingsPreferences.app.document.appearance
         let resolvedScheme = appearance.colorScheme ?? systemColorScheme
         let palette = GoatColorPalette.resolved(theme: appearance.theme(for: resolvedScheme), for: resolvedScheme)
+        let activeLocale = GoatL10n.resolveAppLocale(preference: SettingsPreferences.app.document.resolvedLanguage)
+        let _ = GoatL10n.syncActiveLocaleIfNeeded(activeLocale)
         WorkspaceShellView(viewModel: workspaceViewModel)
             .environment(\.goatPalette, palette)
+            .environment(\.locale, activeLocale)
             .preferredColorScheme(appearance.colorScheme)
             .settingsTextSize(appearance.dynamicTypeSize)
             .tint(palette.focus.color)
@@ -111,9 +117,16 @@ public struct GoatAppRootView: View {
                 ComposerDraftLifecycle.handleScenePhaseChange(phase, store: draftStore)
                 if phase == .active {
                     (workspaceViewModel.client as? any LiveReconnectLifecycleClient)?.handleSceneDidBecomeActive()
+                } else if phase == .background {
+                    GoatImageCache.shared.trimMemory()
                 }
                 reportPresence(for: phase)
             }
+            #if canImport(UIKit)
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                GoatImageCache.shared.trimMemory()
+            }
+            #endif
             .onChange(of: workspaceViewModel.selectedTab) { _, _ in
                 reportPresence(for: scenePhase)
             }

@@ -1,9 +1,4 @@
 import SwiftUI
-#if canImport(UIKit)
-import UIKit
-#elseif canImport(AppKit)
-import AppKit
-#endif
 
 /// Animated pulse shimmer overlay matching RN `StudioShimmerOverlay` (`MobileMediaStudioScreen.tsx:40-82`).
 public struct MediaStudioShimmerOverlay: View {
@@ -100,27 +95,33 @@ public struct MediaRatioGlyphView: View {
 }
 
 /// Cross-platform image renderer supporting inline preview bytes, direct URLs, and host-relative `/api/...` paths.
+/// All file I/O, network fetches, and bitmap decompression run off the main thread via `GoatImageCache.shared`.
 public struct MediaStudioPlatformImage: View {
     @Environment(\.goatPalette) private var palette
     public let imageData: Data?
     public let urlString: String?
     public let contentMode: ContentMode
     public let urlGeneration: UInt64
+    public let maxPixelDimension: Int?
     public let resolveURL: (@MainActor (String) async -> URL?)?
 
     @State private var resolvedURL: URL?
+    @State private var loadedImage: GoatCachedImage?
+    @State private var loadedKey: String?
 
     public init(
         imageData: Data? = nil,
         urlString: String? = nil,
         contentMode: ContentMode = .fill,
         urlGeneration: UInt64 = 0,
+        maxPixelDimension: Int? = nil,
         resolveURL: (@MainActor (String) async -> URL?)? = nil
     ) {
         self.imageData = imageData
         self.urlString = urlString
         self.contentMode = contentMode
         self.urlGeneration = urlGeneration
+        self.maxPixelDimension = maxPixelDimension
         self.resolveURL = resolveURL
     }
 
@@ -150,61 +151,86 @@ public struct MediaStudioPlatformImage: View {
         return false
     }
 
+    private var currentCacheKey: String? {
+        if let imageData, !imageData.isEmpty {
+            return GoatImageCache.dataCacheKey(for: imageData, maxPixelDimension: maxPixelDimension)
+        }
+        if let url = resolvedURL ?? Self.validURL(from: urlString) {
+            return GoatImageCache.urlCacheKey(for: url, maxPixelDimension: maxPixelDimension)
+        }
+        return nil
+    }
+
+    private var taskIdentity: String {
+        "\(urlString ?? "")|\(urlGeneration)|\(imageData?.count ?? 0)|\(maxPixelDimension ?? 0)"
+    }
+
     public var body: some View {
+        let key = currentCacheKey
+        let rendered = (key != nil && loadedKey == key ? loadedImage : nil)
+            ?? key.flatMap { GoatImageCache.shared.cachedImage(forKey: $0) }
         Group {
-            if let rendered = decodedPlatformImage {
-                rendered.resizable().aspectRatio(contentMode: contentMode)
-            } else if let remoteURL = resolvedURL ?? Self.validURL(from: urlString) {
-                if remoteURL.isFileURL, let fileImage = decodedFileImage(at: remoteURL) {
-                    fileImage.resizable().aspectRatio(contentMode: contentMode)
-                } else {
-                    AsyncImage(url: remoteURL) { phase in
-                        if case .success(let image) = phase {
-                            image.resizable().aspectRatio(contentMode: contentMode)
-                        } else {
-                            palette.groupedCard.color
-                        }
-                    }
-                    .id(remoteURL)
-                }
+            if let rendered {
+                rendered.swiftUIImage.resizable().aspectRatio(contentMode: contentMode)
             } else {
                 palette.groupedCard.color
             }
         }
-        .task(id: "\(urlString ?? "")|\(urlGeneration)") {
-            guard imageData == nil,
-                  Self.validURL(from: urlString) == nil,
-                  let path = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  path.hasPrefix("/"),
-                  let resolveURL
-            else {
-                resolvedURL = nil
+        .task(id: taskIdentity) {
+            if let imageData, !imageData.isEmpty {
+                let dataKey = GoatImageCache.dataCacheKey(for: imageData, maxPixelDimension: maxPixelDimension)
+                if let hit = GoatImageCache.shared.cachedImage(forKey: dataKey) {
+                    loadedKey = dataKey
+                    loadedImage = hit
+                    return
+                }
+                let decoded = await GoatImageCache.shared.decode(
+                    data: imageData,
+                    key: dataKey,
+                    maxPixelDimension: maxPixelDimension
+                )
+                guard !Task.isCancelled else { return }
+                loadedKey = dataKey
+                loadedImage = decoded
                 return
             }
-            resolvedURL = await resolveURL(path)
+
+            let targetURL: URL?
+            if let direct = Self.validURL(from: urlString) {
+                targetURL = direct
+                resolvedURL = nil
+            } else if let path = urlString?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      path.hasPrefix("/"),
+                      let resolveURL {
+                let resolved = await resolveURL(path)
+                guard !Task.isCancelled else { return }
+                resolvedURL = resolved
+                targetURL = resolved
+            } else {
+                resolvedURL = nil
+                targetURL = nil
+            }
+
+            guard let targetURL else {
+                loadedKey = nil
+                loadedImage = nil
+                return
+            }
+            let urlKey = GoatImageCache.urlCacheKey(for: targetURL, maxPixelDimension: maxPixelDimension)
+            if let hit = GoatImageCache.shared.cachedImage(forKey: urlKey) {
+                loadedKey = urlKey
+                loadedImage = hit
+                return
+            }
+            let decoded = await GoatImageCache.shared.load(
+                url: targetURL,
+                key: urlKey,
+                maxPixelDimension: maxPixelDimension
+            )
+            guard !Task.isCancelled else { return }
+            loadedKey = urlKey
+            loadedImage = decoded
         }
-    }
-
-    private var decodedPlatformImage: Image? {
-        guard let imageData, !imageData.isEmpty else { return nil }
-        return Self.decodeImage(from: imageData)
-    }
-
-    private func decodedFileImage(at url: URL) -> Image? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return Self.decodeImage(from: data)
-    }
-
-    private static func decodeImage(from data: Data) -> Image? {
-        #if canImport(UIKit)
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data) else { return nil }
-        return Image(nsImage: nsImage)
-        #else
-        return nil
-        #endif
     }
 }
 
@@ -241,6 +267,7 @@ public struct MediaStudioTile: View {
                             urlString: item.thumbUrl ?? item.url,
                             contentMode: .fill,
                             urlGeneration: urlGeneration,
+                            maxPixelDimension: 720,
                             resolveURL: resolveURL
                         )
                         .allowsHitTesting(false)
