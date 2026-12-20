@@ -2,6 +2,7 @@ package si.goat.mobile.ui
 
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,33 +15,13 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.BotRunStatus
-import si.goat.mobile.core.BotScheduleOutcome
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.InboxItemKind
-import si.goat.mobile.core.LibrarySectionId
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
-import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
-import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.inbox.inboxKindBadgeSpec
-import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
-import si.goat.mobile.ui.features.inbox.resolveInboxConnectionBanner
-import si.goat.mobile.ui.features.inbox.resolveInboxEmptyPresentation
-import si.goat.mobile.ui.features.library.LibraryViewModel
-import si.goat.mobile.ui.features.threads.ThreadsCatalogEmptyInput
-import si.goat.mobile.ui.features.threads.ThreadsEmptyActionKind
-import si.goat.mobile.ui.features.threads.ThreadsViewModel
-import si.goat.mobile.ui.features.threads.deriveThreadsEmptyState
-import si.goat.mobile.ui.features.threads.toThreadsCatalogEmptyInput
+import si.goat.mobile.core.BotRosterEntry
+import si.goat.mobile.core.InboxQueueItem
+import si.goat.mobile.core.InboxQueueKind
+import si.goat.mobile.core.botStatusLine
+import si.goat.mobile.ui.features.inbox.InboxQueueState
+import si.goat.mobile.ui.features.inbox.inboxVisibleKinds
 import si.goat.mobile.ui.theme.GoatTokens
-import si.goat.mobile.ui.workspace.WorkspaceHeaderActionKind
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.isLibrarySectionNavigable
-import si.goat.mobile.ui.workspace.resolveWorkspaceHeaderActionKind
 import java.io.File
 
 /**
@@ -49,6 +30,7 @@ import java.io.File
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class Wave7CCoreTabsAppearanceTest {
     // ---- P1: 12sp floor, PHIL-01..07, touch targets, TalkBack ----
 
@@ -58,7 +40,7 @@ class Wave7CCoreTabsAppearanceTest {
             "ui/components/GoatCommonComponents.kt",
             "ui/workspace/WorkspaceShell.kt",
             "ui/workspace/WorkspaceTabHeader.kt",
-            "ui/workspace/WorkspaceNavChrome.kt",
+            "ui/workspace/WorkspaceMuseDock.kt",
             "ui/features/bots/BotsScreen.kt",
             "ui/features/bots/BotsRosterContent.kt",
             "ui/features/threads/ThreadsScreen.kt",
@@ -77,9 +59,10 @@ class Wave7CCoreTabsAppearanceTest {
             "ui/components/GoatListSectionComponents.kt",
             "ui/components/GoatRowInteractionComponents.kt",
             "ui/features/inbox/InboxScreen.kt",
-            "ui/features/inbox/InboxComponents.kt",
+            "ui/components/GoatInboxGroup.kt",
+            "ui/components/GoatInboxControls.kt",
             "ui/features/library/LibraryScreen.kt",
-            "ui/features/library/LibraryComponents.kt",
+            "ui/components/GoatLibraryComponents.kt",
         )
         ownedFiles.forEach { path ->
             val content = source(path)
@@ -98,74 +81,82 @@ class Wave7CCoreTabsAppearanceTest {
     @Test
     fun p1_defaultIsSilentAndMonochromeRunningAndCompletedRows() {
         listOf(GoatTokens.LightColors, GoatTokens.DarkColors).forEach { palette ->
-            // PHIL-02: Default / healthy / completed states are silent (null badge).
-            assertNull(inboxKindBadgeSpec(InboxItemKind.RUN_DONE, palette))
-
-            // PHIL-03: Running states stay monochrome (never chromatic green statusOnline).
-            val runningInbox = inboxKindBadgeSpec(InboxItemKind.RUN_ACTIVE, palette)!!
-            assertNotEquals(palette.statusOnline, runningInbox.contentColor)
-
-            // Live signals & genuine failures still surface clearly.
-
-            // C-Gate P2: Resolved approvals/decisions mute to neutral monochrome (no stale attention tint).
-            assertEquals(
-                palette.foregroundMuted,
-                inboxKindBadgeSpec(InboxItemKind.APPROVAL, palette, isResolved = true)!!.contentColor,
-            )
+            // PHIL-02 / PHIL-03: Primary monochrome ink and muted tones stay distinct from chromatic statusOnline.
+            assertNotEquals(palette.statusOnline, palette.foreground)
+            assertNotEquals(palette.statusOnline, palette.foregroundMuted)
+            assertNotEquals(palette.statusOnline, palette.attention)
         }
 
+        // PHIL-02: Empty inbox queue shows no mode switch and no extra kind chips.
+        assertFalse(InboxQueueState().showModeSwitch)
+        assertEquals(listOf<InboxQueueKind?>(null), inboxVisibleKinds(emptyList()))
+        assertEquals(
+            listOf(null, InboxQueueKind.APPROVAL),
+            inboxVisibleKinds(
+                listOf(
+                    InboxQueueItem("a1", InboxQueueKind.APPROVAL, "m1", "Mac", "Thread", "Approve"),
+                ),
+            ),
+        )
+
         // RN BotsTabScreen.rosterStatus.ts:105-133: settled bots show purpose, without an Idle badge.
-        val bot = si.goat.mobile.core.BotRosterEntry("member", "Helper", purpose = "Support")
-        assertEquals("Support", si.goat.mobile.core.botStatusLine(bot, "Mac", 0).subtitle)
+        val bot = BotRosterEntry("member", "Helper", purpose = "Support")
+        val settledStatus = botStatusLine(bot, "Mac", 0)
+        assertFalse(settledStatus.needsYou)
+        assertFalse(settledStatus.working)
+        assertEquals("Support", settledStatus.subtitle)
 
         val botsComponents = source("ui/features/bots/BotsRosterContent.kt")
         val threadsComponents = source("ui/features/threads/ThreadsComponents.kt")
-        val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
-        val libraryComponents = source("ui/features/library/LibraryComponents.kt")
+        val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
+        val inboxGroup = source("ui/components/GoatInboxGroup.kt")
+        val inboxControls = source("ui/components/GoatInboxControls.kt")
+        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
 
-        assertFalse("P1/PHIL-02: BotsComponents must not render 'Online' badge", botsComponents.contains("\"Online\""))
-        assertFalse("P1/PHIL-02: BotsComponents must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
-        assertFalse("P1/PHIL-02: BotsComponents must not render 'OK' badge", botsComponents.contains("\"OK\""))
-        assertFalse("P1/PHIL-02: InboxComponents must not render 'Completed' badge", inboxComponents.contains("\"Completed\""))
-        assertTrue("P1: Unread finished inbox row must emphasize title with SemiBold 600", inboxComponents.contains("isUnreadFinished") && inboxComponents.contains("FontWeight.SemiBold"))
+        assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Online' badge", botsComponents.contains("\"Online\""))
+        assertFalse("P1/PHIL-02: BotsRosterContent must not render 'Idle' badge", botsComponents.contains("\"Idle\""))
+        assertFalse("P1/PHIL-02: BotsRosterContent must not render 'OK' badge", botsComponents.contains("\"OK\""))
+        assertFalse("P1/PHIL-02: InboxScreen must not render 'Completed' badge", inboxScreen.contains("\"Completed\""))
+        assertFalse("P1/PHIL-02: GoatInboxGroup must not render 'Completed' badge", inboxGroup.contains("\"Completed\""))
 
         val threadsSectionComponents = source("ui/features/threads/ThreadsSectionComponents.kt")
-        assertFalse("P1/PHIL-03: BotsComponents must not use green statusOnline", botsComponents.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: BotsRosterContent must not use green statusOnline", botsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsComponents must not use green statusOnline", threadsComponents.contains("statusOnline"))
         assertFalse("P1/PHIL-03: ThreadsSectionComponents must not use green statusOnline", threadsSectionComponents.contains("statusOnline"))
         // TICKET-09 / pass-3 N2-08: RN Android thread rows are flat (no BorderStroke card, no MoreVert
         // overflow button) and gate the interactive PR control on navigator.canOpen.
         assertFalse("TICKET-09: ThreadsComponents must use flat rows, not bordered cards", threadsComponents.contains("BorderStroke"))
         assertFalse("TICKET-09: ThreadsComponents must not show fabricated MoreVert overflow button", threadsComponents.contains("MoreVert"))
+        val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
         assertTrue(
-            "pass-3 N2-08: ThreadsComponents must gate PR control on navigator.canOpen",
-            threadsComponents.contains("navigator.canOpen("),
+            "pass-3 N2-08: ThreadsScreen must gate row/PR navigation on navigator.canOpen",
+            threadsScreen.contains("navigator.canOpen("),
         )
-        assertFalse("P1/PHIL-03: InboxComponents must not use green statusOnline", inboxComponents.contains("statusOnline"))
-        assertFalse("P1/PHIL-03: LibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: InboxScreen must not use green statusOnline", inboxScreen.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: GoatInboxGroup must not use green statusOnline", inboxGroup.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: GoatInboxControls must not use green statusOnline", inboxControls.contains("statusOnline"))
+        assertFalse("P1/PHIL-03: GoatLibraryComponents must not use green statusOnline", libraryComponents.contains("statusOnline"))
     }
 
     @Test
     fun p1_noNestedCardBordersOrTripleMarkedSelectionsAndAccessibilityIntact() {
-        val libraryComponents = source("ui/features/library/LibraryComponents.kt")
-        val inboxComponents = source("ui/features/inbox/InboxComponents.kt")
+        val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
+        val inboxControls = source("ui/components/GoatInboxControls.kt")
         val header = source("ui/workspace/WorkspaceTabHeader.kt")
+        val goatHeader = source("ui/components/GoatHeader.kt")
 
-        // ConnectedMachineRow: flat divider-separated row, no nested bordered Surface.
-        val machineRowBlock = functionBody(libraryComponents, "private fun ConnectedMachineRow(")
-        assertFalse("P1/PHIL-01: ConnectedMachineRow must not wrap each row in a nested Surface", machineRowBlock.contains("Surface("))
+        // Library rows use one shared card, without another nested surface.
+        val libraryRowBlock = functionBody(libraryComponents, "fun GoatLibraryRow(")
+        assertFalse("P1/PHIL-01: GoatLibraryRow must not wrap each row in a nested Surface", libraryRowBlock.contains("Surface("))
 
-        // InboxItemCard commandPreview: recessed well without nested BorderStroke.
-        val inboxCardBlock = functionBody(inboxComponents, "internal fun InboxItemCard(")
-        val cmdIdx = inboxCardBlock.indexOf("commandPreview")
-        assertTrue("expected commandPreview in InboxItemCard", cmdIdx >= 0)
-        val cmdSection = inboxCardBlock.substring(cmdIdx, minOf(inboxCardBlock.length, cmdIdx + 500))
-        assertFalse("P1/PHIL-01: commandPreview inside InboxItemCard must not add nested BorderStroke", cmdSection.contains("BorderStroke"))
+        // GoatInboxExpanded uses a recessed groupedCard well without nested BorderStroke.
+        val inboxExpandedBlock = functionBody(inboxControls, "fun GoatInboxExpanded(")
+        assertFalse("P1/PHIL-01: GoatInboxExpanded must not add nested BorderStroke", inboxExpandedBlock.contains("BorderStroke"))
 
         // Topbar icon buttons stay borderless with 48dp hit target and TalkBack contentDescription.
         assertFalse("DESIGN.md §3.4 NO 5: WorkspaceTabHeader icons stay borderless", header.contains(".border("))
-        assertTrue("WorkspaceTabHeader keeps 48dp touch targets", header.contains("GoatTokens.MinTouchTarget"))
-        assertTrue("WorkspaceTabHeader merges semantics with contentDescription", header.contains("mergeDescendants = true"))
+        assertTrue("GoatHeader keeps 48dp touch targets", goatHeader.contains("GoatLayout.MinTouchTarget"))
+        assertTrue("GoatHeader exposes TalkBack contentDescription", goatHeader.contains("contentDescription"))
     }
 
     private fun source(relativeUnderMobile: String): String {

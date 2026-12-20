@@ -2,6 +2,7 @@ package si.goat.mobile.ui
 
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,15 +22,18 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.InboxItemKind
+import si.goat.mobile.core.InboxQueueItem
+import si.goat.mobile.core.InboxQueueKind
+import si.goat.mobile.core.InboxQueueSnapshot
+import si.goat.mobile.core.InboxUnreachableMachine
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.ui.features.inbox.InboxCountKind
+import si.goat.mobile.ui.features.inbox.InboxQueueState
 import si.goat.mobile.ui.features.inbox.InboxViewModel
-import si.goat.mobile.ui.features.inbox.inboxKindBadgeSpec
 import si.goat.mobile.ui.features.inbox.requiresBiometricProtection
-import si.goat.mobile.ui.features.inbox.resolveInboxConnectionBanner
-import si.goat.mobile.ui.features.inbox.resolveInboxEmptyPresentation
 import si.goat.mobile.ui.features.library.LibraryViewModel
 import si.goat.mobile.ui.features.threads.ThreadsCatalogEmptyInput
 import si.goat.mobile.ui.features.threads.ThreadsEmptyActionKind
@@ -48,6 +52,7 @@ import java.io.File
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
 class Wave7CCoreTabsQualityTest {
 
     // ---- P0-4: No duplicate Pairing triggers in top bar ----
@@ -205,12 +210,12 @@ class Wave7CCoreTabsQualityTest {
 
             val vmSrc = source("ui/features/inbox/InboxViewModel.kt")
             val uiStateSrc = source("ui/features/inbox/InboxUiState.kt")
-            val componentsSrc = source("ui/features/inbox/InboxComponents.kt")
+            val inboxScreenSrc = source("ui/features/inbox/InboxScreen.kt")
             assertTrue("P0-5: InboxUiState must expose inFlightItemIds", uiStateSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must maintain inFlightItemIds", vmSrc.contains("inFlightItemIds"))
             assertTrue("P0-5: InboxViewModel must default to FailClosedInboxBiometricAuthorizer", vmSrc.contains("FailClosedInboxBiometricAuthorizer"))
             assertTrue("P0-5: InboxViewModel must revalidate live inboxItems", vmSrc.contains("refreshWorkspace()") && vmSrc.contains("inboxItems"))
-            assertTrue("P0-5: InboxItemCard must disable controls while in flight", componentsSrc.contains("isInFlight") && componentsSrc.contains("enabled = !isInFlight"))
+            assertFalse("P0-5: InboxScreen does not expose legacy approval controls", inboxScreenSrc.contains("respondApproval("))
         }
 
     @Test
@@ -306,38 +311,39 @@ class Wave7CCoreTabsQualityTest {
     @Test
     fun p0_6_inboxAndThreadsEmptyStatesExposeErrorsAndRetryCallsRefreshWorkspace() =
         runTest(UnconfinedTestDispatcher()) {
-            // Inbox empty state must never swallow Error / AuthExpired / Disconnected as "All caught up".
-            val inboxErr = resolveInboxEmptyPresentation(
-                CoreConnectionState.Error("Relay TLS handshake failed"),
+            // Inbox queue never collapses unreachable machines or loading state into an empty queue.
+            val unreachableQueue = InboxQueueSnapshot(
+                items = emptyList(),
                 isLoading = false,
+                unreachable = listOf(InboxUnreachableMachine("host-mac-lan", "Relay TLS handshake failed")),
             )
-            assertTrue(inboxErr.isError)
-            assertTrue(inboxErr.showRetry)
-            assertNotEquals("All caught up", inboxErr.headline)
-            assertEquals("Relay TLS handshake failed", inboxErr.detail)
+            assertTrue(unreachableQueue.unreachable.isNotEmpty())
+            assertEquals("Relay TLS handshake failed", unreachableQueue.unreachable.single().message)
 
-            val inboxAuth = resolveInboxEmptyPresentation(
-                CoreConnectionState.AuthExpired("Mac Studio", "Token revoked"),
-                isLoading = false,
+            val loadingQueueState = InboxQueueState(
+                items = listOf(
+                    InboxQueueItem(
+                        id = "approval",
+                        kind = InboxQueueKind.APPROVAL,
+                        machineId = "host-mac-lan",
+                        machineLabel = "Mac Studio",
+                        threadTitle = "Release checks",
+                        title = "Run checks",
+                    ),
+                ),
+                isLoading = true,
             )
-            assertTrue(inboxAuth.isError)
-            assertTrue(inboxAuth.showRetry)
-            assertTrue(inboxAuth.showPairing)
-            assertNotEquals("All caught up", inboxAuth.headline)
+            assertEquals(InboxCountKind.LOADED to 1, loadingQueueState.count)
 
-            val inboxDisconnected = resolveInboxEmptyPresentation(
-                CoreConnectionState.Disconnected,
-                isLoading = false,
-            )
-            assertNotEquals("All caught up", inboxDisconnected.headline)
-            assertTrue(inboxDisconnected.showRetry)
+            val needsYouQueueState = loadingQueueState.copy(isLoading = false)
+            assertEquals(InboxCountKind.NEED_YOU to 1, needsYouQueueState.count)
 
-            val inboxConnected = resolveInboxEmptyPresentation(
-                CoreConnectionState.Connected("h1", "Mac Studio", "LAN"),
+            val withAgentsQueueState = InboxQueueState(
+                items = listOf(loadingQueueState.items.single().copy(routedToAgent = true)),
                 isLoading = false,
             )
-            assertEquals("All caught up", inboxConnected.headline)
-            assertFalse(inboxConnected.isError)
+            assertEquals(InboxCountKind.WITH_AGENTS to 1, withAgentsQueueState.count)
+            assertNull(InboxQueueState(items = emptyList(), isLoading = false).count)
 
             // Threads empty state follows RN home-empty-state.ts: Error & AuthExpired expose
             // "Environment unavailable" with explicit Retry (never swallowed as "No threads yet").
@@ -389,17 +395,16 @@ class Wave7CCoreTabsQualityTest {
             val inboxScreen = source("ui/features/inbox/InboxScreen.kt")
             val threadsScreen = source("ui/features/threads/ThreadsScreen.kt")
             val threadsEmptyBody = source("ui/features/threads/ThreadsEmptyBody.kt")
-            assertTrue("P0-6: InboxScreen must wire Retry", inboxScreen.contains("onRetry") && inboxScreen.contains("\"Retry\""))
+            assertTrue(
+                "P0-6: InboxScreen must guard empty state on unreachable machines and loading",
+                inboxScreen.contains("queue.unreachable.isEmpty()") && inboxScreen.contains("GoatInboxUnreachable("),
+            )
             assertTrue("P0-6: ThreadsScreen must wire Retry", threadsScreen.contains("onRetry = activeViewModel::refresh") && threadsEmptyBody.contains("threads_empty_action_retry"))
-            assertTrue("P0-6/C-Gate: InboxScreen must surface cached-data connection banner", inboxScreen.contains("resolveInboxConnectionBanner"))
             // TICKET-09 / U2-19: RN Threads has no invented cached-connection banner; it mounts OfflineHubRecoveryBanner instead.
             assertFalse("TICKET-09: ThreadsScreen must not render fabricated cached-thread banner", threadsScreen.contains("resolveThreadsConnectionBanner"))
             assertTrue("U1-33: ThreadsScreen must mount RN OfflineHubRecoveryBanner", threadsScreen.contains("OfflineHubRecoveryBanner"))
 
             // C-Gate P1: Error/AuthExpired keep Retry visible even while isLoading == true (without snapshot).
-            assertTrue(
-                resolveInboxEmptyPresentation(CoreConnectionState.Error("Timeout"), isLoading = true).showRetry,
-            )
             assertEquals(
                 ThreadsEmptyActionKind.RETRY,
                 deriveThreadsEmptyState(
@@ -413,10 +418,6 @@ class Wave7CCoreTabsQualityTest {
                     projectCount = 0,
                 ).actionKind,
             )
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Error("Relay down")))
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.AuthExpired("Mac", "Revoked")))
-            assertNotNull(resolveInboxConnectionBanner(CoreConnectionState.Disconnected))
-            assertNull(resolveInboxConnectionBanner(CoreConnectionState.Connected("h1", "Mac", "LAN")))
 
             // RN Connect your hub when no saved environments exist.
             val noConnections = deriveThreadsEmptyState(
@@ -469,19 +470,20 @@ class Wave7CCoreTabsQualityTest {
             assertTrue(libraryVm.uiState.value.isPreviewDemoActive)
 
             val shell = source("ui/workspace/WorkspaceTabViewModelsHolder.kt")
-            val libraryComponents = source("ui/features/library/LibraryComponents.kt")
+            val libraryComponents = source("ui/components/GoatLibraryComponents.kt")
+            val libraryDestination = source("ui/features/library/LibraryDestination.kt")
             assertTrue(
                 "P0-7: WorkspaceShell must retain each tab state above overlay/tab branches",
                 shell.contains("WorkspaceTabViewModels") &&
                     shell.contains("BotsTabState(") &&
-                    shell.contains("rememberThreadsViewModel(") &&
+                    shell.contains("ThreadsViewModel(") &&
                     shell.contains("InboxViewModel(") &&
                     shell.contains("LibraryViewModel("),
             )
             assertTrue(
-                "P0-7: LibrarySectionCard must only show disclosure chevron when navigable",
-                libraryComponents.contains("navigable: Boolean") &&
-                    libraryComponents.contains("if (navigable)"),
+                "P0-7: GoatLibraryRow and LibraryDestination must gate clickability and navigation on registered routes",
+                libraryComponents.contains("if (onClick != null)") &&
+                    libraryDestination.contains("navigator.canOpen("),
             )
         }
 

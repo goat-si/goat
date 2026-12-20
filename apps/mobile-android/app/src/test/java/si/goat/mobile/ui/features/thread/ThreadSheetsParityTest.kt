@@ -7,12 +7,22 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import si.goat.mobile.core.AttachmentKind
+import si.goat.mobile.core.ComposerAttachment
 import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.InlineApprovalPayload
 import si.goat.mobile.core.InlineDecisionState
+import si.goat.mobile.core.PendingApproval
+import si.goat.mobile.core.PendingUserInput
+import si.goat.mobile.core.ProviderApprovalDecision
+import si.goat.mobile.core.ProviderRequestKind
+import si.goat.mobile.core.RequestResponseCapability
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadMessageKind
+import si.goat.mobile.core.UserInputOption
+import si.goat.mobile.core.UserInputQuestion
+import si.goat.mobile.core.resolveApprovalPresentation
 import si.goat.mobile.features.agentawareness.SubagentEntry
 import si.goat.mobile.features.agentawareness.SubagentRowTone
 import si.goat.mobile.features.agentawareness.SubagentStatus
@@ -254,16 +264,46 @@ class ThreadSheetsParityTest {
 
     @Test
     fun pendingApprovalStyleLabelsAndComposerDeclinePlaceholderMatchRn() {
-        val pendingStyle = approvalDecisionVisualStyle(InlineDecisionState.PENDING, GoatTokens.LightColors)
-        assertEquals("Approval needed", pendingStyle.label)
-        assertEquals("Allow once", approvalPrimaryLabel(requiresBiometric = false))
-        assertEquals("Verify & Allow", approvalPrimaryLabel(requiresBiometric = true))
+        val defaultApproval = PendingApproval(
+            requestId = "appr-1",
+            kind = ProviderRequestKind.PERMISSION,
+            detail = "check demo\ncwd /workspace/goat-mobile-demo",
+        )
+        val presentation = resolveApprovalPresentation(defaultApproval)
+        assertEquals("Approval needed", presentation.badge)
+        assertEquals("App permission", presentation.title)
+        assertEquals(
+            listOf("Allow once", "Allow session", "Decline"),
+            presentation.options.map { it.label },
+        )
+        assertEquals(
+            listOf(
+                ProviderApprovalDecision.ACCEPT,
+                ProviderApprovalDecision.ACCEPT_FOR_SESSION,
+                ProviderApprovalDecision.DECLINE,
+            ),
+            presentation.options.map { it.decision },
+        )
 
-        // P1-1 regression: Allow session is fail-closed under biometric protection and requires a real handler.
-        assertFalse(showsAllowSessionButton(allowsSessionApproval = true, requiresBiometric = true, hasAllowSessionHandler = true))
-        assertFalse(showsAllowSessionButton(allowsSessionApproval = true, requiresBiometric = false, hasAllowSessionHandler = false))
-        assertFalse(showsAllowSessionButton(allowsSessionApproval = false, requiresBiometric = false, hasAllowSessionHandler = true))
-        assertTrue(showsAllowSessionButton(allowsSessionApproval = true, requiresBiometric = false, hasAllowSessionHandler = true))
+        // Single-call approvals omit Allow session; response eligibility fails closed when stale, closed, or non-live.
+        val singleCallPresentation = resolveApprovalPresentation(
+            defaultApproval.copy(detail = "Allow this exact single call only"),
+        )
+        assertEquals(listOf("Allow once", "Decline"), singleCallPresentation.options.map { it.label })
+        assertFalse(canRespondToApproval(defaultApproval, canOperate = false, responding = false, closed = false, pendingIds = setOf("appr-1")))
+        assertFalse(canRespondToApproval(defaultApproval, canOperate = true, responding = true, closed = false, pendingIds = setOf("appr-1")))
+        assertFalse(canRespondToApproval(defaultApproval, canOperate = true, responding = false, closed = true, pendingIds = setOf("appr-1")))
+        assertFalse(canRespondToApproval(defaultApproval, canOperate = true, responding = false, closed = false, pendingIds = emptySet()))
+        assertFalse(
+            canRespondToApproval(
+                defaultApproval.copy(responseCapability = RequestResponseCapability.NOT_RESUMABLE),
+                canOperate = true,
+                responding = false,
+                closed = false,
+                pendingIds = setOf("appr-1"),
+            ),
+        )
+        assertTrue(canRespondToApproval(defaultApproval, canOperate = true, responding = false, closed = false, pendingIds = setOf("appr-1")))
 
         val pendingApprovalItem = ThreadFeedItem(
             id = "m-appr",
@@ -298,37 +338,60 @@ class ThreadSheetsParityTest {
 
     @Test
     fun pendingQuestionSubmissionResolutionAndCardCopyMatchRn() {
-        assertNull(resolvePendingAskSubmission(selectedOptions = emptyList(), draftAnswer = "   ", hasAttachments = false))
-        assertEquals("Compact", resolvePendingAskSubmission(selectedOptions = listOf("Compact"), draftAnswer = "", hasAttachments = false))
-        assertEquals(
-            "Compact, Custom layout",
-            resolvePendingAskSubmission(selectedOptions = listOf("Compact"), draftAnswer = "  Custom layout  ", hasAttachments = false),
+        val options = listOf(UserInputOption("Compact"), UserInputOption("Comfortable"))
+        val singleQuestion = UserInputQuestion(
+            id = "q1",
+            header = "Density",
+            question = "Choose a layout density",
+            options = options,
+            multiSelect = false,
+            allowCustomAnswer = true,
         )
-        assertEquals("", resolvePendingAskSubmission(selectedOptions = emptyList(), draftAnswer = "", hasAttachments = true))
+        val singleRequest = PendingUserInput(requestId = "req-1", questions = listOf(singleQuestion))
+        val state = ThreadPendingRequestsState()
+        state.changeUserInputCustomAnswer("req-1", "q1", "   ")
+        assertNull(state.answersOrNull(singleRequest))
 
-        // P1-2 regression: single-select replaces; multi-select preserves multiple choices and toggles cleanly.
-        assertEquals(listOf("Compact"), toggleAskOptionSelection(emptyList(), "Compact", multiSelect = false))
-        assertEquals(listOf("Comfortable"), toggleAskOptionSelection(listOf("Compact"), "Comfortable", multiSelect = false))
-        assertEquals(emptyList<String>(), toggleAskOptionSelection(listOf("Comfortable"), "Comfortable", multiSelect = false))
+        state.selectUserInputOption("req-1", singleQuestion, "Compact")
+        assertEquals(mapOf("q1" to listOf("Compact")), state.answersOrNull(singleRequest))
 
-        val multi1 = toggleAskOptionSelection(emptyList(), "Compact", multiSelect = true)
-        val multi2 = toggleAskOptionSelection(multi1, "Comfortable", multiSelect = true)
-        assertEquals(listOf("Compact", "Comfortable"), multi2)
-        assertEquals("Compact, Comfortable", resolvePendingAskSubmission(multi2, "", hasAttachments = false))
-        val multi3 = toggleAskOptionSelection(multi2, "Compact", multiSelect = true)
-        assertEquals(listOf("Comfortable"), multi3)
+        state.changeUserInputCustomAnswer("req-1", "q1", "  Custom layout  ")
+        assertEquals(mapOf("q1" to listOf("Custom layout")), state.answersOrNull(singleRequest))
 
-        val cards = readMainSource("ui/features/thread/ThreadInteractiveCards.kt")
-        assertTrue(cards.contains("\"Allow session\""))
-        assertTrue(cards.contains("\"Decline\""))
-        assertTrue(cards.contains("\"User input needed\""))
-        assertTrue(cards.contains("\"Fill in the pending answers\""))
-        assertTrue(cards.contains("\"Or type a custom answer\""))
-        assertTrue(cards.contains("\"Submit answers\""))
-        assertTrue(cards.contains("CollapsedAskBar("))
-        assertTrue(cards.contains("PendingCardStopButton("))
-        assertTrue(cards.contains(".selectableGroup()"))
-        assertTrue(cards.contains(".toggleable("))
+        val attachmentOnlyState = ThreadPendingRequestsState()
+        val attachment = ComposerAttachment("att-1", "spec.txt", AttachmentKind.FILE, "4 B", "content://spec", "text/plain", 4)
+        assertEquals(0, attachmentOnlyState.addAttachments(singleRequest, "q1", listOf(attachment)))
+        assertEquals(mapOf("q1" to emptyList<String>()), attachmentOnlyState.answersOrNull(singleRequest))
+
+        // Single-select replaces; multi-select preserves multiple choices and toggles cleanly.
+        val singleSelectState = ThreadPendingRequestsState()
+        singleSelectState.selectUserInputOption("req-1", singleQuestion, "Compact")
+        assertEquals(listOf("Compact"), singleSelectState.selectedValues("req-1", "q1"))
+        singleSelectState.selectUserInputOption("req-1", singleQuestion, "Comfortable")
+        assertEquals(listOf("Comfortable"), singleSelectState.selectedValues("req-1", "q1"))
+
+        val multiQuestion = singleQuestion.copy(id = "q2", multiSelect = true)
+        val multiRequest = PendingUserInput(requestId = "req-2", questions = listOf(multiQuestion))
+        val multiState = ThreadPendingRequestsState()
+        multiState.selectUserInputOption("req-2", multiQuestion, "Compact")
+        multiState.selectUserInputOption("req-2", multiQuestion, "Comfortable")
+        assertEquals(listOf("Compact", "Comfortable"), multiState.selectedValues("req-2", "q2"))
+        assertEquals(mapOf("q2" to listOf("Compact", "Comfortable")), multiState.answersOrNull(multiRequest))
+        multiState.selectUserInputOption("req-2", multiQuestion, "Compact")
+        assertEquals(listOf("Comfortable"), multiState.selectedValues("req-2", "q2"))
+
+        val approvalPresentation = readMainSource("core/ThreadApprovalPresentation.kt")
+        val questionCard = readMainSource("ui/features/thread/ThreadPendingQuestionCard.kt")
+        assertTrue(approvalPresentation.contains("\"Allow session\""))
+        assertTrue(approvalPresentation.contains("\"Decline\""))
+        assertTrue(questionCard.contains("\"User input needed\""))
+        assertTrue(questionCard.contains("\"Fill in the pending answers\""))
+        assertTrue(questionCard.contains("\"Or type a custom answer\""))
+        assertTrue(questionCard.contains("\"Submit answers\""))
+        assertTrue(questionCard.contains("if (collapsed)"))
+        assertTrue(questionCard.contains("StopPill("))
+        assertTrue(questionCard.contains(".selectable("))
+        assertTrue(questionCard.contains(".toggleable("))
     }
 
     private fun channel(value: Float): Double {

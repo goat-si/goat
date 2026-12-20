@@ -1,13 +1,16 @@
 package si.goat.mobile.contactsheet
 
-import androidx.compose.ui.text.AnnotatedString
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.os.Looper
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.ViewRootForTest
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,6 +18,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
 import java.io.File
 import java.time.Duration
 import org.robolectric.Shadows.shadowOf
@@ -25,7 +29,8 @@ import org.robolectric.Shadows.shadowOf
  * nodes by their visible label the way an accessibility service would, and renders all windows
  * into one bitmap in z-order. Used for headless contact sheets on machines without an emulator.
  */
-internal class ComposeWindowDriver {
+internal class ComposeWindowDriver(private val frameClock: BroadcastFrameClock? = null) {
+    private var frameNanos = 0L
 
     fun rootViews(): List<View> {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")
@@ -78,6 +83,91 @@ internal class ComposeWindowDriver {
         if (settleMillis > 0) settle(settleMillis)
     }
 
+    /** Clicks the topmost clickable node whose labels contain [label]. */
+    fun clickContaining(label: String) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull { isClickable(it) && labelsOf(it).any { value -> value.contains(label) } }
+            ?: throw AssertionError("No clickable node containing '$label'. Clickable now:\n" + describeClickables())
+        if (!node.config[SemanticsActions.OnClick].action!!.invoke()) {
+            throw AssertionError("Click on '$label' was not handled")
+        }
+        settle()
+    }
+
+    /** Taps a point relative to a labelled node, using real pointer dispatch rather than its semantics action. */
+    fun tapOffsetFrom(label: String, dxDp: Float, dyDp: Float) {
+        val windows = nodesByWindow()
+        val index = windows.indices.reversed().firstOrNull { i ->
+            windows[i].any { label in labelsOf(it) && isClickable(it) }
+        } ?: throw AssertionError("No clickable node labelled '$label'")
+        val node = windows[index].first { label in labelsOf(it) && isClickable(it) }
+        val root = rootViews()[index]
+        val density = root.resources.displayMetrics.density
+        val composeView = composeRoots(root).single() as View
+        val rootLocation = IntArray(2).also(root::getLocationOnScreen)
+        val composeLocation = IntArray(2).also(composeView::getLocationOnScreen)
+        val x = node.boundsInRoot.left + dxDp * density + composeLocation[0] - rootLocation[0]
+        val y = node.boundsInRoot.top + dyDp * density + composeLocation[1] - rootLocation[1]
+        val now = SystemClock.uptimeMillis()
+        for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(now, now, action, x, y, 0)
+            try {
+                root.dispatchTouchEvent(event)
+            } finally {
+                event.recycle()
+            }
+        }
+        settle()
+    }
+
+    /** Replaces text on the first editable node containing [label], falling back to a single field on screen. */
+    fun setText(label: String, value: String) {
+        val fields = nodesByWindow().flatten().filter { it.config.getOrNull(SemanticsActions.SetText)?.action != null }
+        val node = fields.firstOrNull { labelsOf(it).any { text -> text.contains(label) } }
+            ?: fields.singleOrNull()
+            ?: throw AssertionError("No unambiguous editable node containing '$label'")
+        if (!node.config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(value))) {
+            throw AssertionError("Could not set text for '$label'")
+        }
+        settle()
+    }
+
+    /** Scrolls the topmost vertically scrollable node by [distance] pixels. */
+    fun scrollVertically(distance: Float) {
+        val node = nodesByWindow().asReversed().asSequence().flatMap { it.asSequence() }
+            .firstOrNull {
+                it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null &&
+                    it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null
+            }
+            ?: throw AssertionError("No vertically scrollable node")
+        check(node.config[SemanticsActions.ScrollBy].action!!.invoke(0f, distance))
+        settle()
+    }
+
+    /** Scrolls the primary vertical scroller by [pixels]. */
+    fun scrollFeedBy(pixels: Float) {
+        val scroller = nodesByWindow().flatten().firstOrNull {
+            it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
+                it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
+        } ?: throw AssertionError("No vertical scroller")
+        scroller.config[SemanticsActions.ScrollBy].action!!.invoke(0f, pixels)
+        settle()
+    }
+
+    /** Scrolls down incrementally until a node containing [label] becomes visible. */
+    fun scrollUntilShows(label: String) {
+        repeat(20) {
+            if (nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }) return
+            val scroller = nodesByWindow().flatten().firstOrNull {
+                it.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) != null &&
+                    it.config.getOrNull(SemanticsActions.ScrollBy)?.action != null
+            } ?: throw AssertionError("No scrollable node while looking for '$label'")
+            scroller.config[SemanticsActions.ScrollBy].action!!.invoke(0f, 400f)
+            settle()
+        }
+        throw AssertionError("Could not scroll to '$label'. Clickable now:\n" + describeClickables())
+    }
+
     private fun editableNode(label: String): SemanticsNode =
         nodesByWindow().asReversed().asSequence()
             .flatMap { it.asSequence() }
@@ -126,6 +216,12 @@ internal class ComposeWindowDriver {
             settle(millis = 400)
         }
         throw AssertionError("'$label' is not on screen. Clickable now:\n" + describeClickables())
+    }
+
+    /** Asserts that no node containing [label] is currently visible on screen. */
+    fun assertAbsent(label: String) {
+        val found = nodesByWindow().flatten().any { node -> labelsOf(node).any { it.contains(label) } }
+        if (found) throw AssertionError("'$label' unexpectedly visible")
     }
 
     /** Bottom edge, in window pixels, of the first node labelled exactly [label]. */
@@ -188,7 +284,13 @@ internal class ComposeWindowDriver {
     /** Runs frames for [millis] of virtual time so navigation and sheet animations finish. */
     fun settle(millis: Long = 1_500) {
         val looper = shadowOf(Looper.getMainLooper())
-        repeat((millis / FRAME_MS).toInt()) { looper.idleFor(Duration.ofMillis(FRAME_MS)) }
+        repeat((millis / FRAME_MS).toInt()) {
+            Snapshot.sendApplyNotifications()
+            frameNanos += FRAME_MS * 1_000_000L
+            frameClock?.sendFrame(frameNanos)
+            looper.idleFor(Duration.ofMillis(FRAME_MS))
+        }
+        Snapshot.sendApplyNotifications()
         looper.idle()
     }
 

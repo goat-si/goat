@@ -13,8 +13,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import si.goat.mobile.core.*
-import si.goat.mobile.features.composerattach.QuestionAttachmentKey
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
+import si.goat.mobile.ui.features.thread.ThreadPendingRequestsState
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -25,9 +24,19 @@ class LiveMessageDeliveryTest {
         val host = PersistedPairedHost("a", "A", "node", "public", "device", emptyList(), emptyList(), ConnectionRouteKind.PEN_RELAY)
         val workspace = MutableStateFlow(WorkspaceSnapshot(CoreConnectionState.Disconnected, null, "A", 0,
             emptyList(), emptyList(), emptyList(), emptyList()))
-        val runtime = LiveGoatCoreClientRuntime(PenChannel.DEV, bridge, workspace,
-            MutableStateFlow(PairingState.Ready), ConcurrentHashMap(), ConcurrentHashMap(),
-            { host }, { listOf(host) }, ioDispatcher = Dispatchers.Unconfined, clockMs = { 42L })
+        val runtime = LiveGoatCoreClientRuntime(
+            penChannel = PenChannel.DEV,
+            onAlertFrame = null,
+            bridge = bridge,
+            workspaceFlow = workspace,
+            pairingFlow = MutableStateFlow(PairingState.Ready),
+            threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(),
+            hostLookup = { host },
+            allHostsProvider = { listOf(host) },
+            ioDispatcher = Dispatchers.Unconfined,
+            clockMs = { 42L },
+        )
         bridge.subscribeWake { _, _ -> runtime.scheduleDrain() }
         bridge.emitInboundFrame("a", "s", """{"type":"phone_hello","environmentId":"a"}""")
         var transfers = 0
@@ -68,17 +77,36 @@ class LiveMessageDeliveryTest {
         assertFalse(payload.contains("picker"))
         assertFalse(payload.contains("/upload/"))
 
-        val store = ThreadDraftStore()
-        val key = QuestionAttachmentKey("ask", "q")
-        store.mutate("t") { it.copy(draftAskAnswers = mapOf("ask" to "keep"), draftQuestionAttachments = mapOf(key to listOf(attachment))) }
-        val reservation = checkNotNull(store.tryReserveAskSubmission("t", "ask", null, "q"))
-        val reply = actions.answerInlineAsk("a::t", "ask", reservation.answer, reservation.attachments)
+        val requests = ThreadPendingRequestsState()
+        val pendingQuestion = PendingUserInput(
+            requestId = "ask",
+            questions = listOf(
+                UserInputQuestion(
+                    id = "q",
+                    header = "Follow-up",
+                    question = "Confirm",
+                    options = emptyList(),
+                    allowCustomAnswer = true,
+                ),
+            ),
+        )
+        requests.changeUserInputCustomAnswer("ask", "q", "keep")
+        assertEquals(0, requests.addAttachments(pendingQuestion, "q", listOf(attachment)))
+        val version = requests.version("ask")
+        val reply = actions.answerInlineAsk(
+            threadId = "a::t",
+            askId = "ask",
+            answer = requests.customAnswer("ask", "q"),
+            attachments = requests.attachments("ask", "q"),
+        )
         assertTrue(reply is CoreActionResult.Rejected)
-        store.finishAskSubmission("t", reservation, reply == CoreActionResult.Accepted)
-        assertEquals("keep", store.get("t").draftAskAnswers["ask"])
-        assertEquals(listOf(attachment), store.get("t").draftQuestionAttachments[key])
+        if (reply == CoreActionResult.Accepted) {
+            requests.clearIfUnchanged("ask", version)
+        }
+        assertEquals("keep", requests.customAnswer("ask", "q"))
+        assertEquals(listOf(attachment), requests.attachments("ask", "q"))
         assertTrue(bridge.sentRpcs.none { it.method == "resolve_request" })
-        runtime.removeAttachedSocket("a")
+        runtime.disconnect("a")
         assertTrue(send() is CoreActionResult.Unavailable)
         runtime.scope.cancel()
         assertTrue(bridge.listOutboxEntries("a").isEmpty())

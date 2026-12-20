@@ -17,7 +17,6 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.robolectric.android.controller.ActivityController
 import si.goat.mobile.MainActivity
-import si.goat.mobile.ui.features.threads.ThreadStatusFilter
 import si.goat.mobile.ui.workspace.WorkspaceTabViewModelsHolder
 
 /**
@@ -144,12 +143,13 @@ internal class WorkspaceShellScenarios(
     private fun threadsFilterAndActionsSurviveRecreation() {
         val controller = launch(null)
         ui.click("Threads")
-        ui.click("Needs you")
+        ui.click("All projects")
+        ui.click("goat")
         controller.recreate()
         removeWindowsExcept(controller.get().window.decorView)
         ui.settle()
         val holder = ViewModelProvider(controller.get())[WorkspaceTabViewModelsHolder::class.java]
-        assertEquals(ThreadStatusFilter.NEEDS_ATTENTION, holder.currentModels.threads.uiState.value.statusFilter)
+        assertEquals("goat", holder.currentModels.threads.uiState.value.selectedProjectKey)
         // A row tapped after recreation reaches the new activity's navigator.
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Open Files")

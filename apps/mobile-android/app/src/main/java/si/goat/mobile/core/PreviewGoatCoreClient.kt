@@ -21,7 +21,7 @@ import si.goat.mobile.features.settingssuite.SettingsSuiteService
 class PreviewGoatCoreClient private constructor(
     override val penChannel: PenChannel,
     private val pullRequestHosts: PreviewPullRequestHosts,
-) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, ThreadRequestCalls,
+) : GoatCoreClient, FleetHubClient, GoatBotRosterClient, InboxQueueClient, ThreadRequestCalls,
     Wave12GCloudCoreCalls by PreviewWave12GCloud(),
     GoatRichContentHost by PreviewRichContentHost(),
     PullRequestCoreCalls by PreviewPullRequestCalls(pullRequestHosts),
@@ -34,6 +34,23 @@ class PreviewGoatCoreClient private constructor(
     GoatBotLibraryClient by PreviewBotLibraryStore(),
     ComposerAttachHostCalls by PreviewComposerAttachHostCalls() {
     constructor(penChannel: PenChannel = PenChannel.RELEASE) : this(penChannel, PreviewPullRequestHosts())
+    private val _inboxQueue = MutableStateFlow(previewInboxQueue())
+    override val inboxQueue: StateFlow<InboxQueueSnapshot> = _inboxQueue.asStateFlow()
+    fun setPreviewInboxQueue(snapshot: InboxQueueSnapshot) = synchronized(_inboxQueue) { _inboxQueue.value = snapshot }
+    override suspend fun respondInboxApproval(ref: InboxRequestRef, decision: String): CoreActionResult =
+        previewRespondInboxApproval(_inboxQueue, ref, decision)
+    override suspend fun answerInboxQuestions(ref: InboxRequestRef, answers: Map<String, InboxQuestionAnswer>): CoreActionResult =
+        previewAnswerInboxQuestions(_inboxQueue, ref, answers)
+    override suspend fun answerInboxDecision(ref: InboxRequestRef, optionId: String): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.kind == InboxQueueKind.DECISION && it.decisionOptions.any { option -> option.id == optionId } })
+    override suspend fun respondInboxHandoff(ref: InboxRequestRef, action: InboxHandoffAction): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.allowsHandoff(action) }, opened = action == InboxHandoffAction.OPENED)
+    override suspend fun openInboxSecret(ref: InboxRequestRef): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, {
+            it.kind == InboxQueueKind.SECRET && it.secretCanAnswer && it.secretPendingHandoff
+        }, opened = true)
+    override suspend fun answerInboxSecret(ref: InboxRequestRef, answer: InboxSecretReply): CoreActionResult =
+        previewInboxCardAction(_inboxQueue, ref, { it.acceptsSecret(answer) })
     override val remoteMachines: StateFlow<Map<String, String>> = MutableStateFlow(mapOf("remote-preview" to "Remote preview"))
     private val previewCreation = PreviewBotCreation()
     override fun botCreationCapabilities(environmentId: String) = previewCreation.capabilities
@@ -275,6 +292,8 @@ class PreviewGoatCoreClient private constructor(
         threadStore.observeStreamingDelta(threadId)
     fun emitStreamingDelta(threadId: String, delta: String) =
         threadStore.emitStreamingDelta(threadId, delta)
+    internal fun updatePreviewSnapshot(snapshot: ThreadDetailSnapshot) =
+        threadStore.updatePreviewSnapshot(snapshot)
     fun setOfflineMode(offline: Boolean) = hostStore.setOfflineMode(offline)
     fun simulateConnectionState(state: CoreConnectionState) = hostStore.simulateConnectionState(state)
     override suspend fun refreshWorkspace(): CoreActionResult =
