@@ -1,5 +1,8 @@
 package si.goat.mobile.features.richcontent.code
 
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2RichDocumentSegment
+import si.goat.mobile.features.richcontent.livehtml.fencedCodeBlock
 import si.goat.mobile.features.richcontent.markdown.MARKDOWN_FENCE_LINE
 import si.goat.mobile.features.richcontent.markdown.RustRichMarkdownBridge
 import si.goat.mobile.features.richcontent.markdown.isEcmaScriptWhitespace
@@ -48,7 +51,6 @@ const val MAX_CHAT_HIGHLIGHT_CHARACTERS: Int = 16_000
  */
 const val MAX_HIGHLIGHTED_LINE_LENGTH: Int = 1_000
 
-private val BACKTICK_RUN = Regex("`+")
 private val FENCE_LINE = MARKDOWN_FENCE_LINE
 
 /**
@@ -104,22 +106,20 @@ private val FENCE_DISPLAY_NAMES: Map<String, String> = mapOf(
  * Returns a fenced markdown block for [code] using a backtick fence longer than any backtick run
  * contained inside [code]. Ported from `codeBlockMarkdown.ts:31-35`.
  */
-fun fencedCodeMarkdown(code: String, language: String): String {
-    var longestRun = 0
-    for (match in BACKTICK_RUN.findAll(code)) {
-        if (match.value.length > longestRun) longestRun = match.value.length
-    }
-    val fence = "`".repeat(maxOf(3, longestRun + 1))
-    return "$fence$language\n$code\n$fence"
-}
+fun fencedCodeMarkdown(code: String, language: String): String =
+    fencedCodeBlock(language = language, code = code)
 
 /**
  * Returns the code body of a fence left unclosed at the end of [markdown] (while streaming),
- * or null if every fence in [markdown] is closed. Delegates to Rust `parseRichMarkdownWithOptions`
- * (`LANE-RS-7`) when available, falling back to the linear scanner in pure-JVM tests.
- * Ported from `codeBlockMarkdown.ts:44-59`.
+ * or null if every fence in [markdown] is closed. Delegates to Rust Wave-2 `rich_extract_segments_json`
+ * and `parseRichMarkdownWithOptions` (`LANE-RS-7`) when available, falling back to the linear scanner.
  */
 fun openFenceCode(markdown: String): String? {
+    RustWave2RichContentAdapter.extractSegmentsOrNull(markdown)?.let { extracted ->
+        if (!extracted.endsInsideOpenFence) return null
+        val tailBlock = extracted.segments.lastOrNull() as? Wave2RichDocumentSegment.RichBlock
+        if (tailBlock != null && !tailBlock.isClosed) return tailBlock.rawContent
+    }
     val rustDoc = RustRichMarkdownBridge.parseRichMarkdownOrNull(
         markdown = markdown,
         options = si.goat.mobile.features.richcontent.markdown.RustRichMarkdownOptions(
