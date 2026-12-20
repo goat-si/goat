@@ -16,6 +16,7 @@ public struct InboxEscalation: Sendable, Equatable, Hashable, Codable {
 public enum InboxApprovalDecision: String, Sendable, Equatable, Hashable, Codable {
     case accept
     case acceptForSession
+    case acceptAlways
     case decline
     case cancel
 }
@@ -37,6 +38,7 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
     public let options: [InboxApprovalOption]
     public let isLive: Bool
     public let appName: String?
+    public let externalSendWarning: String?
 
     public static let defaultOptions: [InboxApprovalOption] = [
         InboxApprovalOption(decision: .accept, label: "Allow once"),
@@ -49,13 +51,15 @@ public struct InboxApprovalRequest: Sendable, Equatable, Hashable, Codable {
         reason: String? = nil,
         options: [InboxApprovalOption] = InboxApprovalRequest.defaultOptions,
         isLive: Bool = true,
-        appName: String? = nil
+        appName: String? = nil,
+        externalSendWarning: String? = nil
     ) {
         self.detail = detail
         self.reason = reason
         self.options = options
         self.isLive = isLive
         self.appName = appName
+        self.externalSendWarning = externalSendWarning
     }
 }
 

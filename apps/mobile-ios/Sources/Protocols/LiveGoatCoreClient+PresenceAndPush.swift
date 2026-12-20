@@ -6,6 +6,10 @@ public extension Notification.Name {
     static let goatLiveNotificationDismissed = Notification.Name("si.goat.native.liveNotificationDismissed")
     /// Posted when the user taps an OS notification carrying a routable `GoatDeepLink`.
     static let goatNotificationDeepLinkDidReceive = Notification.Name("si.goat.native.notificationDeepLinkDidReceive")
+    /// Posted when `GoatSuspensionDriver` fires its 10s peer-release or 30s direct-close background quiesce mark.
+    static let goatBackgroundQuiesceMarkDidFire = Notification.Name("si.goat.native.backgroundQuiesceMarkDidFire")
+    /// Posted when iOS Low Power Mode changes (`NSProcessInfoPowerStateDidChange`).
+    static let goatLowPowerModeDidChange = Notification.Name("si.goat.native.lowPowerModeDidChange")
 }
 
 /// Client surface presence sent via `ClientFrame::SetClientPresence` (`crates/goat2-contracts/src/notifications.rs`).
@@ -90,30 +94,89 @@ public protocol LivePresenceAndPushClient: AnyObject, Sendable {
     func registerApnsDeviceTokenHex(_ tokenHex: String, environment: String)
 }
 
-/// Holds thread-safe presence sequence numbers, APNs token state, and push-registration fingerprints.
+/// Optional live client seam for system memory warnings (Cat 7 P0).
+public protocol LiveMemoryTrimClient: AnyObject, Sendable {
+    @discardableResult
+    func trimMemoryForSystemWarning() -> NativeTrimReport
+}
+
+/// Optional live client seam for 10s/30s background quiesce and Low Power Mode socket shedding (Cat 10 P0).
+public protocol LiveBackgroundQuiesceClient: AnyObject, Sendable {
+    func quiesceBackgroundSockets(keepActiveMachine: Bool, reason: String)
+}
+
+/// Holds thread-safe presence sequence numbers, APNs token state, push-registration fingerprints,
+/// and stale-account unregistration records when paired machines are removed.
 final class LivePresenceAndPushState: @unchecked Sendable {
     private static let deviceIDDefaultsKey = "si.goat.native.push.device-id.v1"
+
+    struct RegisteredPushAccount: Sendable {
+        var environmentIDs: Set<String>
+        let target: HostPushTarget
+        let deviceID: String
+        let phoneKeyRef: String
+        let noiseKeyB64: String
+        let accountKey: String
+        let fingerprint: String
+    }
+
+    struct PendingPushUnregistration: Sendable {
+        let accountKey: String
+        let target: HostPushTarget
+        let deviceID: String
+        let noiseKeyB64: String
+    }
 
     private let lock = NSLock()
     let pushQueue = DispatchQueue(label: "si.goat.native.push-registration", qos: .utility)
     private var isPushSyncRunning = false
     private var pushSyncPending = false
     private var presenceSeqBySocket: [String: UInt64] = [:]
+    private var lastSentPresenceKeyBySocket: [String: String] = [:]
     private var latestPresence = ClientPresenceState(focused: true, visible: true, mode: "bots")
     private var apnsTokenHex: String?
     private var apnsEnvironment: String = "production"
     private var pushTargetsByEnv: [String: HostPushTarget] = [:]
     private var registeredFingerprints: [String: String] = [:]
+    private var activeRegistrationsByAccount: [String: RegisteredPushAccount] = [:]
+    private var pendingUnregistrationsByAccount: [String: PendingPushUnregistration] = [:]
     private var dismissSeqByEnvSocket: [String: UInt64] = [:]
+    private var onPendingPushSyncNeeded: (@Sendable () -> Void)?
 
-    func nextPresenceFrameJSON(socketID: String, presence: ClientPresenceState) -> String {
-        let seq: UInt64 = lock.withLock {
+    func setPushSyncTrigger(_ trigger: @escaping @Sendable () -> Void) {
+        lock.withLock {
+            onPendingPushSyncNeeded = trigger
+        }
+    }
+
+    func recordLatestPresence(_ presence: ClientPresenceState) {
+        lock.withLock {
             latestPresence = presence
+        }
+    }
+
+    /// Encodes a `set_client_presence` frame for `socketID` scoped to `environmentID`.
+    /// Returns `nil` when `force == false` and the effective wire payload for `socketID` is unchanged.
+    func nextPresenceFrameJSON(
+        socketID: String,
+        environmentID: String?,
+        presence: ClientPresenceState,
+        force: Bool = false
+    ) -> String? {
+        let scopedThreads = Self.scopedActiveThreadIDs(presence: presence, forEnvironmentID: environmentID)
+        let dedupKey = Self.presenceDedupKey(state: presence, scopedThreads: scopedThreads)
+        let seq: UInt64? = lock.withLock {
+            latestPresence = presence
+            if !force, lastSentPresenceKeyBySocket[socketID] == dedupKey {
+                return nil
+            }
+            lastSentPresenceKeyBySocket[socketID] = dedupKey
             let next = (presenceSeqBySocket[socketID] ?? 0) &+ 1
             presenceSeqBySocket[socketID] = next
             return next
         }
-        return Self.encodePresenceFrame(seq: seq, state: presence)
+        guard let seq else { return nil }
+        return Self.encodePresenceFrame(seq: seq, state: presence, activeThreadIDs: scopedThreads)
     }
 
     func currentPresence() -> ClientPresenceState {
@@ -121,21 +184,51 @@ final class LivePresenceAndPushState: @unchecked Sendable {
     }
 
     func clearSocket(_ socketID: String) {
-        _ = lock.withLock {
+        lock.withLock {
             presenceSeqBySocket.removeValue(forKey: socketID)
+            lastSentPresenceKeyBySocket.removeValue(forKey: socketID)
         }
     }
 
     func clearEnvironment(_ environmentID: String) {
-        lock.withLock {
+        let syncTrigger: (@Sendable () -> Void)? = lock.withLock {
             pushTargetsByEnv.removeValue(forKey: environmentID)
             dismissSeqByEnvSocket = dismissSeqByEnvSocket.filter { !$0.key.hasPrefix("\(environmentID)\u{0000}") }
+
+            var queuedUnregistration = false
+            for (acctKey, var active) in activeRegistrationsByAccount {
+                active.environmentIDs.remove(environmentID)
+                let stillReferencedByTarget = pushTargetsByEnv.values.contains {
+                    Self.accountKey(for: $0) == acctKey
+                }
+                if active.environmentIDs.isEmpty && !stillReferencedByTarget {
+                    activeRegistrationsByAccount.removeValue(forKey: acctKey)
+                    registeredFingerprints.removeValue(forKey: acctKey)
+                    pendingUnregistrationsByAccount[acctKey] = PendingPushUnregistration(
+                        accountKey: acctKey,
+                        target: active.target,
+                        deviceID: active.deviceID,
+                        noiseKeyB64: active.noiseKeyB64
+                    )
+                    queuedUnregistration = true
+                } else {
+                    activeRegistrationsByAccount[acctKey] = active
+                }
+            }
+            return queuedUnregistration ? onPendingPushSyncNeeded : nil
         }
+        syncTrigger?()
     }
 
     func recordPushTarget(_ target: HostPushTarget, for environmentID: String) {
+        let acctKey = Self.accountKey(for: target)
         lock.withLock {
             pushTargetsByEnv[environmentID] = target
+            pendingUnregistrationsByAccount.removeValue(forKey: acctKey)
+            if var active = activeRegistrationsByAccount[acctKey] {
+                active.environmentIDs.insert(environmentID)
+                activeRegistrationsByAccount[acctKey] = active
+            }
         }
     }
 
@@ -177,30 +270,97 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         return true
     }
 
+    func pendingPushUnregistrations() -> [PendingPushUnregistration] {
+        lock.withLock {
+            Array(pendingUnregistrationsByAccount.values)
+        }
+    }
+
+    func markUnregistered(accountKey: String) {
+        lock.withLock {
+            pendingUnregistrationsByAccount.removeValue(forKey: accountKey)
+            registeredFingerprints.removeValue(forKey: accountKey)
+            activeRegistrationsByAccount.removeValue(forKey: accountKey)
+        }
+    }
+
     func pendingPushRegistrations(
-        pairedEnvironments: [String]
-    ) -> [(environmentID: String, target: HostPushTarget, tokenHex: String, environment: String, deviceID: String, accountKey: String, fingerprint: String)] {
+        pairedEnvironments: [String],
+        phoneKeyRefByEnv: [String: String]
+    ) -> [(environmentID: String, environmentIDs: Set<String>, target: HostPushTarget, tokenHex: String, environment: String, deviceID: String, phoneKeyRef: String, accountKey: String, fingerprint: String)] {
         let deviceID = stableDeviceID()
         return lock.withLock {
             guard let tokenHex = apnsTokenHex, !tokenHex.isEmpty else { return [] }
             let env = apnsEnvironment
-            var seenAccounts = Set<String>()
-            var out: [(String, HostPushTarget, String, String, String, String, String)] = []
+            var chosenByAccount: [String: (envID: String, envIDs: Set<String>, target: HostPushTarget, phoneKeyRef: String)] = [:]
             for envID in pairedEnvironments.sorted() {
                 guard let target = pushTargetsByEnv[envID] else { continue }
-                let acctKey = "\(target.baseURL)\n\(target.accountID)"
-                guard seenAccounts.insert(acctKey).inserted else { continue }
-                let fingerprint = Self.sha256Hex("\(target.baseURL)\n\(target.accountID)\n\(deviceID)\nios\n\(tokenHex)\n\(env)\n\(envID)")
-                if registeredFingerprints[acctKey] == fingerprint { continue }
-                out.append((envID, target, tokenHex, env, deviceID, acctKey, fingerprint))
+                let acctKey = Self.accountKey(for: target)
+                let keyRef = phoneKeyRefByEnv[envID] ?? LegacyExpoSecureStoreKeys.phoneIdentityV1
+                if var existing = chosenByAccount[acctKey] {
+                    existing.envIDs.insert(envID)
+                    // RN `penPushRegistration.ts:183-188`: lowest-sorted machine signs unless it has no
+                    // entitlement and a later machine for the same push account holds one.
+                    if existing.target.entitlement.isEmpty && !target.entitlement.isEmpty {
+                        existing.envID = envID
+                        existing.target = target
+                        existing.phoneKeyRef = keyRef
+                    }
+                    chosenByAccount[acctKey] = existing
+                } else {
+                    chosenByAccount[acctKey] = (envID, [envID], target, keyRef)
+                }
+            }
+            var out: [(String, Set<String>, HostPushTarget, String, String, String, String, String, String)] = []
+            for acctKey in chosenByAccount.keys.sorted() {
+                guard let chosen = chosenByAccount[acctKey] else { continue }
+                let fingerprint = Self.sha256Hex(
+                    "\(chosen.target.baseURL)\n\(chosen.target.accountID)\n\(deviceID)\nios\n\(tokenHex)\n\(env)\n\(chosen.phoneKeyRef)"
+                )
+                if registeredFingerprints[acctKey] == fingerprint {
+                    if var active = activeRegistrationsByAccount[acctKey] {
+                        active.environmentIDs = chosen.envIDs
+                        activeRegistrationsByAccount[acctKey] = active
+                    }
+                    continue
+                }
+                out.append((
+                    chosen.envID,
+                    chosen.envIDs,
+                    chosen.target,
+                    tokenHex,
+                    env,
+                    deviceID,
+                    chosen.phoneKeyRef,
+                    acctKey,
+                    fingerprint
+                ))
             }
             return out
         }
     }
 
-    func markRegistered(accountKey: String, fingerprint: String) {
+    func markRegistered(
+        accountKey: String,
+        fingerprint: String,
+        environmentIDs: Set<String>,
+        target: HostPushTarget,
+        deviceID: String,
+        phoneKeyRef: String,
+        noiseKeyB64: String
+    ) {
         lock.withLock {
             registeredFingerprints[accountKey] = fingerprint
+            pendingUnregistrationsByAccount.removeValue(forKey: accountKey)
+            activeRegistrationsByAccount[accountKey] = RegisteredPushAccount(
+                environmentIDs: environmentIDs,
+                target: target,
+                deviceID: deviceID,
+                phoneKeyRef: phoneKeyRef,
+                noiseKeyB64: noiseKeyB64,
+                accountKey: accountKey,
+                fingerprint: fingerprint
+            )
         }
     }
 
@@ -213,6 +373,10 @@ final class LivePresenceAndPushState: @unchecked Sendable {
             dismissSeqByEnvSocket[key] = sequence
             return true
         }
+    }
+
+    private static func accountKey(for target: HostPushTarget) -> String {
+        "\(target.baseURL)\n\(target.accountID)"
     }
 
     private func stableDeviceID() -> String {
@@ -230,7 +394,52 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         return digest.map { String(format: "%02x", $0) }.joined()
     }
 
-    static func encodePresenceFrame(seq: UInt64, state: ClientPresenceState) -> String {
+    /// Mirrors RN `buildMobilePresencePayload` (`mobilePresence.ts:52-65`):
+    /// - When unfocused/backgrounded, never report `activeThreadIds` (so push alerts are not suppressed).
+    /// - When a thread ID is environment-scoped (`envA::thr-1`), send it ONLY on `envA`'s socket.
+    static func scopedActiveThreadIDs(
+        presence: ClientPresenceState,
+        forEnvironmentID environmentID: String?
+    ) -> [String] {
+        guard presence.focused && presence.visible else { return [] }
+        var out: [String] = []
+        var seen = Set<String>()
+        for raw in presence.activeThreadIDs {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if let scopedEnv = HostScopedThreadID.environmentID(from: trimmed),
+               let environmentID,
+               !environmentID.isEmpty,
+               scopedEnv != environmentID {
+                continue
+            }
+            let rawThread = HostScopedThreadID.rawThreadID(from: trimmed)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !rawThread.isEmpty, seen.insert(rawThread).inserted else { continue }
+            out.append(rawThread)
+        }
+        return out
+    }
+
+    private static func presenceDedupKey(state: ClientPresenceState, scopedThreads: [String]) -> String {
+        let mode = state.mode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let req = state.selectedInboxRequestID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return [
+            state.focused ? "1" : "0",
+            state.visible ? "1" : "0",
+            mode,
+            scopedThreads.joined(separator: ","),
+            req,
+            state.voiceActive ? "1" : "0",
+            state.bannersDeliverable ? "1" : "0",
+        ].joined(separator: "\u{0000}")
+    }
+
+    static func encodePresenceFrame(
+        seq: UInt64,
+        state: ClientPresenceState,
+        activeThreadIDs: [String]? = nil
+    ) -> String {
         var payload: [String: Any] = [
             "type": "set_client_presence",
             "seq": seq,
@@ -243,9 +452,7 @@ final class LivePresenceAndPushState: @unchecked Sendable {
         if let mode = state.mode?.trimmingCharacters(in: .whitespacesAndNewlines), !mode.isEmpty {
             payload["mode"] = mode
         }
-        let cleanThreads = state.activeThreadIDs
-            .map { HostScopedThreadID.rawThreadID(from: $0).trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
+        let cleanThreads = activeThreadIDs ?? scopedActiveThreadIDs(presence: state, forEnvironmentID: nil)
         if !cleanThreads.isEmpty {
             payload["activeThreadIds"] = cleanThreads
         }
@@ -305,29 +512,109 @@ extension DeferredLiveGoatCoreClient: LivePresenceAndPushClient {
     }
 }
 
+extension LiveGoatCoreClient: LiveMemoryTrimClient, LiveBackgroundQuiesceClient {
+    @discardableResult
+    public func trimMemoryForSystemWarning() -> NativeTrimReport {
+        lock.withLock {
+            uploadedAttachmentPreviewsByKey.removeAll()
+            uploadedAttachmentPreviewOrder.removeAll()
+            uploadedAttachmentPreviewTotalBytes = 0
+        }
+        return bridge.trimMemory()
+    }
+
+    public func quiesceBackgroundSockets(keepActiveMachine: Bool, reason: String) {
+        let (closedSockets, affectedEnvs): ([String], [String]) = lock.withLock {
+            var keepEnvID: String?
+            if keepActiveMachine, let active = activeMachineID {
+                if pairedMachines[active] != nil {
+                    keepEnvID = active
+                } else if let peer = frames.catalog.fleetPeer(
+                    nodeID: active,
+                    connectedTransports: Set(socketIDByEnv.keys)
+                ) {
+                    keepEnvID = peer.transportEnvironmentID
+                }
+            }
+            var socketsToClose: [String] = []
+            var envsClosed: [String] = []
+            for envID in machineOrder {
+                if let keepEnvID, envID == keepEnvID {
+                    continue
+                }
+                reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
+                reconnectTokenByEnv.removeValue(forKey: envID)
+                var closedForEnv = false
+                if let activeSock = socketIDByEnv.removeValue(forKey: envID) {
+                    socketsToClose.append(activeSock)
+                    closedForEnv = true
+                }
+                if let pendingSock = pendingSocketIDByEnv.removeValue(forKey: envID) {
+                    socketsToClose.append(pendingSock)
+                    closedForEnv = true
+                }
+                if closedForEnv {
+                    subscribedThreadsByEnv.removeValue(forKey: envID)
+                    if !revokedEnvIDs.contains(envID) {
+                        connectionStatusByEnv[envID] = .offline
+                    }
+                    envsClosed.append(envID)
+                }
+            }
+            return (socketsToClose, envsClosed)
+        }
+        guard !closedSockets.isEmpty else { return }
+        for sock in closedSockets {
+            presenceAndPush.clearSocket(sock)
+            bridge.closeManagedSocket(socketID: sock, reason: reason)
+        }
+        for envID in affectedEnvs {
+            failPendingRPCs(for: envID, error: GoatCoreError.environmentOffline(environmentID: envID))
+        }
+        notifyWorkspaceChanged()
+    }
+}
+
 extension LiveGoatCoreClient: LivePresenceAndPushClient {
     public func updateClientPresence(_ state: ClientPresenceState) {
+        presenceAndPush.recordLatestPresence(state)
         let sockets: [(envID: String, socketID: String)] = lock.withLock {
             socketIDByEnv.map { (envID: $0.key, socketID: $0.value) }
         }
         for pair in sockets {
-            let frameJSON = presenceAndPush.nextPresenceFrameJSON(socketID: pair.socketID, presence: state)
-            try? bridge.sendRawText(socketID: pair.socketID, text: frameJSON)
+            if let frameJSON = presenceAndPush.nextPresenceFrameJSON(
+                socketID: pair.socketID,
+                environmentID: pair.envID,
+                presence: state
+            ) {
+                try? bridge.sendRawText(socketID: pair.socketID, text: frameJSON)
+            }
         }
     }
 
     func sendCurrentClientPresence(socketID: String) {
+        let envID = lock.withLock {
+            socketIDByEnv.first(where: { $0.value == socketID })?.key
+        }
         let state = presenceAndPush.currentPresence()
-        let frameJSON = presenceAndPush.nextPresenceFrameJSON(socketID: socketID, presence: state)
-        try? bridge.sendRawText(socketID: socketID, text: frameJSON)
+        if let frameJSON = presenceAndPush.nextPresenceFrameJSON(
+            socketID: socketID,
+            environmentID: envID,
+            presence: state,
+            force: true
+        ) {
+            try? bridge.sendRawText(socketID: socketID, text: frameJSON)
+        }
     }
 
     public func registerApnsDeviceTokenHex(_ tokenHex: String, environment: String) {
+        wirePushSyncTrigger()
         guard presenceAndPush.recordApnsToken(hex: tokenHex, environment: environment) else { return }
         syncPendingPushRegistrations()
     }
 
     func handlePushTargetAdvertised(environmentID: String, target: HostPushTarget) {
+        wirePushSyncTrigger()
         presenceAndPush.recordPushTarget(target, for: environmentID)
         syncPendingPushRegistrations()
     }
@@ -347,7 +634,14 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
         )
     }
 
+    private func wirePushSyncTrigger() {
+        presenceAndPush.setPushSyncTrigger { [weak self] in
+            self?.syncPendingPushRegistrations()
+        }
+    }
+
     func syncPendingPushRegistrations() {
+        wirePushSyncTrigger()
         presenceAndPush.enqueuePushSync { [weak self] in
             self?.runPushRegistrationPass()
         }
@@ -363,8 +657,39 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
     }
 
     private func runPushRegistrationPass() {
-        let pairedIDs = lock.withLock { machineOrder }
-        let pending = presenceAndPush.pendingPushRegistrations(pairedEnvironments: pairedIDs)
+        // 1. Unregister stale push accounts whose last paired machine was removed (RN `penPushRegistration.ts:199-227`).
+        let stale = presenceAndPush.pendingPushUnregistrations()
+        for item in stale {
+            do {
+                try bridge.unregisterPushDevice(
+                    noiseKeyB64: item.noiseKeyB64,
+                    baseUrl: item.target.baseURL,
+                    accountId: item.target.accountID,
+                    deviceId: item.deviceID,
+                    entitlement: item.target.entitlement,
+                    timeoutMs: 15_000
+                )
+                presenceAndPush.markUnregistered(accountKey: item.accountKey)
+            } catch {
+                // Never log raw entitlement or keys; leave queued for next sync retry.
+                GoatCoreLog.warning("APNs push device unregistration deferred for account=\(item.target.accountID)")
+            }
+        }
+
+        // 2. Register active push accounts for currently paired machines.
+        let (pairedIDs, phoneKeyRefByEnv): ([String], [String: String]) = lock.withLock {
+            var refs: [String: String] = [:]
+            for envID in machineOrder {
+                if let keyRef = pairedMachines[envID]?.phoneKeyRef, !keyRef.isEmpty {
+                    refs[envID] = keyRef
+                }
+            }
+            return (machineOrder, refs)
+        }
+        let pending = presenceAndPush.pendingPushRegistrations(
+            pairedEnvironments: pairedIDs,
+            phoneKeyRefByEnv: phoneKeyRefByEnv
+        )
         guard !pending.isEmpty else { return }
         for item in pending {
             let machine = lock.withLock { pairedMachines[item.environmentID] }
@@ -388,7 +713,15 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
                     entitlement: item.target.entitlement,
                     timeoutMs: 15_000
                 )
-                presenceAndPush.markRegistered(accountKey: item.accountKey, fingerprint: item.fingerprint)
+                presenceAndPush.markRegistered(
+                    accountKey: item.accountKey,
+                    fingerprint: item.fingerprint,
+                    environmentIDs: item.environmentIDs,
+                    target: item.target,
+                    deviceID: item.deviceID,
+                    phoneKeyRef: item.phoneKeyRef,
+                    noiseKeyB64: phoneIdentity.noiseKeyB64
+                )
             } catch {
                 // Never log raw pushToken or entitlement.
                 GoatCoreLog.warning("APNs push device registration deferred for env=\(item.environmentID)")

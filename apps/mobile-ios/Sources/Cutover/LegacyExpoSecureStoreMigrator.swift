@@ -1,5 +1,96 @@
 import Foundation
 
+/// Versioned completion record persisted once a full Keychain cutover finishes cleanly so
+/// subsequent cold launches skip redundant Keychain/SQLite scans (Cat 1 P0).
+/// Contains zero secrets, node IDs, or key names.
+public struct CutoverCompletionSentinel: Codable, Sendable, Equatable {
+    public static let currentSchemaVersion = 1
+
+    public let schemaVersion: Int
+    public let hadLegacyData: Bool
+    public let completedAtMs: Int64
+
+    public init(
+        schemaVersion: Int = CutoverCompletionSentinel.currentSchemaVersion,
+        hadLegacyData: Bool,
+        completedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1_000)
+    ) {
+        self.schemaVersion = schemaVersion
+        self.hadLegacyData = hadLegacyData
+        self.completedAtMs = completedAtMs
+    }
+}
+
+/// Durable persistence seam for the Keychain cutover completion sentinel.
+public protocol CutoverCompletionSentinelStore: AnyObject, Sendable {
+    func readCompletion() -> CutoverCompletionSentinel?
+    func writeCompletion(_ sentinel: CutoverCompletionSentinel)
+    func clearCompletion()
+}
+
+/// Production `UserDefaults`-backed sentinel store scoped per bundle identifier so preview, dev,
+/// and cutover installs stay strictly isolated.
+public final class UserDefaultsCutoverCompletionSentinelStore: CutoverCompletionSentinelStore, @unchecked Sendable {
+    public static let keyPrefix = "si.goat.native.keychain-cutover.completed.v1."
+
+    public let storageKey: String
+    private let defaults: UserDefaults
+    private let lock = NSLock()
+
+    public init(bundleIdentifier: String, defaults: UserDefaults = .standard) {
+        let cleanBundle = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        self.storageKey = Self.keyPrefix + (cleanBundle.isEmpty ? "default" : cleanBundle)
+        self.defaults = defaults
+    }
+
+    public func readCompletion() -> CutoverCompletionSentinel? {
+        lock.withLock {
+            guard let data = defaults.data(forKey: storageKey),
+                  let decoded = try? JSONDecoder().decode(CutoverCompletionSentinel.self, from: data),
+                  decoded.schemaVersion == CutoverCompletionSentinel.currentSchemaVersion else {
+                return nil
+            }
+            return decoded
+        }
+    }
+
+    public func writeCompletion(_ sentinel: CutoverCompletionSentinel) {
+        guard sentinel.schemaVersion == CutoverCompletionSentinel.currentSchemaVersion,
+              let data = try? JSONEncoder().encode(sentinel) else { return }
+        lock.withLock {
+            defaults.set(data, forKey: storageKey)
+        }
+    }
+
+    public func clearCompletion() {
+        lock.withLock {
+            defaults.removeObject(forKey: storageKey)
+        }
+    }
+}
+
+/// Deterministic in-memory sentinel store for unit tests.
+public final class InMemoryCutoverCompletionSentinelStore: CutoverCompletionSentinelStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var sentinel: CutoverCompletionSentinel?
+
+    public init(initial: CutoverCompletionSentinel? = nil) {
+        self.sentinel = initial
+    }
+
+    public func readCompletion() -> CutoverCompletionSentinel? {
+        lock.withLock { sentinel }
+    }
+
+    public func writeCompletion(_ sentinel: CutoverCompletionSentinel) {
+        lock.withLock { self.sentinel = sentinel }
+    }
+
+    public func clearCompletion() {
+        lock.withLock { self.sentinel = nil }
+    }
+}
+
 /// Outcome report produced by `LegacyExpoSecureStoreMigrator` during M5 cutover or manual retry.
 public struct KeychainCutoverReport: Sendable, Equatable {
     public let migratedKeys: [String]
@@ -131,24 +222,29 @@ public actor LegacyExpoSecureStoreMigrator {
         MigrationKeySpec(key: LegacyExpoSecureStoreKeys.voiceEnvironmentGrantV1, namespace: .nativeSecretStore),
     ]
 
+    public static let completionSentinelMarker = "cutover.sentinel.v1"
+
     public nonisolated let reader: LegacyExpoSecureStoreReader
     public nonisolated let protectedDataGate: ProtectedDataGate
     public nonisolated let staticInventory: [MigrationKeySpec]
     private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let shardedSecretKeysProvider: (@Sendable () -> [String])?
+    private let sentinelStore: (any CutoverCompletionSentinelStore)?
 
     public init(
         reader: LegacyExpoSecureStoreReader,
         protectedDataGate: ProtectedDataGate,
         staticInventory: [MigrationKeySpec] = LegacyExpoSecureStoreMigrator.defaultStaticInventory,
         localCatalogMetadataProvider: any LocalCatalogMetadataProvider = SQLiteHotShellCatalogMetadataProvider(),
-        shardedSecretKeysProvider: (@Sendable () -> [String])? = nil
+        shardedSecretKeysProvider: (@Sendable () -> [String])? = nil,
+        sentinelStore: (any CutoverCompletionSentinelStore)? = nil
     ) {
         self.reader = reader
         self.protectedDataGate = protectedDataGate
         self.staticInventory = staticInventory
         self.localCatalogMetadataProvider = localCatalogMetadataProvider
         self.shardedSecretKeysProvider = shardedSecretKeysProvider
+        self.sentinelStore = sentinelStore
     }
 
     public nonisolated var isProtectedDataAvailableNow: Bool {
@@ -170,6 +266,20 @@ public actor LegacyExpoSecureStoreMigrator {
             guard protectedDataGate.isCurrentlyUnlockedNow else {
                 return .waitingForDeviceUnlock
             }
+        }
+
+        // Fast path (Cat 1 P0): a prior launch already completed full Keychain cutover cleanly.
+        // Skip legacy Keychain + hot-shell SQLite discovery (0 Keychain reads, 0 SQLite opens, 0 writes).
+        if let sentinel = sentinelStore?.readCompletion(),
+           sentinel.schemaVersion == CutoverCompletionSentinel.currentSchemaVersion {
+            GoatCoreLog.info("Keychain cutover fast-path via persisted sentinel (hadLegacyData=\(sentinel.hadLegacyData))")
+            return .completed(KeychainCutoverReport(
+                migratedKeys: [],
+                preservedExistingNativeKeys: sentinel.hadLegacyData ? [Self.completionSentinelMarker] : [],
+                postponedKeys: [],
+                skippedNotPresentCount: 0,
+                protectedDataReady: true
+            ))
         }
 
         let orderedSpecs: [MigrationKeySpec]
@@ -228,10 +338,12 @@ public actor LegacyExpoSecureStoreMigrator {
             return .waitingForDeviceUnlock
         }
 
-        return .completed(KeychainCutoverReport(
+        let report = KeychainCutoverReport(
             migratedKeys: migrated, preservedExistingNativeKeys: preserved, postponedKeys: postponed,
             skippedNotPresentCount: skipped, protectedDataReady: true
-        ))
+        )
+        sentinelStore?.writeCompletion(CutoverCompletionSentinel(hadLegacyData: !report.isCleanInstall))
+        return .completed(report)
     }
 
     // MARK: - Dependency-Ordered Plan Construction
