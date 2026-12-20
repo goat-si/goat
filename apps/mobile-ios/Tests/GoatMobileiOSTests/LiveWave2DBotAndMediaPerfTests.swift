@@ -984,6 +984,34 @@ final class LiveWave2DBotAndMediaPerfTests: XCTestCase {
         await service.release("listBots")
         await startTask.value
         XCTAssertEqual(vmLoading.loadPhase, .idle, "Cancelling during initial load must reset to .idle instead of wedging in .loading or .failed")
+
+        // C-Gate R2 P1: seeded ViewModel must NOT race initial onAppear and must NOT self-cancel start() on resume.
+        let vmSeededResume = GoatBotFullViewModel(service: service, clock: GoatBotFullFixtures.clock, now: { GoatBotFullFixtures.referenceDate })
+        vmSeededResume.deferHomeLoad = true
+        vmSeededResume.seed(from: snapshot)
+        // Initial onAppear before .task when needsResumeRefresh == false must be a no-op.
+        vmSeededResume.resumeStreamingIfNeeded()
+        XCTAssertNil(vmSeededResume.startTask, "Initial onAppear must not race .task when needsResumeRefresh is false")
+        XCTAssertEqual(vmSeededResume.loadPhase, .idle)
+
+        // Simulate disappear before first load finished, then re-appear via resumeStreamingIfNeeded().
+        vmSeededResume.cancelAllTasks()
+        XCTAssertTrue(vmSeededResume.needsResumeRefresh)
+        vmSeededResume.resumeStreamingIfNeeded()
+        await vmSeededResume.startTask?.value
+        await vmSeededResume.loadTask?.value
+        XCTAssertEqual(vmSeededResume.loadPhase, .loaded, "Seeded resume must complete start() + loadChat() without self-cancelling")
+        XCTAssertEqual(vmSeededResume.bots.count, GoatBotFullFixtures.bots.count, "listBots() must complete and reconcile full roster")
+        XCTAssertEqual(vmSeededResume.chats.count, GoatBotFullFixtures.bots.first?.chats.count ?? 0, "Multi-chat tabs must reconcile after seeded resume")
+
+        // C-Gate R2 P2: cold-joining an already-streaming chat drops stale "streaming-tail" when concrete row inserts.
+        vmSeededResume.replaceRows([
+            GoatBotChatRow(id: "streaming-tail", kind: .bot, text: "Partial", createdAt: GoatBotFullFixtures.referenceDate, isStreaming: true),
+        ])
+        vmSeededResume.apply(.insertRow(
+            GoatBotChatRow(id: "item-real-99", kind: .bot, text: "Partial more", createdAt: GoatBotFullFixtures.referenceDate, isStreaming: true)
+        ))
+        XCTAssertEqual(vmSeededResume.rows.map(\.id), ["item-real-99"], "Concrete streaming bot row must replace stale streaming-tail")
     }
 
     // MARK: - Deliverable 3 (Perf-F) Tests

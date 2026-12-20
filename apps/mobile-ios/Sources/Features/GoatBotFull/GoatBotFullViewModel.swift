@@ -145,15 +145,10 @@ public final class GoatBotFullViewModel {
     var heldUTF16: [String: Int] = [:]
     var rowIndexByID: [String: Int] = [:]
     var feedIndexByRowID: [String: Int] = [:]
-    var loadTask: Task<Void, Never>? {
-        didSet { taskBox.set("load", loadTask) }
-    }
-    var streamTask: Task<Void, Never>? {
-        didSet { taskBox.set("stream", streamTask) }
-    }
-    var homeTask: Task<Void, Never>? {
-        didSet { taskBox.set("home", homeTask) }
-    }
+    var startTask: Task<Void, Never>? { didSet { taskBox.set("start", startTask) } }
+    var loadTask: Task<Void, Never>? { didSet { taskBox.set("load", loadTask) } }
+    var streamTask: Task<Void, Never>? { didSet { taskBox.set("stream", streamTask) } }
+    var homeTask: Task<Void, Never>? { didSet { taskBox.set("home", homeTask) } }
     var nextClientKey = 0
     var sentAttachmentsByKey: [String: [ComposerAttachmentItem]] = [:]
     var optimisticBaselineUserCountByKey: [String: Int] = [:]
@@ -472,6 +467,9 @@ public final class GoatBotFullViewModel {
                 return
             }
             var next = rows
+            if row.kind == .bot && row.isStreaming && row.id != "streaming-tail" {
+                next.removeAll { $0.id == "streaming-tail" }
+            }
             next.append(row)
             replaceRows(next)
         case .appendText(let rowID, let offset, let text):

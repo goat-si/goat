@@ -61,13 +61,15 @@ extension GoatBotFullViewModel {
         machineLabel = target.machineName
     }
 
-    /// Cancels active load, stream, and home tasks (wired to `GoatBotChatView.onDisappear`).
+    /// Cancels active start, load, stream, and home tasks (wired to `GoatBotChatView.onDisappear`).
     public func cancelAllTasks() {
         needsResumeRefresh = true
         streamEpoch += 1
+        startTask?.cancel()
         loadTask?.cancel()
         streamTask?.cancel()
         homeTask?.cancel()
+        startTask = nil
         loadTask = nil
         streamTask = nil
         homeTask = nil
@@ -79,9 +81,10 @@ extension GoatBotFullViewModel {
     /// Resumes live event streaming (and reconciles missed updates) when returning to the chat view.
     public func resumeStreamingIfNeeded() {
         if loadPhase == .idle {
+            guard needsResumeRefresh else { return }
             needsResumeRefresh = false
-            loadTask?.cancel()
-            loadTask = Task { [weak self] in await self?.start() }
+            startTask?.cancel()
+            startTask = Task { [weak self] in await self?.start() }
             return
         }
         guard bot != nil, chatID != nil else { return }
