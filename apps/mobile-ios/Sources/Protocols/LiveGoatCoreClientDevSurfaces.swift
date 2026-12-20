@@ -338,7 +338,7 @@ extension LiveGoatCoreClient {
                 .sorted { lhs, rhs in
                     if lhs.runState == .running, rhs.runState != .running { return true }
                     if lhs.runState != .running, rhs.runState == .running { return false }
-                    return lhs.updatedAt > rhs.updatedAt
+                    return (lhs.updatedAt ?? .distantPast) > (rhs.updatedAt ?? .distantPast)
                 }
             for thread in envThreads {
                 guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }

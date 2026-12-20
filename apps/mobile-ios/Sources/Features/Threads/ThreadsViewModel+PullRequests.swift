@@ -37,7 +37,7 @@ extension ThreadsViewModel {
         // exhaust Rust `rpc_pending_requests (limit 256)` (`P0-09`).
         let refs = threads
             .filter { !$0.isArchived }
-            .sorted { $0.updatedAt > $1.updatedAt }
+            .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
             .prefix(24)
             .map { GoatThreadRef(environmentId: $0.machineID, threadId: $0.id) }
         var loaded = linkedPullRequests
