@@ -611,6 +611,7 @@ fn visuals_rule_is_resident_and_the_spec_lives_in_the_html_render_guide() {
     assert!(rule.len() <= 520, "visuals rule grew to {} B", rule.len());
     for needle in [
         "table -> `mermaid` -> `chart-json`",
+        "fenced `genui` card (`$genui`)",
         "(`chart-json` shape, tokens, kit, CSP)",
         "fenced `live-html` fragment",
         "`html.render` for local workspace images",

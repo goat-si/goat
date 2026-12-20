@@ -35,6 +35,9 @@ pub use self::guides::{
     ARTIFACTS_SKILL_MD, CODE_MODE_SKILL_MD, GOAT_DISCIPLINE_SKILL, SCREEN_CODE_SKILL_MD,
     browser_skill_md, goat_docs_skill,
 };
+pub use crate::skills::genui::{
+    GENUI_SKILL_MD, GENUI_SKILL_SLUG, genui_skill_md, materialize_genui_skill,
+};
 pub use crate::skills::phone_use::{
     PHONE_USE_REFERENCE_MD, PHONE_USE_SKILL_MD, phone_use_skill_md, phone_use_skill_pointer,
 };
@@ -123,6 +126,23 @@ pub const BUILT_IN_SKILL_REGISTRY: &[BuiltInSkillEntry] = &[
     },
 ];
 
+/// Additional named on-demand built-in skills outside the `BuiltInSkillName` wire enum.
+/// Registered across `canonical_built_in_skill_name`, `is_registered_built_in_skill_name`,
+/// `built_in_skill_names_for_display`, `list_unified`, `skill.list`, `skill.set_enabled`, and
+/// turn resolution (`read_for_turn_with_policy`).
+pub const EXTRA_NAMED_BUILT_IN_SKILLS: &[(&str, &str, &str)] = &[(
+    GENUI_SKILL_SLUG,
+    "GenUI Cards",
+    "Built in. On a turn whose message names $genui, agents get GOAT's zero-egress interactive GenUI card authoring guide. Off keeps it out of turns.",
+)];
+
+/// True when `name` matches an entry in [EXTRA_NAMED_BUILT_IN_SKILLS] (exact match).
+pub fn is_extra_named_built_in_skill(name: &str) -> bool {
+    EXTRA_NAMED_BUILT_IN_SKILLS
+        .iter()
+        .any(|(slug, _, _)| *slug == name)
+}
+
 /// The registry entry for `name` (surrounding whitespace ignored), if it is a built-in skill.
 pub fn built_in_skill_entry(name: &str) -> Option<&'static BuiltInSkillEntry> {
     let name = name.trim();
@@ -131,7 +151,13 @@ pub fn built_in_skill_entry(name: &str) -> Option<&'static BuiltInSkillEntry> {
 
 /// The canonical slug for `name` (surrounding whitespace ignored), if it is a built-in skill.
 pub fn canonical_built_in_skill_name(name: &str) -> Option<&'static str> {
-    built_in_skill_entry(name).map(|e| e.slug)
+    let trimmed = name.trim();
+    built_in_skill_entry(trimmed).map(|e| e.slug).or_else(|| {
+        EXTRA_NAMED_BUILT_IN_SKILLS
+            .iter()
+            .find(|(slug, _, _)| *slug == trimmed)
+            .map(|(slug, _, _)| *slug)
+    })
 }
 
 /// Every registered slug, comma separated, for error messages.
@@ -139,13 +165,15 @@ pub fn built_in_skill_names_for_display() -> String {
     BUILT_IN_SKILL_REGISTRY
         .iter()
         .map(|e| e.slug)
+        .chain(EXTRA_NAMED_BUILT_IN_SKILLS.iter().map(|(slug, _, _)| *slug))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-/// Returns true for every built-in skill slug in [BUILT_IN_SKILL_REGISTRY] (exact match).
+/// Returns true for every built-in skill slug in [BUILT_IN_SKILL_REGISTRY] or
+/// [EXTRA_NAMED_BUILT_IN_SKILLS] (exact match).
 pub fn is_registered_built_in_skill_name(name: &str) -> bool {
-    BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name)
+    BUILT_IN_SKILL_REGISTRY.iter().any(|e| e.slug == name) || is_extra_named_built_in_skill(name)
 }
 
 /// The provider Code Mode setting a session gets once the `code-mode` built-in skill is applied:
@@ -454,13 +482,16 @@ pub fn named_built_in_skill_body(
 }
 
 /// Returns the rendered body for any on-demand named built-in skill by kebab-case slug
-/// (`goat-discipline`, `goat-docs`, `phone-use`).
+/// (`goat-discipline`, `goat-docs`, `phone-use`, `genui`).
 pub fn named_built_in_skill_body_by_name(
     name: &str,
     listed: impl Fn(&str) -> bool,
 ) -> Option<String> {
     if name == "phone-use" {
         return Some(phone_use_skill_md());
+    }
+    if name == GENUI_SKILL_SLUG {
+        return Some(genui_skill_md());
     }
     let skill = parse_built_in_skill(name)?;
     if !is_named_built_in_skill(skill) {
@@ -470,7 +501,11 @@ pub fn named_built_in_skill_body_by_name(
 }
 
 /// Atomically writes `content` to `<dir>/<relative>` only when missing or different.
-fn install_file_if_changed(dir: &Path, relative: &str, content: &str) -> Option<PathBuf> {
+pub(crate) fn install_file_if_changed(
+    dir: &Path,
+    relative: &str,
+    content: &str,
+) -> Option<PathBuf> {
     let target = dir.join(relative);
     if fs::read_to_string(&target).ok().as_deref() == Some(content) {
         return Some(target);
