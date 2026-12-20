@@ -35,12 +35,6 @@ final class I12LivePendingOutboxTests: XCTestCase {
         )
     }
 
-    private func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(2)
-        while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(condition())
-    }
-
     #if canImport(GoatClientCore)
     func testNativeOutboxWakeRefreshesEnqueueAndDeliveryWithoutWorkspaceEvents() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -59,19 +53,19 @@ final class I12LivePendingOutboxTests: XCTestCase {
             entryID: fixture.entryID, clientRequestID: fixture.clientRequestID, environmentID: "a",
             scopeID: "t", kind: .threadMessage, payloadJSON: fixture.payloadJSON, attachmentPaths: []
         )
-        try await waitFor { pending.drafts.count == 1 }
+        guard await waitUntilPolled("pending draft appears after enqueue", timeout: .seconds(2), { pending.drafts.count == 1 }) else { return }
         let outbox = native.composerOutbox
         let now = UInt64(Date().timeIntervalSince1970 * 1000)
         let dispatched = try outbox.takeReadyForDispatch(
             environmentId: "a", socketGeneration: 1, nowMs: now, maxEntries: 1
         )
         XCTAssertEqual(dispatched.map(\.clientRequestId), [fixture.clientRequestID])
-        try await waitFor { pending.drafts.isEmpty }
+        guard await waitUntilPolled("sending draft is hidden after dispatch", timeout: .seconds(2), { pending.drafts.isEmpty }) else { return }
         // Supply the exact RN failure to the real handle. The iOS uploader does not emit it yet.
         _ = try outbox.recordPermanentFailure(
             clientRequestId: fixture.clientRequestID, socketGeneration: 1, error: uploadError, nowMs: now
         )
-        try await waitFor { pending.drafts.first?.canRetryUpload == true }
+        guard await waitUntilPolled("failed upload exposes retry", timeout: .seconds(2), { pending.drafts.first?.canRetryUpload == true }) else { return }
         let failed = try XCTUnwrap(pending.drafts.first)
         let retryError = await pending.retryUpload(failed)
         XCTAssertNil(retryError)
@@ -81,7 +75,7 @@ final class I12LivePendingOutboxTests: XCTestCase {
         XCTAssertNil(queued.first?.waitReason)
         XCTAssertEqual(pending.drafts.first?.canRetryUpload, false)
         try native.ackOutboxDelivered(clientRequestID: fixture.clientRequestID)
-        try await waitFor { pending.drafts.isEmpty }
+        guard await waitUntilPolled("pending draft clears after acknowledgement", timeout: .seconds(2), { pending.drafts.isEmpty }) else { return }
         XCTAssertTrue(try native.listOutbox(environmentID: "a", scopeID: "").isEmpty)
         XCTAssertEqual(try outbox.handleStats().outboxPendingChanges, 0)
         XCTAssertEqual(try outbox.handleStats().listenerFailures, 0)
@@ -134,7 +128,7 @@ final class I12LivePendingOutboxTests: XCTestCase {
         _ = try await reopened.enqueueNewThread(request)
         XCTAssertEqual(bridge.outboxEntries.count, 1)
         XCTAssertEqual(changes.count, 1)
-        try await waitFor { pending.drafts.count == 1 }
+        guard await waitUntilPolled("offline enqueue shows one pending draft", timeout: .seconds(2), { pending.drafts.count == 1 }) else { return }
         let row = try XCTUnwrap(pending.drafts.first)
         XCTAssertTrue(row.canDelete)
         let error = await pending.deletePendingTask(row)
@@ -215,13 +209,13 @@ final class I12LivePendingOutboxTests: XCTestCase {
         XCTAssertTrue(pending.drafts.isEmpty)
         bridge.outboxEntries = [entry(error: "socket reconnected before delivery ack")]
         NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: client)
-        try await waitFor { pending.drafts.count == 1 }
+        guard await waitUntilPolled("pending draft appears after notification refresh", timeout: .seconds(2), { pending.drafts.count == 1 }) else { return }
         let rows = try await client.pendingNewThreadCreations()
         XCTAssertEqual(rows.first?.waitReason, .deliveryUncertain)
         XCTAssertFalse(try XCTUnwrap(pending.drafts.first).canRetryUpload)
         try bridge.ackOutboxDelivered(clientRequestID: "cmd-new-thread-m")
         NotificationCenter.default.post(name: .goatPendingOutboxDidChange, object: client)
-        try await waitFor { pending.drafts.isEmpty }
+        guard await waitUntilPolled("pending draft clears after delivery", timeout: .seconds(2), { pending.drafts.isEmpty }) else { return }
     }
 
     func testListingErrorRetainsRowsAndRetryReadsAgain() async throws {
