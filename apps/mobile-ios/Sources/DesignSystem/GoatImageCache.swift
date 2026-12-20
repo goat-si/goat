@@ -374,7 +374,8 @@ public final class GoatImageCache: @unchecked Sendable {
     }
 
     private struct LockState {
-        var inFlight: [String: Task<GoatCachedImage?, Never>] = [:]
+        var inFlight: [String: (id: UUID, task: Task<GoatCachedImage?, Never>)] = [:]
+        var inFlightEnvByKey: [String: String] = [:]
         var trimGeneration: UInt64 = 0
         var envKeys: [String: Set<String>] = [:]
         var envPurgeGeneration: [String: UInt64] = [:]
@@ -383,6 +384,7 @@ public final class GoatImageCache: @unchecked Sendable {
 
     private let cache = NSCache<NSString, GoatCachedImageBox>()
     private let lock = OSAllocatedUnfairLock(initialState: LockState())
+    private let diskMutationLock = NSLock()
     public let countLimit: Int
     public let totalCostLimit: Int
     public let diskCache: (any GoatMediaDiskCacheBackend)?
@@ -520,13 +522,14 @@ public final class GoatImageCache: @unchecked Sendable {
             return nil
         }
         do {
-            try data.write(to: URL(fileURLWithPath: reservation.partPath), options: .atomic)
+            try data.write(to: URL(fileURLWithPath: reservation.partPath))
+            let normalizedType = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
             return try publishDiskPart(
                 environmentID: environmentID,
                 path: path,
                 kind: kind,
                 partPath: reservation.partPath,
-                contentType: contentType,
+                contentType: normalizedType.isEmpty ? "application/octet-stream" : normalizedType,
                 nowMs: nowMs
             )
         } catch {
@@ -551,7 +554,8 @@ public final class GoatImageCache: @unchecked Sendable {
             return hit
         }
 
-        let maxBytes = self.maxDownloadBytes
+        let diskImageCap = diskCache.map { Int(min($0.config().maxImageBytes, UInt64(Int.max))) } ?? 0
+        let maxReadBytes = max(self.maxDownloadBytes, diskImageCap)
         let task: Task<GoatCachedImage?, Never> = lock.withLock { state in
             if let hit = cache.object(forKey: l1Key as NSString)?.image {
                 state.stats.hitCount += 1
@@ -559,10 +563,11 @@ public final class GoatImageCache: @unchecked Sendable {
             }
             if let existing = state.inFlight[l1Key] {
                 state.stats.inFlightJoinCount += 1
-                return existing
+                return existing.task
             }
             let generation = state.trimGeneration
             let envGeneration = state.envPurgeGeneration[environmentID] ?? 0
+            let flightID = UUID()
             state.stats.missCount += 1
             let created = Task.detached(priority: .userInitiated) { [weak self] () -> GoatCachedImage? in
                 guard let self else { return nil }
@@ -581,44 +586,55 @@ public final class GoatImageCache: @unchecked Sendable {
                 ) {
                     do {
                         let contentType = try await fetchToPart(reservation.partPath)
-                        guard !Task.isCancelled, self.isEnvGenerationCurrent(environmentID, expected: envGeneration) else {
-                            _ = self.abortDiskPart(partPath: reservation.partPath)
-                            self.clearInFlight(key: l1Key)
-                            return nil
-                        }
                         let normalizedType = contentType.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let entry = try self.publishDiskPart(
-                            environmentID: environmentID,
-                            path: path,
-                            kind: .image,
-                            partPath: reservation.partPath,
-                            contentType: normalizedType.isEmpty ? "application/octet-stream" : normalizedType,
-                            nowMs: nowMs
-                        )
-                        guard let entry else {
-                            _ = self.abortDiskPart(partPath: reservation.partPath)
-                            self.clearInFlight(key: l1Key)
+                        let published: GoatMediaDiskCacheEntry? = self.diskMutationLock.withLock {
+                            guard !Task.isCancelled,
+                                  self.isEnvGenerationCurrent(environmentID, expected: envGeneration) else {
+                                _ = self.abortDiskPart(partPath: reservation.partPath)
+                                return nil
+                            }
+                            do {
+                                let entry = try self.publishDiskPart(
+                                    environmentID: environmentID,
+                                    path: path,
+                                    kind: .image,
+                                    partPath: reservation.partPath,
+                                    contentType: normalizedType.isEmpty ? "application/octet-stream" : normalizedType,
+                                    nowMs: nowMs
+                                )
+                                if entry == nil {
+                                    _ = self.abortDiskPart(partPath: reservation.partPath)
+                                }
+                                return entry
+                            } catch {
+                                _ = self.abortDiskPart(partPath: reservation.partPath)
+                                return nil
+                            }
+                        }
+                        guard let entry = published else {
+                            self.clearInFlight(key: l1Key, flightID: flightID)
                             return nil
                         }
                         fileURL = URL(fileURLWithPath: entry.filePath)
                     } catch {
                         _ = self.abortDiskPart(partPath: reservation.partPath)
-                        self.clearInFlight(key: l1Key)
+                        self.clearInFlight(key: l1Key, flightID: flightID)
                         return nil
                     }
                 } else {
-                    self.clearInFlight(key: l1Key)
+                    self.clearInFlight(key: l1Key, flightID: flightID)
                     return nil
                 }
 
-                guard let data = await Self.fetchBytesOffMainThread(url: fileURL, maxBytes: maxBytes, session: .shared),
+                guard let data = await Self.fetchBytesOffMainThread(url: fileURL, maxBytes: maxReadBytes, session: .shared),
                       !data.isEmpty else {
-                    self.clearInFlight(key: l1Key)
+                    self.clearInFlight(key: l1Key, flightID: flightID)
                     return nil
                 }
                 let result = Self.decodeSync(data: data, maxPixelDimension: maxPixelDimension)
                 self.finishInFlight(
                     key: l1Key,
+                    flightID: flightID,
                     generation: generation,
                     environmentID: environmentID,
                     envGeneration: envGeneration,
@@ -627,26 +643,42 @@ public final class GoatImageCache: @unchecked Sendable {
                 )
                 return result.image
             }
-            state.inFlight[l1Key] = created
+            state.inFlight[l1Key] = (id: flightID, task: created)
+            state.inFlightEnvByKey[l1Key] = environmentID
             return created
         }
 
         return await task.value
     }
 
-    /// Evicts all L1 bitmaps and L2 Rust disk entries belonging to `environmentID`.
+    /// Evicts all L1 bitmaps, detaches/cancels in-flight tasks, and purges L2 Rust disk entries for `environmentID`.
+    /// Serialized with `diskMutationLock` so a concurrent pre-purge publish can never repopulate a purged environment.
     @discardableResult
     public func purgeEnvironment(_ environmentID: String) -> UInt32 {
-        lock.withLock { state in
-            state.envPurgeGeneration[environmentID, default: 0] &+= 1
-            if let keys = state.envKeys.removeValue(forKey: environmentID) {
-                for key in keys {
-                    cache.removeObject(forKey: key as NSString)
+        diskMutationLock.withLock {
+            let tasksToCancel: [Task<GoatCachedImage?, Never>] = lock.withLock { state in
+                state.envPurgeGeneration[environmentID, default: 0] &+= 1
+                if let keys = state.envKeys.removeValue(forKey: environmentID) {
+                    for key in keys {
+                        cache.removeObject(forKey: key as NSString)
+                    }
                 }
+                let matchingInFlightKeys = state.inFlightEnvByKey.compactMap { $0.value == environmentID ? $0.key : nil }
+                var canceled: [Task<GoatCachedImage?, Never>] = []
+                for key in matchingInFlightKeys {
+                    state.inFlightEnvByKey.removeValue(forKey: key)
+                    if let flight = state.inFlight.removeValue(forKey: key) {
+                        canceled.append(flight.task)
+                    }
+                }
+                state.stats.diskPurgeCount += 1
+                return canceled
             }
-            state.stats.diskPurgeCount += 1
+            for task in tasksToCancel {
+                task.cancel()
+            }
+            return (try? diskCache?.purgeEnvironment(environmentID: environmentID)) ?? 0
         }
-        return (try? diskCache?.purgeEnvironment(environmentID: environmentID)) ?? 0
     }
 
     /// Delegates TTL expiry, LRU quota enforcement, and orphan `.bin` sweeping to Rust `PenMediaDiskCache.prune`.
@@ -741,22 +773,24 @@ public final class GoatImageCache: @unchecked Sendable {
             }
             if let existing = state.inFlight[cacheKey] {
                 state.stats.inFlightJoinCount += 1
-                return existing
+                return existing.task
             }
             let generation = state.trimGeneration
+            let flightID = UUID()
             state.stats.missCount += 1
             let created = Task.detached(priority: .userInitiated) { [weak self] () -> GoatCachedImage? in
                 let result = Self.decodeSync(data: data, maxPixelDimension: maxPixelDimension)
                 guard let self else { return result.image }
                 self.finishInFlight(
                     key: cacheKey,
+                    flightID: flightID,
                     generation: generation,
                     image: result.image,
                     wasOffMainThread: result.offMainThread
                 )
                 return result.image
             }
-            state.inFlight[cacheKey] = created
+            state.inFlight[cacheKey] = (id: flightID, task: created)
             return created
         }
 
@@ -784,27 +818,29 @@ public final class GoatImageCache: @unchecked Sendable {
             }
             if let existing = state.inFlight[cacheKey] {
                 state.stats.inFlightJoinCount += 1
-                return existing
+                return existing.task
             }
             let generation = state.trimGeneration
+            let flightID = UUID()
             state.stats.missCount += 1
             let created = Task.detached(priority: .userInitiated) { [weak self] () -> GoatCachedImage? in
                 guard let data = await Self.fetchBytesOffMainThread(url: url, maxBytes: maxBytes, session: session),
                       !data.isEmpty else {
-                    self?.clearInFlight(key: cacheKey)
+                    self?.clearInFlight(key: cacheKey, flightID: flightID)
                     return nil
                 }
                 let result = Self.decodeSync(data: data, maxPixelDimension: maxPixelDimension)
                 guard let self else { return result.image }
                 self.finishInFlight(
                     key: cacheKey,
+                    flightID: flightID,
                     generation: generation,
                     image: result.image,
                     wasOffMainThread: result.offMainThread
                 )
                 return result.image
             }
-            state.inFlight[cacheKey] = created
+            state.inFlight[cacheKey] = (id: flightID, task: created)
             return created
         }
 
@@ -815,14 +851,18 @@ public final class GoatImageCache: @unchecked Sendable {
         lock.withLock { ($0.envPurgeGeneration[environmentID] ?? 0) == expected }
     }
 
-    private func clearInFlight(key: String) {
+    private func clearInFlight(key: String, flightID: UUID) {
         lock.withLock { state in
-            _ = state.inFlight.removeValue(forKey: key)
+            if state.inFlight[key]?.id == flightID {
+                _ = state.inFlight.removeValue(forKey: key)
+                _ = state.inFlightEnvByKey.removeValue(forKey: key)
+            }
         }
     }
 
     private func finishInFlight(
         key: String,
+        flightID: UUID,
         generation: UInt64,
         environmentID: String? = nil,
         envGeneration: UInt64 = 0,
@@ -830,7 +870,10 @@ public final class GoatImageCache: @unchecked Sendable {
         wasOffMainThread: Bool
     ) {
         lock.withLock { state in
-            _ = state.inFlight.removeValue(forKey: key)
+            if state.inFlight[key]?.id == flightID {
+                _ = state.inFlight.removeValue(forKey: key)
+                _ = state.inFlightEnvByKey.removeValue(forKey: key)
+            }
             guard let image else { return }
             state.stats.decodeCount += 1
             if wasOffMainThread {

@@ -86,6 +86,10 @@ private final class FakeMediaDiskCacheBackend: GoatMediaDiskCacheBackend, @unche
                 throw failure
             }
             let key = Self.deriveKey(environmentID: environmentID, path: path, kind: kind)
+            let partFileName = URL(fileURLWithPath: partPath).lastPathComponent
+            guard partFileName.hasPrefix("\(key).") && partFileName.hasSuffix(".part") else {
+                throw FailureMode.simulatedIO
+            }
             let data = try Data(contentsOf: URL(fileURLWithPath: partPath))
             guard !data.isEmpty else { throw FailureMode.simulatedIO }
             let finalURL = rootDir.appendingPathComponent("\(key).bin")
@@ -504,7 +508,39 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
         XCTAssertEqual(backend.abortPartPaths.count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: backend.abortPartPaths[1]))
 
-        // 6. Seed env-b, then purge env-a: evicts env-a from BOTH L1 and L2 while keeping env-b intact.
+        // 6. Post-purge loadPenImage does not join a stale pre-purge in-flight task (P1-4).
+        let startedGate = AsyncStream<Void>.makeStream()
+        let releaseGate = AsyncStream<Void>.makeStream()
+        let inFlightPrePurge = Task {
+            await cache.loadPenImage(
+                environmentID: "env-race",
+                path: "/api/assets/race.png",
+                maxPixelDimension: 64,
+                nowMs: t0 + 1_200
+            ) { partPath in
+                startedGate.continuation.yield()
+                for await _ in releaseGate.stream { break }
+                try png.write(to: URL(fileURLWithPath: partPath))
+                return "image/png"
+            }
+        }
+        for await _ in startedGate.stream { break }
+        _ = cache.purgeEnvironment("env-race")
+        let postPurgeImage = await cache.loadPenImage(
+            environmentID: "env-race",
+            path: "/api/assets/race.png",
+            maxPixelDimension: 64,
+            nowMs: t0 + 1_210
+        ) { partPath in
+            try png.write(to: URL(fileURLWithPath: partPath))
+            return "image/png"
+        }
+        releaseGate.continuation.yield()
+        releaseGate.continuation.finish()
+        _ = await inFlightPrePurge.value
+        XCTAssertEqual(try XCTUnwrap(postPurgeImage).pixelSize, CGSize(width: 64, height: 64))
+
+        // 7. Seed env-b, then purge env-a: evicts env-a from BOTH L1 and L2 while keeping env-b intact.
         _ = await cache.loadPenImage(
             environmentID: "env-b",
             path: "/api/assets/keep.png",
@@ -516,17 +552,17 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
         }
         let purged = cache.purgeEnvironment("env-a")
         XCTAssertEqual(purged, 1)
-        XCTAssertEqual(backend.purgedEnvironmentIDs, ["env-a"])
+        XCTAssertTrue(backend.purgedEnvironmentIDs.contains("env-a"))
         XCTAssertNil(cache.lookupDiskEntry(environmentID: "env-a", path: "/api/assets/avatar.png", kind: .image, nowMs: t0 + 1_250))
         XCTAssertNotNil(cache.lookupDiskEntry(environmentID: "env-b", path: "/api/assets/keep.png", kind: .image, nowMs: t0 + 1_250))
 
-        // 7. Prune and clear delegate directly to Rust backend.
+        // 8. Prune and clear delegate directly to Rust backend.
         let pruneStats = try XCTUnwrap(cache.pruneDiskCache(nowMs: t0 + 1_250))
-        XCTAssertEqual(pruneStats.imageCount, 1)
+        XCTAssertEqual(pruneStats.imageCount, 2)
         XCTAssertEqual(backend.pruneCalls, 1)
 
         let cleared = cache.clearDiskCache()
-        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(cleared, 2)
         XCTAssertEqual(backend.clearCalls, 1)
         XCTAssertEqual(try XCTUnwrap(cache.diskCacheStats(nowMs: t0 + 1_300)).imageCount, 0)
     }
@@ -673,11 +709,51 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: second.localFileURL) }
         XCTAssertEqual(second.localFileURL.pathExtension, "mp4")
         XCTAssertEqual(bridge.fetchToFileCalls.count, 1)
+
+        // P1-3: Oversized video (> maxVideoBytes cap) bypasses bounded cache cleanly without failing Share.
+        let tinyCapDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("wave-wire-ios3-oversize-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tinyCapDir) }
+        let tinyCapBackend = try FakeMediaDiskCacheBackend(rootDir: tinyCapDir, maxImageBytes: 4, maxVideoBytes: 4)
+        let tinyCapCache = GoatImageCache(diskCache: tinyCapBackend)
+        let oversized = try await client.downloadMediaFile(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/hugevid999",
+            fileName: nil,
+            mimeType: nil,
+            imageCache: tinyCapCache
+        )
+        defer { try? FileManager.default.removeItem(at: oversized.localFileURL) }
+        XCTAssertEqual(oversized.localFileURL.pathExtension, "mp4")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: oversized.localFileURL.path))
+        XCTAssertEqual(tinyCapBackend.publishPartCalls, 0, "Oversized export must bypass bounded cache publish")
+
+        // P1-2: Media Studio thumbnail resolveMediaFileURL populates Rust PenMediaDiskCache (not MediaProxy).
+        bridge.fetchToFileHandler = { _, sinkPath, _ in
+            let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+            try pngBytes.write(to: URL(fileURLWithPath: sinkPath))
+            return PenHttpSinkResponse(status: 200, contentType: "image/png", bytesWritten: UInt64(pngBytes.count))
+        }
+        let thumbURL1 = try await client.resolveMediaFileURL(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/thumb-item-1?thumb=1",
+            imageCache: imageCache
+        )
+        XCTAssertTrue(thumbURL1.isFileURL)
+        XCTAssertTrue(bridge.registeredProxyRequests.isEmpty, "Thumbnails must use PenMediaDiskCache, not MediaProxy")
+        let fetchCountBeforeHit = bridge.fetchToFileCalls.count
+        let thumbURL2 = try await client.resolveMediaFileURL(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/thumb-item-1?thumb=1",
+            imageCache: imageCache
+        )
+        XCTAssertEqual(thumbURL2, thumbURL1)
+        XCTAssertEqual(bridge.fetchToFileCalls.count, fetchCountBeforeHit, "Repeat thumbnail must hit L2 Rust disk cache")
     }
 
     // MARK: - Security & Bound Guards
 
-    func testPAR03RejectsNonLoopbackProxyURLAndBoundsActiveRouteRegistry() async throws {
+    func testPAR03RejectsNonLoopbackProxyURLAndProtectsActiveStreamsFromStaleEviction() async throws {
         let (client, bridge, _) = try await Self.makeConnectedProxyHubClient()
         defer { client.unregisterAllMediaProxyRoutes() }
 
@@ -692,19 +768,66 @@ final class LiveWaveWireIOS3Tests: XCTestCase {
             // Expected fail-closed error
         }
 
-        // Bounded route registry evicts and unregisters oldest routes above MAX_PROXY_ROUTES (64).
+        // P1-1: Registering > 64 routes must NOT prematurely unregister route #0 (Rust MediaProxy owns access-time LRU),
+        // while rotating the same key to a new URL DOES unregister the replaced URL.
         bridge.registerProxyHandler = nil
-        var firstURL: URL?
-        for idx in 0..<66 {
-            let url = try await client.resolveMediaFileURL(
+        let firstURL = try await client.resolveMediaFileURL(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/active-video.mp4"
+        )
+        for idx in 1..<66 {
+            _ = try await client.resolveMediaFileURL(
                 environmentId: Self.hubEnvID,
                 path: "/api/media-gen/file/clip-\(idx).mp4"
             )
-            if idx == 0 { firstURL = url }
+        }
+        XCTAssertFalse(
+            bridge.unregisteredProxyURLs.contains(firstURL),
+            "Swift registry must not kill actively playing Rust MediaProxy routes on registration-order cap"
+        )
+
+        let rotatedFirst = try await client.resolveMediaFileURL(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/clip-65.mp4"
+        )
+        let rotatedSecond = try await client.resolveMediaFileURL(
+            environmentId: Self.hubEnvID,
+            path: "/api/media-gen/file/clip-65.mp4"
+        )
+        XCTAssertNotEqual(rotatedFirst, rotatedSecond)
+        XCTAssertTrue(
+            bridge.unregisteredProxyURLs.contains(rotatedFirst),
+            "Rotating the same route key to a new URL must unregister the superseded URL"
+        )
+
+        // P1-1: Environment purge during in-flight registration fences & immediately unregisters the late route.
+        let regStarted = AsyncStream<Void>.makeStream()
+        let regRelease = AsyncStream<Void>.makeStream()
+        let lateURL = URL(string: "http://127.0.0.1:49152/m/tok/late-route/video.mp4")!
+        bridge.registerProxyHandler = { _ in
+            regStarted.continuation.yield()
+            for await _ in regRelease.stream { break }
+            return lateURL
+        }
+        let inFlightReg = Task {
+            try await client.resolveMediaFileURL(
+                environmentId: Self.hubEnvID,
+                path: "/api/media-gen/file/raced-video.mp4"
+            )
+        }
+        for await _ in regStarted.stream { break }
+        client.unregisterMediaProxyRoutes(environmentID: Self.hubEnvID)
+        regRelease.continuation.yield()
+        regRelease.continuation.finish()
+        do {
+            _ = try await inFlightReg.value
+            XCTFail("Expected registration fenced by concurrent environment purge to throw CancellationError")
+        } catch is CancellationError {
+            // Expected
         }
         XCTAssertTrue(
-            bridge.unregisteredProxyURLs.contains(try XCTUnwrap(firstURL)),
-            "Evicted proxy routes past MAX_PROXY_ROUTES (64) must call unregisterMediaProxyRoute"
+            bridge.unregisteredProxyURLs.contains(lateURL),
+            "Late route completed after environment purge must be unregistered immediately"
         )
     }
 

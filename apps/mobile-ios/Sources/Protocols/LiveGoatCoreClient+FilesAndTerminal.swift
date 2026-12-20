@@ -358,16 +358,21 @@ extension LiveGoatCoreClient {
         try FileManager.default.createDirectory(at: assetDir, withIntermediateDirectories: true)
         let dest = assetDir.appendingPathComponent(fileName)
         if let proxyBridge = bridge as? any PenMediaProxyBridgeProtocol {
-            let sinkResp = try await proxyBridge.penHttpFetchToFile(
-                request: httpReq,
-                sinkPath: dest.path,
-                maxBytes: 50 * 1024 * 1024
-            )
-            guard (200..<300).contains(sinkResp.status) else {
+            do {
+                let sinkResp = try await proxyBridge.penHttpFetchToFile(
+                    request: httpReq,
+                    sinkPath: dest.path,
+                    maxBytes: 50 * 1024 * 1024
+                )
+                guard (200..<300).contains(sinkResp.status) else {
+                    try? FileManager.default.removeItem(at: dest)
+                    throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
+                }
+                return dest
+            } catch {
                 try? FileManager.default.removeItem(at: dest)
-                throw GoatCoreError.rpcFailure(message: "Could not download file asset (HTTP \(sinkResp.status)).")
+                throw error
             }
-            return dest
         }
         let binary = try await bridge.penHttpFetchData(request: httpReq, maxBytes: 50 * 1024 * 1024)
         guard (200..<300).contains(binary.status) else {
