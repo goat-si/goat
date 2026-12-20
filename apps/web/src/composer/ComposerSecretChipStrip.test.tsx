@@ -2,6 +2,8 @@
 import { act, createRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { HostProvider } from "../host/HostProvider.tsx";
+import type { HostClient } from "../host/client.ts";
 import { V1I18n } from "../i18n.tsx";
 import type { SecretsStorePort } from "../settings/secrets/types.ts";
 import { ComposerPromptEditor, type ComposerEditorHandle } from "./ComposerPromptEditor.tsx";
@@ -289,5 +291,120 @@ describe("ComposerSecretChipStrip & ComposerPromptEditor isolation", () => {
       dismissBtn!.click();
     });
     expect(currentPastes[0]?.text).not.toContain("[secret:API_KEY_ABCD]");
+  });
+
+  it("batch-vaults multiple secrets inside a single LargePasteChip without dropping rewrites on chip ID changes", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanup = () => {
+      act(() => root.unmount());
+      container.remove();
+    };
+
+    const vaultedCalls: Array<{ name: string; value: string }> = [];
+    const fakeHostClient = {
+      getSnapshot: () => ({ connection: "open", state: { cards: {} } }),
+      subscribe: () => () => {},
+      setDocumentHidden: () => {},
+      watchHostStatus: (cb: (status: Record<string, unknown> | null) => void) => {
+        cb({ secrets: true });
+        return () => {};
+      },
+      command: vi.fn(async (body: Record<string, unknown>) => {
+        const name = String(body.name ?? "");
+        const value = String(body.value ?? "");
+        vaultedCalls.push({ name, value });
+        return {
+          ok: true,
+          value: {
+            secret: {
+              id: `v_${name}`,
+              name,
+              scope: String(body.scope ?? "global"),
+              source: "local_vault",
+              createdAt: "2026-12-20T00:00:00.000Z",
+            },
+          },
+        };
+      }),
+    } as unknown as HostClient;
+
+    let currentPastes: LargePasteChip[] = [];
+
+    function MultiSecretLargePasteHarness() {
+      const [val, setVal] = useState("");
+      const [pastes, setPastes] = useState<ReadonlyArray<LargePasteChip>>([]);
+      currentPastes = [...pastes];
+      return (
+        <HostProvider
+          value={{ client: fakeHostClient, now: () => new Date(0), desktop: false, build: null }}
+          offline={null}
+        >
+          <V1I18n>
+            <ComposerPromptEditor
+              draftIdentity="thread:thr_strip_test:draft"
+              value={val}
+              placeholder="Write a message"
+              largePastes={pastes}
+              onChange={setVal}
+              onSubmit={vi.fn()}
+              onLargePaste={(text) => {
+                setPastes((prev) => [...prev, createLargePasteChip(text)]);
+              }}
+              onRemoveLargePaste={(id) => {
+                setPastes((prev) => prev.filter((item) => item.id !== id));
+              }}
+              onReplaceLargePaste={(id, next) => {
+                let replaced = false;
+                setPastes((prev) =>
+                  prev.map((item) => {
+                    if (item.id === id) {
+                      replaced = true;
+                      return next;
+                    }
+                    return item;
+                  }),
+                );
+                return replaced || currentPastes.some((item) => item.id === id);
+              }}
+            />
+          </V1I18n>
+        </HostProvider>
+      );
+    }
+
+    act(() => {
+      root.render(<MultiSecretLargePasteHarness />);
+    });
+
+    const envLines = Array.from({ length: 28 }, (_, i) => `LINE_${i}=value_${i}`);
+    envLines[4] = `OPENAI_API_KEY=${SECRET_A}`;
+    envLines[9] = `GITHUB_TOKEN=${SECRET_B}`;
+    const proseMirror = container.querySelector<HTMLElement>(".ProseMirror");
+
+    act(() => {
+      proseMirror!.dispatchEvent(makeClipboardPasteEvent(envLines.join("\n")));
+    });
+
+    expect(currentPastes).toHaveLength(1);
+    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=[secret:API_KEY_ABCD]");
+    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=[secret:GITHUB_TOKEN_MNOP]");
+
+    const batchButton = container.querySelector<HTMLButtonElement>("[data-secret-batch-vault='true']");
+    expect(batchButton).not.toBeNull();
+
+    await act(async () => {
+      batchButton!.click();
+    });
+
+    expect(vaultedCalls).toEqual([
+      { name: "API_KEY_ABCD", value: SECRET_A },
+      { name: "GITHUB_TOKEN_MNOP", value: SECRET_B },
+    ]);
+    expect(currentPastes).toHaveLength(1);
+    expect(currentPastes[0]?.text).toContain("OPENAI_API_KEY=vault:API_KEY_ABCD");
+    expect(currentPastes[0]?.text).toContain("GITHUB_TOKEN=vault:GITHUB_TOKEN_MNOP");
+    expect(currentPastes[0]?.text).not.toContain("[secret:");
   });
 });

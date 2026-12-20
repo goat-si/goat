@@ -27,10 +27,16 @@ const nodeScanCache = new WeakMap<Text, CachedNodeScan>();
 function loadScanner(): Promise<PatternScanner> {
   if (cachedScanner) return Promise.resolve(cachedScanner);
   if (!scannerPromise) {
-    scannerPromise = import("./privacyMaskPatterns.ts").then((mod) => {
-      cachedScanner = mod.findPrivacyMaskSpans;
-      return mod.findPrivacyMaskSpans;
-    });
+    scannerPromise = import("./privacyMaskPatterns.ts").then(
+      (mod) => {
+        cachedScanner = mod.findPrivacyMaskSpans;
+        return mod.findPrivacyMaskSpans;
+      },
+      (error: unknown) => {
+        scannerPromise = null;
+        throw error;
+      },
+    );
   }
   return scannerPromise;
 }
@@ -45,9 +51,10 @@ export function isCssHighlightSupported(): boolean {
 }
 
 function shouldSkipElement(element: Element): boolean {
-  if (SKIPPED_TAGS.has(element.tagName)) return true;
+  const tag = element.tagName.toUpperCase();
+  if (SKIPPED_TAGS.has(tag)) return true;
   if (element.getAttribute("data-privacy-mask-ignore") === "true") return true;
-  if (element.getAttribute("aria-hidden") === "true" && element.tagName === "SVG") return true;
+  if (element.getAttribute("aria-hidden") === "true" && tag === "SVG") return true;
   return false;
 }
 
@@ -191,6 +198,12 @@ export function mountPrivacyMask(root?: Element | null): () => void {
   };
 
   const attachShadowObservers = () => {
+    for (const shadowRoot of [...trackedShadowRoots]) {
+      if (!shadowRoot.host.isConnected) {
+        trackedShadowRoots.delete(shadowRoot);
+        observedShadows.delete(shadowRoot);
+      }
+    }
     if (!observer) return;
     for (const shadowRoot of trackedShadowRoots) {
       if (observedShadows.has(shadowRoot)) continue;

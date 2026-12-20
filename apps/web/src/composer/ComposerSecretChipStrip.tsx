@@ -45,6 +45,7 @@ export function ComposerSecretChipStrip({
   const chips = useIsolatedSecretChips(scopeKey);
   const [batchVaulting, setBatchVaulting] = useState(false);
   const activeScopeRef = useLatestRef(scopeKey);
+  const onReplacePlaceholderRef = useLatestRef(onReplacePlaceholder);
 
   if (chips.length === 0) return null;
 
@@ -52,12 +53,15 @@ export function ComposerSecretChipStrip({
   const anyVaulting = batchVaulting || chips.some((chip) => chip.status === "vaulting");
   const resolveStore = (): SecretsStorePort =>
     secretsStoreOverride ?? createHostSecretsStore(hostClient);
+  const latestReplacePlaceholder: PlaceholderReplacer = (placeholder, replacement) => {
+    onReplacePlaceholderRef.current(placeholder, replacement);
+  };
 
   const handleVaultOne = (chipId: string) => {
     if (disabled) return;
     void vaultIsolatedSecret(scopeKey, chipId, resolveStore(), {
       description: t("composer.secretVaultDescription"),
-      onReplacePlaceholder,
+      onReplacePlaceholder: latestReplacePlaceholder,
       isScopeStillActive: () => activeScopeRef.current === scopeKey,
     });
   };
@@ -67,7 +71,7 @@ export function ComposerSecretChipStrip({
     setBatchVaulting(true);
     void vaultAllIsolatedSecrets(scopeKey, resolveStore(), {
       description: t("composer.secretVaultDescription"),
-      onReplacePlaceholder,
+      onReplacePlaceholder: latestReplacePlaceholder,
       isScopeStillActive: () => activeScopeRef.current === scopeKey,
     }).finally(() => {
       setBatchVaulting(false);

@@ -266,6 +266,10 @@ export async function vaultIsolatedSecret(
   try {
     let lastError = "";
     for (let attempt = 0; attempt < MAX_VAULT_SUFFIX_ATTEMPTS; attempt += 1) {
+      // Stop immediately if the chip was dismissed or scrubbed while a previous attempt was in flight.
+      if (!rawSecretsById.has(chipId)) {
+        return { ok: false };
+      }
       const candidateName = attempt === 0 ? chip.suggestedName : `${chip.suggestedName}_${attempt + 1}`;
       const result = await store.createSecret({
         name: candidateName,

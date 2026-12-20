@@ -259,6 +259,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     // Latest props for the editor's handlers, written at commit (useLatestRef) before any handler or effect reads them.
     const callbacksRef = useLatestRef({
       value,
+      largePastes,
       suggestion,
       disabled,
       isRunning,
@@ -277,6 +278,7 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       onHistoryNavigate,
       onStash,
       onLargePaste,
+      onReplaceLargePaste: props.onReplaceLargePaste,
       onPasteFiles,
       onPasteFolders,
       onTriggerEvent,
@@ -573,8 +575,12 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
       window.addEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
       return () => {
         window.removeEventListener(DESKTOP_PASTE_AS_TEXT_EVENT, onDesktopPasteAsText);
-        // Scrub per-instance secret chips if this editor had no shared draftIdentity.
+        // Scrub per-instance or ephemeral edit-mode secret chips on unmount.
         clearIsolatedSecretsForScope(`instance:${editorInstanceId}`);
+        const activeScope = callbacksRef.current.secretScopeKey;
+        if (activeScope.startsWith("edit:")) {
+          clearIsolatedSecretsForScope(activeScope);
+        }
       };
     }, [editorInstanceId]);
 
@@ -871,22 +877,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
     );
 
     const handleReplaceSecretPlaceholder = (placeholder: string, replacement: string) => {
+      const cb = callbacksRef.current;
       const currentText =
         editor && !editor.isDestroyed
-          ? serializeComposerDoc(editor.state.doc, richText)
-          : value;
+          ? serializeComposerDoc(editor.state.doc, cb.richText)
+          : cb.value;
       if (currentText.includes(placeholder)) {
-        const nextRaw = currentText.replace(placeholder, replacement);
+        const nextRaw = currentText.replace(placeholder, () => replacement);
         const nextText =
           replacement === "" && currentText.trim() === placeholder ? "" : nextRaw;
         if (editor && !editor.isDestroyed) {
           syncingExternalRef.current = true;
           editor.commands.setContent(
-            parseMarkdownToTiptapContent(nextText, richText, {
-              parseChips: hasChipExtensions,
-              ...pruneDraftChips(nextText, draftChips),
-              ...(contextRecords && contextRecords.length > 0
-                ? { tabRecords: contextRecords }
+            parseMarkdownToTiptapContent(nextText, cb.richText, {
+              parseChips: cb.hasChipExtensions,
+              ...pruneDraftChips(nextText, cb.draftChips),
+              ...(cb.contextRecords && cb.contextRecords.length > 0
+                ? { tabRecords: cb.contextRecords }
                 : {}),
             }),
             { emitUpdate: false },
@@ -894,14 +901,23 @@ export const ComposerPromptEditor = forwardRef<ComposerEditorHandle, ComposerPro
           lastSerializedRef.current = nextText;
           syncingExternalRef.current = false;
         }
-        onChange(nextText);
+        cb.onChange(nextText);
         return;
       }
-      if (props.onReplaceLargePaste) {
-        for (const paste of largePastes) {
-          if (paste.text.includes(placeholder)) {
-            const nextPasteText = paste.text.replace(placeholder, replacement);
-            props.onReplaceLargePaste(paste.id, createLargePasteChip(nextPasteText));
+      if (cb.onReplaceLargePaste) {
+        const currentPastes = cb.largePastes;
+        for (let i = 0; i < currentPastes.length; i += 1) {
+          const paste = currentPastes[i];
+          if (paste && paste.text.includes(placeholder)) {
+            const nextPasteText = paste.text.replace(placeholder, () => replacement);
+            const nextChip = createLargePasteChip(nextPasteText);
+            if (cb.onReplaceLargePaste(paste.id, nextChip)) {
+              // Update the latest-ref copy synchronously so sequential batch-vault steps see the
+              // new chip ID and rewritten text even before React commits the next render.
+              const updatedPastes = currentPastes.slice();
+              updatedPastes[i] = nextChip;
+              callbacksRef.current = { ...cb, largePastes: updatedPastes };
+            }
             return;
           }
         }
