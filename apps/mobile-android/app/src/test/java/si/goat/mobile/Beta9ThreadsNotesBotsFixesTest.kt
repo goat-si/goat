@@ -499,7 +499,9 @@ class Beta9ThreadsNotesBotsFixesTest {
     }
 
     @Test
-    fun p0_8b_botRosterPersistenceDirtyChecksAndDebouncesPrefsWrites() {
+    fun p0_8b_botRosterPersistenceDirtyChecksAndDebouncesPrefsWrites() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val debounceScope = CoroutineScope(SupervisorJob() + dispatcher)
         var nowMs = 1_770_000_000_000L
         var putCalls = 0
         val backing = LinkedHashMap<String, String>()
@@ -522,7 +524,7 @@ class Beta9ThreadsNotesBotsFixesTest {
         )
 
         // 1. First save writes immediately (Frame-0 cold-start guarantee)
-        persistence.save("env-1", "Mac Studio", listOf(baseEntry))
+        persistence.save("env-1", "Mac Studio", listOf(baseEntry), debounceScope = debounceScope)
         assertEquals(1, putCalls)
 
         // 2. Repeated saves with identical persisted fields (even changing transient working/waiting/ownedAsks) -> 0 extra writes
@@ -532,26 +534,50 @@ class Beta9ThreadsNotesBotsFixesTest {
                 "env-1",
                 "Mac Studio",
                 listOf(baseEntry.copy(working = idx % 2 == 0, waiting = idx % 2 == 1, ownedAsks = idx)),
+                debounceScope = debounceScope,
             )
         }
         assertEquals("Unchanged persisted payload must NOT rewrite prefs", 1, putCalls)
 
-        // 3. Rapidly mutating latestAnswer within debounce window coalesces instead of writing every tick
+        // 3. Rapidly mutating latestAnswer within debounce window coalesces into a single trailing flush
         repeat(5) { idx ->
             nowMs += 20L
-            persistence.save("env-1", "Mac Studio", listOf(baseEntry.copy(latestAnswer = "Token $idx")))
+            persistence.save(
+                "env-1",
+                "Mac Studio",
+                listOf(baseEntry.copy(latestAnswer = "Token $idx")),
+                debounceScope = debounceScope,
+            )
         }
         assertEquals("Rapid writes within debounce window must be throttled", 1, putCalls)
 
-        // 4. After debounce window elapses, next save writes the latest state
-        nowMs += 5_000L
-        persistence.save("env-1", "Mac Studio", listOf(baseEntry.copy(latestAnswer = "Final answer")))
+        // 4. Advance virtual time past debounce interval -> trailing flush persists latest answer once
+        nowMs += 2_000L
+        advanceTimeBy(2_100L)
+        runCurrent()
         assertEquals(2, putCalls)
-        assertEquals("Final answer", persistence.load("env-1")?.entries?.single()?.latestAnswer)
+        assertEquals("Token 4", persistence.load("env-1")?.entries?.single()?.latestAnswer)
 
-        // 5. Clearing an already-absent environment must NOT spam prefs puts
+        // 5. Pending trailing flush MUST be cancelled on clear() so cleared/auth-expired host cannot resurrect
+        nowMs += 20L
+        persistence.save(
+            "env-1",
+            "Mac Studio",
+            listOf(baseEntry.copy(latestAnswer = "Should be cancelled")),
+            debounceScope = debounceScope,
+        )
+        persistence.clear("env-1")
+        val putsAfterClear = putCalls
+        nowMs += 2_500L
+        advanceTimeBy(2_500L)
+        runCurrent()
+        assertEquals("Cancelled trailing flush must not overwrite cleared store", putsAfterClear, putCalls)
+        assertNull(persistence.load("env-1"))
+
+        // 6. Clearing an already-absent environment must NOT spam prefs puts
         persistence.clear("env-never-saved")
-        assertEquals(2, putCalls)
+        assertEquals(putsAfterClear, putCalls)
+        debounceScope.cancel()
     }
 
     // -------------------------------------------------------------------------

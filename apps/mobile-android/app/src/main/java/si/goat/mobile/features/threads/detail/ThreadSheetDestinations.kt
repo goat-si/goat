@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.models.GoatCoreClient
 import si.goat.mobile.core.models.HostScopedThreadId
@@ -280,12 +281,18 @@ internal class ThreadModelPickerPopGuard(
         scope.launch {
             try {
                 commit()
+                popOnce()
             } catch (cancelled: CancellationException) {
+                // Only pop if the route scope is still active (internal RPC cancellation);
+                // skip popping when the composable scope itself was cancelled externally.
+                if (scope.isActive) popOnce()
                 throw cancelled
             } catch (_: Throwable) {
                 // Close after a failed commit; never leave a dismissed sheet stuck open.
+                popOnce()
+            } finally {
+                committing = false
             }
-            popOnce()
         }
     }
 

@@ -559,6 +559,8 @@ class FilesBrowserViewModel(
         const val MAX_PREVIEW_WINDOW_LINES = 200
         internal const val SEARCH_DEBOUNCE_MS = 250L
 
+        // Keeps synchronous legacy UnconfinedTestDispatcher unit tests deterministic without reflection,
+        // while production viewModelScope (scope == null) and StandardTestDispatcher always debounce.
         internal fun resolveDefaultFilesSearchDebounceMs(scope: CoroutineScope?): Long {
             val interceptor = scope?.coroutineContext?.get(ContinuationInterceptor)
             if (interceptor != null && interceptor.toString().contains("UnconfinedTestDispatcher")) {

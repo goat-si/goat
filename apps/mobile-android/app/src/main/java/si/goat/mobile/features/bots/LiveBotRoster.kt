@@ -1,6 +1,6 @@
 package si.goat.mobile.features.bots
 
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,6 +92,8 @@ internal class BotRosterPersistence(
     fun attachStore(store: FleetKeyValueStore) {
         synchronized(persistLock) {
             if (backingStore !== store) {
+                for (job in pendingFlushJobs.values) job.cancel()
+                pendingFlushJobs.clear()
                 backingStore = store
                 lastPersistedSignature.clear()
                 lastPersistAtMs.clear()
@@ -114,11 +116,10 @@ internal class BotRosterPersistence(
             entries = entries,
             savedAtMs = now,
         )
-        memory[environmentId] = record
-        val store = backingStore ?: return
-        var writeNow = false
-        var scheduleDelayMs: Long? = null
+        var jobToStart: Job? = null
         synchronized(persistLock) {
+            memory[environmentId] = record
+            val store = backingStore ?: return
             if (lastPersistedSignature[environmentId] == signature) return
             val lastWrite = lastPersistAtMs[environmentId]
             val elapsed = if (lastWrite == null) Long.MAX_VALUE else now - lastWrite
@@ -126,37 +127,31 @@ internal class BotRosterPersistence(
                 pendingFlushJobs.remove(environmentId)?.cancel()
                 lastPersistedSignature[environmentId] = signature
                 lastPersistAtMs[environmentId] = now
-                writeNow = true
+                store.put(storageKey(environmentId), encode(record))
             } else if (debounceScope != null) {
-                scheduleDelayMs = (minPersistIntervalMs - elapsed).coerceAtLeast(1L)
+                val delayMs = (minPersistIntervalMs - elapsed).coerceAtLeast(1L)
+                lateinit var scheduled: Job
+                scheduled = debounceScope.launch(start = CoroutineStart.LAZY) {
+                    delay(delayMs)
+                    flushPending(environmentId, scheduled)
+                }
+                pendingFlushJobs.put(environmentId, scheduled)?.cancel()
+                jobToStart = scheduled
             }
         }
-        if (writeNow) {
-            store.put(storageKey(environmentId), encode(record))
-        } else if (scheduleDelayMs != null && debounceScope != null) {
-            val delayMs = scheduleDelayMs!!
-            val job = debounceScope.launch(Dispatchers.IO) {
-                delay(delayMs)
-                flushPending(environmentId)
-            }
-            pendingFlushJobs.put(environmentId, job)?.cancel()
-        }
+        jobToStart?.start()
     }
 
-    private fun flushPending(environmentId: String) {
-        val store = backingStore ?: return
-        val record = memory[environmentId] ?: return
-        val signature = toSignature(record.computerLabel, record.entries)
-        val shouldWrite = synchronized(persistLock) {
-            if (lastPersistedSignature[environmentId] == signature) {
-                false
-            } else {
-                lastPersistedSignature[environmentId] = signature
-                lastPersistAtMs[environmentId] = clockMs()
-                true
-            }
-        }
-        if (shouldWrite) {
+    private fun flushPending(environmentId: String, ownerJob: Job) {
+        synchronized(persistLock) {
+            if (pendingFlushJobs[environmentId] !== ownerJob) return
+            pendingFlushJobs.remove(environmentId)
+            val store = backingStore ?: return
+            val record = memory[environmentId] ?: return
+            val signature = toSignature(record.computerLabel, record.entries)
+            if (lastPersistedSignature[environmentId] == signature) return
+            lastPersistedSignature[environmentId] = signature
+            lastPersistAtMs[environmentId] = clockMs()
             store.put(storageKey(environmentId), encode(record))
         }
     }
@@ -164,33 +159,36 @@ internal class BotRosterPersistence(
     fun load(environmentId: String): CachedRoster? {
         if (environmentId.isBlank()) return null
         val now = clockMs()
-        memory[environmentId]?.let { cached ->
-            if (now - cached.savedAtMs <= TTL_MS) return cached
-            memory.remove(environmentId)
-        }
-        val raw = backingStore?.get(storageKey(environmentId))?.takeIf { it.isNotBlank() } ?: return null
-        val decoded = decode(environmentId, raw) ?: return null
-        if (now - decoded.savedAtMs > TTL_MS) {
-            clear(environmentId)
-            return null
-        }
-        memory[environmentId] = decoded
         synchronized(persistLock) {
+            memory[environmentId]?.let { cached ->
+                if (now - cached.savedAtMs <= TTL_MS) return cached
+                memory.remove(environmentId)
+            }
+            val raw = backingStore?.get(storageKey(environmentId))?.takeIf { it.isNotBlank() } ?: return null
+            val decoded = decode(environmentId, raw) ?: return null
+            if (now - decoded.savedAtMs > TTL_MS) {
+                clearLocked(environmentId)
+                return null
+            }
+            memory[environmentId] = decoded
             lastPersistedSignature[environmentId] = toSignature(decoded.computerLabel, decoded.entries)
             lastPersistAtMs[environmentId] = decoded.savedAtMs
+            return decoded
         }
-        return decoded
     }
 
     fun clear(environmentId: String) {
         if (environmentId.isBlank()) return
+        synchronized(persistLock) {
+            clearLocked(environmentId)
+        }
+    }
+
+    private fun clearLocked(environmentId: String) {
         pendingFlushJobs.remove(environmentId)?.cancel()
         val hadMemory = memory.remove(environmentId) != null
-        val hadPersisted = synchronized(persistLock) {
-            val sigRemoved = lastPersistedSignature.remove(environmentId) != null
-            lastPersistAtMs.remove(environmentId)
-            sigRemoved
-        }
+        val hadPersisted = lastPersistedSignature.remove(environmentId) != null
+        lastPersistAtMs.remove(environmentId)
         val store = backingStore ?: return
         val key = storageKey(environmentId)
         if (hadMemory || hadPersisted || !store.get(key).isNullOrEmpty()) {
@@ -333,7 +331,7 @@ internal class LiveBotRoster(
         }
         if (state.error != null) return base.copy(phase = BotRosterPhase.FAILED, connected = true, error = state.error)
         if (!state.ready) {
-            if (state.didReset) {
+            if (state.resetAfterReady) {
                 persistence.clear(host.id)
                 return base.copy(connected = true, reading = true)
             }

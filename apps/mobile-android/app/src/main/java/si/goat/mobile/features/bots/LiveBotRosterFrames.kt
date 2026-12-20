@@ -98,6 +98,7 @@ internal data class BotMachine(
     val subscription: String? = null,
     val models: Map<String, BotCreationModel> = emptyMap(),
     val didReset: Boolean = false,
+    val resetAfterReady: Boolean = false,
 )
 
 /** A paired phone receives its local profiles on subscribe_cards, never local list_bots.
@@ -210,7 +211,13 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         if (current.subscription != null && sub != current.subscription && type != "cards_reset") return
         val state = current.copy(subscription = sub)
         val next = when (type) {
-            "cards_reset" -> state.copy(profiles = emptyMap(), ready = false, error = null, didReset = true)
+            "cards_reset" -> state.copy(
+                profiles = emptyMap(),
+                ready = false,
+                error = null,
+                didReset = true,
+                resetAfterReady = current.ready || current.resetAfterReady,
+            )
             "bot_changed" -> {
                 val row = frame.optJSONObject("bot")
                 val key = row?.string("botId")
@@ -219,7 +226,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                 else parseProfile(row, key)?.let { state.copy(profiles = state.profiles + (key to it)) } ?: state.failed()
             }
             "bot_removed" -> frame.string("botId")?.let { state.copy(profiles = state.profiles - it) } ?: state.failed()
-            "cards_caught_up" -> state.copy(ready = state.error == null)
+            "cards_caught_up" -> state.copy(ready = state.error == null, resetAfterReady = false)
             "error" -> if (current.subscription == sub) state.failed() else return
             else -> return
         }
