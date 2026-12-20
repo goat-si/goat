@@ -1,0 +1,779 @@
+//! Red-first & regression integration tests for GOAT 2 Native streaming finish lifecycle
+//! and cross-thread / cross-environment `active_markdown` isolation (`825CC3DE`).
+
+use std::sync::Arc;
+
+use goat2_client_ffi::CacheReadClass;
+use goat2_client_ffi::cache_shell_ffi::{FfiShellCardPageQuery, default_cache_shell_config};
+use goat2_client_ffi::default_conversation_cache_config;
+use goat2_client_ffi::native_client_ffi::{
+    FfiNativeClientChange, FfiNativeClientConfig, NativeClientHandle, default_native_client_config,
+};
+use goat2_client_ffi::rpc_ffi::FfiStreamTopic;
+use goat2_client_ffi::thread_session_ffi::FfiClientSurface;
+use goat2_client_ffi::workspace_ffi::{
+    FfiOwnershipFilter, FfiThreadListFilter, FfiThreadSortMode, FfiThreadStatus,
+};
+use serde_json::json;
+
+fn make_test_handle(dir: &tempfile::TempDir) -> Arc<NativeClientHandle> {
+    let conv_path = dir.path().join("conversations.sqlite");
+    let mut cfg: FfiNativeClientConfig =
+        default_native_client_config(conv_path.to_string_lossy().into_owned());
+    cfg.conversation_cache = default_conversation_cache_config();
+    cfg.shell_cache = default_cache_shell_config();
+    NativeClientHandle::new(cfg).expect("construct NativeClientHandle")
+}
+
+fn attach(handle: &NativeClientHandle, env_id: &str, socket_id: &str, now_ms: u64) -> u64 {
+    handle
+        .attach_socket(env_id.to_owned(), socket_id.to_owned(), now_ms)
+        .expect("attach socket")
+        .attachment_epoch
+}
+
+fn thread_event_frame(thread_id: &str, line: serde_json::Value) -> String {
+    json!({
+        "type": "thread_event",
+        "subId": "sub-thr-1",
+        "threadId": thread_id,
+        "line": line
+    })
+    .to_string()
+}
+
+fn run_started_line(seq: u64, run_id: &str) -> serde_json::Value {
+    json!({
+        "v": 1,
+        "seq": seq,
+        "at": "2026-12-20T00:00:00Z",
+        "type": "run.started",
+        "runId": run_id,
+        "inputIds": []
+    })
+}
+
+fn item_completed_line(
+    seq: u64,
+    run_id: &str,
+    item_id: &str,
+    item_type: &str,
+    text: &str,
+) -> serde_json::Value {
+    json!({
+        "v": 1,
+        "seq": seq,
+        "at": "2026-12-20T00:00:01Z",
+        "type": "item.completed",
+        "runId": run_id,
+        "item": {
+            "id": item_id,
+            "type": item_type,
+            "text": text,
+            "status": "completed"
+        }
+    })
+}
+
+fn run_finished_line(seq: u64, run_id: &str, outcome: &str) -> serde_json::Value {
+    json!({
+        "v": 1,
+        "seq": seq,
+        "at": "2026-12-20T00:00:02Z",
+        "type": "run.finished",
+        "runId": run_id,
+        "outcome": outcome
+    })
+}
+
+fn text_append_wire(thread_id: &str, item_id: &str, offset: u64, text: &str) -> String {
+    // Real goat2-contracts HostFrame::TextAppend has NO `isFinal` field!
+    json!({
+        "type": "text_append",
+        "subId": "sub-thr-1",
+        "threadId": thread_id,
+        "itemId": item_id,
+        "offset": offset,
+        "text": text
+    })
+    .to_string()
+}
+
+#[test]
+fn run_started_text_append_item_completed_and_run_finished_clear_active_markdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-mac";
+    let sock = "sock-1";
+    let epoch = attach(&handle, env_id, sock, 1_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-1".into(),
+            },
+            1_010,
+        )
+        .expect("focus thr-1");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    // 1. run.started arrives.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-1", run_started_line(1, "run-1")),
+            1_020,
+        )
+        .expect("ingest run.started");
+
+    // 2. First text_append (NO isFinal wire field) + flush after 48ms coalescing window.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-1", "item-a1", 0, "Hello "),
+            1_030,
+        )
+        .expect("ingest chunk 1");
+    handle.flush_coalesced(1_100).expect("flush chunk 1");
+
+    // Active markdown MUST be live and unfinished while streaming.
+    let live_snap = handle
+        .active_markdown_snapshot()
+        .expect("snapshot while streaming")
+        .expect("active markdown must exist while streaming");
+    assert!(!live_snap.finished, "must still be streaming before finish");
+
+    // 3. Second text_append arrives inside 48ms OPT-7 coalescing window (NOT flushed manually yet).
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-1", "item-a1", 6, "world!"),
+            1_110,
+        )
+        .expect("ingest chunk 2");
+
+    // 4. item.completed (assistant_message) arrives at t=1_120 (within 48ms of chunk 2!).
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame(
+                "thr-1",
+                item_completed_line(2, "run-1", "item-a1", "assistant_message", "Hello world!"),
+            ),
+            1_120,
+        )
+        .expect("ingest item.completed");
+
+    // active_markdown MUST be cleared immediately on assistant item.completed!
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snapshot after item.completed")
+            .is_none(),
+        "active_markdown must be cleared on assistant item.completed"
+    );
+
+    // Drained VisibleThreadDelta MUST carry the complete flushed text AND is_final: true!
+    let batch = handle.drain_changes(0).expect("drain after item.completed");
+    let deltas: Vec<_> = batch
+        .changes
+        .iter()
+        .filter_map(|c| match c {
+            FfiNativeClientChange::VisibleThreadDelta {
+                thread_id,
+                text,
+                is_final,
+                ..
+            } => Some((thread_id.clone(), text.clone(), *is_final)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        deltas,
+        vec![("thr-1".to_owned(), "Hello world!".to_owned(), true)],
+        "item.completed must flush buffered coalesced text and mark final"
+    );
+
+    // 5. run.finished arrives -> thread status transitions to Ready and shell card flushes!
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-1", run_finished_line(3, "run-1", "completed")),
+            1_130,
+        )
+        .expect("ingest run.finished");
+
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snapshot after run.finished")
+            .is_none(),
+        "active_markdown must remain cleared after run.finished"
+    );
+
+    let list = handle
+        .workspace()
+        .query_threads(FfiThreadListFilter {
+            environment_id: Some(env_id.into()),
+            project_id: None,
+            folder_key: None,
+            search_query: None,
+            ownership: FfiOwnershipFilter::All,
+            owner_account_id: None,
+            machine_id: None,
+            statuses: Vec::new(),
+            include_archived: false,
+            include_snoozed: true,
+            pinned_only: false,
+            sort_mode: FfiThreadSortMode::UpdatedDesc,
+            limit: Some(10),
+            now_ms: Some(1_200),
+        })
+        .expect("query threads");
+    assert_eq!(list.threads.len(), 1);
+    assert_eq!(
+        list.threads[0].status,
+        FfiThreadStatus::Ready,
+        "workspace thread status must transition from Working to Ready on run.finished"
+    );
+
+    let summary = handle
+        .thread_session()
+        .activity_summary(false, 1_200)
+        .expect("activity summary");
+    assert_eq!(summary.running_count, 0, "running_count must drop to 0");
+
+    let shell_gen = handle.shell_cache().generation();
+    let cards = handle
+        .shell_cache()
+        .cards_query_page(
+            shell_gen,
+            CacheReadClass::Required,
+            FfiShellCardPageQuery {
+                environment_id: Some(env_id.into()),
+                kind: None,
+                status: None,
+                owned_only: false,
+                cursor: None,
+                limit: Some(10),
+            },
+        )
+        .expect("query shell cards");
+    assert_eq!(cards.items.len(), 1);
+    assert_eq!(
+        cards.items[0].status, "ready",
+        "shell card status must flush to ready on run.finished"
+    );
+}
+
+#[test]
+fn run_finished_without_item_completed_flushes_and_clears_active_markdown() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-mac";
+    let sock = "sock-1";
+    let epoch = attach(&handle, env_id, sock, 2_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-int".into(),
+            },
+            2_010,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain setup");
+
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-int", run_started_line(1, "run-int")),
+            2_020,
+        )
+        .expect("run.started");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-int", "a-int", 0, "Partial answer before stop"),
+            2_030,
+        )
+        .expect("text_append");
+    handle.flush_coalesced(2_100).expect("flush");
+    let _ = handle.drain_changes(0).expect("drain partial");
+
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap")
+            .is_some_and(|s| !s.finished),
+        "active markdown must be live prior to run.finished"
+    );
+
+    // Interrupted run ends with run.finished ONLY (no item.completed).
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-int", run_finished_line(2, "run-int", "interrupted")),
+            2_110,
+        )
+        .expect("run.finished");
+
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after run.finished")
+            .is_none(),
+        "run.finished without item.completed MUST clear active_markdown"
+    );
+
+    let batch = handle.drain_changes(0).expect("drain final");
+    assert!(
+        batch.changes.iter().any(|c| matches!(
+            c,
+            FfiNativeClientChange::VisibleThreadDelta {
+                thread_id,
+                is_final: true,
+                ..
+            } if thread_id == "thr-int"
+        )),
+        "run.finished must emit final VisibleThreadDelta when active stream was open"
+    );
+}
+
+#[test]
+fn non_assistant_item_completed_and_older_run_finished_do_not_clear_active_stream() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-mac";
+    let sock = "sock-1";
+    let epoch = attach(&handle, env_id, sock, 3_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-guard".into(),
+            },
+            3_010,
+        )
+        .expect("focus");
+    let _ = handle.drain_changes(0).expect("drain");
+
+    // Start run-1, then run-2 supersedes it.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-guard", run_started_line(1, "run-1")),
+            3_020,
+        )
+        .expect("run-1 start");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-guard", run_started_line(2, "run-2")),
+            3_030,
+        )
+        .expect("run-2 start");
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-guard", "item-a2", 0, "Streaming run 2"),
+            3_040,
+        )
+        .expect("chunk");
+    handle.flush_coalesced(3_100).expect("flush");
+
+    // Non-assistant item.completed (different item_id) must NOT kill assistant stream.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame(
+                "thr-guard",
+                item_completed_line(3, "run-2", "cmd-1", "command_execution", "ok"),
+            ),
+            3_110,
+        )
+        .expect("cmd completed");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap")
+            .is_some_and(|s| !s.finished),
+        "unrelated command_execution item.completed must not clear assistant markdown"
+    );
+
+    // Late run.finished from older run-1 must NOT kill run-2!
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-guard", run_finished_line(4, "run-1", "completed")),
+            3_120,
+        )
+        .expect("late run-1 finished");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap")
+            .is_some_and(|s| !s.finished),
+        "late run.finished from older run-1 must not clear run-2 active markdown"
+    );
+
+    // Current run-2 finishes -> MUST clear.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            thread_event_frame("thr-guard", run_finished_line(5, "run-2", "completed")),
+            3_130,
+        )
+        .expect("run-2 finished");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after run-2 finished")
+            .is_none()
+    );
+}
+
+#[test]
+fn multi_environment_and_multi_thread_active_markdown_never_bleeds() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let epoch_a = attach(&handle, "env-a", "sock-a", 4_000);
+    let epoch_b = attach(&handle, "env-b", "sock-b", 4_001);
+
+    // Focus (env-a, thr-shared) and stream text.
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-a".into(),
+                thread_id: "thr-shared".into(),
+            },
+            4_010,
+        )
+        .expect("focus env-a/thr-shared");
+    handle
+        .ingest_raw_frame(
+            "env-a".into(),
+            "sock-a".into(),
+            epoch_a,
+            text_append_wire("thr-shared", "item-a", 0, "Env-A secret stream"),
+            4_020,
+        )
+        .expect("ingest env-a");
+    handle.flush_coalesced(4_100).expect("flush env-a");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap env-a")
+            .is_some_and(|s| !s.committed_blocks.is_empty() || !s.tail_blocks.is_empty()),
+        "env-a/thr-shared must have active markdown"
+    );
+
+    // Switch to (env-b, thr-shared) — SAME thread_id, DIFFERENT environment_id!
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-b".into(),
+                thread_id: "thr-shared".into(),
+            },
+            4_110,
+        )
+        .expect("focus env-b/thr-shared");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap env-b before stream")
+            .is_none(),
+        "switching to (env-b, thr-shared) must NEVER bleed (env-a, thr-shared) markdown"
+    );
+
+    // Stream on (env-b, thr-shared).
+    handle
+        .ingest_raw_frame(
+            "env-b".into(),
+            "sock-b".into(),
+            epoch_b,
+            text_append_wire("thr-shared", "item-b", 0, "Env-B reply"),
+            4_120,
+        )
+        .expect("ingest env-b");
+    handle.flush_coalesced(4_200).expect("flush env-b");
+
+    // Offscreen activity and run.finished on (env-a, thr-shared) must NOT touch (env-b, thr-shared)!
+    handle
+        .ingest_raw_frame(
+            "env-a".into(),
+            "sock-a".into(),
+            epoch_a,
+            text_append_wire("thr-shared", "item-a", 19, " offscreen"),
+            4_210,
+        )
+        .expect("offscreen env-a delta");
+    handle
+        .ingest_raw_frame(
+            "env-a".into(),
+            "sock-a".into(),
+            epoch_a,
+            thread_event_frame("thr-shared", run_finished_line(9, "run-a", "completed")),
+            4_220,
+        )
+        .expect("offscreen env-a finished");
+
+    let snap_b = handle
+        .active_markdown_snapshot()
+        .expect("snap env-b")
+        .expect("env-b active markdown must survive env-a finish");
+    assert!(!snap_b.finished);
+    assert!(
+        handle
+            .active_markdown_snapshot_for_thread("env-a".into(), "thr-shared".into())
+            .expect("keyed env-a")
+            .is_none(),
+        "keyed lookup for env-a/thr-shared must be None"
+    );
+    assert!(
+        handle
+            .active_markdown_snapshot_for_thread("env-b".into(), "thr-shared".into())
+            .expect("keyed env-b")
+            .is_some(),
+        "keyed lookup for env-b/thr-shared must return its own slot"
+    );
+
+    // Switching to another thread on env-b must isolate cleanly too.
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: "env-b".into(),
+                thread_id: "thr-other".into(),
+            },
+            4_230,
+        )
+        .expect("focus env-b/thr-other");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap thr-other")
+            .is_none(),
+        "switching to thr-other must never show thr-shared markdown"
+    );
+}
+
+#[test]
+fn thread_reset_thread_status_socket_close_and_replace_clean_streaming_state() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let env_id = "env-edge";
+    let sock = "sock-edge";
+    let epoch = attach(&handle, env_id, sock, 6_000);
+
+    handle
+        .set_active_surface(
+            FfiClientSurface::Thread {
+                environment_id: env_id.into(),
+                thread_id: "thr-edge".into(),
+            },
+            6_010,
+        )
+        .expect("focus");
+
+    // 1. Non-assistant streamKind (`command_output`) must not pollute active_markdown, while
+    //    assistant `replace: true` replaces active_markdown text cleanly.
+    let cmd_chunk = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-edge",
+        "itemId": "cmd-1",
+        "offset": 0,
+        "streamKind": "command_output",
+        "text": "$ cargo test\n"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, cmd_chunk, 6_020)
+        .expect("cmd chunk");
+    handle.flush_coalesced(6_100).expect("flush cmd");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after cmd")
+            .is_none(),
+        "command_output stream must not populate active assistant markdown"
+    );
+
+    // Stream assistant text, then supersede with replace: true.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-edge", "a1", 0, "Old prefix"),
+            6_110,
+        )
+        .expect("assistant chunk");
+    handle.flush_coalesced(6_200).expect("flush assistant");
+    let replace_frame = json!({
+        "type": "text_append",
+        "subId": "s1",
+        "threadId": "thr-edge",
+        "itemId": "a1",
+        "offset": 0,
+        "text": "Fresh replaced body",
+        "replace": true
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, replace_frame, 6_210)
+        .expect("replace chunk");
+    let rep_snap = handle
+        .active_markdown_snapshot()
+        .expect("snap after replace")
+        .expect("must exist after replace");
+    assert!(!rep_snap.finished);
+
+    // 2. thread_reset clears active_markdown.
+    let reset = json!({
+        "type": "thread_reset",
+        "subId": "s1",
+        "threadId": "thr-edge",
+        "reason": "epoch_changed",
+        "epoch": "ep-2"
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, reset, 6_220)
+        .expect("thread_reset");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after reset")
+            .is_none(),
+        "thread_reset must clear active_markdown"
+    );
+
+    // 3. thread_status with isRunning: false clears active_markdown.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-edge", "a2", 0, "Before status stop"),
+            6_230,
+        )
+        .expect("chunk a2");
+    handle.flush_coalesced(6_300).expect("flush a2");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap a2")
+            .is_some()
+    );
+    let status_done = json!({
+        "type": "thread_status",
+        "threadId": "thr-edge",
+        "isRunning": false,
+        "needsYou": false
+    })
+    .to_string();
+    handle
+        .ingest_raw_frame(env_id.into(), sock.into(), epoch, status_done, 6_310)
+        .expect("thread_status stop");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after status stop")
+            .is_none(),
+        "thread_status(isRunning=false) must clear active_markdown"
+    );
+
+    // 4. Active socket close clears active_markdown for that environment.
+    handle
+        .ingest_raw_frame(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            text_append_wire("thr-edge", "a3", 0, "Before disconnect"),
+            6_320,
+        )
+        .expect("chunk a3");
+    handle.flush_coalesced(6_400).expect("flush a3");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap a3")
+            .is_some()
+    );
+    handle
+        .on_socket_closed(
+            env_id.into(),
+            sock.into(),
+            epoch,
+            Some(1006),
+            "network lost".into(),
+            6_410,
+        )
+        .expect("socket close");
+    assert!(
+        handle
+            .active_markdown_snapshot()
+            .expect("snap after socket close")
+            .is_none(),
+        "active socket close must clear active_markdown for that environment"
+    );
+}
+
+#[test]
+fn subscribe_cards_preserves_include_remote_flag_in_host_ws_frame() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let handle = make_test_handle(&dir);
+    let epoch = attach(&handle, "env-hub", "sock-hub", 5_000);
+
+    let with_remote = handle
+        .rpc()
+        .subscribe(
+            "scope-cards-remote".into(),
+            "sock-hub".into(),
+            epoch,
+            FfiStreamTopic {
+                environment_id: "env-hub".into(),
+                topic: "subscribe_cards".into(),
+                cursor: None,
+            },
+            Some(r#"{"includeRemote":true}"#.into()),
+        )
+        .expect("subscribe_cards with includeRemote");
+    let frame: serde_json::Value =
+        serde_json::from_str(&with_remote.payload_json).expect("valid json");
+    assert_eq!(frame["type"], "subscribe_cards");
+    assert_eq!(frame["includeRemote"], true);
+    assert!(frame["after"].is_null());
+}

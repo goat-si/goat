@@ -12,7 +12,8 @@ use crate::cursor::utf16_len;
 use super::queue::PipelineChangeQueue;
 use super::types::{
     ParsedPipelineFrame, PersistDeltaDirective, PipelineChange, PipelineChangeBatch,
-    PipelineDecision, PipelineTelemetry, PipelineThreadMeta, VisibleDeltaEmit,
+    PipelineDecision, PipelineTelemetry, PipelineThreadMeta, StreamLifecycleAction,
+    ThreadLifecycleEvent, VisibleDeltaEmit,
 };
 
 /// Maximum preview length retained per thread card inside Rust.
@@ -22,6 +23,8 @@ const MAX_PREVIEW_BYTES: usize = 160;
 struct ThreadPipelineState {
     meta: PipelineThreadMeta,
     seq: u64,
+    active_run_id: Option<String>,
+    newest_run_seq: Option<u64>,
 }
 
 /// Pure, deterministic, WASM-safe core coordinator for the Megazord zero-ping-pong pipeline.
@@ -153,10 +156,11 @@ impl NativeClientRuntime {
                 item_id,
                 offset,
                 text,
+                stream_kind,
                 is_final,
+                replace,
                 title,
                 needs_you,
-                ..
             } => {
                 let is_visible = self.is_thread_visible(environment_id, &thread_id);
                 let key = (environment_id.to_owned(), thread_id.clone());
@@ -178,6 +182,8 @@ impl NativeClientRuntime {
                             is_final: false,
                         },
                         seq: 0,
+                        active_run_id: None,
+                        newest_run_seq: None,
                     });
 
                 entry.seq = entry.seq.saturating_add(1);
@@ -211,6 +217,7 @@ impl NativeClientRuntime {
                         "offset": offset,
                         "text": text,
                         "isFinal": is_final,
+                        "replace": replace,
                     })
                     .to_string(),
                 };
@@ -226,10 +233,13 @@ impl NativeClientRuntime {
                             item_id,
                             offset_utf16: offset,
                             text,
+                            stream_kind,
                             is_final,
+                            replace,
                         }),
                         outbox_ack_client_request_id: None,
                         persist_delta_text: Some(persist),
+                        stream_actions: Vec::new(),
                     }
                 } else {
                     self.offscreen_suppressed_events_total =
@@ -241,6 +251,7 @@ impl NativeClientRuntime {
                         visible_delta: None,
                         outbox_ack_client_request_id: None,
                         persist_delta_text: Some(persist),
+                        stream_actions: Vec::new(),
                     }
                 }
             }
@@ -271,6 +282,8 @@ impl NativeClientRuntime {
                             is_final: !is_running,
                         },
                         seq: 0,
+                        active_run_id: None,
+                        newest_run_seq: None,
                     });
                 if let Some(t) = title
                     && !t.is_empty()
@@ -285,6 +298,14 @@ impl NativeClientRuntime {
                 entry.meta.needs_you = needs_you;
                 entry.meta.is_final = !is_running;
                 entry.meta.last_activity_ms = now_ms;
+                let mut stream_actions = Vec::new();
+                if !is_running {
+                    entry.active_run_id = None;
+                    stream_actions.push(StreamLifecycleAction::FinishRun {
+                        environment_id: environment_id.to_owned(),
+                        thread_id,
+                    });
+                }
                 let meta = entry.meta.clone();
 
                 let suppressed = !is_visible;
@@ -299,6 +320,147 @@ impl NativeClientRuntime {
                     visible_delta: None,
                     outbox_ack_client_request_id: None,
                     persist_delta_text: None,
+                    stream_actions,
+                }
+            }
+            ParsedPipelineFrame::ThreadLifecycle { thread_id, events } => {
+                let is_visible = self.is_thread_visible(environment_id, &thread_id);
+                let key = (environment_id.to_owned(), thread_id.clone());
+                let entry = self
+                    .threads
+                    .entry(key)
+                    .or_insert_with(|| ThreadPipelineState {
+                        meta: PipelineThreadMeta {
+                            environment_id: environment_id.to_owned(),
+                            thread_id: thread_id.clone(),
+                            title: thread_id.clone(),
+                            title_explicit: false,
+                            preview: String::new(),
+                            is_running: false,
+                            needs_you: false,
+                            last_activity_ms: now_ms,
+                            total_utf16_len: 0,
+                            is_final: true,
+                        },
+                        seq: 0,
+                        active_run_id: None,
+                        newest_run_seq: None,
+                    });
+
+                let mut meta_changed = false;
+                let mut stream_actions = Vec::new();
+
+                for ev in events {
+                    match ev {
+                        ThreadLifecycleEvent::RunStarted { run_id, seq } => {
+                            if let (Some(incoming_seq), Some(newest_seq)) =
+                                (seq, entry.newest_run_seq)
+                                && incoming_seq < newest_seq
+                            {
+                                continue;
+                            }
+                            if let Some(incoming_seq) = seq {
+                                entry.newest_run_seq = Some(incoming_seq);
+                            }
+                            entry.active_run_id = run_id;
+                            entry.meta.is_running = true;
+                            entry.meta.is_final = false;
+                            entry.meta.last_activity_ms = now_ms;
+                            meta_changed = true;
+                            stream_actions.push(StreamLifecycleAction::ResetStream {
+                                environment_id: environment_id.to_owned(),
+                                thread_id: thread_id.clone(),
+                            });
+                        }
+                        ThreadLifecycleEvent::ItemCompleted {
+                            run_id,
+                            item_id,
+                            item_type,
+                            ..
+                        } => {
+                            let matches_current = entry
+                                .active_run_id
+                                .as_deref()
+                                .is_none_or(|cur| run_id.as_deref().is_none_or(|r| r == cur));
+                            if !matches_current {
+                                continue;
+                            }
+                            entry.meta.last_activity_ms = now_ms;
+                            let is_assistant_message =
+                                item_type.as_deref() == Some("assistant_message");
+                            stream_actions.push(StreamLifecycleAction::FinishItem {
+                                environment_id: environment_id.to_owned(),
+                                thread_id: thread_id.clone(),
+                                item_id,
+                                is_assistant_message,
+                            });
+                        }
+                        ThreadLifecycleEvent::RunFinished { run_id, .. } => {
+                            let matches_current = entry
+                                .active_run_id
+                                .as_deref()
+                                .is_none_or(|cur| run_id.as_deref().is_none_or(|r| r == cur));
+                            if !matches_current {
+                                continue;
+                            }
+                            entry.active_run_id = None;
+                            entry.meta.is_running = false;
+                            entry.meta.is_final = true;
+                            entry.meta.last_activity_ms = now_ms;
+                            meta_changed = true;
+                            stream_actions.push(StreamLifecycleAction::FinishRun {
+                                environment_id: environment_id.to_owned(),
+                                thread_id: thread_id.clone(),
+                            });
+                        }
+                    }
+                }
+
+                let thread_meta = meta_changed.then(|| entry.meta.clone());
+                let suppressed = !is_visible;
+                if suppressed {
+                    self.offscreen_suppressed_events_total =
+                        self.offscreen_suppressed_events_total.saturating_add(1);
+                }
+                PipelineDecision {
+                    is_visible_thread: is_visible,
+                    suppressed_offscreen: suppressed,
+                    thread_meta,
+                    visible_delta: None,
+                    outbox_ack_client_request_id: None,
+                    persist_delta_text: None,
+                    stream_actions,
+                }
+            }
+            ParsedPipelineFrame::ThreadReset { thread_id, .. } => {
+                let is_visible = self.is_thread_visible(environment_id, &thread_id);
+                let key = (environment_id.to_owned(), thread_id.clone());
+                let thread_meta = if let Some(entry) = self.threads.get_mut(&key) {
+                    entry.active_run_id = None;
+                    entry.newest_run_seq = None;
+                    entry.meta.is_running = false;
+                    entry.meta.is_final = true;
+                    entry.meta.last_activity_ms = now_ms;
+                    Some(entry.meta.clone())
+                } else {
+                    None
+                };
+                let suppressed = !is_visible;
+                if suppressed {
+                    self.offscreen_suppressed_events_total =
+                        self.offscreen_suppressed_events_total.saturating_add(1);
+                }
+                PipelineDecision {
+                    is_visible_thread: is_visible,
+                    suppressed_offscreen: suppressed,
+                    thread_meta,
+                    visible_delta: None,
+                    outbox_ack_client_request_id: None,
+                    persist_delta_text: None,
+                    stream_actions: vec![StreamLifecycleAction::ResetStream {
+                        environment_id: environment_id.to_owned(),
+                        thread_id,
+                    }],
                 }
             }
             ParsedPipelineFrame::OutboxAck { client_request_id } => {
@@ -314,6 +476,7 @@ impl NativeClientRuntime {
                     visible_delta: None,
                     outbox_ack_client_request_id: Some(client_request_id),
                     persist_delta_text: None,
+                    stream_actions: Vec::new(),
                 }
             }
             ParsedPipelineFrame::Other { .. } => PipelineDecision {
@@ -323,6 +486,7 @@ impl NativeClientRuntime {
                 visible_delta: None,
                 outbox_ack_client_request_id: None,
                 persist_delta_text: None,
+                stream_actions: Vec::new(),
             },
         }
     }

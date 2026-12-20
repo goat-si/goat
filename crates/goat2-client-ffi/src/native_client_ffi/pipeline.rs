@@ -36,6 +36,7 @@ use crate::workspace_ffi::WorkspaceHandle;
 pub(crate) const MAX_DIRTY_SHELL_CARDS: usize = 2_048;
 pub(crate) const MAX_KNOWN_SHELL_CARDS: usize = 4_096;
 pub(crate) const MAX_BUFFERED_VISIBLE_META: usize = 256;
+pub(crate) const MAX_ACTIVE_MARKDOWN_SLOTS: usize = 64;
 const MAX_DEFERRED_SUPERVISOR_COMMANDS: usize = 64;
 const MAX_PENDING_DB_BASELINES: usize = 128;
 const MAX_TRACKED_BASELINE_SCOPES: usize = 512;
@@ -59,6 +60,7 @@ pub(crate) struct PendingWake {
 pub(crate) struct BufferedVisibleMeta {
     pub(crate) item_id: String,
     pub(crate) first_offset_utf16: u64,
+    pub(crate) stream_kind: Option<String>,
     pub(crate) is_final: bool,
 }
 
@@ -149,12 +151,16 @@ impl RuntimeState {
         key: (String, String),
         item_id: String,
         first_offset_utf16: u64,
+        stream_kind: Option<String>,
         is_final: bool,
     ) {
         let touch = self.next_touch();
         if let Some((entry_touch, meta)) = self.buffered_visible_meta.get_mut(&key) {
             *entry_touch = touch;
             meta.is_final |= is_final;
+            if meta.stream_kind.is_none() {
+                meta.stream_kind = stream_kind;
+            }
             return;
         }
         if self.buffered_visible_meta.len() >= MAX_BUFFERED_VISIBLE_META
@@ -173,6 +179,7 @@ impl RuntimeState {
                 BufferedVisibleMeta {
                     item_id,
                     first_offset_utf16,
+                    stream_kind,
                     is_final,
                 },
             ),
@@ -212,10 +219,145 @@ impl RuntimeState {
 }
 
 pub(crate) struct ActiveMarkdownSlot {
-    pub(crate) environment_id: String,
-    pub(crate) thread_id: String,
     pub(crate) item_id: Option<String>,
+    pub(crate) next_offset_utf16: u64,
     pub(crate) session: Arc<StreamingMarkdownSession>,
+}
+
+/// Bounded per-`(environment_id, thread_id)` active streaming Markdown table preventing any
+/// cross-environment or cross-thread bleed.
+#[derive(Default)]
+pub(crate) struct ActiveMarkdownMap {
+    touch_seq: u64,
+    slots: BTreeMap<(String, String), (u64, ActiveMarkdownSlot)>,
+}
+
+impl ActiveMarkdownMap {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn next_touch(&mut self) -> u64 {
+        self.touch_seq = self.touch_seq.wrapping_add(1);
+        self.touch_seq
+    }
+
+    pub(crate) fn get(&self, key: &(String, String)) -> Option<&ActiveMarkdownSlot> {
+        self.slots.get(key).map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn remove(&mut self, key: &(String, String)) -> Option<ActiveMarkdownSlot> {
+        self.slots.remove(key).map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn remove_if(
+        &mut self,
+        key: &(String, String),
+        predicate: impl FnOnce(&ActiveMarkdownSlot) -> bool,
+    ) -> Option<ActiveMarkdownSlot> {
+        if self.slots.get(key).is_some_and(|(_, slot)| predicate(slot)) {
+            self.slots.remove(key).map(|(_, slot)| slot)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn remove_environment(&mut self, environment_id: &str) -> Vec<ActiveMarkdownSlot> {
+        let keys: Vec<(String, String)> = self
+            .slots
+            .keys()
+            .filter(|(env, _)| env == environment_id)
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((_, slot)) = self.slots.remove(&key) {
+                removed.push(slot);
+            }
+        }
+        removed
+    }
+
+    pub(crate) fn clear_all(&mut self) -> Vec<ActiveMarkdownSlot> {
+        std::mem::take(&mut self.slots)
+            .into_values()
+            .map(|(_, slot)| slot)
+            .collect()
+    }
+
+    pub(crate) fn retain_only(
+        &mut self,
+        keep_key: Option<&(String, String)>,
+    ) -> Vec<ActiveMarkdownSlot> {
+        let keys: Vec<(String, String)> = self
+            .slots
+            .keys()
+            .filter(|k| keep_key != Some(*k))
+            .cloned()
+            .collect();
+        let mut removed = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some((_, slot)) = self.slots.remove(&key) {
+                removed.push(slot);
+            }
+        }
+        removed
+    }
+
+    /// Retrieve or create the slot for `(environment_id, thread_id)` matching `item_id` (resetting
+    /// the slot when `item_id` changes) and advance `next_offset_utf16`.
+    pub(crate) fn upsert_for_chunk(
+        &mut self,
+        key: (String, String),
+        item_id: &str,
+        next_offset_utf16: u64,
+    ) -> Arc<StreamingMarkdownSession> {
+        let touch = self.next_touch();
+        let same_item = self.slots.get(&key).is_some_and(|(_, slot)| {
+            slot.item_id
+                .as_deref()
+                .is_none_or(|existing| existing == item_id)
+        });
+        if same_item && let Some((entry_touch, slot)) = self.slots.get_mut(&key) {
+            *entry_touch = touch;
+            if slot.item_id.is_none() {
+                slot.item_id = Some(item_id.to_owned());
+            }
+            slot.next_offset_utf16 = next_offset_utf16;
+            return Arc::clone(&slot.session);
+        }
+
+        if !self.slots.contains_key(&key)
+            && self.slots.len() >= MAX_ACTIVE_MARKDOWN_SLOTS
+            && let Some(oldest) = self
+                .slots
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.slots.remove(&oldest);
+        }
+
+        let session = StreamingMarkdownSession::new();
+        let cloned = Arc::clone(&session);
+        self.slots.insert(
+            key,
+            (
+                touch,
+                ActiveMarkdownSlot {
+                    item_id: Some(item_id.to_owned()),
+                    next_offset_utf16,
+                    session,
+                },
+            ),
+        );
+        cloned
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
 }
 
 struct DbPersistQueue {
@@ -315,7 +457,7 @@ pub(crate) struct MegazordInner {
     pub(crate) diagnostics: Arc<DiagnosticsCollectorHandle>,
     pub(crate) notifications: Arc<NotificationCoordinatorHandle>,
     pub(crate) runtime: Mutex<RuntimeState>,
-    pub(crate) active_markdown: Mutex<Option<ActiveMarkdownSlot>>,
+    pub(crate) active_markdown: Mutex<ActiveMarkdownMap>,
     pub(crate) metrics: AtomicBoundaryMetrics,
     pub(crate) listener_failures: AtomicU64,
     pub(crate) cache_writes_enabled: AtomicBool,
