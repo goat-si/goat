@@ -45,7 +45,7 @@ internal object DirectNativeClientListenersUniFfi {
         val nativeTransport = penTransport as? PenTransportManager ?: return false
         val ffiOpts = PenOpenOptions(
             socketId = options.socketId,
-            generation = options.generation.toULong(),
+            generation = options.generation.coerceAtLeast(0L).toULong(),
             nodeId = options.nodeId,
             remoteNoisePubB64 = options.remoteNoisePubB64,
             localNoiseKeyB64 = options.localNoiseKeyB64,
@@ -55,7 +55,7 @@ internal object DirectNativeClientListenersUniFfi {
             direct = options.direct,
             service = options.service,
             wsPath = options.wsPath,
-            timeoutMs = options.timeoutMs.toULong(),
+            timeoutMs = options.timeoutMs.coerceAtLeast(0L).toULong(),
         )
         val listener = object : PenSocketListener {
             override fun onOpen(socketId: String, generation: ULong, path: PenPathKind) {

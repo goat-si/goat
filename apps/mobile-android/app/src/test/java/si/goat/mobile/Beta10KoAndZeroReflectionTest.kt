@@ -21,6 +21,7 @@ import org.robolectric.annotation.Config
 import si.goat.mobile.core.ffi.DirectNativeClientListenersUniFfi
 import si.goat.mobile.core.ffi.DirectPenHttpMediaUniFfi
 import si.goat.mobile.core.ffi.UniFFIPenSocketProxy
+import si.goat.mobile.core.ffi.Wave2DirectCorePlatformUniFfi
 import si.goat.mobile.core.models.NewTaskRuntimeMode
 import si.goat.mobile.core.rpc.LiveGoatCoreClientRpc
 import si.goat.mobile.features.threads.ComposerModelOption
@@ -174,8 +175,16 @@ class Beta10KoAndZeroReflectionTest {
 
     @Test
     fun zeroReflection_penSocketDispatcherAndStubAdaptersWorkWithoutProxy() {
-        assertFalse("Headless unit test builds compile uniffiStub", DirectPenHttpMediaUniFfi.IS_DIRECT_COMPILED)
-        assertFalse("Headless unit test builds compile uniffiStub", DirectNativeClientListenersUniFfi.IS_DIRECT_COMPILED)
+        assertEquals(
+            "DirectPenHttpMediaUniFfi must match the active uniffiDirect/uniffiStub source set",
+            Wave2DirectCorePlatformUniFfi.IS_DIRECT_COMPILED,
+            DirectPenHttpMediaUniFfi.IS_DIRECT_COMPILED,
+        )
+        assertEquals(
+            "DirectNativeClientListenersUniFfi must match the active uniffiDirect/uniffiStub source set",
+            Wave2DirectCorePlatformUniFfi.IS_DIRECT_COMPILED,
+            DirectNativeClientListenersUniFfi.IS_DIRECT_COMPILED,
+        )
         val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "beta10-dispatcher-worker") }
         try {
             val events = CopyOnWriteArrayList<String>()

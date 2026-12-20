@@ -514,7 +514,9 @@ internal fun PickerModelStage(
     modifier: Modifier = Modifier,
     listModifier: Modifier = Modifier.height(360.dp),
 ) {
-    val activeModel = models.firstOrNull { it.matchesSelection(picker.draft) } ?: models.firstOrNull()
+    val activeModel = models.firstOrNull { it.matchesSelection(picker.draft) }
+        ?: models.firstOrNull { it.id == picker.draft.modelId }
+        ?: models.firstOrNull()
     PickerModelStage(
         models = models,
         activeModel = activeModel,

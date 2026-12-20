@@ -122,6 +122,7 @@ fun NewTaskModelPickerScreen(flow: NewTaskFlow) {
         )
     }
     val activeModel = state.availableModels.firstOrNull { it.matchesSelection(picker.draft) }
+        ?: state.availableModels.firstOrNull { it.id == picker.draft.modelId }
         ?: state.availableModels.firstOrNull()
     fun commitDraft(next: ModelPickerState) {
         picker = next
