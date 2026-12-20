@@ -52,13 +52,13 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf};
 use tokio::net::{TcpStream, UdpSocket};
-use tokio::sync::{Mutex, Notify, mpsc, oneshot};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -67,8 +67,16 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame as WsCloseFrame, WebSo
 use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream, client_async_with_config};
 
 pub const MAX_WS_FRAME_BYTES: usize = MAX_DECODED_BYTES; // 8 MiB
-pub const MAX_OUTBOUND_QUEUE_FRAMES: usize = 64;
+/// Strictly bounded outbound frame ceiling per Pen socket. Sized for mobile 20+ machine hub bursts
+/// (`subscribe_*` + `mark_read` + S2 ACKs + pings) while remaining bounded alongside
+/// [`MAX_OUTBOUND_QUEUE_BYTES`].
+pub const MAX_OUTBOUND_QUEUE_FRAMES: usize = 512;
+const INITIAL_OUTBOUND_QUEUE_CAPACITY: usize = 64;
 pub const MAX_OUTBOUND_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+/// Bound for one outer WebSocket write (`dial_outer_ws`), matching `TunnelConfig::default().write_timeout`.
+/// Strictly shorter than [`DEFAULT_WRITE_TIMEOUT`] so a wedged outer socket trips `4408` before the
+/// inner outbound queue wedges behind it.
+pub const OUTER_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const CLOSE_HANDSHAKE_TIMEOUT: Duration = Duration::from_millis(250);
 
@@ -313,6 +321,8 @@ pub struct OuterLink {
     tx: mpsc::Sender<OuterWrite>,
     queue_cap: Arc<AtomicUsize>,
     queued_bytes: Arc<AtomicUsize>,
+    /// Close code recorded by the outer writer when a write stalls/fails (`0` while healthy).
+    writer_close_code: Arc<AtomicU16>,
     /// A relay session's own receive queue (tunnel_v2): its limit is the link's one budget.
     relay_limit: Option<RelayQueueLimit>,
     /// While the dial that owns this link runs: whether it still wants its handshake records written (its cancel flag
@@ -374,6 +384,8 @@ impl OuterLink {
         let (conn, recv) = conn.split();
         let relay_limit = recv.queue_limit();
         let (tx, mut out_rx) = mpsc::channel::<OuterWrite>(128);
+        let writer_close_code = Arc::new(AtomicU16::new(0));
+        let writer_close_code_w = Arc::clone(&writer_close_code);
         let mut workers = JoinSet::new();
         workers.spawn(async move {
             while let Some(cmd) = out_rx.recv().await {
@@ -402,6 +414,15 @@ impl OuterLink {
                             None => (conn.send(data).await, None),
                         };
                         let sent = sent.map_err(|e| relay_conn_error(&e));
+                        if let Err(ref err) = sent {
+                            let code = err.close_code().unwrap_or(close_code::ABNORMAL);
+                            let _ = writer_close_code_w.compare_exchange(
+                                0,
+                                code,
+                                Ordering::AcqRel,
+                                Ordering::Acquire,
+                            );
+                        }
                         let failed = sent.is_err();
                         if let Some(ack) = ack {
                             let _ = ack.send(sent);
@@ -425,9 +446,24 @@ impl OuterLink {
             tx,
             queue_cap: Arc::new(AtomicUsize::new(PRE_CONFIRM_RECV_QUEUE_BYTES)),
             queued_bytes: Arc::new(AtomicUsize::new(0)),
+            writer_close_code,
             relay_limit: Some(relay_limit),
             dial_gate: None,
             is_direct: false,
+        }
+    }
+
+    fn closed_send_error(&self, reason: &str) -> PenClientError {
+        match self.writer_close_code.load(Ordering::Acquire) {
+            close_code::TIMEOUT => PenClientError::Timeout,
+            code if code != 0 => PenClientError::Closed {
+                code,
+                reason: reason.into(),
+            },
+            _ => PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: reason.into(),
+            },
         }
     }
 
@@ -439,10 +475,7 @@ impl OuterLink {
                 gate: None,
             })
             .await
-            .map_err(|_| PenClientError::Closed {
-                code: close_code::ABNORMAL,
-                reason: "outer link closed".into(),
-            })
+            .map_err(|_| self.closed_send_error("outer link closed"))
     }
 
     /// Sends one binary record and awaits the actual outer WebSocket write/flush completion
@@ -457,14 +490,10 @@ impl OuterLink {
                 gate: self.dial_gate.clone(),
             })
             .await
-            .map_err(|_| PenClientError::Closed {
-                code: close_code::ABNORMAL,
-                reason: "outer link closed".into(),
-            })?;
-        ack_rx.await.map_err(|_| PenClientError::Closed {
-            code: close_code::ABNORMAL,
-            reason: "outer link writer ended".into(),
-        })?
+            .map_err(|_| self.closed_send_error("outer link closed"))?;
+        ack_rx
+            .await
+            .map_err(|_| self.closed_send_error("outer link writer ended"))?
     }
 
     pub(crate) async fn recv_binary(&mut self) -> Result<Vec<u8>, PenClientError> {
@@ -494,10 +523,62 @@ impl OuterLink {
     }
 }
 
+#[derive(Default)]
+struct OuterCtrlState {
+    pong_text: bool,
+    ack_text: Option<String>,
+    ws_pong: Option<tokio_tungstenite::tungstenite::Bytes>,
+}
+
+struct OuterCtrl {
+    state: std::sync::Mutex<OuterCtrlState>,
+    notify: Notify,
+}
+
+async fn send_outer_ws_frame<S>(
+    sink: &mut S,
+    msg: WsMessage,
+    write_timeout: Duration,
+) -> Result<(), PenClientError>
+where
+    S: futures_util::Sink<WsMessage, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match tokio::time::timeout(write_timeout, sink.send(msg)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(PenClientError::Transport(format!(
+            "outer ws write failed: {e}"
+        ))),
+        Err(_) => Err(PenClientError::Timeout),
+    }
+}
+
+async fn wait_outer_writer_err(rx: &mut watch::Receiver<Option<PenClientError>>) -> PenClientError {
+    loop {
+        if let Some(err) = rx.borrow_and_update().clone() {
+            return err;
+        }
+        if rx.changed().await.is_err() {
+            return PenClientError::Closed {
+                code: close_code::ABNORMAL,
+                reason: "outer link writer ended".into(),
+            };
+        }
+    }
+}
+
 async fn dial_outer_ws(
     url: &str,
     is_direct: bool,
     connector: Connector,
+) -> Result<OuterLink, PenClientError> {
+    dial_outer_ws_with_write_timeout(url, is_direct, connector, OUTER_WRITE_TIMEOUT).await
+}
+
+async fn dial_outer_ws_with_write_timeout(
+    url: &str,
+    is_direct: bool,
+    connector: Connector,
+    write_timeout: Duration,
 ) -> Result<OuterLink, PenClientError> {
     let req = url
         .into_client_request()
@@ -541,34 +622,82 @@ async fn dial_outer_ws(
     let (mut sink, mut stream) = ws.split();
     let (in_tx, in_rx) = mpsc::channel::<Result<Vec<u8>, PenClientError>>(256);
     let (out_tx, mut out_rx) = mpsc::channel::<OuterWrite>(128);
-    let (ctrl_tx, mut ctrl_rx) = mpsc::channel::<WsMessage>(32);
+    let ctrl = Arc::new(OuterCtrl {
+        state: std::sync::Mutex::new(OuterCtrlState::default()),
+        notify: Notify::new(),
+    });
+    let ctrl_w = Arc::clone(&ctrl);
+    let (writer_err_tx, mut writer_err_rx) = watch::channel::<Option<PenClientError>>(None);
+    let (reader_close_tx, mut reader_close_rx) = watch::channel::<Option<u16>>(None);
 
     let queue_cap = Arc::new(AtomicUsize::new(PRE_CONFIRM_RECV_QUEUE_BYTES));
     let queued_bytes = Arc::new(AtomicUsize::new(0));
+    let writer_close_code = Arc::new(AtomicU16::new(0));
     let queue_cap_r = Arc::clone(&queue_cap);
     let queued_bytes_r = Arc::clone(&queued_bytes);
-    let out_tx_r = out_tx.clone();
+    let writer_close_code_w = Arc::clone(&writer_close_code);
     let mut workers = JoinSet::new();
 
-    // Writer task: serializes binary frames, text control (`ping` / `a:<bytes>`), and close frames.
+    // Writer task: serializes coalesced control frames (`ping` / `pong` / `a:<bytes>`), binary
+    // frames, and close frames, bounding every socket write by `write_timeout` so a stalled/wedged
+    // peer trips `4408` and tears down the reader immediately instead of wedging outbound queues.
     workers.spawn(async move {
         static GRID: std::sync::OnceLock<tokio::time::Instant> = std::sync::OnceLock::new();
         let mut ping_tick = outer_ping_interval(*GRID.get_or_init(tokio::time::Instant::now));
+        let record_fail = |err: PenClientError| {
+            let code = err.close_code().unwrap_or(close_code::ABNORMAL);
+            let _ =
+                writer_close_code_w.compare_exchange(0, code, Ordering::AcqRel, Ordering::Acquire);
+            let _ = writer_err_tx.send(Some(err));
+        };
         loop {
             tokio::select! {
-                _ = ping_tick.tick() => {
-                    if sink.send(WsMessage::Text("ping".into())).await.is_err() {
-                        break;
+                biased;
+                changed = reader_close_rx.changed() => {
+                    let close_opt = match changed {
+                        Ok(()) => *reader_close_rx.borrow_and_update(),
+                        Err(_) => *reader_close_rx.borrow(),
+                    };
+                    if let Some(code) = close_opt {
+                        let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
+                            let _ = sink.send(WsMessage::Close(Some(WsCloseFrame {
+                                code: WsCloseCode::from(code),
+                                reason: "".into(),
+                            }))).await;
+                            let _ = sink.close().await;
+                        }).await;
+                    }
+                    break;
+                }
+                () = ctrl_w.notify.notified() => {
+                    let st = std::mem::take(
+                        &mut *ctrl_w.state.lock().unwrap_or_else(|e| e.into_inner()),
+                    );
+                    let mut frames = Vec::with_capacity(3);
+                    if st.pong_text {
+                        frames.push(WsMessage::Text("pong".into()));
+                    }
+                    if let Some(ack_text) = st.ack_text {
+                        frames.push(WsMessage::Text(ack_text.into()));
+                    }
+                    if let Some(p) = st.ws_pong {
+                        frames.push(WsMessage::Pong(p));
+                    }
+                    for msg in frames {
+                        if let Err(err) = send_outer_ws_frame(&mut sink, msg, write_timeout).await {
+                            record_fail(err);
+                            return;
+                        }
                     }
                 }
-                ctrl = ctrl_rx.recv() => {
-                    match ctrl {
-                        Some(msg) => {
-                            if sink.send(msg).await.is_err() {
-                                break;
-                            }
-                        }
-                        None => break,
+                _ = ping_tick.tick() => {
+                    if let Err(err) = send_outer_ws_frame(
+                        &mut sink,
+                        WsMessage::Text("ping".into()),
+                        write_timeout,
+                    ).await {
+                        record_fail(err);
+                        return;
                     }
                 }
                 cmd = out_rx.recv() => {
@@ -581,29 +710,33 @@ async fn dial_outer_ws(
                             {
                                 continue;
                             }
-                            let res = sink.send(WsMessage::Binary(data.into())).await;
-                            match res {
+                            match send_outer_ws_frame(
+                                &mut sink,
+                                WsMessage::Binary(data.into()),
+                                write_timeout,
+                            ).await {
                                 Ok(()) => {
                                     if let Some(tx) = ack {
                                         let _ = tx.send(Ok(()));
                                     }
                                 }
-                                Err(e) => {
+                                Err(err) => {
                                     if let Some(tx) = ack {
-                                        let _ = tx.send(Err(PenClientError::Transport(format!(
-                                            "outer ws write failed: {e}"
-                                        ))));
+                                        let _ = tx.send(Err(err.clone()));
                                     }
-                                    break;
+                                    record_fail(err);
+                                    return;
                                 }
                             }
                         }
                         Some(OuterWrite::Close(code)) => {
-                            let _ = sink.send(WsMessage::Close(Some(WsCloseFrame {
-                                code: WsCloseCode::from(code),
-                                reason: "".into(),
-                            }))).await;
-                            let _ = sink.close().await;
+                            let _ = tokio::time::timeout(CLOSE_HANDSHAKE_TIMEOUT, async {
+                                let _ = sink.send(WsMessage::Close(Some(WsCloseFrame {
+                                    code: WsCloseCode::from(code),
+                                    reason: "".into(),
+                                }))).await;
+                                let _ = sink.close().await;
+                            }).await;
                             break;
                         }
                         None => break,
@@ -613,12 +746,20 @@ async fn dial_outer_ws(
         }
     });
 
-    // Reader task: enforces 60s inbound silence watchdog, handles `ping`/`pong`, emits cumulative
-    // `a:<bytes>` every 64 KiB, enforces 1 MiB -> 16 MiB receive queue cap (`4408` overflow).
+    // Reader task: enforces 60s inbound silence watchdog, handles `ping`/`pong`, emits coalesced
+    // cumulative `a:<bytes>` every 64 KiB, enforces 1 MiB -> 16 MiB receive queue cap (`4408`
+    // overflow), and exits immediately if the writer trips a write timeout or transport error.
     workers.spawn(async move {
         let mut acks = RelayAckTracker::default();
         loop {
-            let next_msg = tokio::time::timeout(INBOUND_SILENCE_WATCHDOG, stream.next()).await;
+            let next_msg = tokio::select! {
+                biased;
+                err = wait_outer_writer_err(&mut writer_err_rx) => {
+                    let _ = in_tx.send(Err(err)).await;
+                    break;
+                }
+                msg = tokio::time::timeout(INBOUND_SILENCE_WATCHDOG, stream.next()) => msg,
+            };
             let item = match next_msg {
                 Ok(Some(res)) => res,
                 Ok(None) => {
@@ -631,7 +772,7 @@ async fn dial_outer_ws(
                     break;
                 }
                 Err(_) => {
-                    let _ = out_tx_r.send(OuterWrite::Close(close_code::TIMEOUT)).await;
+                    let _ = reader_close_tx.send(Some(close_code::TIMEOUT));
                     let _ = in_tx.send(Err(PenClientError::Timeout)).await;
                     break;
                 }
@@ -641,9 +782,7 @@ async fn dial_outer_ws(
                 Ok(WsMessage::Binary(bytes)) => {
                     let len = bytes.len();
                     if len > MAX_RELAY_MESSAGE {
-                        let _ = out_tx_r
-                            .send(OuterWrite::Close(close_code::MESSAGE_TOO_BIG))
-                            .await;
+                        let _ = reader_close_tx.send(Some(close_code::MESSAGE_TOO_BIG));
                         let _ = in_tx
                             .send(Err(PenClientError::Closed {
                                 code: close_code::MESSAGE_TOO_BIG,
@@ -653,13 +792,17 @@ async fn dial_outer_ws(
                         break;
                     }
                     if let Some(ack_text) = acks.on_binary_received(len as u64) {
-                        let _ = ctrl_tx.try_send(WsMessage::Text(ack_text.into()));
+                        ctrl.state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .ack_text = Some(ack_text);
+                        ctrl.notify.notify_one();
                     }
                     let cap = queue_cap_r.load(Ordering::Acquire);
                     let prev = queued_bytes_r.fetch_add(len, Ordering::AcqRel);
                     if prev.saturating_add(len) > cap {
                         queued_bytes_r.fetch_sub(len, Ordering::AcqRel);
-                        let _ = out_tx_r.send(OuterWrite::Close(close_code::TIMEOUT)).await;
+                        let _ = reader_close_tx.send(Some(close_code::TIMEOUT));
                         let _ = in_tx.send(Err(PenClientError::Timeout)).await;
                         break;
                     }
@@ -670,12 +813,17 @@ async fn dial_outer_ws(
                 }
                 Ok(WsMessage::Text(txt)) => {
                     if txt == "ping" {
-                        let _ = ctrl_tx.try_send(WsMessage::Text("pong".into()));
+                        ctrl.state
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .pong_text = true;
+                        ctrl.notify.notify_one();
                     }
                     // `pong` and `a:<n>` are control messages and reset the inbound watchdog.
                 }
                 Ok(WsMessage::Ping(p)) => {
-                    let _ = ctrl_tx.try_send(WsMessage::Pong(p));
+                    ctrl.state.lock().unwrap_or_else(|e| e.into_inner()).ws_pong = Some(p);
+                    ctrl.notify.notify_one();
                 }
                 Ok(WsMessage::Pong(_)) => {}
                 Ok(WsMessage::Close(frame)) => {
@@ -714,6 +862,7 @@ async fn dial_outer_ws(
         tx: out_tx,
         queue_cap,
         queued_bytes,
+        writer_close_code,
         relay_limit: None,
         dial_gate: None,
         is_direct,
@@ -1915,14 +2064,78 @@ pub fn splice_pen_stream(
         let (mut bridge_rd, mut bridge_wr) = tokio::io::split(&mut bridge_io);
         let state = Arc::new(Mutex::new(PenStreamState::default()));
         let window_notify = Arc::new(Notify::new());
-        let (send_rec_tx, mut send_rec_rx) = mpsc::channel::<Vec<u8>>(64);
+        let (send_rec_tx, mut send_rec_rx) = mpsc::channel::<Vec<u8>>(128);
+        // Coalesced, non-blocking outbound CREDIT path so `reader_task` never deadlocks behind
+        // stalled outbound DATA and peer flow-control credits jump ahead of queued DATA records.
+        let pending_credit = Arc::new(AtomicUsize::new(0));
+        let credit_notify = Arc::new(Notify::new());
         let mut send_cipher = session.send;
         let mut recv_cipher = session.recv;
 
-        // Task 1: encrypt & write outbound stream records onto OuterLink.
+        // Task 1: encrypt & write outbound stream records onto OuterLink (prioritizing CREDIT).
         let link_tx = link.tx.clone();
+        let link_writer_code = Arc::clone(&link.writer_close_code);
+        let pending_credit_enc = Arc::clone(&pending_credit);
+        let credit_notify_enc = Arc::clone(&credit_notify);
         let encrypt_task = async move {
-            while let Some(pt) = send_rec_rx.recv().await {
+            let take_credit_ciphertext = |pending: &AtomicUsize,
+                                          cipher: &mut crate::pen::noise::CipherState|
+             -> Result<Option<Vec<u8>>, u16> {
+                let n = pending.swap(0, Ordering::AcqRel);
+                if n == 0 {
+                    return Ok(None);
+                }
+                let credit = u32::try_from(n).unwrap_or(u32::MAX);
+                if n > credit as usize {
+                    pending.fetch_add(n - credit as usize, Ordering::AcqRel);
+                }
+                let pt = StreamRecord::Credit(credit)
+                    .encode()
+                    .map_err(|e| e.close_code())?;
+                let ct = cipher.encrypt_record(&pt).map_err(|_| close_code::CRYPTO)?;
+                Ok(Some(ct))
+            };
+            let closed_code = |slot: &AtomicU16| {
+                let c = slot.load(Ordering::Acquire);
+                if c != 0 { c } else { close_code::ABNORMAL }
+            };
+
+            loop {
+                while let Some(ct) =
+                    match take_credit_ciphertext(&pending_credit_enc, &mut send_cipher) {
+                        Ok(v) => v,
+                        Err(code) => return Some(code),
+                    }
+                {
+                    if link_tx
+                        .send(OuterWrite::Binary {
+                            data: ct,
+                            ack: None,
+                            gate: None,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        return Some(closed_code(&link_writer_code));
+                    }
+                }
+
+                let notified = credit_notify_enc.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if pending_credit_enc.load(Ordering::Acquire) > 0 {
+                    continue;
+                }
+
+                let pt = tokio::select! {
+                    biased;
+                    () = &mut notified => continue,
+                    rec = send_rec_rx.recv() => match rec {
+                        Some(pt) => pt,
+                        None => break,
+                    },
+                };
+
                 let ct = match send_cipher.encrypt_record(&pt) {
                     Ok(ct) => ct,
                     Err(_) => return Some(close_code::CRYPTO),
@@ -1936,7 +2149,25 @@ pub fn splice_pen_stream(
                     .await
                     .is_err()
                 {
-                    return Some(close_code::ABNORMAL);
+                    return Some(closed_code(&link_writer_code));
+                }
+            }
+
+            while let Some(ct) = match take_credit_ciphertext(&pending_credit_enc, &mut send_cipher)
+            {
+                Ok(v) => v,
+                Err(code) => return Some(code),
+            } {
+                if link_tx
+                    .send(OuterWrite::Binary {
+                        data: ct,
+                        ack: None,
+                        gate: None,
+                    })
+                    .await
+                    .is_err()
+                {
+                    return Some(closed_code(&link_writer_code));
                 }
             }
             None
@@ -1989,7 +2220,8 @@ pub fn splice_pen_stream(
         // Task 3: read ciphertext from OuterLink, decrypt, apply PenStreamState, write to `bridge_wr`, send CREDITs.
         let st_recv = Arc::clone(&state);
         let wn_recv = Arc::clone(&window_notify);
-        let rec_tx_recv = send_rec_tx.clone();
+        let pending_credit_recv = Arc::clone(&pending_credit);
+        let credit_notify_recv = Arc::clone(&credit_notify);
         let link_reader = &mut link;
         let reader_task = async move {
             loop {
@@ -2017,16 +2249,14 @@ pub fn splice_pen_stream(
                     if bridge_wr.write_all(&data).await.is_err() {
                         return Some(close_code::NORMAL);
                     }
-                    if let Some(credit) = st_recv.lock().await.on_consumed(len)
-                        && let Ok(rec) = StreamRecord::Credit(credit).encode()
-                    {
-                        let _ = rec_tx_recv.send(rec).await;
+                    if let Some(credit) = st_recv.lock().await.on_consumed(len) {
+                        pending_credit_recv.fetch_add(credit as usize, Ordering::AcqRel);
+                        credit_notify_recv.notify_one();
                     }
                 }
-                if let Some(final_credit) = outcome.credit_to_send
-                    && let Ok(rec) = StreamRecord::Credit(final_credit).encode()
-                {
-                    let _ = rec_tx_recv.send(rec).await;
+                if let Some(final_credit) = outcome.credit_to_send {
+                    pending_credit_recv.fetch_add(final_credit as usize, Ordering::AcqRel);
+                    credit_notify_recv.notify_one();
                 }
                 if outcome.peer_fin {
                     let _ = bridge_wr.shutdown().await;
@@ -2416,7 +2646,7 @@ impl SocketNegotiationState {
     }
 }
 
-// ---- Bounded aggregate byte FIFO outbound queue (64 frames AND 8 MiB aggregate) ----
+// ---- Bounded aggregate byte FIFO outbound queue (512 frames AND 8 MiB aggregate) ----
 
 #[derive(Debug)]
 pub enum OutboundWsFrame {
@@ -2435,7 +2665,7 @@ impl OutboundWsFrame {
     }
 }
 
-/// Strictly bounded FIFO queue enforcing BOTH `MAX_OUTBOUND_QUEUE_FRAMES` (64) AND
+/// Strictly bounded FIFO queue enforcing BOTH `MAX_OUTBOUND_QUEUE_FRAMES` (512) AND
 /// `MAX_OUTBOUND_QUEUE_BYTES` (8 MiB aggregate) with zero unbounded memory growth.
 pub struct BoundedOutboundQueue {
     inner: std::sync::Mutex<OutboundQueueInner>,
@@ -2453,7 +2683,7 @@ impl BoundedOutboundQueue {
     pub fn new() -> Self {
         Self {
             inner: std::sync::Mutex::new(OutboundQueueInner {
-                frames: VecDeque::with_capacity(MAX_OUTBOUND_QUEUE_FRAMES),
+                frames: VecDeque::with_capacity(INITIAL_OUTBOUND_QUEUE_CAPACITY),
                 queued_bytes: 0,
                 pending_close: None,
                 closed: false,
@@ -2475,7 +2705,7 @@ impl BoundedOutboundQueue {
             });
         }
         if let OutboundWsFrame::Close { code, reason } = frame {
-            // Keep Close in a dedicated terminal slot so data frames strictly obey 64 frames / 8 MiB
+            // Keep Close in a dedicated terminal slot so data frames strictly obey 512 frames / 8 MiB
             // while close always delivers cleanly.
             let bounded_reason = if reason.len() > 123 {
                 reason[..reason.floor_char_boundary(123)].to_owned()
@@ -2506,6 +2736,11 @@ impl BoundedOutboundQueue {
 
     pub async fn pop(&self) -> Option<OutboundWsFrame> {
         loop {
+            // Register and enable BEFORE acquiring the lock so `close_now()` (`notify_waiters()`)
+            // can never race between releasing the mutex and awaiting the notification.
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             {
                 let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(frame) = guard.frames.pop_front() {
@@ -2519,7 +2754,7 @@ impl BoundedOutboundQueue {
                     return None;
                 }
             }
-            self.notify.notified().await;
+            notified.await;
         }
     }
 
@@ -3148,6 +3383,7 @@ mod recovery_tests {
                 tx,
                 queue_cap: Arc::new(AtomicUsize::new(0)),
                 queued_bytes: Arc::new(AtomicUsize::new(0)),
+                writer_close_code: Arc::new(AtomicU16::new(0)),
                 relay_limit: None,
                 dial_gate: None,
                 is_direct: true,
@@ -3243,5 +3479,304 @@ mod recovery_tests {
             }
         );
         assert!(matches!(res, Err(PenClientError::Timeout)));
+    }
+
+    #[tokio::test]
+    async fn outbound_queue_absorbs_20_host_burst_and_enforces_strict_bounds() {
+        let q = BoundedOutboundQueue::new();
+        // Realistic 20/21-machine hub burst: 8 subscribe_* + 120 mark_read + 64 S2 ACKs + 16 pings = 208 frames.
+        for i in 0..8 {
+            q.try_push(OutboundWsFrame::Text(format!(
+                r#"{{"type":"subscribe","topic":"t{i}"}}"#
+            )))
+            .expect("subscribe burst must not hit backpressure");
+        }
+        for i in 0..120 {
+            q.try_push(OutboundWsFrame::Text(format!(
+                r#"{{"type":"rpc","method":"mark_read","threadId":"thr_{i}","seq":{i}}}"#
+            )))
+            .unwrap_or_else(|e| panic!("mark_read #{i} hit unexpected backpressure: {e}"));
+        }
+        for i in 0..64u8 {
+            q.try_push(OutboundWsFrame::Binary(vec![b'G', b'S', b'B', b'1', i]))
+                .unwrap_or_else(|e| panic!("s2 ack #{i} hit unexpected backpressure: {e}"));
+        }
+        for i in 0..16 {
+            q.try_push(OutboundWsFrame::Text(format!(
+                r#"{{"type":"ping","id":{i}}}"#
+            )))
+            .unwrap_or_else(|e| panic!("ping #{i} hit unexpected backpressure: {e}"));
+        }
+        assert_eq!(q.queued_frames(), 208);
+
+        // Fill up to the exact frame ceiling and verify strict bounded enforcement (no unbounded growth).
+        let remaining = MAX_OUTBOUND_QUEUE_FRAMES - 208;
+        for i in 0..remaining {
+            q.try_push(OutboundWsFrame::Text(format!("pad-{i}")))
+                .expect("within frame cap");
+        }
+        assert_eq!(q.queued_frames(), MAX_OUTBOUND_QUEUE_FRAMES);
+        assert!(matches!(
+            q.try_push(OutboundWsFrame::Text("overflow".into())),
+            Err(PenClientError::Backpressure)
+        ));
+
+        // Drain FIFO and verify accounting returns cleanly to zero.
+        for _ in 0..MAX_OUTBOUND_QUEUE_FRAMES {
+            assert!(q.pop().await.is_some());
+        }
+        assert_eq!(q.queued_frames(), 0);
+        assert_eq!(q.queued_bytes(), 0);
+
+        // Strict aggregate byte cap (8 MiB) must still reject once exceeded.
+        let one_mib = vec![b'x'; 1024 * 1024];
+        for _ in 0..8 {
+            q.try_push(OutboundWsFrame::Binary(one_mib.clone()))
+                .expect("within 8 MiB byte cap");
+        }
+        assert_eq!(q.queued_bytes(), MAX_OUTBOUND_QUEUE_BYTES);
+        assert!(matches!(
+            q.try_push(OutboundWsFrame::Text("a".into())),
+            Err(PenClientError::Backpressure)
+        ));
+    }
+
+    #[tokio::test]
+    async fn splice_pen_stream_credit_does_not_deadlock_when_outbound_data_fills() {
+        use crate::pen::noise::CipherState;
+
+        let (in_tx, in_rx) = mpsc::channel::<Result<Vec<u8>, PenClientError>>(16);
+        // Tiny outer tx (capacity 1) that is NOT drained yet -> stalls encrypt_task and fills send_rec_rx.
+        let (out_tx, mut out_rx) = mpsc::channel::<OuterWrite>(1);
+        let link = OuterLink {
+            _workers: JoinSet::new(),
+            rx: LinkRx::Ws(in_rx),
+            tx: out_tx,
+            queue_cap: Arc::new(AtomicUsize::new(POST_CONFIRM_RECV_QUEUE_BYTES)),
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+            writer_close_code: Arc::new(AtomicU16::new(0)),
+            relay_limit: None,
+            dial_gate: None,
+            is_direct: true,
+        };
+        let session = NoiseSession {
+            send: CipherState::new([11; 32], 0, 65536),
+            recv: CipherState::new([22; 32], 0, 65536),
+            handshake_hash: [0; 32],
+            remote_static: [0; 32],
+            kind: crate::pen::noise::KIND_SESSION,
+            hybrid: false,
+            rekey_interval: 65536,
+        };
+        let mut peer_send = CipherState::new([22; 32], 0, 65536);
+        let mut peer_recv = CipherState::new([11; 32], 0, 65536);
+
+        let (mut io, _close_rx) = splice_pen_stream(link, session);
+
+        // Saturate encrypt_task + send_rec_rx with many small outbound writes while outer link is stalled.
+        for _ in 0..200 {
+            io.write_all(b"x").await.expect("write small frame");
+            tokio::task::yield_now().await;
+        }
+
+        // Now deliver 64 KiB inbound DATA (triggers CREDIT_EVERY=64 KiB outbound CREDIT)
+        // followed by a second DATA record. Even though outbound DATA is stalled, reader_task must
+        // NOT block on the full outbound DATA channel and must deliver the second inbound record.
+        let chunk1 = vec![b'A'; 32 * 1024];
+        let chunk2 = vec![b'B'; 32 * 1024];
+        let tail = b"after-credit".to_vec();
+        for payload in [&chunk1, &chunk2, &tail] {
+            let pt = StreamRecord::Data(payload.clone())
+                .encode()
+                .expect("encode");
+            let ct = peer_send.encrypt_record(&pt).expect("encrypt");
+            in_tx.send(Ok(ct)).await.expect("send inbound");
+        }
+
+        let mut got = vec![0u8; chunk1.len() + chunk2.len() + tail.len()];
+        tokio::time::timeout(Duration::from_secs(2), io.read_exact(&mut got))
+            .await
+            .expect("reader_task deadlocked behind stalled outbound DATA")
+            .expect("read inbound payload");
+        assert_eq!(&got[chunk1.len() + chunk2.len()..], tail.as_slice());
+
+        // Once the outer link resumes draining, CREDIT must be emitted promptly (not stuck behind all DATA).
+        let mut saw_credit = false;
+        for _ in 0..4 {
+            let Some(OuterWrite::Binary { data, .. }) =
+                tokio::time::timeout(Duration::from_secs(2), out_rx.recv())
+                    .await
+                    .expect("outer write")
+            else {
+                break;
+            };
+            let pt = peer_recv.decrypt_record(&data).expect("decrypt");
+            if let Ok(StreamRecord::Credit(n)) = StreamRecord::decode(&pt) {
+                assert_eq!(n, 64 * 1024);
+                saw_credit = true;
+                break;
+            }
+        }
+        assert!(
+            saw_credit,
+            "coalesced CREDIT should preempt queued outbound DATA once outer link drains"
+        );
+    }
+
+    #[tokio::test]
+    async fn wedged_outer_ws_sink_trips_write_timeout_and_closes_reader() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let url = direct_ws_url(listener.local_addr().expect("addr"), "node");
+        let (accepted_tx, accepted_rx) = oneshot::channel::<WebSocketStream<TcpStream>>();
+        tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.expect("accept");
+            let ws = tokio_tungstenite::accept_async(tcp)
+                .await
+                .expect("server ws");
+            // Intentionally keep the peer socket open without ever reading from it so TCP
+            // backpressure wedges the client's outer WebSocket sink.
+            let _ = accepted_tx.send(ws);
+        });
+
+        let mut link = dial_outer_ws_with_write_timeout(
+            &url,
+            true,
+            relay_connector().expect("tls"),
+            Duration::from_millis(120),
+        )
+        .await
+        .expect("direct dial");
+        let _held_peer = accepted_rx.await.expect("server accepted");
+
+        // Flood 64 KiB records until the OS loopback TCP buffer saturates and the writer trips its
+        // write timeout (far before the 60s inbound silence watchdog).
+        let payload = vec![b'z'; 64 * 1024];
+        let mut send_err = None;
+        for _ in 0..512 {
+            match tokio::time::timeout(Duration::from_secs(2), link.send_binary(payload.clone()))
+                .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    send_err = Some(e);
+                    break;
+                }
+                Err(_) => break,
+            }
+        }
+        // Reader MUST wake immediately with PenClientError::Timeout (4408) instead of hanging 60s.
+        let recv_res = tokio::time::timeout(Duration::from_secs(3), link.recv_binary())
+            .await
+            .expect("reader hung behind wedged outer writer");
+        assert!(
+            matches!(recv_res, Err(PenClientError::Timeout)),
+            "expected Timeout (4408), got {recv_res:?} (send_err={send_err:?})"
+        );
+        if let Some(err) = send_err {
+            assert!(
+                matches!(err, PenClientError::Timeout),
+                "expected send_binary to surface Timeout after writer timeout, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wedged_inner_ws_sink_trips_write_timeout_and_releases_queue() {
+        struct WedgedSink;
+        impl futures_util::Sink<WsMessage> for WedgedSink {
+            type Error = tokio_tungstenite::tungstenite::Error;
+            fn poll_ready(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+            fn start_send(self: Pin<&mut Self>, _item: WsMessage) -> Result<(), Self::Error> {
+                Ok(())
+            }
+            fn poll_flush(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+            fn poll_close(
+                self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+            ) -> Poll<Result<(), Self::Error>> {
+                Poll::Pending
+            }
+        }
+
+        let q = Arc::new(BoundedOutboundQueue::new());
+        q.try_push(OutboundWsFrame::Text(r#"{"type":"mark_read"}"#.into()))
+            .expect("enqueue");
+        let frame = q.pop().await.expect("popped frame");
+        let OutboundWsFrame::Text(text) = frame else {
+            panic!("expected text frame");
+        };
+        let mut sink = WedgedSink;
+        let err = send_inner_ws_message(
+            &mut sink,
+            WsMessage::Text(text.into()),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("wedged sink must time out");
+        assert!(err.to_string().contains("ws write timed out"), "{err}");
+
+        // Verify close_now() cleanly wakes a concurrent pop() with zero lost wakeups.
+        let q_wait = Arc::clone(&q);
+        let waiter = tokio::spawn(async move { q_wait.pop().await });
+        tokio::task::yield_now().await;
+        q.close_now();
+        let popped = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("close_now must wake pop without lost wakeup")
+            .expect("join");
+        assert!(popped.is_none());
+        assert!(matches!(
+            q.try_push(OutboundWsFrame::Text("after-close".into())),
+            Err(PenClientError::Closed { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn splice_pen_stream_propagates_outer_writer_timeout_code_4408() {
+        use crate::pen::noise::CipherState;
+
+        // Keep `in_tx` alive (reader has not errored yet) while dropping `out_rx` after recording
+        // `close_code::TIMEOUT` on `writer_close_code`, matching the race where `encrypt_task`
+        // observes writer teardown ahead of `reader_task`.
+        let (_in_tx, in_rx) = mpsc::channel::<Result<Vec<u8>, PenClientError>>(1);
+        let (out_tx, out_rx) = mpsc::channel::<OuterWrite>(1);
+        drop(out_rx);
+        let link = OuterLink {
+            _workers: JoinSet::new(),
+            rx: LinkRx::Ws(in_rx),
+            tx: out_tx,
+            queue_cap: Arc::new(AtomicUsize::new(POST_CONFIRM_RECV_QUEUE_BYTES)),
+            queued_bytes: Arc::new(AtomicUsize::new(0)),
+            writer_close_code: Arc::new(AtomicU16::new(close_code::TIMEOUT)),
+            relay_limit: None,
+            dial_gate: None,
+            is_direct: true,
+        };
+        let session = NoiseSession {
+            send: CipherState::new([3; 32], 0, 65536),
+            recv: CipherState::new([4; 32], 0, 65536),
+            handshake_hash: [0; 32],
+            remote_static: [0; 32],
+            kind: crate::pen::noise::KIND_SESSION,
+            hybrid: false,
+            rekey_interval: 65536,
+        };
+        let (mut io, close_rx) = splice_pen_stream(link, session);
+        io.write_all(b"trigger-encrypt").await.expect("write");
+        let code = tokio::time::timeout(Duration::from_secs(2), close_rx)
+            .await
+            .expect("splice must exit promptly on outer writer timeout")
+            .expect("close code channel");
+        assert_eq!(code, Some(close_code::TIMEOUT));
     }
 }
