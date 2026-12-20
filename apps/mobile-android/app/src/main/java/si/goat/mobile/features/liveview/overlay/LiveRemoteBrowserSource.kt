@@ -267,6 +267,7 @@ internal class LiveRemoteBrowserSource(
         var frameListener: AutoCloseable? = null
         var closed = false
         var needsResubscribe = false
+        var subscriptionGeneration = 0L
 
         fun subscribeForTab(tabId: String?): Boolean {
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
@@ -280,8 +281,10 @@ internal class LiveRemoteBrowserSource(
             }
             val oldListener: AutoCloseable?
             val oldSubId: String?
+            val myGen: Long
             synchronized(subscriptionLock) {
                 if (closed) return false
+                myGen = ++subscriptionGeneration
                 oldListener = frameListener
                 frameListener = null
                 oldSubId = currentSubId
@@ -363,7 +366,7 @@ internal class LiveRemoteBrowserSource(
             }
             var leakCleanup = false
             synchronized(subscriptionLock) {
-                if (closed) {
+                if (closed || subscriptionGeneration != myGen) {
                     leakCleanup = true
                 } else {
                     currentSubId = assignedSubId
@@ -415,13 +418,21 @@ internal class LiveRemoteBrowserSource(
         }
         // S9-04 + Beta .9 P1: Always observe workspace online state for both cold-start recovery
         // AND mid-session disconnect -> reconnect re-subscription.
+        // 3-state mapping: 0 = unknown/empty hosts (no false disconnect), 1 = online, 2 = explicitly offline.
         connScope.launch {
-            var sawOnline = false
+            var sawOnline = initialOk
             coreClient.workspace
-                .map { ws -> ws.hosts.any { (envId == null || it.id == envId) && it.isOnline } }
+                .map { ws ->
+                    val matching = if (envId == null) ws.hosts else ws.hosts.filter { it.id == envId }
+                    when {
+                        matching.isEmpty() -> 0
+                        matching.any { it.isOnline } -> 1
+                        else -> 2
+                    }
+                }
                 .distinctUntilChanged()
-                .collect { online ->
-                    if (online) {
+                .collect { hostState ->
+                    if (hostState == 1) {
                         sawOnline = true
                         val (shouldSub, tab) = synchronized(subscriptionLock) {
                             (!closed && (currentSubId == null || needsResubscribe)) to activeTabId
@@ -429,11 +440,12 @@ internal class LiveRemoteBrowserSource(
                         if (shouldSub) {
                             subscribeForTab(viewModel.uiState.value.selectedTabId ?: tab)
                         }
-                    } else if (sawOnline) {
+                    } else if (hostState == 2 && sawOnline) {
                         val staleListener: AutoCloseable?
                         val staleSubId: String?
                         synchronized(subscriptionLock) {
                             if (closed) return@collect
+                            subscriptionGeneration += 1L
                             needsResubscribe = true
                             staleListener = frameListener
                             frameListener = null

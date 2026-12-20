@@ -62,7 +62,7 @@ internal class LiveLibraryAndMemoryClients(
     private val subscribedMemorySocketByEnv = ConcurrentHashMap<String, String>()
     private val lastMemoryRevisionByKey = ConcurrentHashMap<Pair<String, String>, String>()
     private val memoryStoresByEnv = ConcurrentHashMap<String, RustMemoryStoreHandle>()
-    private val localUiOnlyRefusedSocketByEnv = ConcurrentHashMap<String, String>()
+    private val localUiOnlyRefusedSocketByEnv = ConcurrentHashMap<String, Pair<String, Long>>()
 
     internal fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -426,10 +426,7 @@ internal class LiveLibraryAndMemoryClients(
     ): CoreValueResult<T> {
         val envId = environmentId.trim()
         val attached = if (envId.isEmpty()) null else runtime.resolveAttachedSocket(envId)
-        val isRemotePeer = envId.isNotEmpty() && (
-            runtime.resolveRouteTarget(envId)?.remoteMachine != null ||
-                runtime.frames.fleetState.allMachines().any { !it.isLocalHub && (it.nodeId == envId || it.penNodeId == envId) }
-            )
+        val isRemotePeer = envId.isNotEmpty() && runtime.resolveRouteTarget(envId)?.remoteMachine != null
         if (envId.isEmpty() || attached == null || isRemotePeer) {
             return CoreValueResult.Failure(
                 "RPC '$method' is LocalUiOnly and requires a local Hub host.",
@@ -437,7 +434,8 @@ internal class LiveLibraryAndMemoryClients(
                 errorCode = "local_ui_only",
             )
         }
-        if (localUiOnlyRefusedSocketByEnv[envId] == attached.socketId) {
+        val sessionKey = attached.socketId to attached.attachmentEpoch
+        if (localUiOnlyRefusedSocketByEnv[envId] == sessionKey) {
             return CoreValueResult.Failure(
                 "RPC '$method' is LocalUiOnly on this phone session.",
                 isUnavailable = true,
@@ -447,9 +445,15 @@ internal class LiveLibraryAndMemoryClients(
         return when (val res = performDirectOneHopRpc(envId, method, params, parse)) {
             is CoreValueResult.Failure -> {
                 if (isLocalUiOnlyRefusal(res)) {
-                    localUiOnlyRefusedSocketByEnv[envId] = attached.socketId
+                    localUiOnlyRefusedSocketByEnv[envId] = sessionKey
+                    CoreValueResult.Failure(
+                        res.message,
+                        isUnavailable = true,
+                        errorCode = "local_ui_only",
+                    )
+                } else {
+                    res
                 }
-                res
             }
             is CoreValueResult.Success -> res
         }
@@ -463,7 +467,9 @@ internal class LiveLibraryAndMemoryClients(
             msg.contains("local ui only") ||
             msg.contains("localuionly") ||
             msg.contains("desktop-only") ||
-            msg.contains("desktop only")
+            msg.contains("desktop only") ||
+            msg.contains("not allowed on a phone") ||
+            msg.contains("phone connection")
     }
 
     internal suspend fun <T> performRoutedJsonRpc(
@@ -579,6 +585,6 @@ internal class LiveLibraryAndMemoryClients(
         private const val MEMORY_STATUS_POLL_MS: Long = 25L
         private val VALID_MEMORY_SCOPES = setOf("user", "project", "thread")
         private val VALID_MEMORY_HISTORY_KINDS = setOf("extraction", "dreaming", "edit", "remove", "revert")
-        private val LOCAL_UI_ONLY_ERROR_CODES = setOf("local_ui_only", "desktop_only", "not_authorized", "forbidden")
+        private val LOCAL_UI_ONLY_ERROR_CODES = setOf("local_ui_only", "desktop_only", "permission_denied", "not_authorized", "forbidden")
     }
 }

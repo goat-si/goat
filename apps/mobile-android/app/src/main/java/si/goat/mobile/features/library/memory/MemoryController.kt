@@ -42,29 +42,30 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
     fun load() {
         val id = environmentId?.trim()?.takeIf { it.isNotEmpty() }
         if (id == null) {
+            loadRevision++
+            readerRevision++
             loadJob?.cancel()
             readJob?.cancel()
-            loadRevision++
             state = MemoryLoad.Unavailable
             if (reader is MemoryReader.Loading) reader = MemoryReader.Closed
             return
         }
+        val myLoadRevision = ++loadRevision
+        val resumeRevision = ++readerRevision
         loadJob?.cancel()
         readJob?.cancel()
-        val myLoadRevision = ++loadRevision
         val resume = when (val current = reader) {
             is MemoryReader.Loading -> current.file
             is MemoryReader.Error -> current.file
             is MemoryReader.Ready -> current.file
             MemoryReader.Closed -> null
         }
-        val resumeRevision = readerRevision
         if (resume != null) reader = MemoryReader.Loading(resume)
         state = MemoryLoad.Loading
         loadJob = scope.launch {
             try {
                 if (client == null) {
-                    state = MemoryLoad.Unavailable
+                    if (loadRevision == myLoadRevision) state = MemoryLoad.Unavailable
                     return@launch
                 }
                 // Build 7 P0: overlap `subscribe_memory` (`memoryStatus`) with `memory_list_files`
@@ -92,6 +93,7 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
                     }
                     resolvedStatus to loadedFiles
                 }
+                if (loadRevision != myLoadRevision) return@launch
                 state = MemoryLoad.Ready(status, files)
                 if (resume != null && readerRevision == resumeRevision) {
                     val authorized = files.firstOrNull { it.path == resume.path }
@@ -100,7 +102,9 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                state = if (isMemoryUnavailable(e)) MemoryLoad.Unavailable else MemoryLoad.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not load host memory.")
+                if (loadRevision == myLoadRevision) {
+                    state = if (isMemoryUnavailable(e)) MemoryLoad.Unavailable else MemoryLoad.Error(e.message?.takeIf { it.isNotBlank() } ?: "Could not load host memory.")
+                }
             } finally {
                 if (loadRevision == myLoadRevision) {
                     if (state is MemoryLoad.Loading) {
@@ -125,16 +129,19 @@ internal class MemoryController(private val client: GoatMemoryClient?, private v
             if (reader is MemoryReader.Loading) reader = MemoryReader.Closed
             return
         }
-        readJob?.cancel()
         val myReaderRevision = ++readerRevision
+        readJob?.cancel()
         reader = MemoryReader.Loading(file)
         readJob = scope.launch {
             try {
-                reader = MemoryReader.Ready(file, memoryClient.memoryReadFile(id, file.path))
+                val doc = memoryClient.memoryReadFile(id, file.path)
+                if (readerRevision == myReaderRevision) reader = MemoryReader.Ready(file, doc)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                reader = MemoryReader.Error(file, e.message?.takeIf { it.isNotBlank() } ?: "Could not read memory file.")
+                if (readerRevision == myReaderRevision) {
+                    reader = MemoryReader.Error(file, e.message?.takeIf { it.isNotBlank() } ?: "Could not read memory file.")
+                }
             } finally {
                 if (readerRevision == myReaderRevision && reader is MemoryReader.Loading) {
                     reader = MemoryReader.Error(file, "Could not read memory file.")

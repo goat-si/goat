@@ -171,6 +171,12 @@ class ArtifactsController(
     fun refreshList(connected: Boolean) {
         openSeq += 1
         readSeq += 1
+        mutableState.update { prev ->
+            prev.copy(
+                actionBusy = false,
+                viewer = prev.viewer?.let { v -> if (v.pinBusy) v.copy(pinBusy = false) else v },
+            )
+        }
         if (!hasInitialArtifact) loadList(connected)
     }
 
@@ -275,6 +281,7 @@ class ArtifactsController(
             val id = event.artifact.artifactId
             if (event.deleted) {
                 withCacheIo { cache.remove(id) }
+                if (!cache.current()) return@launch
                 val viewerDeleted = mutableState.value.viewer?.artifact?.artifactId == id
                 if (viewerDeleted) {
                     openSeq += 1
@@ -327,6 +334,7 @@ class ArtifactsController(
                     cache.writeList(updatedRecords, now = clock())
                 }
             }
+            if (!cache.current()) return@launch
             mutableState.update { prev ->
                 val nextList = when (val currentList = prev.list) {
                     is ArtifactListState.Ready -> {
@@ -375,7 +383,6 @@ class ArtifactsController(
         openSeq += 1
         readSeq += 1
         listSeq += 1
-        withCacheIo { cache.remove(artifactId) }
         mutableState.update { prev ->
             val nextList = when (val currentList = prev.list) {
                 is ArtifactListState.Ready -> currentList.copy(
@@ -383,14 +390,17 @@ class ArtifactsController(
                 )
                 else -> ArtifactListState.Error("")
             }
+            val matchesViewer = prev.viewer?.artifact?.artifactId == artifactId
             prev.copy(
-                viewer = null,
-                sheet = null,
-                renameOpen = false,
-                confirmDelete = false,
+                viewer = if (matchesViewer) null else prev.viewer,
+                sheet = if (matchesViewer) null else prev.sheet,
+                renameOpen = if (matchesViewer) false else prev.renameOpen,
+                confirmDelete = if (matchesViewer) false else prev.confirmDelete,
+                actionBusy = if (matchesViewer) false else prev.actionBusy,
                 list = nextList,
             )
         }
+        withCacheIo { cache.remove(artifactId) }
         return true
     }
 
@@ -528,8 +538,8 @@ class ArtifactsController(
             val t = v?.let { cache.readText(artifact.artifactId, it.versionId, it.contentSha256) }
             Triple(c, v, t)
         }
-        val reading = ++readSeq
         if (openSeq != seq || !cache.current()) return
+        val reading = ++readSeq
         mutableState.update { prev ->
             prev.copy(
                 viewer = ArtifactViewerState(
@@ -663,7 +673,7 @@ class ArtifactsController(
                 source = artifactSource(false, false, cached.savedAtMs),
             )
         }
-        if (readSeq != seq) return
+        if (readSeq != seq || !cache.current()) return
         mutableState.update { prev ->
             val currentViewer = prev.viewer
             if (currentViewer == null || currentViewer.artifact.artifactId != artifact.artifactId) return@update prev

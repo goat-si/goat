@@ -211,10 +211,12 @@ internal class LiveDevicePreviewSource(
         }
         if (connections.isNotEmpty()) {
             for (conn in connections) {
+                conn.viewModel.setLoadError(null)
                 restartPollJob(conn)
             }
             return
         }
+        for (vm in activeViewModels) vm.setLoadError(null)
         val envId = lastConnectedEnvironmentId
         val scope = CoroutineScope(SupervisorJob() + dispatcher())
         scope.launch {

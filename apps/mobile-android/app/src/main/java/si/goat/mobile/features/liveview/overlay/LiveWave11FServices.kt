@@ -66,6 +66,7 @@ internal class LiveWave11FThreadServices(
     private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
     private val activeDiscoveryScopes = ConcurrentHashMap.newKeySet<CoroutineScope>()
     private val frameListenerHandles = mutableListOf<AutoCloseable>()
+    @Volatile private var closed = false
 
     init {
         liveRpc?.let { rpc ->
@@ -76,6 +77,7 @@ internal class LiveWave11FThreadServices(
     }
 
     override fun close() {
+        closed = true
         for (scope in activeDiscoveryScopes.toList()) {
             scope.cancel()
         }
@@ -238,7 +240,7 @@ internal class LiveWave11FThreadServices(
     override fun board(environmentId: String, threadId: String): StateFlow<Wave11FBoardBinding?> {
         val key = threadFlowKey(environmentId, threadId)
         val flow = boardFlows.computeIfAbsent(key) { MutableStateFlow(null) }
-        if (flow.value == null && boardDiscoveryStarted.add(key)) {
+        if (!closed && flow.value == null && boardDiscoveryStarted.add(key)) {
             val rpc = liveRpc
             if (rpc != null) {
                 val target = decodeWave11FRemoteTarget(

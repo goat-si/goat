@@ -333,19 +333,19 @@ class SharedPreferencesPullRequestListPreferencesStore(
             withContext(ioDispatcher) {
                 val encoded = PullRequestListPreferencesCodec.encode(preferences, views)
                 prefs.edit().putString(KEY_PAYLOAD, encoded).apply()
+                overflowTail = nextOverflow
+                _state.value = PullRequestListPreferencesState(
+                    preferences = preferences,
+                    savedViews = nextVisible,
+                    savedViewsStatus = status,
+                    ready = true,
+                )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             return Result.failure(e)
         }
-        overflowTail = nextOverflow
-        _state.value = PullRequestListPreferencesState(
-            preferences = preferences,
-            savedViews = nextVisible,
-            savedViewsStatus = status,
-            ready = true,
-        )
         return Result.success(Unit)
     }
 

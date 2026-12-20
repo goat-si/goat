@@ -222,12 +222,14 @@ class Beta9LibArtPrsLiveFixesTest {
         }
         assertTrue("Zero RPCs may hit remote non-Hub hosts: ${bridge.sentRpcs.map { it.method }}", bridge.sentRpcs.isEmpty())
 
+        var firstResult: CoreValueResult<*>? = null
         val firstCall = launch {
-            assertTrue(clients.listWebhookDeliveries(hubEnvId, "sched-1") is CoreValueResult.Failure)
+            firstResult = clients.listWebhookDeliveries(hubEnvId, "sched-1")
         }
         runCurrent()
         assertEquals(1, bridge.sentRpcs.size)
         val sent = bridge.sentRpcs.single()
+        // Real Rust host denial wire shape (phone_denial.rs + command_types.rs): permission_denied + phone connection message.
         bridge.emitChange(
             NativeClientChange(
                 revision = 2L,
@@ -236,12 +238,15 @@ class Beta9LibArtPrsLiveFixesTest {
                 requestId = sent.requestId,
                 method = sent.method,
                 ok = false,
-                errorCodeText = "local_ui_only",
-                errorMessage = "This action is only available on GOAT Desktop.",
+                errorCodeText = "permission_denied",
+                errorMessage = "this command is not allowed on a phone connection",
             ),
         )
         runCurrent()
         firstCall.join()
+        assertTrue(firstResult is CoreValueResult.Failure)
+        assertEquals("local_ui_only", (firstResult as CoreValueResult.Failure).errorCode)
+        assertTrue((firstResult as CoreValueResult.Failure).isUnavailable)
 
         listOf(
             clients.replayWebhookDelivery(hubEnvId, "sched-1", "del-1"),
@@ -422,6 +427,14 @@ class Beta9LibArtPrsLiveFixesTest {
 
         controller.open(file); runCurrent()
         assertTrue(controller.reader is MemoryReader.Loading)
+        // Reloading while readJob is in flight must bump readerRevision so cancelled readJob never overwrites Loading with Error.
+        failList = false
+        controller.load(); runCurrent()
+        assertTrue("Reload while readJob in flight must settle to Ready, got ${controller.reader}", controller.reader is MemoryReader.Ready)
+
+        failList = true
+        controller.open(file); runCurrent()
+        assertTrue(controller.reader is MemoryReader.Loading)
         controller.cancel(); runCurrent()
         assertFalse("Reader must not remain stuck Loading after cancel()", controller.reader is MemoryReader.Loading)
     }
@@ -478,6 +491,25 @@ class Beta9LibArtPrsLiveFixesTest {
         createGate.complete(HostCallResult.Failure(HostCallError(code = "local_ui_only", message = "Desktop only")))
         advanceUntilIdle()
         assertFalse("actionBusy must clear even when cache.current() turns false", controller.uiState.value.actionBusy)
+
+        // P1-2: refreshList() bumping openSeq while a mutation is in flight must clear actionBusy immediately.
+        currentFlag.set(true)
+        val refreshGate = CompletableDeferred<HostCallResult<ArtifactWrite>>()
+        val refreshHost = object : GoatRichContentHost, ArtifactParityHost {
+            override suspend fun listArtifacts(environmentId: String) = HostCallResult.Success(ArtifactListRead(listOf(rec), complete = true))
+            override suspend fun createArtifact(environmentId: String, title: String, kind: String, text: String, threadId: String?, projectId: String?) = refreshGate.await()
+            override suspend fun updateArtifact(environmentId: String, artifactId: String, expectedVersion: Int, text: String) = HostCallResult.Failure(HostCallError(code = "not_attached"))
+            override suspend fun promoteArtifact(environmentId: String, threadId: String, path: String, title: String?, kind: String?) = HostCallResult.Failure(HostCallError(code = "not_attached"))
+            override suspend fun saveArtifactToWorkspace(environmentId: String, artifactId: String, version: Int, threadId: String, path: String, overwrite: Boolean) = HostCallResult.Failure(HostCallError(code = "local_ui_only"))
+        }
+        val refreshCtrl = ArtifactsController(refreshHost, "env-1", cache, this, StubArtifactStrings, dispatcher)
+        refreshCtrl.createArtifact("Draft2", "markdown", "hi"); runCurrent()
+        assertTrue(refreshCtrl.uiState.value.actionBusy)
+        refreshCtrl.refreshList(connected = true); advanceUntilIdle()
+        assertFalse("refreshList must clear actionBusy when bumping openSeq", refreshCtrl.uiState.value.actionBusy)
+        refreshGate.complete(HostCallResult.Failure(HostCallError(code = "internal")))
+        advanceUntilIdle()
+        assertFalse(refreshCtrl.uiState.value.actionBusy)
     }
 
     // ---- P1: PullRequestDetailViewModel try/finally clearing loading/busy flags ----
