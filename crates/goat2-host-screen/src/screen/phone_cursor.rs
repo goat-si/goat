@@ -115,7 +115,9 @@ pub(crate) fn hide_reason_for_error_code(code: &str) -> Option<(CursorHideReason
         | "secure_field_requires_fill_secret"
         | "wait_auth_pending"
         | "wait_inconclusive" => Some((CursorHideReason::Private, true)),
-        "device_locked" => Some((CursorHideReason::ScreenLocked, true)),
+        "device_locked" | "device_lock_state_unknown" => {
+            Some((CursorHideReason::ScreenLocked, true))
+        }
         "human_input_active"
         | "control_paused"
         | "device_paused"

@@ -23,7 +23,7 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 ## Excluded apps and protected surfaces (OS & guard stops)
 
-- Never attempt to bind or control excluded apps: OS settings/security panels, credential stores and password managers (1Password, Bitwarden, KeePassXC, LastPass, Dashlane, NordPass, Proton Pass, Keychain Access, Passwords), authentication/lock-screen agents, or GOAT itself. Requests targeting excluded apps are always refused (`app_excluded` / `permission_denied`); ask the person to perform those actions directly.
+- Never attempt to bind or control excluded apps: OS settings/security panels, credential stores and password managers (1Password, Bitwarden, KeePassXC, LastPass, Dashlane, NordPass, Proton Pass, Keychain Access, Passwords), authentication/lock-screen agents, or GOAT itself. The driver enforces a hard denylist (`computer_denylist_refused` -> `app_excluded`, Tier 1 HardBlock) that refuses capture, accessibility, and input on password managers, keychains, and OS security/privacy surfaces before dispatch (`nothingSent: true`); stop and ask the person to perform those actions directly.
 
 ## L3 App-class playbooks
 
@@ -112,7 +112,8 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 - Modifiers: `cmd` / `command` is Command and `alt` / `option` is Option.
 - Tier 1 permissions: Accessibility and Screen Recording must be granted by the person at the Mac; if `accessibility_denied`, `screen_recording_denied`, or `permission_denied` occurs, name the missing permission and stop (AppleScript or shell commands are no substitute).
 - Only the person can answer a macOS Automation prompt (`automation_denied`, `automation_not_allowed`, or `automation_pending`); tell the person which app requested access, wait until they allow it, and observe before retrying.
-- Minimized windows and windows on another Space may be unavailable or stale (covered/background Chromium/Electron windows can update their title/URL while `AXWebArea` stops painting until brought to front via `await app.bringToFront()` or uncovered by the user — do not repeat error-free actions while a refresh notice is deferred); call `screen.discover()` to check `windowId` and ask before moving windows across Spaces.
+- Escape killswitch: a physical Escape press cancels active input with `input_cancelled` / `stopped_by_person` (Tier 1 stop — ends computer use for the turn; never triggered by synthetic Esc).
+- Minimized windows and windows on another Space may be unavailable or stale (covered/background Chromium/Electron windows can update their title/URL while `AXWebArea` stops painting until brought to front via `await app.bringToFront()` or uncovered by the user — do not repeat error-free actions while a refresh notice is deferred; never send `SIGUSR1` or attach debug probing to Electron apps); call `screen.discover()` to check `windowId` and ask before moving windows across Spaces.
 - Pop-up buttons (`AXPopUpButton`): set macOS pop-up buttons via `await app.setValue(target, value)` rather than clicking them open in background apps (opening a native pop-up menu in the background steals focus or fails).
 - Windowless running apps (`TextEdit`, `Preview`, `Finder`): when the app is running with no open window, invoke `await app.menu(["File", "New"])` (or `["File", "New Finder Window"]` in Finder) to open a document window cleanly.
 - Quit apps you launched normally via `app.menu(...)` or `cmd+q` before asking for help with an unresponsive app. A background app (seen with Calculator and KakaoTalk) can refuse both with `window_not_key`; call `await app.bringToFront()`, quit, then `await app.endForeground()`, or tell the person the app is still open.
@@ -133,6 +134,7 @@ Runtime patterns and per-app notes for driving admitted desktop application wind
 
 - Modifiers: `ctrl` is Control and `alt` is Alt (never send `cmd` or `option`).
 - X11 vs Wayland: X11 sessions support direct capture and input cleanly. On Wayland, the person must approve screen capture and input through the desktop portal (`xdg-desktop-portal` ScreenCast / RemoteDesktop — Tier 1 hard-block); report missing portal consent and never try to bypass it.
+- Wayland compositors & Hyprland ABI: native Wayland IPC supports Sway, Hyprland, niri, and Umbriel (`UMBRIEL_SOCKET`). On Hyprland `>= 0.57`, `linux_hyprland_plugin_abi` / `linux-hyprland-plugin-abi` indicates a plugin ABI mismatch (legacy `CWindow::getPID` was removed in favor of `window->backend().pid()`): treat it as a non-blocking advisory / Tier 2 refusal — report that the Hyprland plugin needs rebuilding for `>= 0.57`, while continuing via AT-SPI or `await app.bringToFront()` when permitted.
 - AT-SPI2 availability: without AT-SPI, the accessibility tree is unavailable and only screenshots, pointer clicks (`[x, y]` from a fresh screenshot with proven window geometry), and keyboard actions can run.
 - `background_unavailable`: when a Linux compositor/toolkit refuses background delivery, treat it as a Tier 2 operational refusal — do not stop; adapt using `await app.bringToFront()` (releasing with `await app.endForeground()`; never `click(t, { foreground: true })`) when permitted, or request `foreground: true` via `computer_use.request` if strict guards require it.
 <!-- os:linux:end -->

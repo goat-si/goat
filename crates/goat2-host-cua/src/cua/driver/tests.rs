@@ -3917,3 +3917,30 @@ async fn manifest_hot_reload_is_version_gated_and_updates_manifest_text_and_sha_
     assert!(!driver.reload_capability_manifest(&updated).unwrap());
     task.abort();
 }
+
+#[test]
+fn umbriel_socket_passes_through_and_hydrates_from_systemd() {
+    let host = [
+        ("UMBRIEL_SOCKET", "/run/user/1000/umbriel.sock"),
+        ("UNRELATED_SECRET", "drop-me"),
+    ]
+    .map(|(k, v)| (k.to_owned(), v.to_owned()));
+    let env = launch().environment(host);
+    let get = |name: &str| env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str());
+    assert_eq!(get("UMBRIEL_SOCKET"), Some("/run/user/1000/umbriel.sock"));
+    assert_eq!(get("UNRELATED_SECRET"), None);
+
+    let mut hydrated = Vec::new();
+    merge_linux_systemd_display_env(
+        &mut hydrated,
+        "UMBRIEL_SOCKET=/run/user/1000/umbriel.sock\nSECRET_KEY=never\n",
+    );
+    assert_eq!(
+        hydrated
+            .iter()
+            .find(|(k, _)| k == "UMBRIEL_SOCKET")
+            .map(|(_, v)| v.as_str()),
+        Some("/run/user/1000/umbriel.sock")
+    );
+    assert!(hydrated.iter().all(|(k, _)| k != "SECRET_KEY"));
+}

@@ -473,3 +473,241 @@ fn find_device_match_handles_android_prefix_and_adb_discovery_errors() {
             .contains("adb start-server")
     );
 }
+
+#[test]
+fn alpha18_to_20_refusal_codes_never_collapse_to_generic_phone_refused_or_policy_denied() {
+    let cases: &[(&str, &str)] = &[
+        ("input_injector_busy", "input_injector_busy"),
+        ("input_injector_unavailable", "input_injector_unavailable"),
+        ("hid_unavailable", "hid_unavailable"),
+        ("developer_mode_required", "developer_mode_disabled"),
+        ("tunnel_unavailable", "tunnel_unavailable"),
+        ("accessibility_unavailable", "accessibility_unavailable"),
+        ("screen_capture_unavailable", "screen_capture_unavailable"),
+        ("dex_not_bundled", "dex_not_bundled"),
+        ("screenshot_consent", "screenshot_consent"),
+        ("surface_metadata_invalid", "surface_metadata_invalid"),
+        ("coord_space_uncalibrated", "coord_space_uncalibrated"),
+        ("scroll_not_found", "scroll_not_found"),
+        ("scroll_max_swipes_reached", "scroll_max_swipes_reached"),
+        ("scroll_at_edge", "scroll_at_edge"),
+        (
+            "scroll_keyboard_occludes_surface",
+            "scroll_keyboard_occludes_surface",
+        ),
+        ("operator_only", "operator_only"),
+        ("ax_timeout", "ax_timeout"),
+        ("device_locked", "device_locked"),
+        ("device_lock_state_unknown", "device_locked"),
+        ("secure_screen_active", "secure_screen_detected"),
+        ("foreground_unknown", "foreground_app_unknown"),
+        ("active_call_in_progress", "incoming_call_active"),
+        ("target_obscured_by_ime", "target_obscured_by_ime"),
+        ("driver_not_sent", "driver_not_sent"),
+        ("input_gesture_cancelled", "input_gesture_cancelled"),
+        ("target_not_visible", "target_not_visible"),
+        ("occluded_by_higher_window", "occluded_by_higher_window"),
+        ("stale_node", "stale_node"),
+        ("target_node_not_found", "target_node_not_found"),
+        (
+            "ambiguous_after_ax_reconnect",
+            "ambiguous_after_ax_reconnect",
+        ),
+    ];
+
+    for &(raw_code, expected_code) in cases {
+        let detail = json!({ "code": raw_code, "reason": "private internal detail" });
+        for err in [
+            map_adapter_error(&denied(raw_code), Effect::NotSent),
+            map_receipt(receipt(raw_code, detail.clone()), false).unwrap_err(),
+            map_receipt(receipt("policy_denied", detail), false).unwrap_err(),
+        ] {
+            assert_eq!(
+                err.code(),
+                expected_code,
+                "code mismatch for {raw_code}: got {err:?}"
+            );
+            assert_ne!(err.code(), "phone_refused", "{raw_code} collapsed");
+            assert_ne!(err.code(), "policy_denied", "{raw_code} collapsed");
+            assert_eq!(err.effect(), Effect::NotSent);
+            assert!(err.nothing_sent());
+            assert!(
+                err.next_step().is_some(),
+                "missing next_step for {raw_code}"
+            );
+            assert!(
+                !format!("{err:?}").contains("private"),
+                "leaked private detail for {raw_code}"
+            );
+        }
+    }
+
+    // AdapterError::Busy for input_injector_busy must preserve input_injector_busy (not device_busy).
+    let busy_err = map_adapter_error(
+        &AdapterError::Busy {
+            code: "input_injector_busy".into(),
+            reason: "HID queue full".into(),
+        },
+        Effect::NotSent,
+    );
+    assert_eq!(busy_err.code(), "input_injector_busy");
+    assert_eq!(busy_err.effect(), Effect::NotSent);
+    assert!(busy_err.nothing_sent());
+
+    // paste_permission_prompt_detected is preserved on explicit NotSent receipts.
+    let paste_not_sent =
+        map_receipt(receipt("paste_permission_prompt_detected", json!({})), true).unwrap_err();
+    assert_eq!(paste_not_sent.code(), "paste_permission_prompt_detected");
+    assert_eq!(paste_not_sent.effect(), Effect::NotSent);
+    assert!(paste_not_sent.nothing_sent());
+}
+
+#[test]
+fn driver_not_sent_receipt_extracts_allowlisted_driver_diagnostics_and_rejects_untrusted() {
+    let cases: &[(Value, &str)] = &[
+        (
+            json!({ "driverDiagnostics": { "detail": "input_injector_busy" } }),
+            "input_injector_busy",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "input_injector_unavailable" } }),
+            "input_injector_unavailable",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "input_gesture_cancelled" } }),
+            "input_gesture_cancelled",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "stale_node" } }),
+            "stale_node",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "target_node_not_found" } }),
+            "target_node_not_found",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "target_not_visible" } }),
+            "target_not_visible",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "occluded_by_higher_window" } }),
+            "occluded_by_higher_window",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "ambiguous_after_ax_reconnect" } }),
+            "ambiguous_after_ax_reconnect",
+        ),
+        (
+            json!({ "driver_diagnostics": { "detail": "action_refused", "reason": "previous_gesture_still_in_flight" } }),
+            "input_injector_busy",
+        ),
+        (
+            json!({ "driver_diagnostics": { "detail": "action_refused", "reason": "gesture_cancelled_before_start" } }),
+            "input_gesture_cancelled",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "node_key_not_found" } }),
+            "target_node_not_found",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "action_refused", "reason": "recycled_view_identity_mismatch" } }),
+            "stale_node",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "action_refused" } }),
+            "driver_not_sent",
+        ),
+        (
+            json!({ "driverDiagnostics": { "detail": "untrusted_secret_token", "reason": "leaked_password" } }),
+            "driver_not_sent",
+        ),
+    ];
+
+    for (detail, expected_code) in cases {
+        let err = map_receipt(receipt("driver_not_sent", detail.clone()), true).unwrap_err();
+        assert_eq!(
+            err.code(),
+            *expected_code,
+            "unexpected code for detail {detail}: {err:?}"
+        );
+        assert_eq!(err.effect(), Effect::NotSent);
+        assert!(err.nothing_sent());
+        assert!(!format!("{err:?}").contains("leaked_password"));
+        assert!(!format!("{err:?}").contains("untrusted_secret_token"));
+    }
+}
+
+#[test]
+fn cache_evicting_refusal_covers_secure_screen_active_and_device_lock_state_unknown() {
+    assert!(surface::is_cache_evicting_refusal(Some(
+        "secure_screen_active"
+    )));
+    assert!(surface::is_cache_evicting_refusal(Some(
+        "device_lock_state_unknown"
+    )));
+}
+
+#[test]
+fn effect_unknown_with_spoofed_driver_diagnostics_or_unknown_action_effect_stays_unknown_outcome() {
+    for (error_code, detail) in [
+        (
+            "unknown_action_effect",
+            json!({ "driverDiagnostics": { "detail": "input_injector_busy" } }),
+        ),
+        (
+            "driver_not_sent",
+            json!({ "driverDiagnostics": { "detail": "input_injector_busy" } }),
+        ),
+        ("paste_permission_prompt_detected", json!({})),
+    ] {
+        let rec = CommandReceipt {
+            verdict: CommandVerdict::Refused,
+            effect: ActionEffect::Unknown,
+            snapshot_id: None,
+            error_code: Some(error_code.into()),
+            nothing_sent: false,
+            detail,
+        };
+        let err = map_receipt(rec, true).unwrap_err();
+        assert_eq!(
+            err.code(),
+            "unknown_outcome",
+            "Effect::Unknown with {error_code} MUST stay unknown_outcome, got {err:?}"
+        );
+        assert_eq!(err.effect(), Effect::Unknown);
+        assert!(err.may_have_landed());
+        assert!(!err.nothing_sent());
+    }
+}
+
+#[test]
+fn confirmed_observe_receipt_preserves_structured_diagnostic_fields() {
+    let rec = CommandReceipt {
+        verdict: CommandVerdict::Confirmed,
+        effect: ActionEffect::Done,
+        snapshot_id: Some(SnapshotId::new("snap-diag-1").unwrap()),
+        error_code: None,
+        nothing_sent: false,
+        detail: json!({
+            "snapshotId": "snap-diag-1",
+            "locked": false,
+            "secureScreenDetected": false,
+            "privacyCurtainActive": false,
+            "driverDiagnostics": { "backend": "coredevice", "tunnelRttMs": 8 },
+            "curtainTrigger": "none",
+            "clearCondition": "none",
+            "lockStateSignals": { "hidLock": false, "springboard": "unlocked" },
+            "curtainSignals": { "flagSecureAllowedByHost": true }
+        }),
+    };
+    let reply = map_receipt(rec, false).expect("confirmed observe receipt");
+    assert_eq!(reply.effect, Effect::NotSent);
+    assert_eq!(reply.value["driverDiagnostics"]["backend"], "coredevice");
+    assert_eq!(reply.value["curtainTrigger"], "none");
+    assert_eq!(reply.value["clearCondition"], "none");
+    assert_eq!(reply.value["lockStateSignals"]["springboard"], "unlocked");
+    assert_eq!(
+        reply.value["curtainSignals"]["flagSecureAllowedByHost"],
+        true
+    );
+}
