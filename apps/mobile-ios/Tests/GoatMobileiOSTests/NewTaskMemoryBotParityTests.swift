@@ -96,6 +96,10 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
     }
 
     func testNoteCreationRespectsAccessAndHubBoundaries() {
+        let machines = PreviewGoatCoreFixtures.sampleMachines
+        XCTAssertFalse(machines.isEmpty)
+        XCTAssertTrue(NotesRouteScreen.makeHubs(from: machines, client: PreviewGoatCoreClient()).allSatisfy(\.canEdit))
+        XCTAssertFalse(NotesRouteScreen.makeHubs(from: machines, client: UnconfiguredGoatCoreClient()).contains(where: \.canEdit))
         let vm = NotesRouteViewModel(hubs: [
             NotesHubOption(id: "a", label: "First"),
             NotesHubOption(id: "b", label: "Second", canEdit: false)

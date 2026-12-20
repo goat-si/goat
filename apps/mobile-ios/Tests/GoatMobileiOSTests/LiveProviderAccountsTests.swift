@@ -44,6 +44,8 @@ struct LiveProviderAccountsTests: Sendable {
         #expect(client.canLoadProviderAccounts)
         let value = try await client.loadProviderAccounts(environmentID: "mac")
         #expect(value.id == "mac")
+        // A live catalog does not establish server-version compatibility for machine sign-in.
+        #expect(value.isOutdated == nil)
         #expect(value.canManageProviders)
         #expect(value.providers.first?.email == "user@example.org")
         #expect(value.providers.first?.status == "ready")

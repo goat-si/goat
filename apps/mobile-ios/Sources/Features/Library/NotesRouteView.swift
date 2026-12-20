@@ -31,7 +31,7 @@ public struct NotesRouteView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("New notes stay in this screen until you leave. They are not saved or synced.")
+                Text(viewModel.selectedHub?.canEdit == true ? "Drafts last until you leave this screen. They are not synced." : "Select a hub to check note access.")
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -325,7 +325,7 @@ public struct NotesRouteScreen: View {
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
-        _viewModel = State(initialValue: NotesRouteViewModel(hubs: Self.makeHubs(from: workspace.snapshot?.machines ?? [])))
+        _viewModel = State(initialValue: NotesRouteViewModel(hubs: Self.makeHubs(from: workspace.snapshot?.machines ?? [], client: workspace.client)))
     }
 
     public var body: some View {
@@ -346,7 +346,7 @@ public struct NotesRouteScreen: View {
             }
         }
         .onChange(of: workspace.snapshot?.machines) { _, machines in
-            viewModel.hubs = Self.makeHubs(from: machines ?? [])
+            viewModel.hubs = Self.makeHubs(from: machines ?? [], client: workspace.client)
             if viewModel.selectedHub == nil {
                 draftDetail = nil
                 if let first = viewModel.hubs.first { viewModel.selectHub(first.id) }
@@ -354,13 +354,14 @@ public struct NotesRouteScreen: View {
         }
     }
 
-    private static func makeHubs(from machines: [MachineSummary]) -> [NotesHubOption] {
+    // Live machine summaries do not grant notes:write. Only the preview client offers session drafts.
+    static func makeHubs(from machines: [MachineSummary], client: any GoatCoreClientProtocol) -> [NotesHubOption] {
         machines.map { machine in
             NotesHubOption(
                 id: machine.id,
                 label: machine.name,
                 isConnected: LibraryTabModel.isConnected(machine),
-                canEdit: true
+                canEdit: client is PreviewGoatCoreClient
             )
         }
     }

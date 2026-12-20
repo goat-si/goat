@@ -225,6 +225,11 @@ public struct ThreadComposerBarView: View {
                 liveReconnectStartedAt: viewModel.liveReconnectStartedAt
             )
             ComposerDictationStatusRow(voice: voice)
+            if viewModel.awaitingQuestionAnswer && !viewModel.isComposerSlotHidden && !viewModel.draftText.isEmpty {
+                Text("Answer the question above before sending feedback.")
+                    .font(GoatTokens.Typography.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
 
             composerCapsule
                 .animation(.snappy(duration: 0.18), value: layoutMode)
