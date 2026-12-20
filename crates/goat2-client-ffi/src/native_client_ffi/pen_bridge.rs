@@ -11,7 +11,9 @@ use std::sync::{Arc, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::pen_transport_ffi::{PenCloseEvent, PenListenerError, PenPathKind, PenSocketListener};
-use crate::supervisor_ffi::{FfiSupervisorCommand, FfiSupervisorEvictionReason};
+use crate::supervisor_ffi::{
+    FfiSupervisorCommand, FfiSupervisorEvictionReason, FfiSupervisorFreezeReason,
+};
 
 use super::pipeline::MegazordInner;
 
@@ -194,13 +196,20 @@ fn execute_close_socket_command(
 
 /// True for stale background close/freeze directives that must be discarded whenever a newer
 /// lifecycle transition has already superseded the quiesce epoch.
+///
+/// Mirrors `ConnectionGovernor`'s `is_stale_background_command`: preserves non-background freeze
+/// reasons (`HiddenTab`, `BackgroundSurface`) so a hidden tab or background surface never loses
+/// its freeze directive across a rapid quiesce/resume cycle.
 pub(crate) fn is_stale_quiesce_command(cmd: &FfiSupervisorCommand) -> bool {
     matches!(
         cmd,
         FfiSupervisorCommand::CloseSocket {
             reason: FfiSupervisorEvictionReason::Background,
             ..
-        } | FfiSupervisorCommand::FreezeSubscriptions { .. }
+        } | FfiSupervisorCommand::FreezeSubscriptions {
+            reason: FfiSupervisorFreezeReason::AppBackground
+                | FfiSupervisorFreezeReason::AppResigning,
+        }
     )
 }
 
@@ -250,7 +259,16 @@ pub(crate) fn pump_quiesce_close_commands_internal(
             }
             FfiSupervisorCommand::FreezeSubscriptions { .. }
             | FfiSupervisorCommand::UnfreezeSubscriptions => {
-                if let Ok(mut guard) = inner.lock_runtime() {
+                if is_stale_quiesce_command(&cmd) {
+                    // Serialize under `self.lifecycle` -> `self.runtime` checked against `epoch`
+                    // so a racing `resume_writes_internal` purge can NEVER be followed by a late
+                    // stale `FreezeSubscriptions { AppBackground | AppResigning }` push.
+                    let _ = inner.apply_if_epoch_current(epoch, false, || {
+                        let mut guard = inner.lock_runtime()?;
+                        guard.push_deferred_supervisor_command(cmd);
+                        Ok(())
+                    });
+                } else if let Ok(mut guard) = inner.lock_runtime() {
                     guard.push_deferred_supervisor_command(cmd);
                 }
             }
@@ -547,6 +565,50 @@ mod tests {
                 .iter()
                 .any(|c| matches!(c, FfiSupervisorCommand::UnfreezeSubscriptions)),
             "non-stale UnfreezeSubscriptions must still be deferred when !epoch_current: {deferred2:?}"
+        );
+
+        // 4. Non-background FreezeSubscriptions (HiddenTab) MUST also survive `!epoch_current`
+        //    so a hidden tab never loses its freeze directive across a quiesce/resume race.
+        let _ = inner.drain_changes_internal(0).expect("rearm wake 2");
+        {
+            let mut guard = inner.lock_runtime().expect("runtime");
+            guard.deferred_supervisor_commands.clear();
+        }
+        let t3 = inner
+            .supervisor
+            .request_connect("env-trigger".into(), vec![], 4_000)
+            .expect("dial trigger 3");
+        let _ = inner
+            .supervisor
+            .on_socket_connected("env-trigger".into(), t3[0].clone(), Some(10), 4_050)
+            .expect("conn trigger 3");
+        let _ = inner.supervisor.take_commands().expect("clear dial 3");
+        inner
+            .supervisor
+            .request_disconnect("env-trigger".into())
+            .expect("disc trigger 3");
+        inner.supervisor.set_tab_visible(false).expect("hide tab 2");
+
+        let epoch3 = inner.lifecycle_epoch.load(Ordering::SeqCst);
+        pump_quiesce_close_commands_internal(&inner, epoch3, 4_100).expect("pump quiesce 3");
+        assert_ne!(inner.lifecycle_epoch.load(Ordering::SeqCst), epoch3);
+
+        let deferred3 = {
+            let guard = inner.lock_runtime().expect("runtime");
+            guard
+                .deferred_supervisor_commands
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        assert!(
+            deferred3.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::HiddenTab
+                }
+            )),
+            "HiddenTab FreezeSubscriptions must be preserved when !epoch_current: {deferred3:?}"
         );
     }
 

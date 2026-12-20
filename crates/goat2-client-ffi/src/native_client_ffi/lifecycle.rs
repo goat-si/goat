@@ -55,7 +55,7 @@ impl MegazordInner {
     ///
     /// Callers MUST ONLY run lightweight, non-blocking operations inside `f` (never SQLite drains,
     /// `pen.shutdown()`, or any call that can invoke foreign UniFFI listeners).
-    fn apply_if_epoch_current<F>(
+    pub(crate) fn apply_if_epoch_current<F>(
         &self,
         epoch: u64,
         reject_shutdown: bool,
@@ -801,5 +801,53 @@ mod tests {
                 "iter {iter}: runtime.is_foreground ({is_fg}) diverged from winning epoch (resumed={resumed_won})"
             );
         }
+    }
+
+    #[test]
+    fn r_p1_10_resume_preserves_deferred_hidden_tab_freeze_while_purging_app_background_freeze() {
+        use crate::supervisor_ffi::FfiSupervisorFreezeReason;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conv_path = dir.path().join("lifecycle_hidden_tab.sqlite");
+        let inner = MegazordInner::new(default_native_client_config(
+            conv_path.to_string_lossy().into_owned(),
+        ))
+        .expect("inner");
+
+        // Hide tab (emits FreezeSubscriptions { HiddenTab }), then quiesce (moves HiddenTab into
+        // deferred_supervisor_commands) and resume_writes.
+        inner.supervisor.set_tab_visible(false).expect("hide tab");
+        let _ = inner
+            .quiesce_and_close_internal(20, 1_000)
+            .expect("quiesce");
+        // Also inject a stale AppBackground freeze alongside HiddenTab to prove selective purge.
+        {
+            let mut guard = inner.lock_runtime().expect("runtime");
+            guard.push_deferred_supervisor_command(FfiSupervisorCommand::FreezeSubscriptions {
+                reason: FfiSupervisorFreezeReason::AppBackground,
+            });
+        }
+
+        let _ = inner.resume_writes_internal(2_000).expect("resume");
+        let pumped = pump_supervisor_commands_internal(&inner, 2_100).expect("pump");
+        assert!(
+            pumped.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::HiddenTab
+                }
+            )),
+            "HiddenTab FreezeSubscriptions must survive resume_writes: {pumped:?}"
+        );
+        assert!(
+            !pumped.iter().any(|c| matches!(
+                c,
+                FfiSupervisorCommand::FreezeSubscriptions {
+                    reason: FfiSupervisorFreezeReason::AppBackground
+                        | FfiSupervisorFreezeReason::AppResigning
+                }
+            )),
+            "AppBackground/AppResigning FreezeSubscriptions must be purged on resume_writes: {pumped:?}"
+        );
     }
 }

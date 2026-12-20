@@ -6,9 +6,9 @@ use super::{
     CatalogHostInput, ConnectionStatus, ConnectionSupervisor, DIRECT_SOCKET_RELAY_IDLE_CLOSE_MS,
     DrainState, GovernorHostState, HostRole, KEEPALIVE_ACTIVE_INTERVAL_MS,
     KEEPALIVE_MOBILE_QUIET_INTERVAL_MS, KEEPALIVE_PONG_TIMEOUT_MS, MachineConnectionKind,
-    PeerReachability, QUIET_RESUME_MS, RoutePreference, SocketEventDisposition,
-    SocketEvictionReason, SubscriptionFreezeReason, SupervisorCommand, SupervisorConfig,
-    SupervisorEvent,
+    PeerReachability, QUIET_RESUME_MS, RouteCandidate, RouteKind, RoutePreference,
+    STICKY_WINNER_HYSTERESIS_MS, SocketEventDisposition, SocketEvictionReason,
+    SubscriptionFreezeReason, SupervisorCommand, SupervisorConfig, SupervisorEvent,
 };
 
 fn host(id: &str) -> CatalogHostInput {
@@ -374,4 +374,105 @@ fn r_p1_12_probe_socket_on_quiet_resume_arms_pong_timeout_and_short_interval_doe
             reason: SocketEvictionReason::KeepaliveTimeout,
         } if environment_id == "home" && socket_id == &hb[0]
     )));
+
+    // 4. Post-KeepaliveTimeout backoff automatically redials a fresh socket when retry_at_ms elapses.
+    let retry_at = match sup_bg.host_state("home") {
+        GovernorHostState::Backoff { retry_at_ms, .. } => retry_at_ms,
+        other => panic!("expected Backoff after KeepaliveTimeout, got {other:?}"),
+    };
+    sup_bg.tick(retry_at);
+    assert!(
+        sup_bg.take_commands().iter().any(|c| matches!(
+            c,
+            SupervisorCommand::DialSocket { environment_id, .. } if environment_id == "home"
+        )),
+        "host must automatically redial after KeepaliveTimeout backoff expires"
+    );
+
+    // 5. Foregrounding -> Active must NOT extend ProbeSocket's awaiting_pong_deadline_ms.
+    let mut sup_fg = ConnectionSupervisor::with_default_config();
+    sup_fg.upsert_host(host("home")).expect("home");
+    let hfg = sup_fg.request_connect("home", vec![], 1_000).expect("home");
+    sup_fg.on_socket_connected("home", &hfg[0], Some(10), 1_050);
+    let _ = sup_fg.take_commands();
+
+    sup_fg.set_lifecycle_phase(AppLifecyclePhase::Background, 2_000);
+    let _ = sup_fg.take_commands();
+    let fg_at = 2_000 + QUIET_RESUME_MS + 1_000;
+    sup_fg.set_lifecycle_phase(AppLifecyclePhase::Foregrounding, fg_at);
+    let _ = sup_fg.take_commands();
+    // Active arrives 3s later; deadline MUST remain fg_at + 10_000 (not fg_at + 13_000).
+    sup_fg.set_lifecycle_phase(AppLifecyclePhase::Active, fg_at + 3_000);
+    let _ = sup_fg.take_commands();
+    sup_fg.tick(fg_at + KEEPALIVE_PONG_TIMEOUT_MS);
+    assert!(
+        sup_fg.take_commands().iter().any(|c| matches!(
+            c,
+            SupervisorCommand::CloseSocket {
+                environment_id,
+                socket_id,
+                reason: SocketEvictionReason::KeepaliveTimeout,
+            } if environment_id == "home" && socket_id == &hfg[0]
+        )),
+        "Foregrounding -> Active must not extend ProbeSocket pong deadline"
+    );
+
+    // 6. KeepaliveTimeout also cancels/closes an in-flight upgrade racer via absorb_effects.
+    let mut sup_upg = ConnectionSupervisor::with_default_config();
+    sup_upg.upsert_host(host("home")).expect("home");
+    let h_rel = sup_upg
+        .request_connect(
+            "home",
+            vec![RouteCandidate {
+                route_id: "relay".into(),
+                route_kind: RouteKind::PenRelay,
+                endpoint: "wss://relay.goat.si".into(),
+                rtt_estimate_ms: Some(40),
+            }],
+            1_000,
+        )
+        .expect("relay");
+    sup_upg.on_socket_connected("home", &h_rel[0], Some(40), 1_050);
+    let upg = sup_upg
+        .request_connect(
+            "home",
+            vec![RouteCandidate {
+                route_id: "lan".into(),
+                route_kind: RouteKind::DirectLan,
+                endpoint: "192.168.1.9:8443".into(),
+                rtt_estimate_ms: Some(5),
+            }],
+            1_050 + STICKY_WINNER_HYSTERESIS_MS + 100,
+        )
+        .expect("upgrade");
+    let _ = sup_upg.take_commands();
+
+    let ping_at = 1_050 + KEEPALIVE_MOBILE_QUIET_INTERVAL_MS;
+    sup_upg.tick(ping_at);
+    let _ = sup_upg.take_commands();
+    sup_upg.tick(ping_at + KEEPALIVE_PONG_TIMEOUT_MS);
+    let upg_cmds = sup_upg.take_commands();
+    assert!(
+        upg_cmds.iter().any(|c| matches!(
+            c,
+            SupervisorCommand::CloseSocket {
+                socket_id,
+                reason: SocketEvictionReason::KeepaliveTimeout,
+                ..
+            } if socket_id == &h_rel[0]
+        )),
+        "KeepaliveTimeout must close active socket: {upg_cmds:?}"
+    );
+    assert!(
+        upg_cmds.iter().any(|c| matches!(
+            c,
+            SupervisorCommand::CloseSocket {
+                socket_id,
+                reason: SocketEvictionReason::KeepaliveTimeout,
+                ..
+            } if socket_id == &upg[0]
+        )),
+        "KeepaliveTimeout must also close in-flight upgrade racer via absorb_effects: {upg_cmds:?}"
+    );
+    assert_eq!(sup_upg.active_socket_count(), 0);
 }

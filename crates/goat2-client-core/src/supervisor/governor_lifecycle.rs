@@ -190,6 +190,7 @@ impl ConnectionGovernor {
         self.slots.clear_host(environment_id);
         let is_bg = self.is_background_restricted();
         let entry = self.hosts.entry(environment_id.to_owned()).or_default();
+        entry.awaiting_pong_deadline_ms = None;
         let next_state = if entry.revoked || !entry.desired {
             GovernorHostState::Disconnected
         } else if is_bg {
