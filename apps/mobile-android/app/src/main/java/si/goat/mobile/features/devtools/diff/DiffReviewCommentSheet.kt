@@ -1,5 +1,8 @@
 package si.goat.mobile.features.devtools.diff
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -80,6 +83,9 @@ fun ReviewAddCommentSheetBody(
     allowGeneralComment: Boolean = false,
 ) {
     val colors = GoatTheme.colors
+    val closeLabel = stringResource(R.string.fleet_close)
+    val addCommentLabel = stringResource(R.string.review_inline_add_comment)
+    val commentLabel = stringResource(R.string.review_inline_comment)
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -99,7 +105,7 @@ fun ReviewAddCommentSheetBody(
                     .size(GoatLayout.MinTouchTarget)
                     .clip(CircleShape)
                     .clickable(role = Role.Button, onClick = onDismiss)
-                    .semantics { contentDescription = "Close" },
+                    .semantics { contentDescription = closeLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
@@ -110,7 +116,7 @@ fun ReviewAddCommentSheetBody(
                 }
             }
             Text(
-                text = "Add Comment",
+                text = addCommentLabel,
                 style = GoatType.HeaderTitle,
                 color = colors.foreground,
                 textAlign = TextAlign.Center,
@@ -131,12 +137,12 @@ fun ReviewAddCommentSheetBody(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "No selection",
+                        text = stringResource(R.string.review_inline_no_selection),
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
                         color = colors.foreground,
                     )
                     Text(
-                        text = "Select a diff line or range first.",
+                        text = stringResource(R.string.review_inline_select_line_first),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -198,7 +204,7 @@ fun ReviewAddCommentSheetBody(
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Comment",
+                    text = commentLabel,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
@@ -234,9 +240,9 @@ fun ReviewAddCommentSheetBody(
                     ),
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
-                        .semantics { contentDescription = "Comment" },
+                        .semantics { contentDescription = commentLabel },
                 ) {
-                    Text("Comment", style = MaterialTheme.typography.labelLarge)
+                    Text(commentLabel, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

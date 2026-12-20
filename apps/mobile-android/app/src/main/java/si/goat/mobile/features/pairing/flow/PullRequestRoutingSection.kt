@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pairing.flow
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -92,7 +95,7 @@ fun PullRequestRoutingSection(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = "Pull request routing",
+                text = stringResource(R.string.settings_suite_pull_request_routing),
                 style = PairingText.smMedium,
                 color = colors.foregroundMuted,
                 modifier = Modifier
@@ -118,6 +121,7 @@ fun PullRequestRoutingSection(
                     val disabled = !isReady || saving || !environment.pullRequestRoutingConfigurable
                     val subtitle = environment.displayUrl.trim().ifEmpty { "Saved environment" }
 
+                    val stateDesc = stringResource(if (isExpanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -125,7 +129,7 @@ fun PullRequestRoutingSection(
                                 .heightIn(min = GoatTokens.MinTouchTarget)
                                 .semantics {
                                     contentDescription = "${environment.label} pull request routing"
-                                    stateDescription = if (isExpanded) "Expanded" else "Collapsed"
+                                    stateDescription = stateDesc
                                 }
                                 .clickable(
                                     role = Role.Button,

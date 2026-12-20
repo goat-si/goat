@@ -1,5 +1,8 @@
 package si.goat.mobile.features.threads.newtask
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,9 +90,18 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
     val catalog by coreClient.newTaskCatalog.collectAsStateWithLifecycle()
     var discarding by remember { mutableStateOf<NewTaskDraftState?>(null) }
     if (pending.isNotEmpty()) {
+        val draftWord = stringResource(R.string.pr_status_draft)
+        val newThreadTitle = stringResource(R.string.action_new_thread)
         Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             pending.forEach { draft ->
-                val title = newTaskPendingDraftTitle(draft)
+                val rawTitle = newTaskPendingDraftTitle(draft)
+                val title = if (rawTitle == "New thread") newThreadTitle else rawTitle
+                val rawSubtitle = newTaskPendingDraftSubtitle(draft, catalog)
+                val subtitle = when {
+                    rawSubtitle == "Draft" -> draftWord
+                    rawSubtitle.startsWith("Draft · ") -> draftWord + rawSubtitle.removePrefix("Draft")
+                    else -> rawSubtitle
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -102,7 +114,7 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(title, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(newTaskPendingDraftSubtitle(draft, catalog), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { discarding = draft }, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
                         Icon(Icons.Rounded.Close, contentDescription = "Discard draft, $title", tint = colors.foregroundMuted, modifier = Modifier.size(18.dp))
@@ -112,11 +124,13 @@ fun NewTaskPendingDraftSection(coreClient: GoatCoreClient, pending: List<NewTask
         }
     }
     discarding?.let { draft ->
+        val cancelLabel = stringResource(R.string.bot_roster_cancel)
+        val discardLabel = stringResource(R.string.library_rn_bf5602410d695db3)
         NewTaskAlertDialog(
             NewTaskAlert(
                 title = "Discard draft?",
                 message = "“${newTaskPendingDraftTitle(draft)}” will be removed.",
-                buttons = listOf(NewTaskAlertButton("Cancel"), NewTaskAlertButton("Discard") { flow.store.remove(draft.requestId) }),
+                buttons = listOf(NewTaskAlertButton(cancelLabel), NewTaskAlertButton(discardLabel) { flow.store.remove(draft.requestId) }),
             ),
         ) { discarding = null }
     }

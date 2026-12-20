@@ -136,6 +136,7 @@ internal class LiveGoatCoreClientRuntime(
         onPhoneHelloConnected = ::handlePhoneHelloConnected,
         onFleetUpdated = ::rebuildHostList,
         onThreadReset = { scopedId -> oldestLoadedSeqByThread.remove(scopedId) },
+        pairedHostsProvider = allHostsProvider,
         clockMs = clockMs,
         coalesceScope = scope,
         coalesceYieldOnly = isTestDispatcher(ioDispatcher),
@@ -198,6 +199,7 @@ internal class LiveGoatCoreClientRuntime(
         reconnect.markUserDisconnected(environmentId)
         managedHosts.add(environmentId)
         val attached = removeAttachedSocket(environmentId)
+        frames.onEnvironmentDisconnected(environmentId)
         rpcCoordinator.onSocketClosed(environmentId, attached?.socketId.orEmpty(), closeCode = 1000)
         rpcCoordinator.clearEnvironmentSubscriptions(environmentId)
         pendingSockets.remove(environmentId)?.let { bridge.closePenSocket(it, 1000, "user_disconnect") }
@@ -231,8 +233,11 @@ internal class LiveGoatCoreClientRuntime(
         targetEnvironmentId: String?,
         remoteMachineNodeId: String? = null,
         remoteMachineName: String? = null,
+        wireRemoteMachineNodeId: String? = null,
     ): Pair<String?, JSONObject?> =
-        LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName)
+        LiveGoatCoreClientRuntimeRouting.resolveTransportAndMachine(
+            this, targetEnvironmentId, remoteMachineNodeId, remoteMachineName, wireRemoteMachineNodeId,
+        )
 
     fun probeConnectedSocketsOnForeground(probeTimeoutMs: Long = DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS) =
         LiveGoatCoreClientRuntimeRouting.probeConnectedSocketsOnForeground(this, probeTimeoutMs)
@@ -493,7 +498,15 @@ internal class LiveGoatCoreClientRuntime(
         cursor: String? = null,
     ): String? {
         val attached = resolveAttachedSocket(environmentId) ?: return null
-        val paramsStr = params?.toString()
+        val sanitizedParams = if (topic == LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS && !cursor.isNullOrBlank()) {
+            LiveGoatCoreClientRuntimeRouting.buildSubscribeCardsParams(
+                cursor = cursor,
+                existingParamsJson = params?.toString(),
+            )
+        } else {
+            params
+        }
+        val paramsStr = sanitizedParams?.toString()
         val registered = rpcCoordinator.registerSubscription(
             scopeId = scopeId,
             environmentId = attached.environmentId,

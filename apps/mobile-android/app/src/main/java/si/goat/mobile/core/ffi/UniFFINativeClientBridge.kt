@@ -22,12 +22,10 @@ import si.goat.mobile.core.models.GoatCoreLog
 import si.goat.mobile.core.storage.SQLiteCatalogMetadataProvider
 import si.goat.mobile.core.transport.PenChannel
 import java.io.File
-import java.lang.reflect.Proxy
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -91,30 +89,8 @@ class UniFFINativeClientBridge private constructor(
         socketCloseDetailListener = listener
     }
 
-    override fun subscribeWake(onWake: (revision: Long, pendingChanges: Long) -> Unit): Long {
-        val listenerInterface = requireClass("$PKG.NativeClientWakeListener")
-        val proxy = Proxy.newProxyInstance(
-            listenerInterface.classLoader,
-            arrayOf(listenerInterface),
-        ) { proxyInstance, method, args ->
-            when (method.name) {
-                "equals" -> proxyInstance === args?.firstOrNull()
-                "hashCode" -> System.identityHashCode(proxyInstance)
-                "toString" -> "UniFFINativeClientWakeListenerProxy@${System.identityHashCode(proxyInstance)}"
-                "onNativeChangesAvailable" -> {
-                    if (!args.isNullOrEmpty() && args[0] != null) {
-                        val signal = args[0]!!
-                        val rev = readLong(signal, "revision")
-                        val pending = readLong(signal, "pendingChanges")
-                        try { wakeCallbackExecutor.execute { runCatching { onWake(rev, pending) } } } catch (_: RejectedExecutionException) {}
-                    }
-                    Unit
-                }
-                else -> Unit
-            }
-        }
-        return UniFFIReflectionSupport.toLongOrNull(invokeInstance(handle, "subscribeWake", proxy)) ?: 0L
-    }
+    override fun subscribeWake(onWake: (revision: Long, pendingChanges: Long) -> Unit): Long =
+        DirectNativeClientListenersUniFfi.subscribeWake(handle, wakeCallbackExecutor, onWake) ?: 0L
 
     override fun unsubscribeWake(subscriptionId: Long): Boolean =
         invokeInstance(handle, "unsubscribeWake", subscriptionId) as? Boolean ?: false
@@ -167,6 +143,22 @@ class UniFFINativeClientBridge private constructor(
     }
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
+        val dispatcher = UniFFIPenSocketProxy.Dispatcher(
+            environmentId = environmentId,
+            callbackExecutor = socketCallbackExecutor(environmentId),
+            onAttach = { socketId, tsMs -> attachSocket(environmentId, socketId, tsMs) },
+            onIngest = { socketId, epoch, text, tsMs -> ingestRawFrame(environmentId, socketId, epoch, text, tsMs) },
+            onSendRaw = { socketId, payloadJson -> sendRawTextFrame(socketId, payloadJson) },
+            onClosed = { socketId, epoch, code, reason, refusalReason, tsMs ->
+                socketCloseDetailListener?.invoke(environmentId, socketId, code, reason, refusalReason)
+                onSocketClosed(environmentId, socketId, epoch, code, reason, tsMs)
+            },
+            onInboundFrame = { socketId, text -> inboundFrameListener?.invoke(environmentId, socketId, text) },
+        )
+        if (DirectNativeClientListenersUniFfi.openPenSocket(penTransport, options, dispatcher)) {
+            GoatCoreLog.i("Opening Pen socket via direct PenTransportManager env=$environmentId socketId=${options.socketId} nodeId=${options.nodeId}")
+            return
+        }
         val ffiOpts = constructRecord(
             requireClass("$PKG.PenOpenOptions"),
             options.socketId,

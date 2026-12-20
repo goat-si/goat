@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.pages
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -111,7 +114,7 @@ internal fun SettingsAppearanceScreen(
                 AppearanceSectionHeading(SettingsAppearanceModel.SECTION_COMPUTER_THEME)
                 Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection), modifier = Modifier.fillMaxWidth()) {
                     AppearanceToggleRow(
-                        label = "Sync computer theme",
+                        label = stringResource(R.string.settings_suite_sync_computer_theme),
                         subtitle = "Use custom colors and layout set on your connected computer.",
                         checked = prefs.syncComputerTheme,
                         onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_SYNC_COMPUTER, it)) },
@@ -175,7 +178,7 @@ internal fun SettingsAppearanceScreen(
                         }
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         FontSizeSliderRow(
-                            label = "Text size",
+                            label = stringResource(R.string.settings_suite_text_size),
                             value = textPt.toFloat(),
                             valueRange = SettingsAppearanceModel.TEXT_SIZE_RANGE.first.toFloat()..SettingsAppearanceModel.TEXT_SIZE_RANGE.last.toFloat(),
                             steps = SettingsAppearanceModel.TEXT_SIZE_RANGE.last - SettingsAppearanceModel.TEXT_SIZE_RANGE.first - 1,
@@ -189,7 +192,7 @@ internal fun SettingsAppearanceScreen(
                         )
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         AppearanceToggleRow(
-                            label = "Render math",
+                            label = stringResource(R.string.settings_suite_render_math),
                             subtitle = null,
                             checked = prefs.renderMath,
                             onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_RENDER_MATH, it)) },
@@ -215,7 +218,7 @@ internal fun SettingsAppearanceScreen(
                         TerminalAppearancePreview(fontSizePt = effectiveTerminalPt)
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         AppearanceToggleRow(
-                            label = "Custom font size",
+                            label = stringResource(R.string.settings_suite_custom_font_size),
                             subtitle = null,
                             checked = prefs.terminalCustomFont,
                             onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_TERMINAL_CUSTOM, it)) },
@@ -223,7 +226,7 @@ internal fun SettingsAppearanceScreen(
                         if (prefs.terminalCustomFont) {
                             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             FontSizeSliderRow(
-                                label = "Font size",
+                                label = stringResource(R.string.settings_suite_font_size),
                                 value = effectiveTerminalPt.toFloat(),
                                 valueRange = 6.0f..14.0f,
                                 steps = 15,
@@ -258,7 +261,7 @@ internal fun SettingsAppearanceScreen(
                         CodeAppearancePreview(fontSizePt = effectiveCodePt, wordBreak = prefs.codeWordBreak)
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         AppearanceToggleRow(
-                            label = "Custom font size",
+                            label = stringResource(R.string.settings_suite_custom_font_size),
                             subtitle = null,
                             checked = prefs.codeCustomFont,
                             onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_CODE_CUSTOM, it)) },
@@ -266,7 +269,7 @@ internal fun SettingsAppearanceScreen(
                         if (prefs.codeCustomFont) {
                             HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             FontSizeSliderRow(
-                                label = "Font size",
+                                label = stringResource(R.string.settings_suite_font_size),
                                 value = effectiveCodePt.toFloat(),
                                 valueRange = SettingsAppearanceModel.CODE_SIZE_RANGE.first.toFloat()..SettingsAppearanceModel.CODE_SIZE_RANGE.last.toFloat(),
                                 steps = SettingsAppearanceModel.CODE_SIZE_RANGE.last - SettingsAppearanceModel.CODE_SIZE_RANGE.first - 1,
@@ -281,7 +284,7 @@ internal fun SettingsAppearanceScreen(
                         }
                         HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                         AppearanceToggleRow(
-                            label = "Word break",
+                            label = stringResource(R.string.settings_suite_word_break),
                             subtitle = null,
                             checked = prefs.codeWordBreak,
                             onCheckedChange = { viewModel.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_WORD_BREAK, it)) },

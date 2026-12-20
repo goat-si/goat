@@ -106,6 +106,12 @@ internal data class BotMachine(
 internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<WorkspaceSnapshot>) {
     val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
     private val summariesByMachine = LinkedHashMap<String, List<BotSummary>>()
+    private val ignoredSubIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Marks one-shot pagination `subId`s (including opaque Rust FFI `sub-{seq}` IDs) so they never hijack bot roster tracking. */
+    fun markIgnoredSubscriptionId(subId: String) {
+        if (subId.isNotBlank()) ignoredSubIds.add(subId)
+    }
 
     @Synchronized
     fun connect(id: String, socket: String, label: String) {
@@ -178,7 +184,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
     @Synchronized
     fun fail(id: String, socket: String) {
         val current = machines.value[id] ?: return
-        if (socket == current.socket && !current.ready) {
+        // P1-2: Never wipe already-arrived live bots when 1 slow peer delays cards_caught_up past 45s.
+        if (socket == current.socket && !current.ready && (current.profiles.isEmpty() || current.resetAfterReady)) {
             publish(id, current.failed(), workspaceChanged = id in summariesByMachine)
         }
     }
@@ -208,6 +215,13 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             return
         }
         val sub = frame.string("subId") ?: return
+        // Ignore one-shot card pagination subIds (explicitly recorded opaque Rust FFI subIds + legacy prefixes).
+        if (sub in ignoredSubIds ||
+            sub.startsWith("sub-ws:cards:list:") || sub.startsWith("sub-ws:cards:page:") ||
+            sub.startsWith("ws:cards:list:") || sub.startsWith("ws:cards:page:")
+        ) {
+            return
+        }
         if (current.subscription != null && sub != current.subscription && type != "cards_reset") return
         val state = current.copy(subscription = sub)
         val next = when (type) {
@@ -230,7 +244,8 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             "error" -> if (current.subscription == sub) state.failed() else return
             else -> return
         }
-        val affectsWorkspace = next.ready || current.ready || id in summariesByMachine
+        val hasPublishableBots = next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady)
+        val affectsWorkspace = hasPublishableBots || current.ready || id in summariesByMachine
         publish(id, next, workspaceChanged = affectsWorkspace)
     }
 
@@ -238,8 +253,9 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
         if (!workspaceChanged) return
-        if (next != null && next.ready) {
-            summariesByMachine[id] = buildMachineSummaries(id, next)
+        val hasPublishableBots = next != null && (next.ready || (next.profiles.isNotEmpty() && next.error == null && !next.resetAfterReady))
+        if (hasPublishableBots) {
+            summariesByMachine[id] = buildMachineSummaries(id, next!!)
         } else {
             summariesByMachine.remove(id)
         }

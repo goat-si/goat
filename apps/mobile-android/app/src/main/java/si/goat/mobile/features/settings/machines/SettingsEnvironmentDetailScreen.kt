@@ -1,5 +1,8 @@
 package si.goat.mobile.features.settings.machines
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -386,19 +389,19 @@ private fun EnvironmentConnectionSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AutomationPillButton(
-                        label = "Save",
+                        label = stringResource(R.string.settings_suite_save),
                         primary = true,
                         enabled = state.pendingAction == null && draftLabel.trim().isNotEmpty(),
                         onClick = { viewModel.updateConnectionDetails(draftLabel, if (detail.isRelayManaged) detail.displayUrl else draftUrl) },
                         modifier = Modifier.weight(1f),
                     )
                     AutomationPillButton(
-                        label = "Reconnect",
+                        label = stringResource(R.string.settings_suite_reconnect),
                         enabled = state.pendingAction == null,
                         onClick = viewModel::reconnect,
                     )
                     AutomationPillButton(
-                        label = "Remove",
+                        label = stringResource(R.string.settings_suite_remove),
                         destructive = true,
                         enabled = state.pendingAction == null,
                         onClick = viewModel::requestRemove,
@@ -500,7 +503,7 @@ private fun EnvironmentHubRoleSection(
     viewModel: SettingsEnvironmentDetailViewModel,
 ) {
     val colors = GoatTheme.colors
-    DetailSectionCard("Hub role") {
+    DetailSectionCard(stringResource(R.string.settings_suite_hub_role)) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -508,7 +511,7 @@ private fun EnvironmentHubRoleSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    if (candidate.isCurrentHub) "Current Hub" else "Secondary machine",
+                    if (candidate.isCurrentHub) stringResource(R.string.settings_suite_current_hub) else "Secondary machine",
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
@@ -545,7 +548,7 @@ private fun EnvironmentHubRoleSection(
                         )
                         Spacer(Modifier.width(8.dp))
                     }
-                    Text("Set as Hub")
+                    Text(stringResource(R.string.settings_suite_set_as_hub))
                 }
             }
         }
@@ -557,7 +560,7 @@ private fun HubPillBadge() {
     val colors = GoatTheme.colors
     Surface(color = colors.primary, shape = RoundedCornerShape(999.dp)) {
         Text(
-            "Hub",
+            stringResource(R.string.fleet_hub),
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp),
             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
             color = colors.onPrimary,

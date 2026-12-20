@@ -1,5 +1,8 @@
 package si.goat.mobile.features.bots.chat
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -175,7 +178,7 @@ internal fun GoatBotEmptyChat(
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.foreground),
                 ) {
-                    Text("Try again", style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(R.string.bot_roster_retry), style = MaterialTheme.typography.labelLarge)
                 }
             }
             is GoatBotEmptyState.Message -> {
@@ -290,7 +293,7 @@ internal fun GoatBotNotice(message: String, danger: Boolean, onDismiss: () -> Un
         ) {
             Icon(
                 imageVector = Icons.Outlined.Close,
-                contentDescription = "Dismiss",
+                contentDescription = stringResource(R.string.action_dismiss),
                 tint = colors.foreground,
             )
         }
@@ -341,7 +344,7 @@ internal fun GoatBotFindBar(
             ) {
                 if (query.isEmpty()) {
                     Text(
-                        text = "Find in chat",
+                        text = stringResource(R.string.w11f_find_in_chat),
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.foregroundMuted,
                     )
@@ -371,7 +374,7 @@ internal fun GoatBotFindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Previous match",
+                    contentDescription = stringResource(R.string.w11f_find_previous_match),
                     tint = if (matchCount > 0) colors.foreground else colors.foregroundMuted,
                 )
             }
@@ -382,7 +385,7 @@ internal fun GoatBotFindBar(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Next match",
+                    contentDescription = stringResource(R.string.w11f_find_next_match),
                     tint = if (matchCount > 0) colors.foreground else colors.foregroundMuted,
                 )
             }
@@ -392,7 +395,7 @@ internal fun GoatBotFindBar(
             ) {
                 Icon(
                     imageVector = Icons.Outlined.Close,
-                    contentDescription = "Close find",
+                    contentDescription = stringResource(R.string.w11f_find_close),
                     tint = colors.foreground,
                 )
             }

@@ -1,5 +1,8 @@
 package si.goat.mobile.features.pairing.flow
 
+import androidx.compose.ui.res.stringResource
+import si.goat.mobile.R
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -151,6 +154,7 @@ fun PairingManualSection(
 ) {
     val colors = GoatTheme.colors
 
+    val expandedLabel = stringResource(if (expanded) R.string.settings_suite_expanded else R.string.settings_suite_collapsed)
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -168,12 +172,12 @@ fun PairingManualSection(
                     onClick = onToggleExpanded,
                 )
                 .semantics {
-                    stateDescription = if (expanded) "Expanded" else "Collapsed"
+                    stateDescription = expandedLabel
                 }
                 .padding(horizontal = 16.dp, vertical = 12.dp),
         ) {
             Text(
-                text = "Advanced",
+                text = stringResource(R.string.settings_suite_advanced),
                 style = PairingText.base,
                 color = colors.foreground,
                 modifier = Modifier.weight(1f),
@@ -231,7 +235,7 @@ fun PairingManualSection(
                     verticalSpacing = 0.dp,
                 ) {
                     PairingInputRow(
-                        label = "Address",
+                        label = stringResource(R.string.w11f_remote_address),
                         value = hostInput,
                         onValueChange = onChangeHost,
                         placeholder = "192.168.1.100:3773",
@@ -241,10 +245,10 @@ fun PairingManualSection(
                     )
                     PairingRowDivider()
                     PairingInputRow(
-                        label = "Code",
+                        label = stringResource(R.string.artifacts_kind_code),
                         value = codeInput,
                         onValueChange = onChangeCode,
-                        placeholder = "Pairing code",
+                        placeholder = stringResource(R.string.pairing_code_label),
                         keyboardType = KeyboardType.Text,
                         imeAction = ImeAction.Go,
                         onSubmit = {
@@ -255,7 +259,7 @@ fun PairingManualSection(
                 }
                 Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                     PairingPill(
-                        label = if (isSubmitting) "Connecting" else "Connect",
+                        label = stringResource(if (isSubmitting) R.string.fleet_connecting else R.string.action_connect),
                         tone = PairingPillTone.Primary,
                         enabled = !hubSubmitDisabled,
                         onClick = onSubmitHub,

@@ -367,6 +367,8 @@ class LiveGoatCoreClient private constructor(
         surfaces.richContent = LiveRichContentHost(runtime, penHttp)
         surfaces.terminals = terminalsStore
         runtime.frames.onTerminalFrame = terminalsStore::handleInboundTerminalFrame
+        runtime.frames.onCardsCaughtUp = terminalsStore::onCardsCaughtUp
+        runtime.frames.onEnvironmentDisconnectedCallback = terminalsStore::onEnvironmentDisconnected
         runtime.frames.onArtifactFrame = { envId, frame ->
             richContent.handleArtifactUpdatedFrame(envId, frame)
         }

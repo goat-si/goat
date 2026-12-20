@@ -162,6 +162,7 @@ internal class LiveInboxAndThreadsActions(
             targetEnvironmentId = meta?.environmentId?.ifBlank { null } ?: ref.environmentId.ifBlank { null },
             remoteMachineNodeId = remoteNode,
             remoteMachineName = meta?.remoteMachineName,
+            wireRemoteMachineNodeId = meta?.wireRemoteMachineNodeId,
         )
     }
 
