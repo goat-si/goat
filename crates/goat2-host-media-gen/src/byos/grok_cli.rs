@@ -24,7 +24,7 @@ use goat2_contracts::{
 };
 use serde_json::Value;
 
-use crate::byos::grok_launch::GrokCliLaunch;
+use crate::byos::grok_launch::{self, GrokCliLaunch};
 use crate::byos::{
     ByosCliRunner, contains_http_status_code, find_and_read_generated_image, stage_reference_images,
 };
@@ -118,34 +118,33 @@ pub async fn run_image(
     let started_at = SystemTime::now().checked_sub(Duration::from_secs(2));
     let prompt = build_grok_prompt(workdir.path(), req, &staged_refs);
 
-    let spec = launch.command(
-        vec![
-            "--cwd".to_owned(),
-            workdir.path().display().to_string(),
-            "-m".to_owned(),
-            "auto".to_owned(),
-            "--sandbox".to_owned(),
-            "enabled".to_owned(),
-            "--permission-mode".to_owned(),
-            "acceptEdits".to_owned(),
-            "--disable-web-search".to_owned(),
-            "--no-subagents".to_owned(),
-            "--no-memory".to_owned(),
-            "--no-plan".to_owned(),
-            "--max-turns".to_owned(),
-            "4".to_owned(),
-            "--deny".to_owned(),
-            "Shell(*)".to_owned(),
-            "--disallowed-tools".to_owned(),
-            GROK_DISALLOWED_TOOLS.to_owned(),
-            "--output-format".to_owned(),
-            "stream-json".to_owned(),
-            "-p".to_owned(),
-            prompt,
-        ],
-        Some(workdir.path().to_path_buf()),
-        GROK_EXEC_TIMEOUT,
-    );
+    let resolved_model = grok_launch::resolve_model(runner, launch).await;
+    let mut args = vec!["--cwd".to_owned(), workdir.path().display().to_string()];
+    if let Some(model) = resolved_model {
+        args.push("-m".to_owned());
+        args.push(model);
+    }
+    args.extend([
+        "--sandbox".to_owned(),
+        "enabled".to_owned(),
+        "--permission-mode".to_owned(),
+        "acceptEdits".to_owned(),
+        "--disable-web-search".to_owned(),
+        "--no-subagents".to_owned(),
+        "--no-memory".to_owned(),
+        "--no-plan".to_owned(),
+        "--max-turns".to_owned(),
+        "4".to_owned(),
+        "--deny".to_owned(),
+        "Shell(*)".to_owned(),
+        "--disallowed-tools".to_owned(),
+        GROK_DISALLOWED_TOOLS.to_owned(),
+        "--output-format".to_owned(),
+        "stream-json".to_owned(),
+        "-p".to_owned(),
+        prompt,
+    ]);
+    let spec = launch.command(args, Some(workdir.path().to_path_buf()), GROK_EXEC_TIMEOUT);
 
     let output = runner.run(spec).await?;
     let parsed = parse_grok_stream(&output.stdout);
@@ -154,10 +153,16 @@ pub async fn run_image(
         return Err(classify_grok_error(&output.stderr, &output.stdout, &parsed));
     }
 
-    // Prefer the exact file reported by `GenerateImage` when confined under `workdir`.
+    // Prefer the exact file reported by `GenerateImage` when confined under `workdir` or
+    // `<grok_home>/sessions`.
+    let sessions_dir = launch.sessions_dir();
     if let Some(reported_path) = parsed.saved_path.as_deref()
-        && let Some((bytes, mime)) =
-            read_reported_image_under_workdir(workdir.path(), reported_path)
+        && let Some((bytes, mime)) = read_reported_image_under_root(workdir.path(), reported_path)
+            .or_else(|| {
+                sessions_dir
+                    .as_deref()
+                    .and_then(|root| read_reported_image_under_root(root, reported_path))
+            })
     {
         return Ok(ProviderMediaOutput {
             bytes,
@@ -323,15 +328,15 @@ fn is_safe_output_segment(seg: &str) -> bool {
         && !seg.bytes().any(|b| b == 0 || b < 0x20)
 }
 
-fn read_reported_image_under_workdir(
-    workdir: &Path,
+fn read_reported_image_under_root(
+    root: &Path,
     reported_path: &str,
 ) -> Option<(Vec<u8>, &'static str)> {
     let candidate = Path::new(reported_path);
     let rel = if candidate.is_absolute() {
-        let canon_root = std::fs::canonicalize(workdir).ok()?;
+        let canon_root = std::fs::canonicalize(root).ok()?;
         candidate
-            .strip_prefix(workdir)
+            .strip_prefix(root)
             .or_else(|_| candidate.strip_prefix(&canon_root))
             .ok()?
     } else {
@@ -355,7 +360,7 @@ fn read_reported_image_under_workdir(
         return None;
     }
     let bytes =
-        read_confined_file_under_root(workdir, &segments, MEDIA_GENERATED_IMAGE_MAX_BYTES).ok()?;
+        read_confined_file_under_root(root, &segments, MEDIA_GENERATED_IMAGE_MAX_BYTES).ok()?;
     let mime = sniff_image_mime(&bytes)?;
     Some((bytes, mime))
 }
@@ -481,7 +486,6 @@ fn classify_grok_error(stderr: &str, stdout: &str, parsed: &ParsedGrokStream) ->
     } else {
         "Grok CLI completed without producing a generated image file."
     };
-    let safe = goat2_secret_redaction::redact_text(raw);
-    let snippet: String = safe.chars().take(240).collect();
+    let snippet = grok_launch::extract_primary_error_snippet(raw, 200);
     MediaGenError::Provider(format!("Grok CLI image generation failed: {snippet}"))
 }
