@@ -87,13 +87,15 @@ fun SettingsSubScreen(
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
             val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
-            SettingsAccountDeletion.title(snapshot?.account?.deletionPending == true)
+            localizedSettingsText(SettingsAccountDeletion.title(snapshot?.account?.deletionPending == true))
         }
-        else -> page?.title ?: route.title
+        else -> localizedSettingsText(page?.title ?: route.title)
     }
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).navigationBarsPadding().imePadding()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
+            IconButton(onClick = actions.back) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.settings_suite_back))
+            }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             val trailing = headerTrailing ?: if (SettingsScopeHeader.isScopedRoute(route)) {
                 { SettingsScopeHeaderButton(viewModel, state) }
@@ -115,7 +117,9 @@ fun SettingsSubScreen(
             Surface(color = colors.dangerSurface) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(message.ifBlank { notSaved }, Modifier.weight(1f).padding(16.dp), color = colors.danger)
-                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                    IconButton(onClick = viewModel::dismissBanners) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.settings_suite_dismiss))
+                    }
                 }
             }
         }
@@ -123,19 +127,21 @@ fun SettingsSubScreen(
             Surface(color = colors.groupedCard) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
-                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                    IconButton(onClick = viewModel::dismissBanners) {
+                        Icon(Icons.Rounded.Close, contentDescription = stringResource(R.string.settings_suite_dismiss))
+                    }
                 }
             }
         }
         when (val body = settingsSubScreenBody(state)) {
             SettingsSubScreenBody.Loading -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator()
-                Text("Loading settings", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(stringResource(R.string.settings_suite_loading_settings), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             is SettingsSubScreenBody.Failed -> Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Could not load settings", style = MaterialTheme.typography.titleMedium, color = colors.foreground)
+                Text(stringResource(R.string.settings_suite_load_failed), style = MaterialTheme.typography.titleMedium, color = colors.foreground)
                 Text(body.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
-                TextButton(onClick = { viewModel.load() }) { Text("Retry") }
+                TextButton(onClick = { viewModel.load() }) { Text(stringResource(R.string.settings_suite_retry)) }
             }
             SettingsSubScreenBody.Ready -> if (local == null) SettingsSubScreenContent(route, page, viewModel, state, actions)
         }
@@ -195,14 +201,14 @@ internal fun SettingsConfirmationDialog(viewModel: SettingsSuiteViewModel, confi
     val colors = GoatTheme.colors
     AlertDialog(
         onDismissRequest = viewModel::cancelConfirmation,
-        title = { Text(confirmation.title) },
-        text = { Text(confirmation.message) },
+        title = { Text(localizedSettingsText(confirmation.title)) },
+        text = { Text(localizedSettingsText(confirmation.message)) },
         confirmButton = {
             TextButton(onClick = { viewModel.confirm(confirmation) }) {
-                Text(confirmation.confirmLabel, color = if (confirmation.destructive) colors.danger else colors.foreground)
+                Text(localizedSettingsText(confirmation.confirmLabel), color = if (confirmation.destructive) colors.danger else colors.foreground)
             }
         },
-        dismissButton = { TextButton(onClick = viewModel::cancelConfirmation) { Text(confirmation.cancelLabel) } },
+        dismissButton = { TextButton(onClick = viewModel::cancelConfirmation) { Text(localizedSettingsText(confirmation.cancelLabel)) } },
         containerColor = colors.card,
     )
 }
