@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.Button
@@ -129,7 +129,7 @@ fun NewTaskEnvironmentScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                                 selected = selected && switching == null,
                                 enabled = fleet.status.selectable && switching == null,
                                 dimmed = !fleet.status.selectable,
-                                leading = { Icon(Icons.Outlined.Computer, null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp)) },
+                                leading = { Icon(Icons.Outlined.Dns, null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp)) },
                                 subtitleLeading = { NewTaskPhaseDot(fleet.status.dotPhase()) },
                                 trailing = if (switching == environment.environmentId) {
                                     { CircularProgressIndicator(color = colors.foregroundMuted, strokeWidth = 2.dp, modifier = Modifier.size(16.dp)) }
@@ -192,7 +192,7 @@ private fun PairedEnvironmentRow(
                 selected = selected,
                 enabled = enabled,
                 modifier = Modifier.weight(1f),
-                leading = { Icon(Icons.Outlined.Computer, null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp)) },
+                leading = { Icon(Icons.Outlined.Dns, null, tint = colors.foregroundMuted, modifier = Modifier.size(20.dp)) },
                 subtitleLeading = { NewTaskPhaseDot(environment.phase) },
                 onClick = onPick,
             )

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -20,7 +21,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
-import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,17 +45,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.NewTaskConnectionPhase
-import si.goat.mobile.core.NewTaskFleetStatus
 import si.goat.mobile.core.NewTaskProjectRef
 import si.goat.mobile.core.NewTaskWorkspaceMode
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
-import si.goat.mobile.navigation.GoatRouteParams
 import si.goat.mobile.navigation.GoatThreadDraft
 import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.cardAlt
 
 /** RN BRANCH_SEARCH_DEBOUNCE_MS (NewTaskContextPickerScreens.tsx:70). */
 private const val BRANCH_SEARCH_DEBOUNCE_MS = 150L
@@ -133,15 +132,15 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
         NewTaskScreenHeader(
             title = if (worktree) "Base branch" else "Branch",
             onBack = { if (!checkingOut) navigator.goBack() },
-            below = {
-                GoatSearchField(query = query, placeholder = "Find a branch", onQueryChange = { query = it }, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-            },
         )
-        LazyColumn(Modifier.fillMaxSize().navigationBarsPadding(), contentPadding = PaddingValues(16.dp)) {
+        LazyColumn(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(16.dp),
+        ) {
             if (state != null && state.workspaceMode == NewTaskWorkspaceMode.WORKTREE) {
                 item("origin") {
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NewTaskCardRadius)).background(colors.groupedCard)
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(NewTaskCardRadius)).background(colors.cardAlt)
                             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -172,7 +171,7 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     val top = if (index == 0) NewTaskCardRadius else 0.dp
                     val bottom = if (index == branches.lastIndex) NewTaskCardRadius else 0.dp
                     val pick = project?.let { planNewTaskBranchPick(catalog, it, branch, state?.workspaceMode ?: NewTaskWorkspaceMode.LOCAL) }
-                    Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(colors.groupedCard)) {
+                    Column(Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)).background(colors.cardAlt)) {
                         if (index > 0) NewTaskRowDivider()
                         NewTaskSelectionRow(
                             title = branch.name,
@@ -208,6 +207,20 @@ fun NewTaskBranchScreen(coreClient: GoatCoreClient, flow: NewTaskFlow) {
                     }
                 }
             }
+        }
+        // RN NewTaskBranch bottom search bar (pinned above navigation bar and keyboard).
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+        ) {
+            GoatSearchField(
+                query = query,
+                placeholder = "Find a branch",
+                onQueryChange = { query = it },
+            )
         }
     }
     alert?.let { NewTaskAlertDialog(it) { alert = null } }
