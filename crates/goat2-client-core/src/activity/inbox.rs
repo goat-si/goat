@@ -81,6 +81,18 @@ impl UnsnoozedSummaryCache {
     }
 }
 
+fn untrack_stored(
+    unsnoozed_summary: &mut UnsnoozedSummaryCache,
+    snoozed_keys: &mut BTreeSet<ActivityItemKey>,
+    stored: &StoredActivityItem,
+) {
+    if stored.input.snoozed_until_ms.is_some() {
+        snoozed_keys.remove(&stored.input.key);
+    } else {
+        unsnoozed_summary.remove(stored);
+    }
+}
+
 /// Pure deterministic Priority Inbox store with byte-budgeted pull-drain change queue.
 #[derive(Debug, Default)]
 pub struct ActivityInboxStore {
@@ -270,12 +282,11 @@ impl ActivityInboxStore {
             let projected = project_stored(&next, now_ms);
             (projected, next)
         };
-        if let Some(prev) = self.items.insert(key.clone(), updated_stored) {
-            self.untrack_item(&prev);
+        if let Some(prev) = self.items.get(key) {
+            untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, prev);
         }
-        if let Some(cur) = self.items.get(key).cloned() {
-            self.track_item(&cur);
-        }
+        self.track_item(&updated_stored);
+        self.items.insert(key.clone(), updated_stored);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -302,12 +313,11 @@ impl ActivityInboxStore {
             let projected = project_stored(&next, now_ms);
             (projected, next)
         };
-        if let Some(prev) = self.items.insert(key.clone(), updated_stored) {
-            self.untrack_item(&prev);
+        if let Some(prev) = self.items.get(key) {
+            untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, prev);
         }
-        if let Some(cur) = self.items.get(key).cloned() {
-            self.track_item(&cur);
-        }
+        self.track_item(&updated_stored);
+        self.items.insert(key.clone(), updated_stored);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -565,11 +575,7 @@ impl ActivityInboxStore {
     }
 
     fn untrack_item(&mut self, stored: &StoredActivityItem) {
-        if stored.input.snoozed_until_ms.is_some() {
-            self.snoozed_keys.remove(&stored.input.key);
-        } else {
-            self.unsnoozed_summary.remove(stored);
-        }
+        untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, stored);
     }
 
     fn get_stored(&self, key: &ActivityItemKey) -> Result<&StoredActivityItem, ActivityError> {

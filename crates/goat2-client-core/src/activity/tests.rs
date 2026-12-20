@@ -776,6 +776,26 @@ fn get_item_and_incremental_summary_match_full_scan_across_all_transitions_witho
     check_summary(&store, 6_000); // non-monotonic future check where snooze expired!
     check_summary(&store, 2_500); // non-monotonic back-in-time check!
 
+    // Early hand-raise while snoozed (pending_user_input_at_ms > snoozed_at_ms) must wake into NeedsYou.
+    let mut hand_raise = base_item("env-1", "item-1", ActivityTab::Bots);
+    hand_raise.snoozed_at_ms = Some(2_000);
+    hand_raise.snoozed_until_ms = Some(5_000);
+    hand_raise.has_pending_user_input = true;
+    hand_raise.pending_user_input_at_ms = Some(2_400);
+    hand_raise.last_activity_at_ms = 2_400;
+    store.upsert_item(hand_raise, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
+    // Archive toggle (false -> true -> false) on an unsnoozed item.
+    let mut toggle = base_item("env-1", "item-4", ActivityTab::Bots);
+    toggle.is_archived = true;
+    toggle.last_activity_at_ms = 2_500;
+    store.upsert_item(toggle.clone(), 2_500).unwrap();
+    check_summary(&store, 2_500);
+    toggle.is_archived = false;
+    store.upsert_item(toggle, 2_500).unwrap();
+    check_summary(&store, 2_500);
+
     store.snooze_item(&k2, 2_000, 3_000).unwrap();
     check_summary(&store, 2_500);
 
