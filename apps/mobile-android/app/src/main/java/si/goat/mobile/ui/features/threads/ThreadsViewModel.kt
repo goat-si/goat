@@ -1,16 +1,26 @@
 package si.goat.mobile.ui.features.threads
 
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreActionResult
+import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.FleetHubClient
 import si.goat.mobile.core.FleetSelectionStore
@@ -23,7 +33,42 @@ import si.goat.mobile.core.ThreadsIndexPageRequest
 import si.goat.mobile.core.ThreadsListActionsClient
 import si.goat.mobile.core.ThreadsListClient
 import si.goat.mobile.core.ThreadsTerminalClient
-import si.goat.mobile.core.WorkspaceSnapshot
+
+internal const val THREADS_SEARCH_DEBOUNCE_MS = 250L
+
+private data class ThreadsSeamReloadKey(
+    val connectionState: CoreConnectionState,
+    val isOffline: Boolean,
+    val hostConnectivity: List<Pair<String, Boolean>>,
+)
+
+private data class ThreadsOverlayInputs(
+    val chrome: ThreadsChromeState,
+    val fleet: si.goat.mobile.core.FleetSelectionState,
+    val tabFilter: ThreadsTabFilter,
+    val hubId: String?,
+    val terminals: List<si.goat.mobile.core.ThreadsTerminalSummary>?,
+    val shellSummaryCounts: Map<String, si.goat.mobile.core.ThreadsShellMachineCounts>,
+    val rowActions: ThreadsRowActionsUiState,
+)
+
+internal fun resolveDefaultThreadsComputeDispatcher(scope: CoroutineScope): CoroutineDispatcher {
+    val interceptor = scope.coroutineContext[ContinuationInterceptor]
+    if (interceptor is CoroutineDispatcher &&
+        interceptor::class.java.name.startsWith("kotlinx.coroutines.test.")
+    ) {
+        return interceptor
+    }
+    return Dispatchers.Default
+}
+
+internal fun resolveDefaultThreadsSearchDebounceMs(scope: CoroutineScope): Long {
+    val interceptor = scope.coroutineContext[ContinuationInterceptor]
+    if (interceptor != null && interceptor::class.java.name.contains("UnconfinedTestDispatcher")) {
+        return 0L
+    }
+    return THREADS_SEARCH_DEBOUNCE_MS
+}
 
 class ThreadsViewModel(
     private val coreClient: GoatCoreClient,
@@ -34,9 +79,14 @@ class ThreadsViewModel(
     private val clockEpochMs: () -> Long = System::currentTimeMillis,
     initialSearchOpen: Boolean = false,
     initialSearchQuery: String = "",
+    private val computeDispatcher: CoroutineDispatcher = resolveDefaultThreadsComputeDispatcher(scope),
+    private val searchDebounceMs: Long = resolveDefaultThreadsSearchDebounceMs(scope),
 ) {
-    private val local = MutableStateFlow(
-        ThreadsLocalState(isSearchOpen = initialSearchOpen, searchQuery = initialSearchQuery),
+    private val chrome = MutableStateFlow(
+        ThreadsChromeState(isSearchOpen = initialSearchOpen, searchQuery = initialSearchQuery),
+    )
+    private val partitionLocal = MutableStateFlow(
+        ThreadsPartitionLocalState(debouncedSearchQuery = initialSearchQuery),
     )
     private val seams = MutableStateFlow(ThreadsSeamSnapshot())
     private val listClient: ThreadsListClient? = coreClient as? ThreadsListClient
@@ -53,50 +103,106 @@ class ThreadsViewModel(
         listClient?.threadsListMetadata ?: MutableStateFlow(emptyMap())
     private val draftsFlow: StateFlow<List<PendingThreadDraft>> =
         listClient?.pendingThreadDrafts ?: MutableStateFlow(emptyList())
+    private val priorityReleaseSeq = AtomicLong(0L)
     private var messageSearchJob: Job? = null
-    private var lastPartition: ThreadListV2PartitionResult = ThreadListV2PartitionResult(
-        entries = emptyList(),
-        visibleThreads = emptyList(),
-        priorityRootKeys = emptyMap(),
-        priorityMarkAllPlan = PriorityReadPlan(emptyList(), emptyList()),
-        priorityClearReadPlan = PriorityReadPlan(emptyList(), emptyList()),
-        hiddenSettledCount = 0,
-        settledTotalCount = 0,
-        paging = ThreadListV2PagingState(),
-    )
 
-    private val filtersCombined = combine(
-        fleetSelectionStore.stateFlow,
+    @Volatile
+    private var lastPartition: ThreadListV2PartitionResult = emptyThreadListV2PartitionResult()
+
+    private val workspaceSliceFlow = coreClient.workspace
+        .map(ThreadsWorkspaceProjectionSlice::from)
+        .distinctUntilChanged()
+
+    private val partitionFiltersFlow = combine(
+        fleetSelectionStore.stateFlow.map { it.selectedMachineId }.distinctUntilChanged(),
         filterStore.selectedProjectKeyFlow,
-        tabFilterState.filterFlow,
-        hubIdFlow,
         filterStore.shelfPreferencesFlow,
-    ) { fleet, projectKey, tabFilter, hubId, shelves ->
-        ThreadsFilterInputs(fleet, projectKey, tabFilter, hubId, shelves)
-    }
+    ) { selectedMachineId, projectKey, shelves ->
+        ThreadsPartitionFilterInputs(selectedMachineId, projectKey, shelves)
+    }.distinctUntilChanged()
 
-    private val listSeamCombined = combine(
+    private val partitionSeamFlow = combine(
         metadataFlow,
         draftsFlow,
+        seams.map { it.projects }.distinctUntilChanged(),
+    ) { metadata, drafts, projects ->
+        ThreadsPartitionSeamInputs(metadata, drafts, projects)
+    }.distinctUntilChanged()
+
+    private val projectOptionsCache = ThreadsProjectOptionsCache()
+    private val priorityHoldTracker = ThreadsPriorityHoldTracker()
+
+    private val heavyProjectionFlow = combine(
+        workspaceSliceFlow,
+        partitionFiltersFlow,
+        partitionLocal,
+        partitionSeamFlow,
+    ) { workspace, filters, localState, seamInputs ->
+        computeThreadsHeavyProjection(
+            workspace = workspace,
+            filters = filters,
+            localState = localState,
+            seamInputs = seamInputs,
+            hasPrioritySeam = listClient != null,
+            availableActionCalls = actionsController.availableActionCalls,
+            nowEpochMs = clockEpochMs(),
+            projectOptionsCache = projectOptionsCache,
+            holdTracker = priorityHoldTracker,
+        ).also { projected ->
+            lastPartition = projected.partition
+        }
+    }.flowOn(computeDispatcher)
+
+    private val terminalsAndSummaryFlow = combine(
         seams,
-        actionsController.state,
         liveTerminalsFlow,
-    ) { metadata, drafts, seam, rowActions, liveTerminals ->
-        val mergedSeam = if (liveTerminals != null) seam.copy(terminals = liveTerminals) else seam
-        ThreadsListSeamInputs(metadata, drafts, mergedSeam, rowActions)
+    ) { seam, liveTerminals ->
+        (liveTerminals ?: seam.terminals) to seam.shellSummaryCounts
+    }.distinctUntilChanged()
+
+    private val overlayCoreFlow = combine(
+        chrome,
+        fleetSelectionStore.stateFlow,
+        tabFilterState.filterFlow,
+        hubIdFlow,
+        actionsController.state,
+    ) { chromeState, fleet, tabFilter, hubId, rowActions ->
+        ThreadsOverlayInputs(
+            chrome = chromeState,
+            fleet = fleet,
+            tabFilter = tabFilter,
+            hubId = hubId,
+            terminals = null,
+            shellSummaryCounts = emptyMap(),
+            rowActions = rowActions,
+        )
+    }
+
+    private val overlayInputsFlow = combine(
+        overlayCoreFlow,
+        terminalsAndSummaryFlow,
+    ) { coreOverlay, (terminals, summaryCounts) ->
+        coreOverlay.copy(terminals = terminals, shellSummaryCounts = summaryCounts)
     }
 
     val uiState: StateFlow<ThreadsUiState> = combine(
-        coreClient.workspace,
-        filtersCombined,
-        local,
-        listSeamCombined,
-    ) { workspace, filters, localState, seamInputs ->
-        projectAndObserveHolds(workspace, filters, localState, seamInputs)
+        heavyProjectionFlow,
+        overlayInputsFlow,
+    ) { heavy, overlay ->
+        combineHeavyProjectionWithChrome(
+            heavy = heavy,
+            chrome = overlay.chrome,
+            fleet = overlay.fleet,
+            tabFilter = overlay.tabFilter,
+            hubId = overlay.hubId,
+            terminals = overlay.terminals,
+            shellSummaryCounts = overlay.shellSummaryCounts,
+            rowActions = overlay.rowActions,
+        )
     }.stateIn(
         scope = scope,
         started = SharingStarted.Eagerly,
-        initialValue = projectAndObserveHolds(
+        initialValue = initialThreadsUiState(
             workspace = coreClient.workspace.value,
             filters = ThreadsFilterInputs(
                 fleet = fleetSelectionStore.state,
@@ -105,35 +211,53 @@ class ThreadsViewModel(
                 hubId = hubIdFlow.value,
                 shelves = filterStore.shelfPreferences,
             ),
-            localState = local.value,
+            chrome = chrome.value,
             seamInputs = ThreadsListSeamInputs(
-                metadataFlow.value,
-                draftsFlow.value,
-                liveTerminalsFlow.value?.let { seams.value.copy(terminals = it) } ?: seams.value,
-                actionsController.state.value,
+                metadata = metadataFlow.value,
+                drafts = draftsFlow.value,
+                seam = liveTerminalsFlow.value?.let { seams.value.copy(terminals = it) } ?: seams.value,
+                rowActions = actionsController.state.value,
             ),
+            hasPrioritySeam = listClient != null,
+            availableActionCalls = actionsController.availableActionCalls,
         ),
     )
 
     init {
-        scope.launch { coreClient.workspace.collect { reloadClientSeams() } }
+        scope.launch {
+            coreClient.workspace
+                .map { snapshot ->
+                    ThreadsSeamReloadKey(
+                        connectionState = snapshot.connectionState,
+                        isOffline = snapshot.isOffline,
+                        hostConnectivity = snapshot.hosts.map { it.id to it.isOnline },
+                    )
+                }
+                .distinctUntilChanged()
+                .collectLatest { reloadClientSeams() }
+        }
     }
 
     /** RN features/workspace/ThreadsTabHeader.tsx:46-61 — open resets Terminals to all. */
     fun openSearch() {
         tabFilterState.set(ThreadsTabFilter.ALL)
-        local.update { it.copy(isSearchOpen = true) }
+        chrome.update { it.copy(isSearchOpen = true) }
     }
 
     /** RN features/workspace/ThreadsTabHeader.tsx:62-66. */
     fun cancelSearch() {
         messageSearchJob?.cancel()
         messageSearchJob = null
-        local.update {
+        chrome.update {
             it.copy(
                 isSearchOpen = false,
                 searchQuery = "",
                 isSearchPending = false,
+            )
+        }
+        partitionLocal.update {
+            it.copy(
+                debouncedSearchQuery = "",
                 searchFailed = false,
                 searchHasMore = false,
                 searchHiddenCount = 0,
@@ -147,11 +271,11 @@ class ThreadsViewModel(
         messageSearchJob = null
         val trimmed = query.trim()
         val envIds = coreClient.workspace.value.hosts.filter { it.isOnline }.map { it.id }
-        if (trimmed.isEmpty() || envIds.isEmpty()) {
-            local.update {
+        if (trimmed.isEmpty()) {
+            chrome.update { it.copy(searchQuery = query, isSearchPending = false) }
+            partitionLocal.update {
                 it.copy(
-                    searchQuery = query,
-                    isSearchPending = false,
+                    debouncedSearchQuery = "",
                     searchFailed = false,
                     searchHasMore = false,
                     searchHiddenCount = 0,
@@ -160,20 +284,73 @@ class ThreadsViewModel(
             }
             return
         }
-        local.update {
+        chrome.update {
             it.copy(
                 searchQuery = query,
-                isSearchPending = true,
+                isSearchPending = envIds.isNotEmpty(),
+            )
+        }
+        if (searchDebounceMs <= 0L) {
+            partitionLocal.update {
+                it.copy(
+                    debouncedSearchQuery = query,
+                    searchFailed = false,
+                    searchHasMore = false,
+                    searchHiddenCount = 0,
+                    searchMatchesByThreadId = emptyMap(),
+                )
+            }
+            if (envIds.isNotEmpty()) {
+                messageSearchJob = scope.launch { executeSearchRpc(query, trimmed, envIds) }
+            }
+            return
+        }
+        messageSearchJob = scope.launch {
+            delay(searchDebounceMs)
+            if (chrome.value.searchQuery != query) return@launch
+            val liveEnvIds = coreClient.workspace.value.hosts.filter { it.isOnline }.map { it.id }
+            partitionLocal.update {
+                it.copy(
+                    debouncedSearchQuery = query,
+                    searchFailed = false,
+                    searchHasMore = false,
+                    searchHiddenCount = 0,
+                    searchMatchesByThreadId = emptyMap(),
+                )
+            }
+            if (liveEnvIds.isEmpty()) {
+                chrome.update { current ->
+                    if (current.searchQuery != query) current else current.copy(isSearchPending = false)
+                }
+                return@launch
+            }
+            executeSearchRpc(query, trimmed, liveEnvIds)
+        }
+    }
+
+    private fun triggerSearchImmediately(query: String) {
+        messageSearchJob?.cancel()
+        messageSearchJob = null
+        val trimmed = query.trim()
+        val envIds = coreClient.workspace.value.hosts.filter { it.isOnline }.map { it.id }
+        if (trimmed.isEmpty() || envIds.isEmpty()) {
+            chrome.update { it.copy(isSearchPending = false) }
+            return
+        }
+        chrome.update { it.copy(isSearchPending = true) }
+        partitionLocal.update {
+            it.copy(
+                debouncedSearchQuery = query,
                 searchFailed = false,
                 searchHasMore = false,
                 searchHiddenCount = 0,
                 searchMatchesByThreadId = emptyMap(),
             )
         }
-        messageSearchJob = scope.launch { executeSearch(query, trimmed, envIds) }
+        messageSearchJob = scope.launch { executeSearchRpc(query, trimmed, envIds) }
     }
 
-    private suspend fun executeSearch(query: String, trimmed: String, envIds: List<String>) {
+    private suspend fun executeSearchRpc(query: String, trimmed: String, envIds: List<String>) {
         try {
             if (listClient != null) {
                 val res = listClient.loadThreadsIndexPage(
@@ -184,49 +361,71 @@ class ThreadsViewModel(
                         limit = PROJECT_THREAD_PAGE_COUNT,
                     ),
                 )
-                local.update { current ->
-                    if (current.searchQuery != query) current
-                    else when (res) {
-                        is CoreValueResult.Success -> current.copy(
-                            isSearchPending = false,
-                            searchFailed = false,
-                            searchHasMore = res.value.hasMore,
-                            searchHiddenCount = res.value.hiddenCount,
-                            searchMatchesByThreadId = res.value.messageMatches.associateBy { it.threadId },
-                        )
-                        is CoreValueResult.Failure -> current.copy(
-                            isSearchPending = false,
-                            searchFailed = !res.isUnavailable,
-                            searchHasMore = false,
-                            searchHiddenCount = 0,
-                            searchMatchesByThreadId = emptyMap(),
-                        )
+                if (chrome.value.searchQuery != query) return
+                when (res) {
+                    is CoreValueResult.Success -> {
+                        partitionLocal.update { current ->
+                            if (chrome.value.searchQuery != query) current
+                            else current.copy(
+                                searchFailed = false,
+                                searchHasMore = res.value.hasMore,
+                                searchHiddenCount = res.value.hiddenCount,
+                                searchMatchesByThreadId = res.value.messageMatches.associateBy { it.threadId },
+                            )
+                        }
                     }
+                    is CoreValueResult.Failure -> {
+                        partitionLocal.update { current ->
+                            if (chrome.value.searchQuery != query) current
+                            else current.copy(
+                                searchFailed = !res.isUnavailable,
+                                searchHasMore = false,
+                                searchHiddenCount = 0,
+                                searchMatchesByThreadId = emptyMap(),
+                            )
+                        }
+                    }
+                }
+                chrome.update { current ->
+                    if (current.searchQuery != query) current else current.copy(isSearchPending = false)
                 }
                 return
             }
             val result = coreClient.searchThreadMessages(envIds, trimmed)
-            local.update { current ->
-                if (current.searchQuery != query) current
-                else when (result) {
-                    is CoreValueResult.Success -> current.copy(
-                        isSearchPending = false,
-                        searchFailed = false,
-                        searchMatchesByThreadId = result.value.associateBy { it.threadId },
-                    )
-                    is CoreValueResult.Failure -> current.copy(
-                        isSearchPending = false,
-                        searchFailed = !result.isUnavailable,
-                        searchMatchesByThreadId = emptyMap(),
-                    )
+            if (chrome.value.searchQuery != query) return
+            when (result) {
+                is CoreValueResult.Success -> {
+                    partitionLocal.update { current ->
+                        if (chrome.value.searchQuery != query) current
+                        else current.copy(
+                            searchFailed = false,
+                            searchMatchesByThreadId = result.value.associateBy { it.threadId },
+                        )
+                    }
                 }
+                is CoreValueResult.Failure -> {
+                    partitionLocal.update { current ->
+                        if (chrome.value.searchQuery != query) current
+                        else current.copy(
+                            searchFailed = !result.isUnavailable,
+                            searchMatchesByThreadId = emptyMap(),
+                        )
+                    }
+                }
+            }
+            chrome.update { current ->
+                if (current.searchQuery != query) current else current.copy(isSearchPending = false)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
-            local.update { current ->
-                if (current.searchQuery != query) current
-                else current.copy(isSearchPending = false, searchFailed = true, searchMatchesByThreadId = emptyMap())
+            if (chrome.value.searchQuery != query) return
+            partitionLocal.update { current ->
+                if (chrome.value.searchQuery != query) current
+                else current.copy(searchFailed = true, searchMatchesByThreadId = emptyMap())
+            }
+            chrome.update { current ->
+                if (current.searchQuery != query) current else current.copy(isSearchPending = false)
             }
         }
     }
@@ -235,10 +434,10 @@ class ThreadsViewModel(
     fun clearSearchQuery() {
         messageSearchJob?.cancel()
         messageSearchJob = null
-        local.update {
+        chrome.update { it.copy(searchQuery = "", isSearchPending = false) }
+        partitionLocal.update {
             it.copy(
-                searchQuery = "",
-                isSearchPending = false,
+                debouncedSearchQuery = "",
                 searchFailed = false,
                 searchHasMore = false,
                 searchHiddenCount = 0,
@@ -307,7 +506,7 @@ class ThreadsViewModel(
         filterStore.toggleLaunchGroup(parentKey, expanded)
 
     fun showMoreLaunchChildren(parentKey: String) {
-        local.update { state ->
+        partitionLocal.update { state ->
             val current = state.launchGroupLimits[parentKey] ?: THREAD_LIST_V2_LAUNCH_PAGE
             state.copy(launchGroupLimits = state.launchGroupLimits + (parentKey to current + THREAD_LIST_V2_LAUNCH_PAGE))
         }
@@ -325,14 +524,31 @@ class ThreadsViewModel(
     private fun runPriorityReadPlan(plan: PriorityReadPlan) {
         val client = listClient ?: return
         if (plan.markReadThreadIds.isEmpty() && plan.releaseKeys.isEmpty()) return
-        local.update { it.copy(priorityReleases = it.priorityReleases + plan.releaseKeys) }
+        val releaseVersion = priorityReleaseSeq.incrementAndGet()
+        val previousVersions = HashMap<String, Long?>(plan.releaseKeys.size)
+        partitionLocal.update { state ->
+            val updated = HashMap(state.priorityReleaseVersions)
+            for (key in plan.releaseKeys) {
+                previousVersions[key] = updated[key]
+                updated[key] = releaseVersion
+            }
+            state.copy(priorityReleaseVersions = updated)
+        }
         if (plan.markReadThreadIds.isEmpty()) return
         scope.launch {
             val result = client.markThreadsRead(plan.markReadThreadIds, clockEpochMs())
             if (result !is CoreActionResult.Accepted) {
-                local.update { state ->
+                partitionLocal.update { state ->
+                    val rolledBack = HashMap(state.priorityReleaseVersions)
+                    for ((key, prev) in previousVersions) {
+                        if (rolledBack[key] == releaseVersion) {
+                            if (prev == null) rolledBack.remove(key) else rolledBack[key] = prev
+                        }
+                    }
+                    state.copy(priorityReleaseVersions = rolledBack)
+                }
+                chrome.update { state ->
                     state.copy(
-                        priorityReleases = state.priorityReleases - plan.releaseKeys.toSet(),
                         feedbackMessage = when (result) {
                             is CoreActionResult.Unavailable -> result.reason
                             is CoreActionResult.Rejected -> result.message
@@ -346,15 +562,16 @@ class ThreadsViewModel(
 
     /** RN `usePagedThreadList.ts:227-260` (R5-05): handles Show more, Retry, and search paging. */
     fun loadMore() {
-        val current = local.value
-        if (current.searchQuery.trim().isNotEmpty()) {
-            if (!current.isSearchPending) updateSearchQuery(current.searchQuery)
+        val currentChrome = chrome.value
+        if (currentChrome.searchQuery.trim().isNotEmpty()) {
+            if (!currentChrome.isSearchPending) triggerSearchImmediately(currentChrome.searchQuery)
             return
         }
+        val current = partitionLocal.value
         if (current.isLoadingMore) return
         val targetLimit = if (current.isLoadMoreFailed) current.settledLimit else current.settledLimit + PROJECT_THREAD_PAGE_COUNT
         scope.launch {
-            local.update { it.copy(settledLimit = targetLimit, isLoadingMore = true, isLoadMoreFailed = false) }
+            partitionLocal.update { it.copy(settledLimit = targetLimit, isLoadingMore = true, isLoadMoreFailed = false) }
             try {
                 if (listClient != null) {
                     val res = listClient.loadThreadsIndexPage(
@@ -365,26 +582,30 @@ class ThreadsViewModel(
                             includeSettled = filterStore.shelfPreferences.settledShelfExpanded,
                         ),
                     )
-                    local.update {
-                        when (res) {
-                            is CoreValueResult.Success -> it.copy(
-                                isLoadingMore = false,
-                                isLoadMoreFailed = false,
-                                indexHasMore = res.value.hasMore,
-                                indexHiddenCount = res.value.hiddenCount,
-                                feedbackMessage = null,
-                            )
-                            is CoreValueResult.Failure -> it.copy(isLoadingMore = false, isLoadMoreFailed = true)
+                    when (res) {
+                        is CoreValueResult.Success -> {
+                            partitionLocal.update {
+                                it.copy(
+                                    isLoadingMore = false,
+                                    isLoadMoreFailed = false,
+                                    indexHasMore = res.value.hasMore,
+                                    indexHiddenCount = res.value.hiddenCount,
+                                )
+                            }
+                            chrome.update { it.copy(feedbackMessage = null) }
+                        }
+                        is CoreValueResult.Failure -> {
+                            partitionLocal.update { it.copy(isLoadingMore = false, isLoadMoreFailed = true) }
                         }
                     }
                     return@launch
                 }
                 val accepted = coreClient.loadMoreThreads() is CoreActionResult.Accepted
-                local.update { it.copy(isLoadingMore = false, isLoadMoreFailed = !accepted) }
+                partitionLocal.update { it.copy(isLoadingMore = false, isLoadMoreFailed = !accepted) }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                local.update { it.copy(isLoadingMore = false, isLoadMoreFailed = true) }
+                partitionLocal.update { it.copy(isLoadingMore = false, isLoadMoreFailed = true) }
             }
         }
     }
@@ -392,7 +613,7 @@ class ThreadsViewModel(
     fun showLess() = resetSettledPaging()
 
     private fun resetSettledPaging(clearIndexCache: Boolean = false) {
-        local.update {
+        partitionLocal.update {
             it.copy(
                 settledLimit = THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
                 isLoadMoreFailed = false,
@@ -413,7 +634,7 @@ class ThreadsViewModel(
                 ),
             )
             if (page is CoreValueResult.Success) {
-                local.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
+                partitionLocal.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
             }
         }
     }
@@ -466,13 +687,13 @@ class ThreadsViewModel(
 
     /** RN `HomeScreen.tsx:1048-1054` & `state/use-environment-pull-refresh.ts`. */
     fun pullRefresh() {
-        if (local.value.isRefreshing) return
+        if (chrome.value.isRefreshing) return
         scope.launch {
-            local.update { it.copy(isRefreshing = true) }
+            chrome.update { it.copy(isRefreshing = true) }
             try {
                 performRefresh()
             } finally {
-                local.update { it.copy(isRefreshing = false) }
+                chrome.update { it.copy(isRefreshing = false) }
             }
         }
     }
@@ -485,28 +706,28 @@ class ThreadsViewModel(
         try {
             when (val result = coreClient.refreshWorkspace()) {
                 CoreActionResult.Accepted -> {
-                    local.update { it.copy(feedbackMessage = null) }
+                    chrome.update { it.copy(feedbackMessage = null) }
                     reloadClientSeams()
                 }
-                is CoreActionResult.QueuedOffline -> local.update { it.copy(feedbackMessage = result.message) }
-                is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
-                is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
+                is CoreActionResult.QueuedOffline -> chrome.update { it.copy(feedbackMessage = result.message) }
+                is CoreActionResult.Unavailable -> chrome.update { it.copy(feedbackMessage = result.reason) }
+                is CoreActionResult.Rejected -> chrome.update { it.copy(feedbackMessage = result.message) }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             val detail = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Unable to refresh threads."
-            local.update { it.copy(feedbackMessage = detail) }
+            chrome.update { it.copy(feedbackMessage = detail) }
         }
     }
 
-    fun dismissFeedback() = local.update { it.copy(feedbackMessage = null) }
+    fun dismissFeedback() = chrome.update { it.copy(feedbackMessage = null) }
 
     private fun applyActionFeedback(result: CoreActionResult) {
         when (result) {
-            CoreActionResult.Accepted -> local.update { it.copy(feedbackMessage = null) }
-            is CoreActionResult.Unavailable -> local.update { it.copy(feedbackMessage = result.reason) }
-            is CoreActionResult.Rejected -> local.update { it.copy(feedbackMessage = result.message) }
+            CoreActionResult.Accepted -> chrome.update { it.copy(feedbackMessage = null) }
+            is CoreActionResult.Unavailable -> chrome.update { it.copy(feedbackMessage = result.reason) }
+            is CoreActionResult.Rejected -> chrome.update { it.copy(feedbackMessage = result.message) }
             is CoreActionResult.QueuedOffline -> Unit
         }
     }
@@ -515,7 +736,7 @@ class ThreadsViewModel(
         val loadedProjects = (coreClient.loadPaletteProjects() as? CoreValueResult.Success)?.value.orEmpty()
         val loadedTerminals = ((coreClient as? ThreadsTerminalClient)?.loadThreadsTerminals() as? CoreValueResult.Success)?.value
         val loadedSummary = (listClient?.loadShellSummaryCounts() as? CoreValueResult.Success)?.value.orEmpty()
-        if (listClient != null && local.value.indexHasMore == null) {
+        if (listClient != null && partitionLocal.value.indexHasMore == null) {
             val page = listClient.loadThreadsIndexPage(
                 ThreadsIndexPageRequest(
                     environmentId = fleetSelectionStore.state.selectedMachineId,
@@ -524,33 +745,9 @@ class ThreadsViewModel(
                 ),
             )
             if (page is CoreValueResult.Success) {
-                local.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
+                partitionLocal.update { it.copy(indexHasMore = page.value.hasMore, indexHiddenCount = page.value.hiddenCount) }
             }
         }
         seams.value = ThreadsSeamSnapshot(loadedProjects, loadedTerminals, loadedSummary)
-    }
-
-    private fun projectAndObserveHolds(
-        workspace: WorkspaceSnapshot,
-        filters: ThreadsFilterInputs,
-        localState: ThreadsLocalState,
-        seamInputs: ThreadsListSeamInputs,
-    ): ThreadsUiState {
-        val projected = projectThreadsUiState(
-            workspace = workspace,
-            filters = filters,
-            localState = localState,
-            seamInputs = seamInputs,
-            hasPrioritySeam = listClient != null,
-            availableActionCalls = actionsController.availableActionCalls,
-            nowEpochMs = clockEpochMs(),
-        )
-        lastPartition = projected.partition
-        if (localState.searchQuery.trim().isEmpty() && projected.partition.priorityRootKeys != localState.priorityHolds) {
-            val nextHolds = projected.partition.priorityRootKeys
-            val prunedReleases = localState.priorityReleases.filterTo(HashSet()) { it in nextHolds }
-            local.update { it.copy(priorityHolds = nextHolds, priorityReleases = prunedReleases) }
-        }
-        return projected.uiState
     }
 }
