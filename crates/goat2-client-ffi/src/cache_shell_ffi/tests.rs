@@ -302,6 +302,7 @@ fn cache_shell_handle_exercises_cards_fts_kv_and_legacy_import_end_to_end() {
             FfiLegacyImportSources {
                 hot_shell_db_path: Some(legacy_db.to_string_lossy().into_owned()),
                 client_db_path: None,
+                conversations_db_path: None,
                 thread_outbox_dir: None,
                 app_group_entries: vec![FfiAppGroupEntry {
                     key: "ag.1".into(),
