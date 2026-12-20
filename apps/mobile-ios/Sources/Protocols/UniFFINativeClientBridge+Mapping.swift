@@ -112,7 +112,10 @@ extension UniFFINativeClientBridge {
             switch item {
             case .workspaceInvalidated(_, let revision):
                 mapped.append(.workspaceSnapshotChanged(revision: revision))
-            case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision):
+            case .visibleThreadDelta(let envID, let threadID, let itemID, let offsetUtf16, let text, let isFinal, let revision, let streamKind, let replace, _):
+                if let streamKind, !UniFFINativeClientBridge.isAssistantTextStreamKind(streamKind) {
+                    continue
+                }
                 if !itemID.isEmpty, isNonAssistantStreamItem?(envID, threadID, itemID) == true {
                     continue
                 }
@@ -121,7 +124,7 @@ extension UniFFINativeClientBridge {
                     threadID: threadID,
                     revision: revision,
                     itemID: itemID,
-                    offsetUTF16: offsetUtf16,
+                    offsetUTF16: replace ? 0 : offsetUtf16,
                     text: text,
                     isFinal: isFinal
                 ))
@@ -129,15 +132,14 @@ extension UniFFINativeClientBridge {
                 mapped.append(.inboxSummaryUpdated(needsYouCount: needsYou))
             case .outboxDelivered(let clientRequestID, _):
                 mapped.append(.outboxChanged(environmentID: "", scopeID: clientRequestID))
-            case .rpcResponseReceived(let envID, let reqID, _, let ok, let resultJSON, let errorCode, _):
+            case .rpcResponseReceived(let envID, let reqID, _, let ok, let resultJSON, let errorCode, let errorMessage, _):
                 rpcResponses &+= 1
-                let codeString = errorCode.map { String($0) }
                 let cached = ok ? nil : consumeRpcErrorDetail?(reqID)
-                let resolvedCode = cached?.reason ?? codeString
+                let resolvedCode = cached?.reason ?? errorCode
                 let errMsg = Self.resolveRpcErrorMessage(
                     ok: ok,
                     resultJSON: resultJSON,
-                    cachedMessage: cached?.message,
+                    cachedMessage: cached?.message ?? errorMessage,
                     errorCode: resolvedCode
                 )
                 mapped.append(.rpcResponseReceived(

@@ -941,9 +941,20 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
             phoneKeyRefByEnv: phoneKeyRefByEnv
         )
         guard !candidates.isEmpty else { return }
+
+        struct ResolvedPushCandidate {
+            let item: LivePresenceAndPushState.PendingPushCandidate
+            let entitlement: String
+            let phoneIdentity: PenPhoneIdentityRecord
+            let deviceID: String
+            let fingerprint: String
+        }
+
+        var resolvedCandidates: [ResolvedPushCandidate] = []
+        resolvedCandidates.reserveCapacity(candidates.count)
         var succeededAccounts = Set<String>()
+
         for item in candidates {
-            if succeededAccounts.contains(item.accountKey) { continue }
             let machine = lock.withLock { pairedMachines[item.environmentID] }
             guard let machine else { continue }
             let entitlement = presenceAndPush.resolveEntitlement(
@@ -980,31 +991,43 @@ extension LiveGoatCoreClient: LivePresenceAndPushClient {
                 succeededAccounts.insert(item.accountKey)
                 continue
             }
+            resolvedCandidates.append(ResolvedPushCandidate(
+                item: item,
+                entitlement: entitlement,
+                phoneIdentity: phoneIdentity,
+                deviceID: deviceID,
+                fingerprint: fingerprint
+            ))
+        }
+
+        for candidate in resolvedCandidates {
+            let item = candidate.item
+            if succeededAccounts.contains(item.accountKey) { continue }
             do {
                 try bridge.registerPushDevice(
-                    noiseKeyB64: phoneIdentity.noiseKeyB64,
+                    noiseKeyB64: candidate.phoneIdentity.noiseKeyB64,
                     baseUrl: item.target.baseURL,
                     accountId: item.target.accountID,
-                    deviceId: deviceID,
+                    deviceId: candidate.deviceID,
                     platform: "ios",
                     pushToken: item.tokenHex,
                     environment: item.environment,
-                    entitlement: entitlement,
+                    entitlement: candidate.entitlement,
                     timeoutMs: 15_000
                 )
                 let resolvedTarget = HostPushTarget(
                     baseURL: item.target.baseURL,
                     accountID: item.target.accountID,
-                    entitlement: entitlement
+                    entitlement: candidate.entitlement
                 )
                 presenceAndPush.markRegistered(
                     accountKey: item.accountKey,
-                    fingerprint: fingerprint,
+                    fingerprint: candidate.fingerprint,
                     environmentIDs: item.environmentIDs,
                     target: resolvedTarget,
-                    deviceID: deviceID,
+                    deviceID: candidate.deviceID,
                     phoneKeyRef: item.phoneKeyRef,
-                    noiseKeyB64: phoneIdentity.noiseKeyB64
+                    noiseKeyB64: candidate.phoneIdentity.noiseKeyB64
                 )
                 succeededAccounts.insert(item.accountKey)
             } catch {

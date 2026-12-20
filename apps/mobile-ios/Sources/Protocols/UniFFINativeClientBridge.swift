@@ -314,7 +314,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         if let shellStorePath, !shellStorePath.isEmpty {
             config.shellStorePath = shellStorePath
         }
-        config.penTransport.channel = penChannel == .dev ? .dev : .release
+        let channel: PenChannel = penChannel == .dev ? .dev : .release
+        config.penTransport.channel = channel
+        if let directHintsPath = Self.directHintCachePath(channel: channel) {
+            config.directHintsPath = directHintsPath
+            config.penTransport.directHintsPath = directHintsPath
+        }
         self.handle = try NativeClientHandle(config: config)
 
         var pairingConfig = defaultPenPairingConfig()
