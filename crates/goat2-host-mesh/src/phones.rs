@@ -302,12 +302,25 @@ struct PairingState {
     pending: BTreeMap<String, Pending>,
     /// The last pairings that ended (bounded): a second answer for one gets already_answered, not not_found.
     ended: std::collections::VecDeque<String>,
+    /// Recent accepted pairings `(pairing_id, noise_pub, device_id)` (bounded to [ENDED_KEPT]) so a
+    /// phone-side cancel that races with desktop approval revokes the losing approval cleanly (#6752).
+    accepted_by_pairing: std::collections::VecDeque<(String, String, String)>,
+    /// Pairing ids whose phone cancelled while an approval was starting or in flight (#6752).
+    cancelled_by_phone: std::collections::VecDeque<String>,
+    /// `(pairing_id, noise_pub)` currently being processed by [Phones::answer] before commit.
+    in_flight_answer: Option<(String, String)>,
     /// How recent invites ended, with the time they ended (at most [INVITE_ENDS_KEPT], none older than an invite's
     /// lifetime): a phone feed that fell behind sends them again, so no QR stays on screen for a dead invite.
     invite_ends: std::collections::VecDeque<(u64, InviteEnd)>,
 }
 
 impl PairingState {
+    fn push_bounded<T>(queue: &mut std::collections::VecDeque<T>, item: T) {
+        while queue.len() >= ENDED_KEPT {
+            queue.pop_front();
+        }
+        queue.push_back(item);
+    }
     /// Takes the live invite out when it is `invite` and records why it ended. None when `invite` is not live (it
     /// already ended), so every invite ends once.
     fn take_live_invite(
@@ -1653,6 +1666,102 @@ impl Phones {
         });
     }
 
+    /// Phone-side cancel for a pairing started on `noise_pub`'s Noise session (#6752).
+    ///
+    /// Serialized with [Phones::answer] under `self.change`:
+    /// - If the pairing is still waiting, removes it from `pending`, marks it ended so any later
+    ///   approval is refused with [AnswerError::AlreadyAnswered], and notifies the desktop UI.
+    /// - If an approval raced and won `self.change` right before this cancel, revokes the stored
+    ///   phone created by that exact `(pairing_id, noise_pub)` so no orphaned entry remains.
+    pub async fn cancel_pairing(self: &Arc<Self>, pairing_id: &str, noise_pub: &str) -> bool {
+        {
+            let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+            let matches_pending = state
+                .pending
+                .get(pairing_id)
+                .is_some_and(|p| p.noise_pub == noise_pub);
+            let matches_in_flight = state
+                .in_flight_answer
+                .as_ref()
+                .is_some_and(|(id, np)| id == pairing_id && np == noise_pub);
+            if (matches_pending || matches_in_flight)
+                && !state.cancelled_by_phone.iter().any(|id| id == pairing_id)
+            {
+                PairingState::push_bounded(&mut state.cancelled_by_phone, pairing_id.to_owned());
+            }
+        }
+        let _change = self.change.lock().await;
+        enum CancelAction {
+            Pending(Pending),
+            RevokeAccepted(String),
+            None,
+        }
+        let action = {
+            let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+            if state
+                .pending
+                .get(pairing_id)
+                .is_some_and(|p| p.noise_pub == noise_pub)
+            {
+                match state.pending.remove(pairing_id) {
+                    Some(pending) => CancelAction::Pending(pending),
+                    None => CancelAction::None,
+                }
+            } else if let Some(pos) = state
+                .accepted_by_pairing
+                .iter()
+                .position(|(id, np, _)| id == pairing_id && np == noise_pub)
+            {
+                match state.accepted_by_pairing.remove(pos) {
+                    Some((_, _, device_id)) => CancelAction::RevokeAccepted(device_id),
+                    None => CancelAction::None,
+                }
+            } else {
+                CancelAction::None
+            }
+        };
+        match action {
+            CancelAction::Pending(pending) => {
+                self.finish(
+                    pairing_id,
+                    pending,
+                    Decision::Refused("cancelled"),
+                    PhonePairingOutcome::Expired,
+                );
+                true
+            }
+            CancelAction::RevokeAccepted(device_id) => {
+                let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
+                let next: Vec<StoredPhone> = previous
+                    .iter()
+                    .filter(|p| !(p.id == device_id && p.noise_pub == noise_pub))
+                    .cloned()
+                    .collect();
+                if next.len() == previous.len() {
+                    return false;
+                }
+                *self.list.lock().unwrap_or_else(|p| p.into_inner()) = next;
+                if let Err(e) = self.save() {
+                    *self.list.lock().unwrap_or_else(|p| p.into_inner()) = previous;
+                    let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+                    PairingState::push_bounded(
+                        &mut state.accepted_by_pairing,
+                        (pairing_id.to_owned(), noise_pub.to_owned(), device_id),
+                    );
+                    tracing::warn!(%e, "cancelled pairing's raced approval could not be rolled back on disk");
+                    return false;
+                }
+                self.list_rev.send_modify(|n| *n = n.wrapping_add(1));
+                self.feed.send_replace(self.rows());
+                if !self.send().await {
+                    self.resend_later();
+                }
+                true
+            }
+            CancelAction::None => false,
+        }
+    }
+
     /// answer_phone_pairing: decline ends the pairing; accept lists the phone (durable write first; it replaces the
     /// phone its pairing named), sends the list to the node and answers the phone 200 with this machine's
     /// environment id and label (the same values the phone router's first frame carries).
@@ -1662,18 +1771,32 @@ impl Phones {
         accept: bool,
     ) -> Result<(), AnswerError> {
         let _change = self.change.lock().await;
+        struct ClearInFlight<'a>(&'a Mutex<PairingState>);
+        impl Drop for ClearInFlight<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .in_flight_answer = None;
+            }
+        }
         // claimed out of the waiting set, so an expiry, a replaced invite or a detach meanwhile cannot end it under
         // this answer (it would list the phone and tell it "expired")
         let pending = {
             let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
             match state.pending.remove(pairing_id) {
-                Some(pending) => pending,
+                Some(pending) => {
+                    state.in_flight_answer =
+                        Some((pairing_id.to_owned(), pending.noise_pub.clone()));
+                    pending
+                }
                 None if state.ended.iter().any(|e| e == pairing_id) => {
                     return Err(AnswerError::AlreadyAnswered);
                 }
                 None => return Err(AnswerError::NotFound),
             }
         };
+        let _clear_in_flight = ClearInFlight(&self.pairing);
         let (noise_pub, sign_pub, view, replaces) = (
             pending.noise_pub.clone(),
             pending.sign_pub.clone(),
@@ -1688,6 +1811,23 @@ impl Phones {
                 PhonePairingOutcome::Declined,
             );
             return Ok(());
+        }
+        // If the phone cancelled right as this approval started, refuse without storing the phone.
+        if self
+            .pairing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .cancelled_by_phone
+            .iter()
+            .any(|id| id == pairing_id)
+        {
+            self.finish(
+                pairing_id,
+                pending,
+                Decision::Refused("cancelled"),
+                PhonePairingOutcome::Expired,
+            );
+            return Err(AnswerError::AlreadyAnswered);
         }
         let previous = self.list.lock().unwrap_or_else(|p| p.into_inner()).clone();
         let mut next: Vec<StoredPhone> = previous
@@ -1707,7 +1847,7 @@ impl Phones {
         let id = random_id();
         next.push(StoredPhone {
             id: id.clone(),
-            noise_pub,
+            noise_pub: noise_pub.clone(),
             sign_pub,
             name: view.name,
             platform: view.platform,
@@ -1745,6 +1885,13 @@ impl Phones {
                 );
             }
             return Err(AnswerError::NotSaved);
+        }
+        {
+            let mut state = self.pairing.lock().unwrap_or_else(|p| p.into_inner());
+            PairingState::push_bounded(
+                &mut state.accepted_by_pairing,
+                (pairing_id.to_owned(), noise_pub, id.clone()),
+            );
         }
         // Single-use invite burn-on-accept: invalidate the live invite and expire any remaining
         // pending pairings on that invite locally first so the invite cannot be replayed even if

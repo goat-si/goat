@@ -625,4 +625,41 @@ it("rejects identity completion with PenPairingBusyError while a pairing runs, a
     expect(s.native.closeSocket).not.toHaveBeenCalled();
     expect(s.targets).toEqual([]);
   });
+
+  it("cancelActivePairing sends POST /api/pen/pair/cancel before closePairing (#6752)", async () => {
+    const order: string[] = [];
+    let pollArrived!: () => void;
+    const waitPoll = new Promise<void>((resolve) => { pollArrived = resolve; });
+    let releasePoll!: (value: { status: number; body: string }) => void;
+    const s = setup([]);
+    s.native.pairRequest.mockImplementation(async (_id: string, method: string, path?: string) => {
+      if (method === "POST" && path === "/api/pen/pair/cancel") {
+        order.push("cancel");
+        return { status: 204, body: "" };
+      }
+      if (method === "POST") {
+        order.push("pair");
+        return { status: 202, body: "" };
+      }
+      order.push("poll");
+      pollArrived();
+      return await new Promise<{ status: number; body: string }>((resolve) => {
+        releasePoll = resolve;
+      });
+    });
+    s.native.closePairing.mockImplementation(async () => {
+      order.push("close");
+    });
+
+    const first = s.client.pair(qr);
+    await waitPoll;
+
+    const cancelling = s.client.cancelActivePairing({ discardPending: true });
+    releasePoll({ status: 204, body: "" });
+    await cancelling;
+    expect(await first).toEqual({ tag: "superseded" });
+
+    expect(order).toContain("cancel");
+    expect(order.indexOf("cancel")).toBeLessThan(order.indexOf("close"));
+  });
 });

@@ -80,6 +80,8 @@ export interface PairingChannel {
   request(body: PairRequestBody): Promise<PairResponse>;
   /** GET /api/pen/pair/result, held at most 25 s by the server. Rejects when the stream breaks. */
   poll(): Promise<PairResponse>;
+  /** Best-effort POST /api/pen/pair/cancel on this Noise session before closing (#6752). */
+  cancel?(): Promise<void>;
   close(): void;
 }
 
@@ -367,6 +369,7 @@ export async function runPairing(deps: PairingDeps, qr: PairQr): Promise<Pairing
     return finish(deps, { tag: "not-paired", reason: "this phone could not record the pairing" });
   }
   if (!marked) {
+    await channel.cancel?.().catch(() => undefined);
     channel.close();
     return SUPERSEDED;
   }
@@ -383,6 +386,7 @@ export async function runPairing(deps: PairingDeps, qr: PairQr): Promise<Pairing
     if (result.status === 204) {
       // A discard or a newer attempt while the poll was held ends this attempt's polling.
       if (await ownsChecking(deps, qr.nodeId, attempt)) continue;
+      await channel.cancel?.().catch(() => undefined);
       channel.close();
       return SUPERSEDED;
     }

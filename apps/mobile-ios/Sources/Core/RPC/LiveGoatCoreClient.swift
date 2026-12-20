@@ -297,7 +297,7 @@ public final class LiveGoatCoreClient: GoatCoreClientProtocol, @unchecked Sendab
             sig.signal()
         }
         if let openPairingHandle {
-            bridge.pairClose(handleID: openPairingHandle)
+            cancelAndClosePairingHandle(openPairingHandle)
         }
         bridge.setInboundFrameHandler(nil)
         if let token = wakeToken {

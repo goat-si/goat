@@ -127,6 +127,17 @@ extension LiveGoatCoreClient {
         try await pairMachineInternal(input: .pairingURI(link), externalIsCurrent: isCurrent, onVerificationCode: onVerificationCode)
     }
 
+    func cancelAndClosePairingHandle(_ handleID: String) {
+        _ = try? bridge.pairHttp(
+            handleID: handleID,
+            method: "POST",
+            path: "/api/pen/pair/cancel",
+            bodyText: nil,
+            timeoutMs: 5_000
+        )
+        bridge.pairClose(handleID: handleID)
+    }
+
     public func cancelActivePenPairing() {
         let handleToClose = lock.withLock { () -> String? in
             activePairingGeneration &+= 1
@@ -136,7 +147,7 @@ extension LiveGoatCoreClient {
             return handle
         }
         if let handleToClose {
-            bridge.pairClose(handleID: handleToClose)
+            cancelAndClosePairingHandle(handleToClose)
         }
     }
 
@@ -153,7 +164,7 @@ extension LiveGoatCoreClient {
             return (next, handle)
         }
         if let staleHandle {
-            bridge.pairClose(handleID: staleHandle)
+            cancelAndClosePairingHandle(staleHandle)
         }
         return attemptGen
     }
@@ -169,7 +180,7 @@ extension LiveGoatCoreClient {
             return handle
         }
         if let handleToClose {
-            bridge.pairClose(handleID: handleToClose)
+            cancelAndClosePairingHandle(handleToClose)
         }
     }
 
