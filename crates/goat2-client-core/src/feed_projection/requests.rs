@@ -291,10 +291,7 @@ pub(crate) fn parse_questions(val: Option<&Value>) -> Vec<ProjectedQuestion> {
                 .get("allowCustomAnswer")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let required = obj
-                .get("required")
-                .and_then(Value::as_bool)
-                .unwrap_or(true);
+            let required = obj.get("required").and_then(Value::as_bool).unwrap_or(true);
             let initial_answer = obj
                 .get("initialAnswer")
                 .and_then(Value::as_str)
@@ -313,10 +310,7 @@ pub(crate) fn parse_questions(val: Option<&Value>) -> Vec<ProjectedQuestion> {
                                     .and_then(Value::as_str)
                                     .unwrap_or_default()
                                     .to_owned(),
-                                value: oo
-                                    .get("value")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
+                                value: oo.get("value").and_then(Value::as_str).map(str::to_owned),
                             })
                         })
                         .collect()
@@ -416,10 +410,7 @@ fn parse_secret(val: Option<&Value>) -> Option<ProjectedRequestSecret> {
         .to_owned();
     Some(ProjectedRequestSecret {
         label,
-        reason: obj
-            .get("reason")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
+        reason: obj.get("reason").and_then(Value::as_str).map(str::to_owned),
         placeholder: obj
             .get("placeholder")
             .and_then(Value::as_str)
@@ -653,9 +644,7 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .or_else(|| {
-                (source == Some("decision") && !id.is_empty()).then(|| id.clone())
-            })
+            .or_else(|| (source == Some("decision") && !id.is_empty()).then(|| id.clone()))
     } else {
         None
     };
@@ -725,8 +714,16 @@ pub fn project_inbox_item(item_json: &str) -> Result<ProjectedInboxItem, FeedPro
         .get("title")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
-        .or_else(|| obj.get("summary").and_then(Value::as_str).filter(|s| !s.is_empty()))
-        .or_else(|| pending.and_then(|p| p.get("summary")).and_then(Value::as_str))
+        .or_else(|| {
+            obj.get("summary")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        })
+        .or_else(|| {
+            pending
+                .and_then(|p| p.get("summary"))
+                .and_then(Value::as_str)
+        })
         .or_else(|| dock.and_then(|d| d.get("summary")).and_then(Value::as_str))
         .or_else(|| obj.get("context").and_then(Value::as_str))
         .unwrap_or_default()

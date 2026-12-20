@@ -148,8 +148,8 @@ fn parse_inherited_history(val: &Value) -> Option<ProjectedInheritedHistory> {
 pub fn project_thread_caught_up(
     json: &str,
 ) -> Result<ProjectedThreadCaughtUp, FeedProjectionError> {
-    let val: Value = serde_json::from_str(json)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
     let obj = val
         .as_object()
         .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
@@ -205,13 +205,24 @@ pub fn project_thread_caught_up(
                         driver: parse_engine_driver(n.get("driver"))?,
                         subagent_id: n.get("subagentId")?.as_str()?.to_owned(),
                         item_id: n.get("itemId").and_then(Value::as_str).map(str::to_owned),
-                        first_item_id: n.get("firstItemId").and_then(Value::as_str).map(str::to_owned),
+                        first_item_id: n
+                            .get("firstItemId")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                         item_ordinal: n
                             .get("itemOrdinal")
                             .and_then(Value::as_u64)
                             .and_then(|v| u32::try_from(v).ok()),
-                        run_id: n.get("runId").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                        status: n.get("status").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        run_id: n
+                            .get("runId")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        status: n
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
                         title: n.get("title").and_then(Value::as_str).map(str::to_owned),
                         task: n.get("task").and_then(Value::as_str).map(str::to_owned),
                         model: n.get("model").and_then(Value::as_str).map(str::to_owned),
@@ -223,9 +234,17 @@ pub fn project_thread_caught_up(
 
     Ok(ProjectedThreadCaughtUp {
         machine: parse_machine_ref(obj.get("machine")),
-        sub_id: obj.get("subId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        sub_id: obj
+            .get("subId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         thread_id,
-        cursor_epoch: cursor.get("epoch").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        cursor_epoch: cursor
+            .get("epoch")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         cursor_seq: cursor.get("seq").and_then(Value::as_u64).unwrap_or(0),
         replay_rule: obj
             .get("replayRule")
@@ -234,8 +253,14 @@ pub fn project_thread_caught_up(
             .unwrap_or(0),
         has_card: card.is_some(),
         has_fold: obj.get("fold").is_some_and(Value::is_object),
-        card_thread_kind: card.and_then(|c| c.get("kind")).and_then(Value::as_str).map(str::to_owned),
-        card_bot_id: card.and_then(|c| c.get("botId")).and_then(Value::as_str).map(str::to_owned),
+        card_thread_kind: card
+            .and_then(|c| c.get("kind"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        card_bot_id: card
+            .and_then(|c| c.get("botId"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         folded_turns,
         native_agents,
         native_agents_truncated: obj
@@ -244,7 +269,9 @@ pub fn project_thread_caught_up(
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(0),
         native_agents_from: obj.get("nativeAgentsFrom").and_then(Value::as_u64),
-        inherited_history: obj.get("inheritedHistory").and_then(parse_inherited_history),
+        inherited_history: obj
+            .get("inheritedHistory")
+            .and_then(parse_inherited_history),
     })
 }
 
@@ -284,7 +311,10 @@ pub fn compute_history_pagination_state(
     let has_more_local = oldest_seq.is_some_and(|s| s > 1);
     let next_local_before_seq = if has_more_local { oldest_seq } else { None };
 
-    let inherited = match inherited_history_json.map(js_trim).filter(|s| !s.is_empty()) {
+    let inherited = match inherited_history_json
+        .map(js_trim)
+        .filter(|s| !s.is_empty())
+    {
         None => None,
         Some(raw) => {
             let val: Value = serde_json::from_str(raw)

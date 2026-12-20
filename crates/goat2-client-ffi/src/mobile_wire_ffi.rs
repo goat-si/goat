@@ -241,12 +241,13 @@ fn role_label(role: ProjectedMessageRole) -> &'static str {
     }
 }
 
-fn summarize_log_line(projected: &ProjectedLogLine) -> Result<FfiWireLogLineProjection, FfiMobileWireError> {
-    let projected_json = serde_json::to_string(projected).map_err(|e| {
-        FfiMobileWireError::InvalidJson {
+fn summarize_log_line(
+    projected: &ProjectedLogLine,
+) -> Result<FfiWireLogLineProjection, FfiMobileWireError> {
+    let projected_json =
+        serde_json::to_string(projected).map_err(|e| FfiMobileWireError::InvalidJson {
             reason: e.to_string(),
-        }
-    })?;
+        })?;
     let (event_kind, role, is_human, suppressed_placeholder, mirror_dedup_key) =
         match &projected.event {
             ProjectedLogEvent::UserNotified {
@@ -323,9 +324,13 @@ fn summarize_log_line(projected: &ProjectedLogLine) -> Result<FfiWireLogLineProj
                     None,
                 ),
             },
-            ProjectedLogEvent::RequestOpened { .. } => {
-                ("request_opened", Some("system".to_owned()), false, false, None)
-            }
+            ProjectedLogEvent::RequestOpened { .. } => (
+                "request_opened",
+                Some("system".to_owned()),
+                false,
+                false,
+                None,
+            ),
             ProjectedLogEvent::RequestResolved { .. } => (
                 "request_resolved",
                 Some("system".to_owned()),
@@ -333,9 +338,13 @@ fn summarize_log_line(projected: &ProjectedLogLine) -> Result<FfiWireLogLineProj
                 false,
                 None,
             ),
-            ProjectedLogEvent::RunLifecycle { .. } => {
-                ("run_lifecycle", Some("system".to_owned()), false, false, None)
-            }
+            ProjectedLogEvent::RunLifecycle { .. } => (
+                "run_lifecycle",
+                Some("system".to_owned()),
+                false,
+                false,
+                None,
+            ),
             ProjectedLogEvent::ChildLifecycle { .. } => (
                 "child_lifecycle",
                 Some("agent".to_owned()),
@@ -618,26 +627,35 @@ fn validate_against_real_contracts_schema(method: &str, params_json: &str) -> Re
 
     // Order candidate outer Host WS envelopes by method class so schema error diagnostics point
     // to actual payload errors instead of misleading envelope-key mismatches (`P2` #11).
-    let is_sub_frame =
-        (method.starts_with("subscribe_") && method != "subscribe_board") || method == "unsubscribe";
+    let is_sub_frame = (method.starts_with("subscribe_") && method != "subscribe_board")
+        || method == "unsubscribe";
     let is_bare_frame = matches!(method, "pong" | "set_push" | "set_client_presence");
     let envelopes: [&[(&str, &str)]; 4] = if is_sub_frame {
         [
             &[("subId", "sub-verify-1")],
             &[("reqId", "req-verify-1")],
-            &[("reqId", "req-verify-1"), ("clientRequestId", "cli-verify-1")],
+            &[
+                ("reqId", "req-verify-1"),
+                ("clientRequestId", "cli-verify-1"),
+            ],
             &[],
         ]
     } else if is_bare_frame {
         [
             &[],
             &[("reqId", "req-verify-1")],
-            &[("reqId", "req-verify-1"), ("clientRequestId", "cli-verify-1")],
+            &[
+                ("reqId", "req-verify-1"),
+                ("clientRequestId", "cli-verify-1"),
+            ],
             &[("subId", "sub-verify-1")],
         ]
     } else {
         [
-            &[("reqId", "req-verify-1"), ("clientRequestId", "cli-verify-1")],
+            &[
+                ("reqId", "req-verify-1"),
+                ("clientRequestId", "cli-verify-1"),
+            ],
             &[("reqId", "req-verify-1")],
             &[("subId", "sub-verify-1")],
             &[],

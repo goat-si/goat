@@ -238,7 +238,10 @@ fn p0_07_and_p1_08_user_message_checks_created_by_source_sender_and_inherited_in
         })
         .to_string();
         let p_ch = classify_log_line(&chan_msg, Some(&chan_roles)).unwrap();
-        assert!(p_ch.clears_assistant_streaming, "channel {chan} must be human");
+        assert!(
+            p_ch.clears_assistant_streaming,
+            "channel {chan} must be human"
+        );
         assert!(matches!(
             p_ch.event,
             ProjectedLogEvent::ItemCompleted {
@@ -256,33 +259,97 @@ fn p0_07_and_p1_08_user_message_checks_created_by_source_sender_and_inherited_in
 #[test]
 fn p0_09_and_p1_10_all_21_turn_item_body_variants_and_output_meta_projected() {
     let variants = vec![
-        ("user_message", json!({"type":"user_message","id":"1","messageId":"m1","createdBy":"user","creationSource":"mobile","text":"hi","attachments":[]})),
-        ("assistant_message", json!({"type":"assistant_message","id":"2","messageId":"m2","phase":"partial_answer","text":"draft","streaming":false})),
-        ("reasoning", json!({"type":"reasoning","id":"3","text":"thinking","streaming":false})),
-        ("proposed_plan", json!({"type":"proposed_plan","id":"4","planId":"p1","markdown":"# Plan","streaming":false})),
-        ("todo_list", json!({"type":"todo_list","id":"5","planId":"p1","steps":[{"id":"s1","text":"a","status":"completed"},{"id":"s2","text":"b","status":"pending"}]})),
-        ("user_input_request", json!({"type":"user_input_request","id":"6","requestId":"r1","questions":[{"id":"q1","header":"H","question":"Q?","allowCustomAnswer":true,"options":[]}]})),
-        ("approval_request", json!({"type":"approval_request","id":"7","requestId":"r2","requestKind":"file-change","options":[{"decision":"acceptAlways","label":"Always"}]})),
-        ("file_change", json!({"type":"file_change","id":"8","fileName":"a.rs","additions":5,"deletions":2,"patchOmitted":true})),
-        ("command_execution", json!({"type":"command_execution","id":"9","input":"cargo test","outputOmitted":true,"exitCode":0})),
-        ("web_search", json!({"type":"web_search","id":"10","patterns":["rust"],"results":[{"title":"t"}]})),
-        ("file_search", json!({"type":"file_search","id":"11","pattern":"*.rs","results":[{"fileName":"lib.rs"}]})),
-        ("checkpoint", json!({"type":"checkpoint","id":"12","checkpointId":"cp1","scopeId":"sc1","files":[]})),
-        ("thread_created", json!({"type":"thread_created","id":"13","targetThreadId":"thr_2","targetProviderInstanceId":"pi1","targetModel":"gpt","targetMachine":{"nodeId":"machine-b","name":"B"}})),
-        ("dynamic_tool", json!({"type":"dynamic_tool","id":"14","toolName":"html.render","input":{},"outputOmitted":true,"outputMeta":{"artifact":{"artifactId":"art_1","version":1,"kind":"html","title":"Chart"},"htmlRender":{"attachmentId":"att_1","title":"Chart","mode":"inline"},"goatMcpApp":{"attachmentId":"att_2","server":"srv","tool":"t","resourceUri":"ui://app"}}})),
-        ("compaction", json!({"type":"compaction","id":"15","driver":"codex","summary":"compacted","beforeTokenCount":1000,"afterTokenCount":200})),
-        ("handoff", json!({"type":"handoff","id":"16","contextHandoffId":"h1","fromProviderInstanceIds":["p1"],"toProviderInstanceId":"p2","strategy":"full_thread_summary","handoffStatus":"ready"})),
-        ("system_notice", json!({"type":"system_notice","id":"17","message":"Notice text","severity":"warning"})),
-        ("error", json!({"type":"error","id":"18","failure":{"class":"usage_limit","message":"Quota reached","retryable":true},"retry":{"attempt":2}})),
-        ("subagent", json!({"type":"subagent","id":"19","subagentId":"sub1","origin":"provider_native","driver":"codex","providerInstanceId":"p1","prompt":"Inspect tests","progress":"Running","result":"Done"})),
-        ("screen_cell", json!({"type":"screen_cell","id":"20","cellStatus":"ok","action":"click","engine":"chrome","durationMs":120,"images":[{},{}]})),
-        ("workspace_preparation", json!({"type":"workspace_preparation","id":"21","error":"Hook unapproved","canRetry":true,"reason":"worktree_hook","setupScriptApproval":{"name":"post-checkout","command":".git/hooks/post-checkout","digest":"abc"}})),
+        (
+            "user_message",
+            json!({"type":"user_message","id":"1","messageId":"m1","createdBy":"user","creationSource":"mobile","text":"hi","attachments":[]}),
+        ),
+        (
+            "assistant_message",
+            json!({"type":"assistant_message","id":"2","messageId":"m2","phase":"partial_answer","text":"draft","streaming":false}),
+        ),
+        (
+            "reasoning",
+            json!({"type":"reasoning","id":"3","text":"thinking","streaming":false}),
+        ),
+        (
+            "proposed_plan",
+            json!({"type":"proposed_plan","id":"4","planId":"p1","markdown":"# Plan","streaming":false}),
+        ),
+        (
+            "todo_list",
+            json!({"type":"todo_list","id":"5","planId":"p1","steps":[{"id":"s1","text":"a","status":"completed"},{"id":"s2","text":"b","status":"pending"}]}),
+        ),
+        (
+            "user_input_request",
+            json!({"type":"user_input_request","id":"6","requestId":"r1","questions":[{"id":"q1","header":"H","question":"Q?","allowCustomAnswer":true,"options":[]}]}),
+        ),
+        (
+            "approval_request",
+            json!({"type":"approval_request","id":"7","requestId":"r2","requestKind":"file-change","options":[{"decision":"acceptAlways","label":"Always"}]}),
+        ),
+        (
+            "file_change",
+            json!({"type":"file_change","id":"8","fileName":"a.rs","additions":5,"deletions":2,"patchOmitted":true}),
+        ),
+        (
+            "command_execution",
+            json!({"type":"command_execution","id":"9","input":"cargo test","outputOmitted":true,"exitCode":0}),
+        ),
+        (
+            "web_search",
+            json!({"type":"web_search","id":"10","patterns":["rust"],"results":[{"title":"t"}]}),
+        ),
+        (
+            "file_search",
+            json!({"type":"file_search","id":"11","pattern":"*.rs","results":[{"fileName":"lib.rs"}]}),
+        ),
+        (
+            "checkpoint",
+            json!({"type":"checkpoint","id":"12","checkpointId":"cp1","scopeId":"sc1","files":[]}),
+        ),
+        (
+            "thread_created",
+            json!({"type":"thread_created","id":"13","targetThreadId":"thr_2","targetProviderInstanceId":"pi1","targetModel":"gpt","targetMachine":{"nodeId":"machine-b","name":"B"}}),
+        ),
+        (
+            "dynamic_tool",
+            json!({"type":"dynamic_tool","id":"14","toolName":"html.render","input":{},"outputOmitted":true,"outputMeta":{"artifact":{"artifactId":"art_1","version":1,"kind":"html","title":"Chart"},"htmlRender":{"attachmentId":"att_1","title":"Chart","mode":"inline"},"goatMcpApp":{"attachmentId":"att_2","server":"srv","tool":"t","resourceUri":"ui://app"}}}),
+        ),
+        (
+            "compaction",
+            json!({"type":"compaction","id":"15","driver":"codex","summary":"compacted","beforeTokenCount":1000,"afterTokenCount":200}),
+        ),
+        (
+            "handoff",
+            json!({"type":"handoff","id":"16","contextHandoffId":"h1","fromProviderInstanceIds":["p1"],"toProviderInstanceId":"p2","strategy":"full_thread_summary","handoffStatus":"ready"}),
+        ),
+        (
+            "system_notice",
+            json!({"type":"system_notice","id":"17","message":"Notice text","severity":"warning"}),
+        ),
+        (
+            "error",
+            json!({"type":"error","id":"18","failure":{"class":"usage_limit","message":"Quota reached","retryable":true},"retry":{"attempt":2}}),
+        ),
+        (
+            "subagent",
+            json!({"type":"subagent","id":"19","subagentId":"sub1","origin":"provider_native","driver":"codex","providerInstanceId":"p1","prompt":"Inspect tests","progress":"Running","result":"Done"}),
+        ),
+        (
+            "screen_cell",
+            json!({"type":"screen_cell","id":"20","cellStatus":"ok","action":"click","engine":"chrome","durationMs":120,"images":[{},{}]}),
+        ),
+        (
+            "workspace_preparation",
+            json!({"type":"workspace_preparation","id":"21","error":"Hook unapproved","canRetry":true,"reason":"worktree_hook","setupScriptApproval":{"name":"post-checkout","command":".git/hooks/post-checkout","digest":"abc"}}),
+        ),
     ];
 
     assert_eq!(variants.len(), 21);
     for (tag, item_val) in variants {
-        let line = json!({ "seq": 1, "type": "item.completed", "runId": "run-1", "item": item_val })
-            .to_string();
+        let line =
+            json!({ "seq": 1, "type": "item.completed", "runId": "run-1", "item": item_val })
+                .to_string();
         let projected = classify_log_line(&line, None).unwrap();
         let ProjectedLogEvent::ItemCompleted { item, .. } = projected.event else {
             panic!("expected ItemCompleted for {tag}");
@@ -447,7 +514,11 @@ fn p1_06_p1_07_and_p1_11_requests_all_8_kinds_all_6_provider_kinds_and_outcomes(
 
     // request.resolved: withdrawn, dropped, saved, resend, decided with optionId
     for (outcome, expected_state, opt_id) in [
-        ("withdrawn", ProjectedRequestResolutionState::Withdrawn, None),
+        (
+            "withdrawn",
+            ProjectedRequestResolutionState::Withdrawn,
+            None,
+        ),
         ("dropped", ProjectedRequestResolutionState::Dropped, None),
         ("saved", ProjectedRequestResolutionState::Saved, None),
         ("resend", ProjectedRequestResolutionState::Resent, None),
@@ -582,7 +653,8 @@ fn p1_06_p1_07_and_p1_11_requests_all_8_kinds_all_6_provider_kinds_and_outcomes(
 }
 
 #[test]
-fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_plan_resync_machine() {
+fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_plan_resync_machine()
+{
     let read_json = json!({
         "boardId": "brd_thr_1",
         "epoch": "ep-1",
@@ -662,7 +734,10 @@ fn p0_12_board_read_result_and_board_update_decode_principals_receipts_members_p
     assert_eq!(res.events[1].kind, "blocked");
     assert!(res.events[1].is_resolved);
     assert_eq!(res.events[2].author, ProjectedBoardPrincipal::System);
-    assert_eq!(res.events[2].system_change_type.as_deref(), Some("member_left"));
+    assert_eq!(
+        res.events[2].system_change_type.as_deref(),
+        Some("member_left")
+    );
     assert_eq!(res.members.len(), 1);
     assert!(!res.members[0].active);
     assert!(res.members[0].muted);

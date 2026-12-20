@@ -230,7 +230,12 @@ fn parse_board_receipt(val: &Value) -> Option<ProjectedBoardReceipt> {
 fn str_array(obj: &serde_json::Map<String, Value>, key: &str) -> Vec<String> {
     obj.get(key)
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -242,26 +247,62 @@ fn parse_board_event(
     let event_id = obj.get("eventId")?.as_str()?.to_owned();
     let is_resolved = resolved_event_ids.contains(&event_id);
     Some(ProjectedBoardEvent {
-        board_id: obj.get("boardId").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        epoch: obj.get("epoch").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        board_id: obj
+            .get("boardId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        epoch: obj
+            .get("epoch")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         seq: obj.get("seq").and_then(Value::as_u64).unwrap_or(0),
         event_id,
         author: parse_board_principal(obj.get("author")),
-        kind: obj.get("kind").and_then(Value::as_str).unwrap_or("unknown").to_owned(),
-        text: obj.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        kind: obj
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        text: obj
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         to: str_array(obj, "to"),
-        broadcast: obj.get("broadcast").and_then(Value::as_bool).unwrap_or(false),
-        reply_to: obj.get("replyTo").and_then(Value::as_str).map(str::to_owned),
-        root_event_id: obj.get("rootEventId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        broadcast: obj
+            .get("broadcast")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        reply_to: obj
+            .get("replyTo")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        root_event_id: obj
+            .get("rootEventId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         hop: obj
             .get("hop")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
             .unwrap_or(0),
         urgent: obj.get("urgent").and_then(Value::as_bool).unwrap_or(false),
-        channel: obj.get("channel").and_then(Value::as_str).map(str::to_owned),
-        outcome_id: obj.get("outcomeId").and_then(Value::as_str).map(str::to_owned),
-        created_at: obj.get("createdAt").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        channel: obj
+            .get("channel")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        outcome_id: obj
+            .get("outcomeId")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        created_at: obj
+            .get("createdAt")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         system_change_type: obj
             .get("system")
             .and_then(Value::as_object)
@@ -276,9 +317,20 @@ fn parse_board_member(val: &Value) -> Option<ProjectedBoardMember> {
     let obj = val.as_object()?;
     Some(ProjectedBoardMember {
         member_id: obj.get("memberId")?.as_str()?.to_owned(),
-        thread_key: obj.get("threadKey").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        origin: obj.get("origin").and_then(Value::as_str).unwrap_or_default().to_owned(),
-        membership_generation: obj.get("membershipGeneration").and_then(Value::as_u64).unwrap_or(0),
+        thread_key: obj
+            .get("threadKey")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        origin: obj
+            .get("origin")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
+        membership_generation: obj
+            .get("membershipGeneration")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         joined_at_seq: obj.get("joinedAtSeq").and_then(Value::as_u64).unwrap_or(0),
         active: obj.get("active").and_then(Value::as_bool).unwrap_or(false),
         muted: obj.get("muted").and_then(Value::as_bool).unwrap_or(false),
@@ -289,7 +341,10 @@ fn parse_board_member(val: &Value) -> Option<ProjectedBoardMember> {
             .unwrap_or("personal")
             .to_owned(),
         alias: obj.get("alias").and_then(Value::as_str).map(str::to_owned),
-        host_name: obj.get("hostName").and_then(Value::as_str).map(str::to_owned),
+        host_name: obj
+            .get("hostName")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         status: obj.get("status").and_then(Value::as_str).map(str::to_owned),
         channels: str_array(obj, "channels"),
     })
@@ -307,7 +362,11 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
                     let oo = o.as_object()?;
                     Some(ProjectedBoardOutcome {
                         id: oo.get("id")?.as_str()?.to_owned(),
-                        text: oo.get("text").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        text: oo
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
                         channel: oo.get("channel").and_then(Value::as_str).map(str::to_owned),
                         members: str_array(oo, "members"),
                     })
@@ -317,10 +376,20 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
         .unwrap_or_default();
 
     Some(ProjectedBoardPlan {
-        board_id: obj.get("boardId").and_then(Value::as_str).unwrap_or_default().to_owned(),
+        board_id: obj
+            .get("boardId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned(),
         revision: obj.get("revision").and_then(Value::as_u64).unwrap_or(0),
-        goal_title: goal.and_then(|g| g.get("title")).and_then(Value::as_str).map(str::to_owned),
-        goal_line: goal.and_then(|g| g.get("line")).and_then(Value::as_str).map(str::to_owned),
+        goal_title: goal
+            .and_then(|g| g.get("title"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        goal_line: goal
+            .and_then(|g| g.get("line"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         outcomes,
     })
 }
@@ -329,8 +398,8 @@ fn parse_board_plan(val: &Value) -> Option<ProjectedBoardPlan> {
 pub fn project_board_read_result(
     json: &str,
 ) -> Result<ProjectedBoardReadResult, FeedProjectionError> {
-    let val: Value = serde_json::from_str(json)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
     let obj = val
         .as_object()
         .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
@@ -360,7 +429,11 @@ pub fn project_board_read_result(
     let events = obj
         .get("events")
         .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(|e| parse_board_event(e, &resolved_ids)).collect())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|e| parse_board_event(e, &resolved_ids))
+                .collect()
+        })
         .unwrap_or_default();
     let members = obj
         .get("members")
@@ -377,7 +450,10 @@ pub fn project_board_read_result(
         board_id,
         epoch,
         high_water: obj.get("highWater").and_then(Value::as_u64).unwrap_or(0),
-        retained_from_seq: obj.get("retainedFromSeq").and_then(Value::as_u64).unwrap_or(0),
+        retained_from_seq: obj
+            .get("retainedFromSeq")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
         next_after_seq: obj.get("nextAfterSeq").and_then(Value::as_u64).unwrap_or(0),
         more: obj.get("more").and_then(Value::as_bool).unwrap_or(false),
         unavailable_seqs,
@@ -389,8 +465,8 @@ pub fn project_board_read_result(
 
 /// Project a `HostFrame::BoardUpdate` or inner `BoardUpdate` JSON payload (`P0-12`).
 pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProjectionError> {
-    let val: Value = serde_json::from_str(json)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(json).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
     let root = val
         .as_object()
         .ok_or_else(|| FeedProjectionError::InvalidJson("expected JSON object".into()))?;
@@ -456,7 +532,10 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                             Some(ProjectedBoardChannel {
                                 name: co.get("name")?.as_str()?.to_owned(),
                                 topic: co.get("topic").and_then(Value::as_str).map(str::to_owned),
-                                archived: co.get("archived").and_then(Value::as_bool).unwrap_or(false),
+                                archived: co
+                                    .get("archived")
+                                    .and_then(Value::as_bool)
+                                    .unwrap_or(false),
                                 subscribers: str_array(co, "subscribers"),
                             })
                         })
@@ -469,7 +548,10 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                revision: update_obj.get("revision").and_then(Value::as_u64).unwrap_or(0),
+                revision: update_obj
+                    .get("revision")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 channels,
             }
         }
@@ -481,8 +563,13 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned(),
-                epoch: summary.and_then(|s| s.get("epoch")).and_then(Value::as_str).map(str::to_owned),
-                high_water: summary.and_then(|s| s.get("highWater")).and_then(Value::as_u64),
+                epoch: summary
+                    .and_then(|s| s.get("epoch"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                high_water: summary
+                    .and_then(|s| s.get("highWater"))
+                    .and_then(Value::as_u64),
             }
         }
         "resync" => {
@@ -498,8 +585,13 @@ pub fn project_board_update(json: &str) -> Result<ProjectedBoardUpdate, FeedProj
                     .and_then(Value::as_str)
                     .unwrap_or("resync_required")
                     .to_owned(),
-                message: err.and_then(|e| e.get("message")).and_then(Value::as_str).map(str::to_owned),
-                retained_from_seq: err.and_then(|e| e.get("retainedFromSeq")).and_then(Value::as_u64),
+                message: err
+                    .and_then(|e| e.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                retained_from_seq: err
+                    .and_then(|e| e.get("retainedFromSeq"))
+                    .and_then(Value::as_u64),
                 current_epoch: err
                     .and_then(|e| e.get("currentEpoch"))
                     .and_then(Value::as_str)

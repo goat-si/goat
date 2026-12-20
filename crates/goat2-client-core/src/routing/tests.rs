@@ -122,8 +122,7 @@ fn p0_19_parse_remote_thread_id_handles_percent_encoding_and_rejects_wrong_prefi
 
     // Wire thread target resolution splits remote ID and drops machine if local to connected host
     let hosts = sample_paired_hosts();
-    let remote_target =
-        resolve_wire_thread_target(&encoded, HOST_UUID_SECONDARY, &hosts).unwrap();
+    let remote_target = resolve_wire_thread_target(&encoded, HOST_UUID_SECONDARY, &hosts).unwrap();
     assert_eq!(remote_target.raw_thread_id, "thr_abc:123");
     assert_eq!(remote_target.target_env_id, HOST_UUID_HUB);
     assert_eq!(
@@ -302,7 +301,10 @@ fn p1_01_resolve_pen_http_target_direct_vs_relayed_with_machine_query() {
 
 #[test]
 fn p1_02_resolve_pen_relays_returns_empty_for_direct_only_lan_tailscale_pairings() {
-    let defaults = vec!["https://relay1.goat.si".into(), "https://relay2.goat.si".into()];
+    let defaults = vec![
+        "https://relay1.goat.si".into(),
+        "https://relay2.goat.si".into(),
+    ];
     let direct = vec!["192.168.1.10:4433".into()];
 
     // Direct-only pairing (empty relays, non-empty direct) MUST return [] — NEVER leak default relays!

@@ -4,9 +4,7 @@
 //! strictly disjoint from Pen transport node IDs (26-char lowercase RFC 4648 base32 from QR codes),
 //! fixing `P0-01`, `P0-02`, `P0-04`, `P0-19`, and `P1-14`/`P1-15`.
 
-use crate::indexes::{
-    decode_remote_machine_thread_id, encode_remote_machine_thread_id, js_trim,
-};
+use crate::indexes::{decode_remote_machine_thread_id, encode_remote_machine_thread_id, js_trim};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

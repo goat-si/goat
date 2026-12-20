@@ -220,7 +220,10 @@ pub fn is_placeholder_reply(text: &str) -> bool {
 
 /// Returns `true` iff `from_kind` is a human input source (`InputSource::is_human()`).
 pub fn is_human_input_source_kind(from_kind: &str) -> bool {
-    matches!(from_kind, "user" | "slack" | "discord" | "telegram" | "sidecar")
+    matches!(
+        from_kind,
+        "user" | "slack" | "discord" | "telegram" | "sidecar"
+    )
 }
 
 pub(crate) fn mirror_dedup_key(run_id: Option<&str>, text: &str) -> Option<String> {
@@ -425,7 +428,9 @@ pub(crate) fn project_turn_item(
         },
         "approval_request" => {
             let rk = ProjectedProviderRequestKind::from_wire(
-                o.get("requestKind").and_then(Value::as_str).unwrap_or("unknown"),
+                o.get("requestKind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown"),
             );
             let options = parse_approval_options(o.get("options"));
             ProjectedTurnItem::ApprovalRequest {
@@ -440,37 +445,73 @@ pub(crate) fn project_turn_item(
         }
         "file_change" => ProjectedTurnItem::FileChange {
             file_name: req_str_or_empty(o, "fileName"),
-            additions: o.get("additions").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()),
-            deletions: o.get("deletions").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()),
-            patch_omitted: o.get("patchOmitted").and_then(Value::as_bool).unwrap_or(false),
-            change_count: o.get("changes").and_then(Value::as_array).map(|a| a.len() as u32).unwrap_or(0),
+            additions: o
+                .get("additions")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            deletions: o
+                .get("deletions")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok()),
+            patch_omitted: o
+                .get("patchOmitted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            change_count: o
+                .get("changes")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u32)
+                .unwrap_or(0),
         },
         "command_execution" => ProjectedTurnItem::CommandExecution {
             input: req_str_or_empty(o, "input"),
             output: opt_str(o, "output"),
-            output_omitted: o.get("outputOmitted").and_then(Value::as_bool).unwrap_or(false),
+            output_omitted: o
+                .get("outputOmitted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             output_indicates_failure: o
                 .get("outputIndicatesFailure")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
-            exit_code: o.get("exitCode").and_then(Value::as_i64).and_then(|v| i32::try_from(v).ok()),
+            exit_code: o
+                .get("exitCode")
+                .and_then(Value::as_i64)
+                .and_then(|v| i32::try_from(v).ok()),
         },
         "web_search" => ProjectedTurnItem::WebSearch {
             patterns: o
                 .get("patterns")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default(),
-            result_count: o.get("results").and_then(Value::as_array).map(|a| a.len() as u32).unwrap_or(0),
+            result_count: o
+                .get("results")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u32)
+                .unwrap_or(0),
         },
         "file_search" => ProjectedTurnItem::FileSearch {
             pattern: opt_str(o, "pattern"),
-            result_count: o.get("results").and_then(Value::as_array).map(|a| a.len() as u32).unwrap_or(0),
+            result_count: o
+                .get("results")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u32)
+                .unwrap_or(0),
         },
         "checkpoint" => ProjectedTurnItem::Checkpoint {
             checkpoint_id: req_str_or_empty(o, "checkpointId"),
             scope_id: req_str_or_empty(o, "scopeId"),
-            file_count: o.get("files").and_then(Value::as_array).map(|a| a.len() as u32).unwrap_or(0),
+            file_count: o
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u32)
+                .unwrap_or(0),
         },
         "thread_created" => {
             let tm = o.get("targetMachine").and_then(Value::as_object);
@@ -487,7 +528,10 @@ pub(crate) fn project_turn_item(
         "dynamic_tool" => ProjectedTurnItem::DynamicTool {
             tool_name: opt_str(o, "toolName"),
             tool_summary: opt_str(o, "toolSummary"),
-            output_omitted: o.get("outputOmitted").and_then(Value::as_bool).unwrap_or(false),
+            output_omitted: o
+                .get("outputOmitted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             has_inline_output: o.contains_key("output"),
             output_meta: parse_tool_output_meta(o.get("outputMeta")),
         },
@@ -502,7 +546,12 @@ pub(crate) fn project_turn_item(
             from_provider_instance_ids: o
                 .get("fromProviderInstanceIds")
                 .and_then(Value::as_array)
-                .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
                 .unwrap_or_default(),
             to_provider_instance_id: req_str_or_empty(o, "toProviderInstanceId"),
             to_model: opt_str(o, "toModel"),
@@ -512,7 +561,11 @@ pub(crate) fn project_turn_item(
         },
         "system_notice" => ProjectedTurnItem::SystemNotice {
             message: req_str_or_empty(o, "message"),
-            severity: o.get("severity").and_then(Value::as_str).unwrap_or("info").to_owned(),
+            severity: o
+                .get("severity")
+                .and_then(Value::as_str)
+                .unwrap_or("info")
+                .to_owned(),
         },
         "error" => {
             let f = o.get("failure").and_then(Value::as_object);
@@ -523,7 +576,9 @@ pub(crate) fn project_turn_item(
                     .and_then(Value::as_str)
                     .unwrap_or("unknown")
                     .to_owned(),
-                message: f.map(|x| req_str_or_empty(x, "message")).unwrap_or_default(),
+                message: f
+                    .map(|x| req_str_or_empty(x, "message"))
+                    .unwrap_or_default(),
                 code: f.and_then(|x| opt_str(x, "code")),
                 retryable: f.and_then(|x| x.get("retryable")).and_then(Value::as_bool),
                 reset_at: f.and_then(|x| opt_str(x, "resetAt")),
@@ -550,7 +605,11 @@ pub(crate) fn project_turn_item(
             action: req_str_or_empty(o, "action"),
             engine: opt_str(o, "engine"),
             duration_ms: o.get("durationMs").and_then(Value::as_u64).unwrap_or(0),
-            image_count: o.get("images").and_then(Value::as_array).map(|a| a.len() as u32).unwrap_or(0),
+            image_count: o
+                .get("images")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u32)
+                .unwrap_or(0),
         },
         "workspace_preparation" => ProjectedTurnItem::WorkspacePreparation {
             error: req_str_or_empty(o, "error"),

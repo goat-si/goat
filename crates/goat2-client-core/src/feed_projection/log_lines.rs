@@ -105,8 +105,8 @@ fn parse_inherited_roles_map(
     else {
         return Ok(BTreeMap::new());
     };
-    let val: Value = serde_json::from_str(raw)
-        .map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
+    let val: Value =
+        serde_json::from_str(raw).map_err(|e| FeedProjectionError::InvalidJson(e.to_string()))?;
     let obj = val.as_object().ok_or_else(|| {
         FeedProjectionError::InvalidJson("inherited_input_roles_json must be a JSON object".into())
     })?;

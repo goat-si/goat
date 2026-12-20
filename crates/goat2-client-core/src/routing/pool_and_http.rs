@@ -164,10 +164,7 @@ pub struct PenHttpTarget {
 /// `save-output`, `library/{id}`, `inputs`) which ignore `?machine=` and would otherwise mutate
 /// the Hub host instead of the target peer.
 pub fn route_supports_machine_proxy(route_path: &str) -> bool {
-    let path_only = route_path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(route_path);
+    let path_only = route_path.split(['?', '#']).next().unwrap_or(route_path);
     let segs: Vec<&str> = path_only.split('/').filter(|s| !s.is_empty()).collect();
     matches!(
         segs.as_slice(),
@@ -194,8 +191,7 @@ fn append_machine_query(route_path: &str, target_env_id: &str) -> String {
             let mut kept: Vec<&str> = query
                 .split('&')
                 .filter(|pair| {
-                    !pair.is_empty()
-                        && pair.split('=').next().unwrap_or_default() != "machine"
+                    !pair.is_empty() && pair.split('=').next().unwrap_or_default() != "machine"
                 })
                 .collect();
             let machine_kv = format!("machine={encoded_machine}");
