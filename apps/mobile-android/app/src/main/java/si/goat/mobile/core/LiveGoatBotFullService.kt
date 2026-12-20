@@ -23,11 +23,18 @@ import si.goat.mobile.features.goatbotfull.GoatBotFullService
 import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
 import si.goat.mobile.features.goatbotfull.GoatBotHomeWorkLogic
 import si.goat.mobile.features.goatbotfull.GoatBotMemoryNote
+import si.goat.mobile.features.goatbotfull.GoatBotPeekActivityItem
+import si.goat.mobile.features.goatbotfull.GoatBotProactiveDraftChallenge
+import si.goat.mobile.features.goatbotfull.GoatBotProactiveSourceKind
+import si.goat.mobile.features.goatbotfull.GoatBotProactiveState
+import si.goat.mobile.features.goatbotfull.GoatBotProposal
 import si.goat.mobile.features.goatbotfull.GoatBotRoutine
 import si.goat.mobile.features.goatbotfull.GoatBotSuggestionId
 import si.goat.mobile.features.goatbotfull.GoatBotTaskPeek
 import si.goat.mobile.features.goatbotfull.GoatBotTaskSearchResult
+import si.goat.mobile.features.goatbotfull.GoatBotUserAttachment
 import si.goat.mobile.features.goatbotfull.GoatBotWorkTask
+import si.goat.mobile.features.goatbotfull.sha256HexUtf8
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 import si.goat.mobile.features.settingssuite.ScheduledTaskUpsertRequest
@@ -38,7 +45,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Live [GoatBotFullService] backed by canonical GOAT 2 host RPCs for directly-paired hub bots and
  * remote Pool Hub bots (`machine` + `expectedPoolOwner` routing, signed attachment upload,
  * optimistic reconciliation, zero-RPC live thread updates, >32 `chatTabs`, scroll-up `read_page`
- * pagination, and Pen-cached custom avatars).
+ * pagination, proposals, proactive actions, approvals/questions, and Pen-cached custom avatars).
  */
 internal class LiveGoatBotFullService(
     private val botId: String?,
@@ -54,7 +61,6 @@ internal class LiveGoatBotFullService(
     private val remoteProfilesByKey = ConcurrentHashMap<String, List<LiveBotProfile>>()
     private val subscribedRemoteThreadSockets = ConcurrentHashMap<String, String>()
     private val loadedPageThreadSockets = ConcurrentHashMap<String, String>()
-    private val subscribedRemoteProviderSockets = ConcurrentHashMap<String, String>()
     private val uploadedAttachments = ConcurrentHashMap<String, JSONObject>()
     private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
@@ -64,6 +70,8 @@ internal class LiveGoatBotFullService(
     @Volatile private var cachedNotes: List<GoatBotMemoryNote> = emptyList()
     @Volatile private var cachedWorkTasks: List<GoatBotWorkTask> = emptyList()
     @Volatile private var cachedRoutines: List<GoatBotRoutine> = emptyList()
+    @Volatile private var cachedProposals: List<GoatBotProposal> = emptyList()
+    @Volatile private var cachedProactive: GoatBotProactiveState = GoatBotProactiveState()
     @Volatile private var activeChatTabThreadId: String? = null
     @Volatile private var localModelOverride: ComposerSelection? = null
     @Volatile private var lastSnapshot: GoatBotFullSnapshot? = null
@@ -96,9 +104,11 @@ internal class LiveGoatBotFullService(
         val target = route.targetNodeId ?: return null
         val cacheKey = "$transport|$target"
         val cached = remoteProfilesByKey[cacheKey]
+        // Only issue `list_bots { machine }` when target is the Ready Pool Hub (`P1-16`).
+        val isReadyHub = route.expectedPoolOwner?.isReady == true && route.expectedPoolOwner.nodeId == target
         val list = if (!refreshRemote && cached != null) {
             cached
-        } else {
+        } else if (isReadyHub) {
             val params = JSONObject().put("machine", runtime.machineRefJson(target))
             val res = runtime.performCanonicalRpc(transport, "list_bots", params, freshCid())
             if (res is CoreValueResult.Success) {
@@ -106,6 +116,8 @@ internal class LiveGoatBotFullService(
             } else {
                 cached.orEmpty()
             }
+        } else {
+            cached.orEmpty()
         }
         return selectProfile(list, route)
     }
@@ -220,7 +232,8 @@ internal class LiveGoatBotFullService(
             if (prependOlder) {
                 val advanced = nextOldest != null && nextOldest < before
                 if (advanced) oldestSeqByThread[scopedKey] = nextOldest!!
-                hasMoreHistoryByThread[scopedKey] = page.hasMore && advanced && (nextOldest ?: 0L) > 1L
+                // Guard against infinite pagination loop when host returns empty items or non-advancing cursor.
+                hasMoreHistoryByThread[scopedKey] = page.hasMore && advanced && page.items.isNotEmpty() && (nextOldest ?: 0L) > 1L
             } else {
                 if (nextOldest != null) oldestSeqByThread[scopedKey] = nextOldest
                 hasMoreHistoryByThread[scopedKey] = page.hasMore && (nextOldest ?: 0L) > 1L
@@ -230,7 +243,6 @@ internal class LiveGoatBotFullService(
             }.update { current ->
                 val base = current ?: runtime.defaultThreadSnapshot(scopedKey)
                 val mergedItems = if (prependOlder) {
-                    // ThreadDetailSnapshot.items is newest-first; append older items after existing ones.
                     val existingIds = base.items.mapTo(HashSet(base.items.size)) { it.id }
                     base.items + page.items.filter { it.id !in existingIds && existingIds.add(it.id) }
                 } else if (page.items.isNotEmpty() || base.items.isEmpty()) {
@@ -246,6 +258,9 @@ internal class LiveGoatBotFullService(
                 )
             }
             return true
+        }
+        if (prependOlder) {
+            hasMoreHistoryByThread[scopedKey] = false
         }
         return false
     }
@@ -308,25 +323,13 @@ internal class LiveGoatBotFullService(
                     null
                 }
                 if (route.isRemoteHub) {
-                    // Closed-schema metadata RPCs (`list_scheduled_tasks`, `list_bot_notes`, `list_bot_work`)
-                    // do not accept `machine`; avoid querying the secondary's local metadata for a remote Hub bot.
+                    // Closed-schema metadata RPCs (`list_scheduled_tasks`, `list_bot_notes`, `list_bot_work`,
+                    // `list_bot_proposals`) and `subscribe_providers { machine }` (`P0-05` / `P1-16`) are strictly
+                    // 1-hop on phones; never send remote `subscribe_providers`!
                     cachedNotes = emptyList()
                     cachedWorkTasks = emptyList()
                     cachedRoutines = emptyList()
-                    val targetNode = route.targetNodeId?.takeIf { it.isNotBlank() }
-                    val socketId = runtime.resolveAttachedSocket(activeTransport)?.socketId
-                    if (targetNode != null && socketId != null) {
-                        val providerKey = "$activeTransport|$targetNode"
-                        if (subscribedRemoteProviderSockets.put(providerKey, socketId) != socketId) {
-                            val subParams = JSONObject().put("machine", runtime.machineRefJson(targetNode))
-                            runtime.subscribeOnHost(
-                                "bot-providers:$providerKey",
-                                activeTransport,
-                                LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS,
-                                subParams,
-                            )
-                        }
-                    }
+                    cachedProposals = emptyList()
                     threadDeferred?.await()
                 } else {
                     val notesDeferred = async {
@@ -353,15 +356,26 @@ internal class LiveGoatBotFullService(
                             freshCid(),
                         )
                     }
+                    val proposalsDeferred = async {
+                        runtime.performCanonicalRpc(
+                            activeTransport,
+                            "list_bot_proposals",
+                            JSONObject(),
+                            freshCid(),
+                        )
+                    }
                     threadDeferred?.await()
                     (notesDeferred.await() as? CoreValueResult.Success)?.let {
                         cachedNotes = LiveGoatBotFullSupport.parseNotes(it.value)
                     }
                     (workDeferred.await() as? CoreValueResult.Success)?.let {
-                        cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(it.value)
+                        cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(it.value, environmentId = route.effectiveEnvId)
                     }
                     (schedDeferred.await() as? CoreValueResult.Success)?.let {
                         cachedRoutines = LiveGoatBotFullSupport.parseRoutines(it.value)
+                    }
+                    (proposalsDeferred.await() as? CoreValueResult.Success)?.let {
+                        cachedProposals = LiveGoatBotFullSupport.parseProposals(it.value)
                     }
                 }
             }
@@ -392,7 +406,13 @@ internal class LiveGoatBotFullService(
             localOverride = localModelOverride,
             clearOverride = { localModelOverride = null },
         )
-        val entries = LiveGoatBotFullSupport.projectEntries(scopedKey, rawTid, runtime, optimisticMessages)
+        val entries = LiveGoatBotFullSupport.projectEntries(
+            scopedKey = scopedKey,
+            rawTid = rawTid,
+            runtime = runtime,
+            optimisticMessages = optimisticMessages,
+            proposals = cachedProposals,
+        )
         val botSummary = if (botId.isNullOrBlank()) {
             ws.bots.firstOrNull { it.isMain && (route.effectiveEnvId == null || it.rosterEnvironmentId == route.effectiveEnvId) }
                 ?: ws.bots.firstOrNull { it.isMain }
@@ -403,13 +423,14 @@ internal class LiveGoatBotFullService(
         val isMember = profile?.entry?.isMain == false || (!botId.isNullOrBlank() && botSummary?.isMain != true)
         val openTabs = buildOpenTabs(profile)
         val activeTabId = openTabs.firstOrNull { it.threadId == rawTid }?.tabId ?: openTabs.firstOrNull()?.tabId
-        val canReopenClosed = profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
+        val canReopenClosed = !route.isRemoteHub && profile?.chatTabs?.any { !it.closedAt.isNullOrBlank() } == true
         val activeRunId = scopedKey?.let { key ->
             val threadRunning = runtime.threadFlows[key]?.value?.isStreaming == true
             val cardRunning = ws.threads.firstOrNull { it.id == key }?.isRunning == true
             if (threadRunning || cardRunning) key else null
         }
         val hasMore = scopedKey?.let { hasMoreHistoryByThread[it] } == true
+        val botKey = resolvedBotId(route, profile)
         return GoatBotFullSnapshot(
             botName = profile?.entry?.name ?: botSummary?.name ?: "GOAT Bot",
             machineName = host?.name ?: ws.activeEnvironmentName ?: "Host",
@@ -417,10 +438,12 @@ internal class LiveGoatBotFullService(
             entries = entries,
             routines = cachedRoutines,
             isMember = isMember,
-            chatTabsSupported = true,
+            chatTabsSupported = !route.isRemoteHub,
             canReopenClosedChat = canReopenClosed,
             memoryNotes = cachedNotes,
             attachmentsSupported = rawTid != null && !route.isRemoteHub,
+            canResetSession = !route.isRemoteHub,
+            canResetBotMemory = !route.isRemoteHub,
             activeRunId = activeRunId,
             availableModels = availableModels,
             selectedModel = selectedModel,
@@ -437,6 +460,9 @@ internal class LiveGoatBotFullService(
             avatarColor = profile?.entry?.avatarColor ?: botSummary?.avatarColor,
             avatarImageUrl = profile?.entry?.avatarImageUrl ?: botSummary?.avatarImageUrl,
             avatarCrop = profile?.entry?.avatarCrop ?: botSummary?.avatarCrop,
+            botId = botKey,
+            activeThreadId = rawTid,
+            proactive = cachedProactive,
         ).also { lastSnapshot = it }
     }
 
@@ -536,15 +562,26 @@ internal class LiveGoatBotFullService(
                 attachments.forEach { uploadedAttachments.remove(it.id) }
                 val responseObj = runCatching { JSONObject(res.value) }.getOrNull()
                 val serverInputId = responseObj?.string("inputId") ?: responseObj?.string("messageId")
-                val attLabel = attachments.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }?.let { "[$it]" }
-                val optimisticText = when {
-                    trimmed.isNotEmpty() && attLabel != null -> "$trimmed\n$attLabel"
-                    trimmed.isNotEmpty() -> trimmed
-                    else -> attLabel.orEmpty()
+                val userAttachments = attachments.map { att ->
+                    GoatBotUserAttachment(
+                        id = att.id,
+                        name = att.name,
+                        mimeType = att.mimeType,
+                        sizeLabel = att.sizeLabel,
+                        isImage = att.isImage,
+                    )
                 }
-                if (optimisticText.isNotEmpty()) {
+                if (trimmed.isNotEmpty() || userAttachments.isNotEmpty()) {
                     synchronized(optimisticMessages) {
-                        optimisticMessages.add(OptimisticBotMessage(cid, serverInputId, optimisticText, runtime.clockMs()))
+                        optimisticMessages.add(
+                            OptimisticBotMessage(
+                                clientRequestId = cid,
+                                serverInputId = serverInputId,
+                                text = trimmed,
+                                createdAtMs = runtime.clockMs(),
+                                attachments = userAttachments,
+                            ),
+                        )
                     }
                 }
                 M4CResult.Success(buildSnapshot(route, profile))
@@ -554,14 +591,31 @@ internal class LiveGoatBotFullService(
 
     override suspend fun resetSession(): M4CResult<GoatBotFullSnapshot> = openNewChat()
 
-    override suspend fun readApproval(requestId: String): M4CResult<GoatBotApprovalRequest?> = M4CResult.Success(null)
+    /** Reads the live open approval from the active thread flow so biometric verification can confirm it hasn't changed (`S3-02`). */
+    override suspend fun readApproval(requestId: String): M4CResult<GoatBotApprovalRequest?> {
+        val route = resolveRoute()
+        val profile = resolveProfile(route, refreshRemote = false)
+        val rawTid = activeRawThreadId(route, profile) ?: return M4CResult.Success(null)
+        val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
+        return M4CResult.Success(LiveGoatBotFullSupport.findOpenApproval(scopedKey, requestId, runtime))
+    }
 
+    /** Sends canonical Rust `RequestOutcome` (`accept`/`acceptForSession`/`acceptAlways`/`decline`/`cancel`) (`S3-02`). */
     override suspend fun respondToApproval(requestId: String, optionId: String): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = false)
         val rawTid = activeRawThreadId(route, profile) ?: requestId
-        val params = JSONObject().put("threadId", rawTid).put("requestId", requestId)
-            .put("outcome", "decided").put("optionId", optionId)
+        val params = JSONObject()
+            .put("threadId", rawTid)
+            .put("requestId", requestId)
+            .apply {
+                if (optionId in STANDARD_APPROVAL_OUTCOMES) {
+                    put("outcome", optionId)
+                } else {
+                    put("outcome", "decided")
+                    put("optionId", optionId)
+                }
+            }
             .withRoute(route, runtime, includeExpectedPoolOwner = false)
         return rpcThenSnapshot(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
     }
@@ -575,12 +629,26 @@ internal class LiveGoatBotFullService(
         return rpcThenSnapshot(route.transportEnvId, "resolve_bot_proposal", params)
     }
 
+    /** Sends canonical `resolve_request` with real `askId`, option text, and `answers: { [questionId]: optionText }` (`S3-03`). */
     override suspend fun answerQuestion(messageId: String, optionIndex: Int): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
         val profile = resolveProfile(route, refreshRemote = false)
         val rawTid = activeRawThreadId(route, profile) ?: messageId
-        val params = JSONObject().put("threadId", rawTid).put("requestId", messageId)
-            .put("outcome", "answered").put("text", optionIndex.toString())
+        val scopedKey = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
+        val threadSnap = runtime.threadFlows[scopedKey]?.value
+        val matchedItem = threadSnap?.items?.firstOrNull {
+            it.id == messageId || it.ask?.askId == messageId
+        }
+        val ask = matchedItem?.ask
+        val realRequestId = ask?.askId?.takeIf { it.isNotBlank() } ?: messageId
+        val questionId = ask?.questionId?.takeIf { it.isNotBlank() } ?: realRequestId
+        val optionText = ask?.options?.getOrNull(optionIndex) ?: optionIndex.toString()
+        val params = JSONObject()
+            .put("threadId", rawTid)
+            .put("requestId", realRequestId)
+            .put("outcome", "answered")
+            .put("text", optionText)
+            .put("answers", JSONObject().put(questionId, optionText))
             .withRoute(route, runtime, includeExpectedPoolOwner = false)
         return rpcThenSnapshot(route.transportEnvId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
     }
@@ -617,18 +685,36 @@ internal class LiveGoatBotFullService(
 
     override suspend fun reopenClosedChat(): M4CResult<GoatBotFullSnapshot> = switchChatTab("reopen")
 
-    private suspend fun switchChatTab(op: String): M4CResult<GoatBotFullSnapshot> {
+    override suspend fun closeChatTab(threadId: String): M4CResult<GoatBotFullSnapshot> {
+        val cleanTid = LiveGoatBotFullSupport.stripRawThreadId(threadId)
+        if (cleanTid.isBlank()) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Missing chat tab thread id."))
+        }
+        return switchChatTab("close", closeThreadId = cleanTid)
+    }
+
+    private suspend fun switchChatTab(op: String, closeThreadId: String? = null): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
+        if (route.isRemoteHub) {
+            // Rust `phone_policy.rs:177` marks remote `bot_chat_tab { machine: Some(_) }` as `LocalUiOnly` (`P0-05`).
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Managing chat tabs requires connecting directly to the Hub computer."))
+        }
         val profile = resolveProfile(route, refreshRemote = false)
+        val action = JSONObject().put("op", op).apply {
+            if (closeThreadId != null) put("threadId", closeThreadId)
+        }
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
-            .put("action", JSONObject().put("op", op))
-            .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
+            .put("action", action)
         return when (val res = runtime.performCanonicalRpc(route.transportEnvId, "bot_chat_tab", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                runCatching { JSONObject(res.value).string("threadId") }.getOrNull()?.let { nextTid ->
-                    activeChatTabThreadId = LiveGoatBotFullSupport.stripRawThreadId(nextTid)
-                    synchronized(optimisticMessages) { optimisticMessages.clear() }
+                if (op == "close" && activeChatTabThreadId == closeThreadId) {
+                    activeChatTabThreadId = profile?.session?.let(LiveGoatBotFullSupport::stripRawThreadId)
+                } else {
+                    runCatching { JSONObject(res.value).string("threadId") }.getOrNull()?.let { nextTid ->
+                        activeChatTabThreadId = LiveGoatBotFullSupport.stripRawThreadId(nextTid)
+                        synchronized(optimisticMessages) { optimisticMessages.clear() }
+                    }
                 }
                 loadSnapshotInternal(forceReadPage = true)
             }
@@ -637,10 +723,99 @@ internal class LiveGoatBotFullService(
 
     override suspend fun resetBotMemory(): M4CResult<GoatBotFullSnapshot> {
         val route = resolveRoute()
+        if (route.isRemoteHub) {
+            // Rust `phone_policy.rs:180` marks remote `reset_bot_memory { machine: Some(_) }` as `LocalUiOnly` (`P0-05`).
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Resetting bot memory requires connecting directly to the Hub computer."))
+        }
         val profile = resolveProfile(route, refreshRemote = false)
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
-            .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
         return rpcThenSnapshot(route.transportEnvId, "reset_bot_memory", params)
+    }
+
+    // ---- Proactive Bot (`proactive_action`; S3-08) ----
+
+    override suspend fun loadProactiveBriefings(limit: Int): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "list_briefings").put("limit", limit.coerceIn(1, 50)))
+
+    override suspend fun runProactiveNow(forceIncludeRecent: Boolean): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "run_now").put("forceIncludeRecent", forceIncludeRecent))
+
+    override suspend fun dismissProactiveBriefing(briefingId: String): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "dismiss_briefing").put("briefingId", briefingId))
+
+    override suspend fun markProactiveBriefingRead(briefingId: String): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "mark_briefing_read").put("briefingId", briefingId))
+
+    override suspend fun snoozeProactiveItem(causeKey: String, untilMs: Long): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "snooze_item").put("causeKey", causeKey).put("untilMs", untilMs))
+
+    override suspend fun muteProactiveSource(
+        kind: GoatBotProactiveSourceKind,
+        sourceId: String,
+        muted: Boolean,
+    ): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(
+            JSONObject()
+                .put("action", "mute_source")
+                .put("kind", kind.wire)
+                .put("sourceId", sourceId)
+                .put("muted", muted),
+        )
+
+    override suspend fun prepareProactiveDraftSend(draftId: String): M4CResult<GoatBotProactiveDraftChallenge> {
+        val route = resolveRoute()
+        if (route.isRemoteHub) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+        }
+        val transport = route.transportEnvId ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
+        val params = JSONObject().put("action", JSONObject().put("action", "prepare_draft_send").put("draftId", draftId))
+        return when (val res = runtime.performCanonicalRpc(transport, "proactive_action", params, freshCid())) {
+            is CoreValueResult.Failure -> res.toM4c()
+            is CoreValueResult.Success -> {
+                val challenge = LiveGoatBotFullSupport.parseProactiveDraftChallenge(res.value)
+                    ?: return M4CResult.Failure(M4CServiceError.ValidationFailed("Host did not return a draft approval challenge."))
+                M4CResult.Success(challenge)
+            }
+        }
+    }
+
+    override suspend fun sendProactiveDraftConfirmed(
+        draftId: String,
+        approvalNonce: String,
+        expectedChannelId: String,
+        expectedThreadTs: String?,
+        text: String,
+    ): M4CResult<GoatBotProactiveState> {
+        val actionObj = JSONObject()
+            .put("action", "send_draft")
+            .put("draftId", draftId)
+            .put("approvalNonce", approvalNonce)
+            .put("expectedChannelId", expectedChannelId)
+            .put("text", text)
+            .put("approvedTextSha256", sha256HexUtf8(text))
+            .apply {
+                if (!expectedThreadTs.isNullOrBlank()) put("expectedThreadTs", expectedThreadTs)
+            }
+        return performProactiveAction(actionObj)
+    }
+
+    override suspend fun discardProactiveDraft(draftId: String): M4CResult<GoatBotProactiveState> =
+        performProactiveAction(JSONObject().put("action", "discard_draft").put("draftId", draftId))
+
+    private suspend fun performProactiveAction(actionObj: JSONObject): M4CResult<GoatBotProactiveState> {
+        val route = resolveRoute()
+        if (route.isRemoteHub) {
+            return M4CResult.Failure(M4CServiceError.ValidationFailed("Proactive actions require connecting directly to the Hub computer."))
+        }
+        val transport = route.transportEnvId ?: return M4CResult.Failure(M4CServiceError.Offline("No host connected."))
+        val params = JSONObject().put("action", actionObj)
+        return when (val res = runtime.performCanonicalRpc(transport, "proactive_action", params, freshCid())) {
+            is CoreValueResult.Failure -> res.toM4c()
+            is CoreValueResult.Success -> {
+                cachedProactive = LiveGoatBotFullSupport.parseProactiveResult(res.value, cachedProactive)
+                M4CResult.Success(cachedProactive)
+            }
+        }
     }
 
     override suspend fun stopActiveRun(): M4CResult<GoatBotFullSnapshot> {
@@ -675,8 +850,6 @@ internal class LiveGoatBotFullService(
         val available = resolveAvailableModels(route)
         val matchingOptions = available.filter { it.id == modelId }
         val requestedInst = selection.providerInstanceId?.takeIf { it.isNotBlank() }
-        // ComposerModelPickerSheet retains the previous providerInstanceId when switching across
-        // providers; prefer an option in the catalog that actually owns `modelId`.
         val inst = when {
             matchingOptions.isNotEmpty() -> {
                 matchingOptions.firstOrNull { it.providerInstanceId == requestedInst }?.providerInstanceId
@@ -693,7 +866,6 @@ internal class LiveGoatBotFullService(
                 put("options", JSONArray().put(JSONObject().put("id", "reasoningEffort").put("value", wireEffort)))
             }
         }
-        // Direct Pool Hub rejects `expectedPoolOwner` without `machine` (`stray_expected_owner`).
         val params = JSONObject().put("botId", resolvedBotId(route, profile))
             .put("defaultModelSelection", modelObj)
             .withRoute(route, runtime, includeExpectedPoolOwner = route.isRemoteHub)
@@ -742,7 +914,19 @@ internal class LiveGoatBotFullService(
 
     override suspend fun loadTaskPeek(taskId: String): M4CResult<GoatBotTaskPeek?> {
         val task = lastSnapshot?.workTasks?.firstOrNull { it.taskId == taskId } ?: return M4CResult.Success(null)
-        return M4CResult.Success(GoatBotTaskPeek(taskId = task.taskId, activity = task.activityPreview, threads = task.threads))
+        val activity = if (task.activityPreview.isNotEmpty()) {
+            task.activityPreview
+        } else {
+            val ref = task.threads.firstOrNull()
+            val scopedKey = ref?.let { HostScopedThreadId.format(it.environmentId.ifBlank { lastSnapshot?.environmentId }, it.threadId) }
+            val items = scopedKey?.let { runtime.threadFlows[it]?.value?.items }.orEmpty()
+            items.take(6).asReversed().mapNotNull { item ->
+                item.body.takeIf { it.isNotBlank() }?.let { body ->
+                    GoatBotPeekActivityItem.Message(key = item.id, text = body)
+                }
+            }
+        }
+        return M4CResult.Success(GoatBotTaskPeek(taskId = task.taskId, activity = activity, threads = task.threads))
     }
 
     override suspend fun loadAvatarImage(url: String): ByteArray? {
@@ -792,5 +976,12 @@ internal class LiveGoatBotFullService(
     companion object {
         private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
         private const val PAGE_LIMIT: Int = 100
+        private val STANDARD_APPROVAL_OUTCOMES = setOf(
+            "accept",
+            "acceptForSession",
+            "acceptAlways",
+            "decline",
+            "cancel",
+        )
     }
 }

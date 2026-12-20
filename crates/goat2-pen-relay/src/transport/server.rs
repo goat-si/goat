@@ -463,6 +463,12 @@ impl Core {
         self.lock().rooms.get(node_id).map(|e| Arc::clone(&e.room))
     }
 
+    /// Active publisher's bound route token digest for `node_id`, if any (strict lock order: releases `s.mu`
+    /// before locking the room).
+    pub(super) fn active_route_token_hash(&self, node_id: &str) -> Option<[u8; 32]> {
+        self.room(node_id)?.active_route_token_hash()
+    }
+
     fn acquire_handler(self: &Arc<Self>) -> HandlerGuard {
         self.handlers.fetch_add(1, Ordering::AcqRel);
         HandlerGuard {
@@ -732,6 +738,7 @@ impl Core {
         uplink: bool,
         jwt: SocketJwt,
         ent: Option<Arc<Entitlement>>,
+        route_token_hash: Option<[u8; 32]>,
     ) -> Option<(Arc<Sock>, Option<Arc<Sock>>, HandlerGuard)> {
         let mut st = self.lock();
         let held = st.per_ip.get(ip).copied().unwrap_or(0);
@@ -755,6 +762,7 @@ impl Core {
             budget,
             jwt,
             ent,
+            route_token_hash,
         ));
         let handler = self.acquire_handler();
         if !uplink {

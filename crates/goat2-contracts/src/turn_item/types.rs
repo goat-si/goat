@@ -135,6 +135,21 @@ pub struct ChatAttachment {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub blob: Option<BlobRef>,
+    /// Container duration in milliseconds, sniffed from video headers when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    #[serde(with = "crate::serde_util::safe_u64_opt")]
+    #[schemars(with = "Option<u64>")]
+    #[ts(as = "Option<u64>")]
+    pub duration_ms: Option<u64>,
+    /// Display/frame width in pixels, sniffed from video container headers when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub width: Option<u32>,
+    /// Display/frame height in pixels, sniffed from video container headers when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub height: Option<u32>,
 }
 
 crate::open_enum! {

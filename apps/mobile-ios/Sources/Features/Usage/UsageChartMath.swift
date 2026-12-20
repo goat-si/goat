@@ -124,12 +124,8 @@ func usageDayHours(now: Date, timeZone: TimeZone) -> [Date] {
     return hours
 }
 
-func formatUsageHour(_ date: Date, timeZone: TimeZone) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = timeZone
-    formatter.dateFormat = "h a"
-    return formatter.string(from: date)
+func formatUsageHour(_ date: Date, timeZone: TimeZone, locale: Locale? = nil) -> String {
+    GoatDateFormatters.shortHour(date, locale: locale, timeZone: timeZone)
 }
 
 /// `usageChartData.ts:15-34` plus `formatChartColumn`.

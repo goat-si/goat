@@ -193,6 +193,13 @@ public enum ThreadInlineMarkdownRenderer {
                 part.backgroundColor = resolvedCodeBg
                 result.append(part)
 
+            case .inlineMath(let value):
+                var part = AttributedString("\u{00A0}\(value)\u{00A0}")
+                part.font = ThreadRNFeedStyle.inlineCodeFont
+                part.foregroundColor = palette.foreground.color
+                part.backgroundColor = resolvedCodeBg
+                result.append(part)
+
             case .link(let label, let urlString), .boldLink(let label, let urlString):
                 let isBoldLink: Bool = if case .boldLink = span { true } else { false }
                 var part = AttributedString(label)

@@ -168,8 +168,10 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
 
     val orderedPriority = priority.sortedWith(
         compareBy<Pair<Int, ThreadSummary>> { it.first }
-            .thenByDescending { it.second.updatedEpochMs }
-            .thenBy { it.second.id },
+            .thenByDescending { (_, thread) ->
+                metaMap[thread.id]?.lastPromptEpochMs ?: thread.updatedEpochMs
+            }
+            .thenBy { (_, thread) -> threadScopeKey(thread) },
     ).map { it.second }
     val orderedPinned = pinned.sortedWith(
         compareBy<ThreadSummary> { metaMap[it.id]?.pinOrderKey ?: "\uFFFF" }

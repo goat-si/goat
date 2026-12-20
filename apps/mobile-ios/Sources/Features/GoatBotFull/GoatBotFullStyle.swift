@@ -39,19 +39,22 @@ enum GoatBotFullMetrics {
     static let liveDot: CGFloat = 5
 }
 
-/// RN person-message colours (generated-uniwind-themes.css:19-20 light, :201-202 dark). No palette token carries them
-/// and GoatTokens.swift is outside this lane, so they live here with their provenance.
+/// RN person-message colours (generated-uniwind-themes.css:19-20 light, :201-202 dark).
+/// Uses `palette.isDark` so ALL 6 curated dark palettes (plus `.dark`) get the high-contrast
+/// `#3B3C3F` / `#F1F2F5` bubble instead of falling back to `#15171B` on `#16171A` (`P0-02`).
 struct GoatBotPersonMessageColors {
-    let fill: Color
-    let ink: Color
+    let fillHex: GoatHexColor
+    let inkHex: GoatHexColor
+    var fill: Color { fillHex.color }
+    var ink: Color { inkHex.color }
 
     init(palette: GoatColorPalette) {
-        if palette == .dark {
-            fill = GoatHexColor(hex: 0x3B3C3F).color
-            ink = GoatHexColor(hex: 0xF1F2F5).color
+        if palette.isDark {
+            fillHex = GoatHexColor(hex: 0x3B3C3F)
+            inkHex = GoatHexColor(hex: 0xF1F2F5)
         } else {
-            fill = GoatHexColor(hex: 0x15171B).color
-            ink = GoatHexColor(hex: 0xFBFCFD).color
+            fillHex = GoatHexColor(hex: 0x15171B)
+            inkHex = GoatHexColor(hex: 0xFBFCFD)
         }
     }
 }
@@ -68,18 +71,20 @@ extension EnvironmentValues {
     }
 }
 
-/// Floating chrome: Liquid Glass on iOS 26 / macOS 26, else ultra-thin material with a hairline rim and a soft shadow.
+/// Floating chrome: Liquid Glass on iOS 26 / macOS 26 when transparency is enabled,
+/// else opaque card surface (`INV-06`) with a hairline rim and a soft shadow.
 struct GoatBotFloatingChrome<S: InsettableShape>: ViewModifier {
     @Environment(\.goatBotHeadlessRender) private var headless
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.goatPalette) private var palette
     let shape: S
 
     func body(content: Content) -> some View {
-        if !headless, #available(iOS 26, macOS 26, *) {
+        if !headless, !reduceTransparency, #available(iOS 26, macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {
             content
-                .background(.ultraThinMaterial, in: shape)
+                .background(palette.card.color, in: shape)
                 .overlay(shape.strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth))
                 .shadow(color: Color.black.opacity(0.10), radius: 16, x: 0, y: 8)
         }

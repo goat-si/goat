@@ -13,6 +13,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -85,23 +88,39 @@ class PullRequestListStateHolder(
             }
         }
         scope.launch(dispatcher) {
-            when (val res = coreClient.loadPullRequestEnvironments()) {
-                is CoreValueResult.Success -> {
-                    environments = res.value.sortedBy { it.id }
-                    environmentsError = null
+            refreshEnvironmentsAndReload()
+        }
+        // S7-10: react to fleet/host connection changes so newly connected/disconnected environments update live.
+        scope.launch(dispatcher) {
+            coreClient.workspace
+                .map { ws -> ws.hosts.map { it.id to it.isOnline }.sortedBy { it.first } }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (environmentsLoaded) {
+                        refreshEnvironmentsAndReload()
+                    }
                 }
-                is CoreValueResult.Failure -> {
-                    environments = emptyList()
-                    environmentsError = res.message
-                }
-            }
-            environmentsLoaded = true
-            reloadForCurrentScope(resetPages = true)
         }
         // A write elsewhere (merge, close, edit, review) changes rows this list shows.
         scope.launch(dispatcher) {
             PullRequestRefreshSignals.anyChange.collect { if (environmentsLoaded) reloadForCurrentScope(resetPages = true) }
         }
+    }
+
+    private suspend fun refreshEnvironmentsAndReload() {
+        when (val res = coreClient.loadPullRequestEnvironments()) {
+            is CoreValueResult.Success -> {
+                environments = res.value.sortedBy { it.id }
+                environmentsError = null
+            }
+            is CoreValueResult.Failure -> {
+                environments = emptyList()
+                environmentsError = res.message
+            }
+        }
+        environmentsLoaded = true
+        reloadForCurrentScope(resetPages = true)
     }
 
     fun setEnvironmentId(environmentId: String?) {

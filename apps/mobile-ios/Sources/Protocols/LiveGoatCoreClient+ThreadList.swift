@@ -230,12 +230,55 @@ extension LiveGoatCoreClient: ThreadListActionsClient {
             "seq": wireSeq,
         ]
         if let machine = target.remoteMachineWire { params["machine"] = machine }
-        _ = try await performCanonicalRPC(
-            environmentID: target.transportEnvironmentID,
-            method: "mark_read",
-            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
-            clientRequestID: UUID().uuidString
-        )
+        let paramsJSON = LiveGoatCoreClientProjections.encodeJSON(params)
+        let dedupKey = "\(scoped)::\(wireSeq)"
+
+        // Coalesce concurrent `mark_read` calls for the same (thread, seq) and briefly back off on
+        // transient Pen outbound queue backpressure so rapid focus/Priority actions never flood the queue.
+        let task: Task<Void, any Error> = lock.withLock {
+            if let existing = inFlightMarkReadTasks[dedupKey] {
+                return existing
+            }
+            let retryDelays = markReadBackpressureRetryDelaysNs
+            let transportEnvID = target.transportEnvironmentID
+            let created = Task { [weak self] in
+                guard let self else { return }
+                defer {
+                    self.lock.withLock {
+                        _ = self.inFlightMarkReadTasks.removeValue(forKey: dedupKey)
+                    }
+                }
+                var attempt = 0
+                while true {
+                    do {
+                        _ = try await self.performCanonicalRPC(
+                            environmentID: transportEnvID,
+                            method: "mark_read",
+                            paramsJSON: paramsJSON,
+                            clientRequestID: UUID().uuidString
+                        )
+                        return
+                    } catch {
+                        if GoatCoreError.isTransportBackpressure(error), attempt < retryDelays.count {
+                            let delayNs = retryDelays[attempt]
+                            attempt += 1
+                            if delayNs > 0 {
+                                try await Task.sleep(nanoseconds: delayNs)
+                            }
+                            try Task.checkCancellation()
+                            continue
+                        }
+                        if GoatCoreError.isTransportBackpressure(error) {
+                            throw GoatCoreError.transportBackpressure
+                        }
+                        throw error
+                    }
+                }
+            }
+            inFlightMarkReadTasks[dedupKey] = created
+            return created
+        }
+        try await task.value
 
         let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
             ?? frames.threadList.lifecycleRecord(forScopedID: threadID)

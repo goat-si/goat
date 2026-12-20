@@ -192,13 +192,33 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 false,
             );
         }
-        // A reservation from before this check is reconciled as it was sent (the peer may hold it).
-        if !sent.as_ref().is_some_and(|sent| sent.pending(host))
+        // A reservation from before this check is reconciled as it was sent (the peer may hold it),
+        // while a pending retry that has not yet pinned a workspaceStrategy still runs inference.
+        let is_pending_retry = sent.as_ref().is_some_and(|sent| sent.pending(host));
+        let pinned_strategy = sent
+            .as_ref()
+            .and_then(|s| s.pinned_workspace_strategy(host));
+        let mut workspace_strategy = pinned_strategy.clone().or(args.workspace_strategy);
+        if pinned_strategy.is_none()
+            && should_infer_remote_launch_repo(
+                args.project_id.as_ref(),
+                args.cwd.as_deref(),
+                args.scratch,
+                workspace_strategy.as_ref(),
+            )
+            && let Some(card) = caller_card.as_ref()
+            && let Ok(caller_cwd) = crate::worktree::wiring::resolve_thread_cwd(card).await
+        {
+            let inferred =
+                infer_caller_remote_repo(&host.inner.opts.data_dir, Path::new(&caller_cwd)).await;
+            workspace_strategy = apply_inferred_worktree_strategy(workspace_strategy, inferred);
+        }
+        if (!is_pending_retry || pinned_strategy.is_none())
             && let Err(refusal) = require_remote_launch_folder(
                 args.project_id.as_ref(),
                 args.cwd.as_deref(),
                 args.scratch,
-                args.workspace_strategy.as_ref(),
+                workspace_strategy.as_ref(),
             )
         {
             return refusal;
@@ -220,6 +240,11 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
                 Ok(selection) => selection,
                 Err(refused) => return refused,
             };
+        let workspace_strategy =
+            match SentLaunch::pin_workspace_strategy(sent.as_ref(), host, workspace_strategy) {
+                Ok(strategy) => strategy,
+                Err(refused) => return refused,
+            };
         let result = launch_on_remote_peer(
             host,
             caller,
@@ -234,7 +259,7 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
             forwarded_model_selection,
             forwarded_runtime_mode,
             child_interaction_mode,
-            args.workspace_strategy,
+            workspace_strategy,
             args.message,
             notify_on_completion,
             report_delivery,

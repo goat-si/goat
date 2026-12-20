@@ -1,0 +1,69 @@
+use std::time::Duration;
+
+use super::*;
+use crate::scheduled_tasks::guards::{ActiveRunGuard, MAX_TICK_SLEEP, next_tick_backoff};
+
+mod memory_origin_tests {
+    use super::*;
+
+    #[test]
+    fn internal_result_mark_survives_a_missed_start_and_expires_with_the_firing() {
+        let service = ScheduledTaskService::in_memory(None).unwrap();
+        let thread = ThreadId::new("thread");
+        let guard = ActiveRunGuard::register(
+            &service.active_runs,
+            "task".into(),
+            "firing".into(),
+            thread.clone(),
+            false,
+            false,
+        );
+        let run = RunId::new("internal");
+        service.withhold_bot_result(&thread, &run);
+        guard.set_run_id(&run);
+        assert!(service.bot_result_withheld("firing", &run));
+        assert!(!service.bot_result_withheld("firing", &RunId::new("next")));
+        drop(guard);
+        assert!(!service.bot_result_withheld("firing", &run));
+    }
+
+    #[test]
+    fn memory_webhook_origin_matches_only_the_firing_input() {
+        let service = ScheduledTaskService::in_memory(None).unwrap();
+        let thread = ThreadId::new("thread");
+        let guard = ActiveRunGuard::register(
+            &service.active_runs,
+            "task".into(),
+            "firing".into(),
+            thread.clone(),
+            false,
+            true,
+        );
+        guard.set_input_and_run(&InputId::new("webhook"), None);
+        assert!(service.memory_is_webhook_input(&thread, &[InputId::new("webhook")]));
+        assert!(!service.memory_is_webhook_input(&thread, &[InputId::new("other")]));
+    }
+}
+
+mod backoff_tests {
+    use super::*;
+
+    #[test]
+    fn next_tick_backoff_doubles_and_caps_at_max_tick_sleep() {
+        let mut backoff = None;
+        let expected = [
+            Duration::from_millis(250),
+            Duration::from_millis(500),
+            Duration::from_secs(1),
+            Duration::from_secs(2),
+            Duration::from_secs(4),
+            MAX_TICK_SLEEP,
+            MAX_TICK_SLEEP,
+        ];
+        for want in expected {
+            let next = next_tick_backoff(backoff);
+            assert_eq!(next, want);
+            backoff = Some(next);
+        }
+    }
+}

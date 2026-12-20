@@ -33,7 +33,7 @@ public struct PairingDiagnosis: Sendable, Equatable {
             failed = .network
         } else {
             switch error {
-            case .environmentOffline: failed = .network
+            case .environmentOffline, .transportBackpressure: failed = .network
             case .authExpired: failed = .token
             case .invalidPairingInput, .rpcFailure, .coreBindingNotAttached, .mcpAppRefused, .remoteOutdated: failed = nil
             }

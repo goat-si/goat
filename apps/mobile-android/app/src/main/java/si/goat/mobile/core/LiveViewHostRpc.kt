@@ -48,6 +48,18 @@ internal interface LiveViewHostRpc {
         listener: (JSONObject) -> Unit,
     ): AutoCloseable = AutoCloseable {}
 
+    fun registerBoardUpdateListener(
+        listener: (JSONObject) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
+    fun registerBrowserTabOwnerListener(
+        listener: (environmentId: String, root: JSONObject) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
+    fun registerComputerUseStateListener(
+        listener: (environmentId: String, root: JSONObject) -> Unit,
+    ): AutoCloseable = AutoCloseable {}
+
     /** Pen HTTP `/api/device/` GET for phone-accessible device preview routes. */
     suspend fun performDeviceHttpGet(
         environmentId: String?,

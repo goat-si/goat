@@ -12,9 +12,21 @@ enum FileNavigationPolicy {
         return raw.lowercased().hasPrefix("\(scheme)://")
     }
 
+    static func sandboxedLocalFileURL(for url: URL) -> URL? {
+        parseSandboxedFile(url.absoluteString)
+    }
+
     static func evaluate(_ raw: String, initial: String, isTopFrame: Bool) -> FileNavigationDecision {
         guard !raw.isEmpty else { return .block }
         if raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first == "about:blank" {
+            return .allow
+        }
+        if initial.lowercased().hasPrefix("file:") {
+            guard let sourceFile = parseSandboxedFile(initial),
+                  let targetFile = parseSandboxedFile(raw),
+                  sourceFile == targetFile else {
+                return .block
+            }
             return .allow
         }
         guard let source = parse(initial), let target = parse(raw) else { return .block }
@@ -62,5 +74,46 @@ enum FileNavigationPolicy {
               let host = components.host, !host.isEmpty, components.user == nil, components.password == nil,
               components.url != nil else { return nil }
         return components
+    }
+
+    /// Admits only a single regular file strictly inside `FileManager.default.temporaryDirectory`
+    /// (temp Pen workspace downloads), rejecting traversal segments, symlink escapes, remote hosts,
+    /// query strings, and directories.
+    private static func parseSandboxedFile(_ raw: String) -> URL? {
+        guard !raw.isEmpty, !raw.unicodeScalars.contains(where: { $0.value <= 0x1f || $0.value == 0x7f }),
+              var components = URLComponents(string: raw),
+              components.scheme?.lowercased() == "file",
+              (components.host ?? "").isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil else {
+            return nil
+        }
+        let encodedPathLower = components.percentEncodedPath.lowercased()
+        if encodedPathLower.contains("%00") || encodedPathLower.contains("%2f") || encodedPathLower.contains("%5c") {
+            return nil
+        }
+        let rawSegments = components.percentEncodedPath.split(separator: "/", omittingEmptySubsequences: false)
+        for segment in rawSegments {
+            let decoded = String(segment).replacingOccurrences(of: "%2e", with: ".", options: .caseInsensitive)
+            if decoded == ".." {
+                return nil
+            }
+        }
+        components.fragment = nil
+        guard let fileURL = components.url, fileURL.isFileURL, !fileURL.hasDirectoryPath else {
+            return nil
+        }
+        let resolvedFile = fileURL.resolvingSymlinksInPath().standardizedFileURL
+        let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let tempPrefix = tempRoot.path.hasSuffix("/") ? tempRoot.path : tempRoot.path + "/"
+        guard resolvedFile.path.hasPrefix(tempPrefix), resolvedFile.path != tempPrefix else {
+            return nil
+        }
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: resolvedFile.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            return nil
+        }
+        return resolvedFile
     }
 }

@@ -594,4 +594,25 @@ impl AssetService {
             .to_string();
         Ok((bytes, mime))
     }
+
+    /// Sniffs duration and resolution from an existing thread blob without following symlinks or
+    /// reading media payloads (`mdat` / `Cluster`). Returns `None` on missing, non-video,
+    /// malformed, or unreadable blobs.
+    pub fn sniff_thread_blob_video_metadata(
+        &self,
+        thread_id: &ThreadId,
+        blob: &BlobRef,
+    ) -> Option<video_metadata::VideoMetadata> {
+        let thread_dir = thread_folder(&self.threads_dir, thread_id)?;
+        if !std::fs::symlink_metadata(&thread_dir).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let blob_name = blob
+            .path
+            .strip_prefix("blobs/")
+            .filter(|n| valid_blob_name(n))?;
+        let blobs_dir = thread_dir.join("blobs");
+        let mut file = open_blob_no_follow(&blobs_dir, blob_name).ok()?;
+        video_metadata::sniff_video_metadata_from_file(&mut file)
+    }
 }

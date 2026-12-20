@@ -314,7 +314,12 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         if let shellStorePath, !shellStorePath.isEmpty {
             config.shellStorePath = shellStorePath
         }
-        config.penTransport.channel = penChannel == .dev ? .dev : .release
+        let channel: PenChannel = penChannel == .dev ? .dev : .release
+        config.penTransport.channel = channel
+        if let directHintsPath = Self.directHintCachePath(channel: channel) {
+            config.directHintsPath = directHintsPath
+            config.penTransport.directHintsPath = directHintsPath
+        }
         self.handle = try NativeClientHandle(config: config)
 
         var pairingConfig = defaultPenPairingConfig()
@@ -573,8 +578,22 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         lock.withLock { _ = attachmentEpochsBySocket.removeValue(forKey: socketID) }
     }
 
+    private static func mapNativeClientError(_ error: any Error) -> any Error {
+        if error is GoatCoreError || error is CancellationError {
+            return error
+        }
+        if GoatCoreError.isTransportBackpressure(error) {
+            return GoatCoreError.transportBackpressure
+        }
+        return GoatCoreError.rpcFailure(message: GoatCoreError.userFacingMessage(for: error))
+    }
+
     public func sendRawText(socketID: String, text: String) throws {
-        try handle.penTransport().sendText(socketId: socketID, text: text)
+        do {
+            try handle.penTransport().sendText(socketId: socketID, text: text)
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
     }
 
     public func sendRpcRequest(
@@ -592,14 +611,19 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
             paramsJson: paramsJSON,
             timeoutMs: timeoutMs
         )
-        let outbound = try handle.sendRpcRequest(
-            spec: spec,
-            socketId: socketID,
-            attachmentEpoch: epoch,
-            clientRequestId: clientRequestID,
-            sendViaPen: true,
-            nowMs: Self.nowMs()
-        )
+        let outbound: FfiRpcOutboundFrame
+        do {
+            outbound = try handle.sendRpcRequest(
+                spec: spec,
+                socketId: socketID,
+                attachmentEpoch: epoch,
+                clientRequestId: clientRequestID,
+                sendViaPen: true,
+                nowMs: Self.nowMs()
+            )
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
         lock.withLock { rpcRequestsSent &+= 1 }
         return outbound.requestId ?? UUID().uuidString
     }
@@ -617,14 +641,18 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     ) throws {
         let epoch = lock.withLock { attachmentEpochsBySocket[socketID] ?? 1 }
         let scopeSuffix = paramsJSON ?? topic
-        let outbound = try handle.rpc().subscribe(
-            scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
-            socketId: socketID,
-            attachmentEpoch: epoch,
-            topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
-            paramsJson: paramsJSON
-        )
-        try handle.penTransport().sendText(socketId: socketID, text: outbound.payloadJson)
+        do {
+            let outbound = try handle.rpc().subscribe(
+                scopeId: "\(environmentID):\(topic):\(scopeSuffix)",
+                socketId: socketID,
+                attachmentEpoch: epoch,
+                topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
+                paramsJson: paramsJSON
+            )
+            try handle.penTransport().sendText(socketId: socketID, text: outbound.payloadJson)
+        } catch {
+            throw Self.mapNativeClientError(error)
+        }
     }
 
     public func newPhoneIdentity() throws -> PenPhoneIdentityRecord {

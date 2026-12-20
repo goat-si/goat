@@ -52,9 +52,18 @@ extension LiveGoatCoreClientFrames {
             ?? (dockObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? (fromObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? ""
-        let requestID = (pendingObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (dockObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? itemID
+        // Hub-synthesized remote items (`pending == nil && dock == nil` or `:remote-` IDs) cannot be
+        // directly answered from Inbox and must route to Open thread (`P1-11`).
+        let isSynthesizedRemote = (pendingObj == nil && dockObj == nil && source != "decision")
+            || itemID.contains(":remote-")
+        let requestID: String
+        if isSynthesizedRemote {
+            requestID = ""
+        } else {
+            requestID = (pendingObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? (dockObj?["requestId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? itemID
+        }
 
         let rawQuestions = (pendingObj?["questions"] as? [[String: Any]]) ?? []
         let firstQuestion = rawQuestions.first
@@ -110,7 +119,8 @@ extension LiveGoatCoreClientFrames {
                 return InboxQuestionOption(label: label, description: desc, value: val)
             }
             let multi = (qObj["multiSelect"] as? Bool) ?? false
-            let allowsCustom = (qObj["allowsCustomAnswer"] as? Bool) ?? true
+            // Rust `UserInputQuestion` uses `allowCustomAnswer` (not `allowsCustomAnswer`) (`P1-11`).
+            let allowsCustom = (qObj["allowCustomAnswer"] as? Bool) ?? (qObj["allowsCustomAnswer"] as? Bool) ?? true
             return InboxQuestion(
                 id: qID, header: qHeader, question: qText, options: qOpts,
                 multiSelect: multi, allowsCustomAnswer: allowsCustom
@@ -155,6 +165,7 @@ extension LiveGoatCoreClientFrames {
                 approvalObj: approvalObj,
                 topOptions: options,
                 isSignin: rawKind == "signin",
+                isLive: !isSynthesizedRemote,
                 fallbackSummary: summary,
                 externalSendWarning: externalSendWarning
             )
@@ -209,7 +220,7 @@ extension LiveGoatCoreClientFrames {
             decision: durableDecision,
             handoff: handoffRequest,
             secret: secretRequest,
-            canOperate: !isClamped,
+            canOperate: !isClamped && !isSynthesizedRemote,
             createdAt: createdAt
         )
         let meta = InboxResolutionMeta(
@@ -232,6 +243,7 @@ extension LiveGoatCoreClientFrames {
         approvalObj: [String: Any]?,
         topOptions: [(id: String, label: String)],
         isSignin: Bool,
+        isLive: Bool,
         fallbackSummary: String,
         externalSendWarning: String? = nil
     ) -> InboxApprovalRequest {
@@ -245,7 +257,11 @@ extension LiveGoatCoreClientFrames {
             default: return nil
             }
         }
-        func defaultLabel(for decision: InboxApprovalDecision) -> String {
+        func defaultLabel(for raw: String, decision: InboxApprovalDecision) -> String {
+            let lower = raw.lowercased()
+            if lower == "acceptalways" || lower == "accept_always" {
+                return "Allow always"
+            }
             switch decision {
             case .accept: return isSignin ? "Continue" : "Allow once"
             case .acceptForSession: return "Allow session"
@@ -255,16 +271,17 @@ extension LiveGoatCoreClientFrames {
             }
         }
         var parsedOptions: [InboxApprovalOption] = ((approvalObj?["options"] as? [[String: Any]]) ?? []).compactMap { opt in
-            guard let decision = mapDecision((opt["decision"] as? String) ?? "") else { return nil }
+            let rawDec = (opt["decision"] as? String) ?? ""
+            guard let decision = mapDecision(rawDec) else { return nil }
             let label = (opt["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                ?? defaultLabel(for: decision)
+                ?? defaultLabel(for: rawDec, decision: decision)
             return InboxApprovalOption(decision: decision, label: label)
         }
         if parsedOptions.isEmpty {
             parsedOptions = topOptions.compactMap { opt in
                 guard let decision = mapDecision(opt.id) else { return nil }
                 let label = opt.label.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-                    ?? defaultLabel(for: decision)
+                    ?? defaultLabel(for: opt.id, decision: decision)
                 return InboxApprovalOption(decision: decision, label: label)
             }
         }
@@ -280,7 +297,7 @@ extension LiveGoatCoreClientFrames {
             detail: (approvalObj?["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? fallbackSummary,
             reason: (approvalObj?["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
             options: parsedOptions.isEmpty ? fallbackOptions : parsedOptions,
-            isLive: true,
+            isLive: isLive,
             appName: resolvedAppName,
             externalSendWarning: externalSendWarning
         )
@@ -291,7 +308,13 @@ extension LiveGoatCoreClientFrames {
         fallbackTitle: String,
         fallbackReason: String
     ) -> InboxHandoffRequest {
-        let rawTarget = ((obj?["target"] as? String) ?? (obj?["surface"] as? String) ?? "").lowercased()
+        // Rust `HandoffTargetKnown` serializes as a tagged object `{"kind": "browser"|"desktop"|"phone", ...}` (`P1-11`).
+        let rawTarget = (
+            ((obj?["target"] as? [String: Any])?["kind"] as? String)
+                ?? (obj?["target"] as? String)
+                ?? (obj?["surface"] as? String)
+                ?? ""
+        ).lowercased()
         let target: InboxHandoffTarget = switch rawTarget {
         case "desktop", "app": .desktop
         case "browser", "web": .browser

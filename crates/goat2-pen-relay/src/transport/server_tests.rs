@@ -52,6 +52,7 @@ async fn an_eviction_while_the_uplink_joins_its_room_is_not_lost() {
             true,
             SocketJwt::default(),
             None,
+            None,
         )
         .unwrap();
     assert!(none.is_none());
@@ -64,6 +65,7 @@ async fn an_eviction_while_the_uplink_joins_its_room_is_not_lost() {
             false,
             true,
             SocketJwt::default(),
+            None,
             None,
         )
         .unwrap();
@@ -139,6 +141,7 @@ async fn live_kick_between_join_and_publish_room_is_never_missed() {
             false,
             jwt,
             Some(ent),
+            None,
         )
         .unwrap();
     let (room, _, _) = core.join(&sock);
@@ -193,6 +196,7 @@ async fn live_kick_between_join_and_publish_room_is_never_missed() {
             false,
             SocketJwt::default(),
             Some(ent2),
+            None,
         )
         .unwrap();
     let (room2, _, _) = core.join(&sock2);
@@ -321,6 +325,7 @@ async fn room_after_captures_deadline_synchronously_when_armed() {
             true,
             SocketJwt::default(),
             None,
+            None,
         )
         .unwrap();
     let (room, _, _) = relay.core.join(&sock);
@@ -380,6 +385,7 @@ async fn stale_sibling_over_cap_does_not_evict_rebound_account() {
             true,
             SocketJwt::default(),
             Some(Arc::clone(&ent_a)),
+            None,
         )
         .unwrap();
     let (room, _, _) = core.join(&up_a);
@@ -413,6 +419,7 @@ async fn stale_sibling_over_cap_does_not_evict_rebound_account() {
             true,
             SocketJwt::default(),
             Some(Arc::clone(&ent_b)),
+            None,
         )
         .unwrap();
     let out_b = OutQueue::start(
@@ -439,6 +446,7 @@ async fn stale_sibling_over_cap_does_not_evict_rebound_account() {
             false,
             SocketJwt::default(),
             Some(ent_b),
+            None,
         )
         .unwrap();
     let out_c = OutQueue::start(

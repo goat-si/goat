@@ -13,33 +13,37 @@ enum LiveGoatCoreClientFeedProjection {
     ) -> ThreadFeedSource? {
         guard let root = LiveGoatCoreClientProjections.parseJSONObject(json) else { return nil }
         let pageObj = (root["page"] as? [String: Any]) ?? root
-        guard let unsortedEntries = (pageObj["lines"] as? [[String: Any]])
-            ?? (pageObj["items"] as? [[String: Any]]),
-              !unsortedEntries.isEmpty else {
-            return nil
-        }
+        let inheritedEntries = LiveGoatCoreClientProjections.extractInheritedHistoryLines(from: pageObj, root: root)
+        let ownUnsorted = (pageObj["lines"] as? [[String: Any]])
+            ?? (pageObj["items"] as? [[String: Any]])
+            ?? []
         let foldedTurns = (pageObj["foldedTurns"] as? [[String: Any]]) ?? (root["foldedTurns"] as? [[String: Any]])
         return projectFeedSource(
-            lines: unsortedEntries,
+            lines: ownUnsorted,
+            inheritedLines: inheritedEntries,
             foldedTurns: foldedTurns,
             messages: messages,
-            isStreamingActive: isStreamingActive
+            isStreamingActive: isStreamingActive,
+            threadID: (pageObj["threadId"] as? String) ?? (root["threadId"] as? String) ?? ""
         )
     }
 
     static func projectFeedSource(
         lines unsortedEntries: [[String: Any]],
+        inheritedLines inheritedEntries: [[String: Any]] = [],
         foldedTurns: [[String: Any]]?,
         messages: [ThreadMessageItem],
-        isStreamingActive: Bool
+        isStreamingActive: Bool,
+        threadID: String = ""
     ) -> ThreadFeedSource? {
-        guard !unsortedEntries.isEmpty else { return nil }
-        let rawEntries = LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
+        let rawEntries = inheritedEntries + LiveGoatCoreClientProjections.sortedEntriesBySeqAscending(unsortedEntries)
+        guard !rawEntries.isEmpty else { return nil }
 
         let messagesByID = Dictionary(messages.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
         let inputAttributionByID = LiveGoatCoreClientProjections.collectInputAttributions(from: rawEntries)
         let inputAttachmentsByID = LiveGoatCoreClientProjections.collectInputAttachments(from: rawEntries)
+        let contextRecordsByInputID = LiveGoatCoreClientProjections.collectContextRecordsByInputID(from: rawEntries)
         let completedAssistantTextsByRun = LiveGoatCoreClientProjections.collectCompletedAssistantTextsByRun(from: rawEntries)
         let requestLookup = buildRequestLookup(from: rawEntries)
         let finishedRunIDs = collectFinishedRunIDs(from: rawEntries)
@@ -107,7 +111,12 @@ enum LiveGoatCoreClientFeedProjection {
                     id: id, role: resolvedRole, authorLabel: resolvedRole == .user ? "You" : "System",
                     body: text, timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
-                    attachments: attachments, inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: text, context: entry["context"])
+                    attachments: attachments,
+                    inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(
+                        text: text,
+                        context: entry["context"],
+                        contextRecords: entry["contextRecords"]
+                    )
                 )
                 let intent = Self.projectedUserIntent(entry["mode"] as? String ?? entry["inputIntent"] as? String)
                 entries.append(.message(ThreadFeedMessage(
@@ -129,7 +138,11 @@ enum LiveGoatCoreClientFeedProjection {
                     body: (entry["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                     createdAt: entryCreatedAt, updatedAt: entryUpdatedAt,
                     attachments: effectiveAtts,
-                    inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (entry["text"] as? String) ?? "", context: entry["context"])
+                    inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(
+                        text: (entry["text"] as? String) ?? "",
+                        context: entry["context"],
+                        contextRecords: entry["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[rawID]
+                    )
                 )
                 guard !item.body.isEmpty || !item.attachments.isEmpty else { continue }
                 let intent = Self.projectedUserIntent(entry["inputIntent"] as? String ?? entry["mode"] as? String)
@@ -173,9 +186,11 @@ enum LiveGoatCoreClientFeedProjection {
                     updatedAt: resolvedUpdated,
                     fallbackDate: resolvedCreated ?? lastKnownDate ?? Date(timeIntervalSince1970: 0),
                     runID: itemRunID,
+                    threadID: threadID,
                     finishedRunIDs: finishedRunIDs,
                     inputAttributionByID: inputAttributionByID,
                     inputAttachmentsByID: inputAttachmentsByID,
+                    contextRecordsByInputID: contextRecordsByInputID,
                     messagesByID: messagesByID,
                     requestLookup: requestLookup,
                     seenEntryIDs: &seenEntryIDs,
@@ -246,9 +261,11 @@ enum LiveGoatCoreClientFeedProjection {
         updatedAt: Date?,
         fallbackDate: Date,
         runID: String?,
+        threadID: String,
         finishedRunIDs: Set<String>,
         inputAttributionByID: [String: LiveGoatCoreClientProjections.InputAttribution],
         inputAttachmentsByID: [String: [ThreadMessageAttachment]],
+        contextRecordsByInputID: [String: [[String: Any]]],
         messagesByID: [String: ThreadMessageItem],
         requestLookup: RequestLookup,
         seenEntryIDs: inout Set<String>,
@@ -273,7 +290,11 @@ enum LiveGoatCoreClientFeedProjection {
                 body: (item["text"] as? String) ?? "", timestampLabel: "", isStreaming: false,
                 createdAt: createdAt, updatedAt: updatedAt,
                 attachments: effectiveAtts,
-                inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "", context: item["context"])
+                inlineAttachmentIDs: LiveGoatCoreClientProjections.inlineAttachmentIDs(
+                    text: (item["text"] as? String) ?? (item["markdown"] as? String) ?? "",
+                    context: item["context"],
+                    contextRecords: item["contextRecords"] ?? contextRecordsByInputID[userMsgID] ?? contextRecordsByInputID[id]
+                )
             )
             guard !itemMsg.body.isEmpty || !itemMsg.attachments.isEmpty else { return }
             let intent = Self.projectedUserIntent(item["inputIntent"] as? String ?? item["intent"] as? String)
@@ -424,13 +445,24 @@ enum LiveGoatCoreClientFeedProjection {
 
         case "dynamic_tool", "tool_call":
             let name = (item["toolName"] as? String) ?? (item["name"] as? String) ?? ""
-            let out = Self.projectedTextValue(item["output"]) ?? Self.projectedTextValue(item["result"])
+            let outputMeta = item["outputMeta"] as? [String: Any]
+            let toolSummary = (item["toolSummary"] as? String)?.feedTrimmedNonEmpty
+            let rawOut = Self.projectedTextValue(item["output"]) ?? Self.projectedTextValue(item["result"])
+            let out = rawOut ?? toolSummary ?? Self.compactOutputMetaSummary(outputMeta)
             let call = Self.projectedTextValue(item["input"]) ?? Self.projectedTextValue(item["arguments"])
             let statusRaw = ((item["status"] as? String) ?? "").lowercased()
             let exitCode = item["exitCode"] as? Int
-            let lifecycle = Self.projectedLifecycle(statusRaw: statusRaw, isError: (item["isError"] as? Bool) == true, exitCode: exitCode)
+            let metaIsError = (outputMeta?["isError"] as? Bool) == true
+            let lifecycle = Self.projectedLifecycle(
+                statusRaw: statusRaw,
+                isError: (item["isError"] as? Bool) == true || metaIsError,
+                exitCode: exitCode
+            )
             let failed = lifecycle == .failed || (item["indicatesFailure"] as? Bool) == true
             let action = Self.projectedToolAction((item["toolAction"] as? String) ?? (item["action"] as? String))
+            let savedArtifact = Self.parseOutputMetaArtifact(outputMeta, fallbackItemID: id)
+            let delegatedChildID = (outputMeta?["threadId"] as? String)?.feedTrimmedNonEmpty
+                ?? ((outputMeta?["thread"] as? [String: Any])?["threadId"] as? String)?.feedTrimmedNonEmpty
             guard seenEntryIDs.insert(id).inserted else { return }
             entries.append(.activity(ThreadFeedActivity(
                 id: id, createdAt: fallbackDate, runID: runID,
@@ -439,8 +471,51 @@ enum LiveGoatCoreClientFeedProjection {
                 callText: call,
                 detail: out,
                 exitCode: exitCode,
-                indicatesFailure: failed
+                indicatesFailure: failed,
+                delegatedChildID: delegatedChildID,
+                savedArtifact: savedArtifact
             )))
+            if let htmlObj = outputMeta?["htmlRender"] as? [String: Any],
+               let attID = (htmlObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
+                let retainedID = "html-render:\(id)"
+                if seenEntryIDs.insert(retainedID).inserted {
+                    let htmlTitle = (htmlObj["title"] as? String)?.feedTrimmedNonEmpty ?? (hostTitle.isEmpty ? name : hostTitle)
+                    let height = (htmlObj["height"] as? NSNumber)?.doubleValue
+                    entries.append(.item(ThreadFeedRetainedItem(
+                        id: retainedID,
+                        createdAt: fallbackDate,
+                        runID: runID,
+                        content: .htmlRender(attachmentID: attID, title: htmlTitle, height: height)
+                    )))
+                }
+            }
+            if let mcpObj = (outputMeta?["goatMcpApp"] as? [String: Any])
+                ?? (outputMeta?["mcpApp"] as? [String: Any]),
+               let attID = (mcpObj["attachmentId"] as? String)?.feedTrimmedNonEmpty {
+                let retainedID = "mcp-app:\(id)"
+                if seenEntryIDs.insert(retainedID).inserted {
+                    let server = (mcpObj["server"] as? String)?.feedTrimmedNonEmpty ?? ""
+                    let tool = (mcpObj["tool"] as? String)?.feedTrimmedNonEmpty ?? name
+                    let resourceURI = (mcpObj["resourceUri"] as? String)?.feedTrimmedNonEmpty ?? ""
+                    let ref = GoatMcpAppReference(
+                        attachmentID: attID,
+                        server: server,
+                        tool: tool,
+                        resourceURI: resourceURI,
+                        prefersBorder: mcpObj["prefersBorder"] as? Bool,
+                        sourceThreadID: threadID,
+                        itemID: id,
+                        runID: runID
+                    )
+                    let mcpTitle = tool.isEmpty ? (hostTitle.isEmpty ? "App" : hostTitle) : tool
+                    entries.append(.item(ThreadFeedRetainedItem(
+                        id: retainedID,
+                        createdAt: fallbackDate,
+                        runID: runID,
+                        content: .mcpApp(attachmentID: attID, title: mcpTitle, reference: ref)
+                    )))
+                }
+            }
 
         case "subagent":
             guard seenEntryIDs.insert(id).inserted else { return }
@@ -515,14 +590,163 @@ enum LiveGoatCoreClientFeedProjection {
                 indicatesFailure: lifecycle == .failed
             )))
 
+        case "error":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let failureObj = item["failure"] as? [String: Any]
+            let failureClass = ((failureObj?["class"] as? String) ?? "").lowercased()
+            let message = (failureObj?["message"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["message"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["text"] as? String)?.feedTrimmedNonEmpty
+                ?? "Provider error"
+            let code = (failureObj?["code"] as? String)?.feedTrimmedNonEmpty
+            let logText = (failureObj?["log"] as? String)?.feedTrimmedNonEmpty
+            let detailParts = [code, logText].compactMap { $0 }
+            let detail = detailParts.isEmpty ? message : detailParts.joined(separator: "\n")
+            let statusRaw = ((item["status"] as? String) ?? "failed").lowercased()
+            let lifecycle: ThreadFeedLifecycle = statusRaw == "completed" ? .completed : .failed
+            let isUsageLimit = failureClass == "usage_limit" || failureClass == "rate_limit"
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .error, lifecycle: lifecycle, action: .other,
+                label: hostTitle.isEmpty ? message : hostTitle,
+                detail: detail,
+                indicatesFailure: lifecycle == .failed,
+                isProminentItem: true,
+                isUsageLimit: isUsageLimit
+            )))
+
+        case "system_notice":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let message = (item["message"] as? String)?.feedTrimmedNonEmpty
+                ?? (item["text"] as? String)?.feedTrimmedNonEmpty
+                ?? ""
+            guard !message.isEmpty || !hostTitle.isEmpty else { return }
+            let severity = ((item["severity"] as? String) ?? "info").lowercased()
+            let isError = severity == "error"
+            let isProminent = severity == "warning" || severity == "error"
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .systemNotice, lifecycle: isError ? .failed : .completed, action: .other,
+                label: hostTitle.isEmpty ? message : hostTitle,
+                detail: hostTitle.isEmpty ? nil : message,
+                indicatesFailure: isError,
+                isProminentItem: isProminent
+            )))
+
+        case "workspace_preparation":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let errText = (item["error"] as? String)?.feedTrimmedNonEmpty ?? "Workspace preparation failed"
+            let logText = (item["log"] as? String)?.feedTrimmedNonEmpty
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .systemNotice, lifecycle: .failed, action: .other,
+                label: hostTitle.isEmpty ? errText : hostTitle,
+                detail: logText ?? errText,
+                indicatesFailure: true,
+                isProminentItem: true
+            )))
+
+        case "todo_list":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let steps = (item["steps"] as? [[String: Any]]) ?? []
+            let completedCount = steps.filter { (($0["status"] as? String)?.lowercased()) == "completed" }.count
+            let anyRunning = steps.contains { (($0["status"] as? String)?.lowercased()) == "running" }
+            let formattedSteps: [String] = steps.compactMap { step in
+                guard let text = (step["text"] as? String)?.feedTrimmedNonEmpty else { return nil }
+                let status = ((step["status"] as? String) ?? "pending").lowercased()
+                let marker = status == "completed" ? "[x]" : (status == "running" ? "[~]" : "[ ]")
+                return "\(marker) \(text)"
+            }
+            let explanation = (item["explanation"] as? String)?.feedTrimmedNonEmpty
+            let detail = formattedSteps.isEmpty ? explanation : formattedSteps.joined(separator: "\n")
+            let label = hostTitle.isEmpty ? (steps.isEmpty ? "Plan" : "Plan (\(completedCount)/\(steps.count))") : hostTitle
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .proposedPlan, lifecycle: anyRunning ? .inProgress : .completed, action: .update,
+                label: label,
+                detail: detail
+            )))
+
+        case "screen_cell":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let cellStatus = ((item["cellStatus"] as? String) ?? (item["status"] as? String) ?? "completed").lowercased()
+            let actionName = (item["action"] as? String)?.feedTrimmedNonEmpty ?? "screen"
+            let engine = (item["engine"] as? String)?.feedTrimmedNonEmpty
+            let failed = cellStatus == "failed" || cellStatus == "error" || cellStatus == "refused"
+                || cellStatus == "deadline" || cellStatus == "resource_exhausted"
+            let lifecycle: ThreadFeedLifecycle = failed
+                ? .failed
+                : ((cellStatus == "running" || cellStatus == "in_progress") ? .inProgress : .completed)
+            let toolAction: ThreadFeedToolAction = engine != nil ? .browser : .device
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .dynamicTool, lifecycle: lifecycle, action: toolAction,
+                label: hostTitle.isEmpty ? "Screen \(actionName)" : hostTitle,
+                detail: engine,
+                indicatesFailure: failed,
+                isProminentItem: lifecycle == .inProgress
+            )))
+
+        case "thread_created":
+            guard seenEntryIDs.insert(id).inserted else { return }
+            let targetThreadID = (item["targetThreadId"] as? String)?.feedTrimmedNonEmpty
+            let targetModel = (item["targetModel"] as? String)?.feedTrimmedNonEmpty
+            let targetMachineName = ((item["targetMachine"] as? [String: Any])?["name"] as? String)?.feedTrimmedNonEmpty
+            let label = hostTitle.isEmpty
+                ? (targetMachineName.map { "Started thread on \($0)" } ?? "Started thread")
+                : hostTitle
+            entries.append(.activity(ThreadFeedActivity(
+                id: id, createdAt: fallbackDate, runID: runID,
+                kind: .threadCreated, lifecycle: .completed, action: .threadCreate,
+                label: label,
+                detail: targetModel,
+                isProminentItem: true,
+                notifiedChildThreadID: targetThreadID
+            )))
+
         default:
             break
         }
     }
 
+    private static func parseOutputMetaArtifact(_ outputMeta: [String: Any]?, fallbackItemID: String) -> ThreadFeedArtifactRef? {
+        guard let art = outputMeta?["artifact"] as? [String: Any] else { return nil }
+        let artifactID = (art["artifactId"] as? String)?.feedTrimmedNonEmpty
+        let title = (art["title"] as? String)?.feedTrimmedNonEmpty ?? (art["kind"] as? String)?.feedTrimmedNonEmpty ?? "Artifact"
+        let version = (art["version"] as? NSNumber)?.intValue
+        guard artifactID != nil || !title.isEmpty else { return nil }
+        return ThreadFeedArtifactRef(
+            id: artifactID ?? "artifact-\(fallbackItemID)",
+            artifactID: artifactID,
+            title: title,
+            version: version
+        )
+    }
+
+    private static func compactOutputMetaSummary(_ outputMeta: [String: Any]?) -> String? {
+        guard let outputMeta else { return nil }
+        if let title = ((outputMeta["artifact"] as? [String: Any])?["title"] as? String)?.feedTrimmedNonEmpty {
+            return title
+        }
+        if let title = ((outputMeta["htmlRender"] as? [String: Any])?["title"] as? String)?.feedTrimmedNonEmpty {
+            return title
+        }
+        let mcpObj = (outputMeta["goatMcpApp"] as? [String: Any]) ?? (outputMeta["mcpApp"] as? [String: Any])
+        if let tool = (mcpObj?["tool"] as? String)?.feedTrimmedNonEmpty {
+            return tool
+        }
+        if let title = ((outputMeta["screenRun"] as? [String: Any])?["title"] as? String)?.feedTrimmedNonEmpty {
+            return title
+        }
+        if let reason = ((outputMeta["settle"] as? [String: Any])?["reason"] as? String)?.feedTrimmedNonEmpty {
+            return reason
+        }
+        return projectedTextValue(outputMeta)
+    }
+
     private static func projectedAnswerPhase(_ raw: String?) -> ThreadFeedAnswerPhase? {
         switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "commentary": return .commentary
+        case "commentary", "partial_answer", "partialanswer": return .commentary
         case "final_answer", "finalanswer": return .finalAnswer
         default: return nil
         }

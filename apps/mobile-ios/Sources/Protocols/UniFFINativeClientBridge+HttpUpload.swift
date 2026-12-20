@@ -220,7 +220,7 @@ extension UniFFINativeClientBridge {
         }
     }
 
-    private static func directHintCachePath(channel: PenChannel) -> String? {
+    static func directHintCachePath(channel: PenChannel) -> String? {
         guard let cachesDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
             return nil
         }

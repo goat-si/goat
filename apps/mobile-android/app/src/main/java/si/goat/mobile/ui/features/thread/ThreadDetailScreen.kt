@@ -198,6 +198,7 @@ fun ThreadDetailScreen(
             feedController = feedController,
             wave11f = wave11f,
             onNavigateBack = onNavigateBack,
+            onOpenThread = onOpenThread,
             destinations = destinations,
             onOpenComputerUseHistory = onOpenComputerUseHistory,
         )
@@ -223,6 +224,7 @@ fun ThreadDetailScreen(
             feedController = feedController,
             draftStore = draftStore,
             wave11f = wave11f,
+            onOpenThread = onOpenThread,
         )
     }
     Wave11FBoardSheetHost(wave11f) // Hook for Wave 11F (N5-201): RN MobileBoardHost.tsx
@@ -275,6 +277,7 @@ private fun ThreadHeaderSlot(
     feedController: ThreadFeedController,
     wave11f: Wave11FThreadSurfaces,
     onNavigateBack: (() -> Unit)?,
+    onOpenThread: ((String) -> Unit)?,
     destinations: ThreadChromeDestinations?,
     onOpenComputerUseHistory: () -> Unit,
 ) {
@@ -326,7 +329,7 @@ private fun ThreadHeaderSlot(
             onBack = onNavigateBack,
             destinations = destinations,
             onCopyThreadFeedback = viewModel::showFeedback,
-            onOpenSideChat = viewModel::prepareSideChat,
+            onOpenSideChat = { viewModel.prepareSideChat(onOpenThread) },
             onOpenComputerUseHistory = onOpenComputerUseHistory,
         )
     }
@@ -406,8 +409,22 @@ private fun ThreadFeedPane(
 
     val navigator = si.goat.mobile.navigation.LocalGoatNavigator.current
     val online = !overlay.isOffline && !workspaceOffline
-    val richScope = remember(coreClient, ref, overlay.environmentName, feed.canOperateThread, online, navigator) {
-        threadRichScope(coreClient, ref, overlay.environmentName, feed.canOperateThread, online, navigator)
+    val richScope = remember(coreClient, ref, overlay.environmentName, feed.canOperateThread, online, navigator, viewModel) {
+        threadRichScope(
+            client = coreClient,
+            ref = ref,
+            label = overlay.environmentName,
+            canOperate = feed.canOperateThread,
+            online = online,
+            navigator = navigator,
+            onUseArtifactTemplate = { template ->
+                viewModel.updateDraftText("Use the ${template.displayName} template ($${template.skillName}): ")
+            },
+            onRequestVisualFix = { errorText ->
+                viewModel.updateDraftText("Please fix this visual rendering error:\n$errorText")
+            },
+            mathRenderingEnabled = true,
+        )
     }
     ProvideRichContent(richScope) {
         val chips = visiblePreviewChips(wave11f)
@@ -522,6 +539,7 @@ private fun ThreadComposerSection(
     feedController: ThreadFeedController,
     draftStore: ThreadDraftStore?,
     wave11f: Wave11FThreadSurfaces,
+    onOpenThread: ((String) -> Unit)? = null,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val feedSliceFlow = remember(feedController) {
@@ -553,6 +571,7 @@ private fun ThreadComposerSection(
                 viewModel.selectPopoverRow(
                     row = row,
                     onOpenBoard = { wave11f.openBoard() },
+                    onOpenThread = onOpenThread,
                 )
             },
             onDismiss = viewModel::dismissPopover,

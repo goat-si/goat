@@ -12,15 +12,18 @@ import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parsePrSummary
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseReviewComments
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseTerminalSession
 import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseTerminalSnapshot
+import si.goat.mobile.core.LiveGoatCoreClientDevParsers.parseVcsCommits
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * M4-A Developer Surface RPC bridge for [LiveGoatCoreClient].
  *
  * Conforms strictly to `packages/contracts-rs/schema/ClientFrame.schema.json` including closed
  * `additionalProperties = false` frames, required `clientRequestId`, canonical `DiffScope`
- * (`uncommitted`/`staged`/`branch`), `cols`/`rows`, `PullRequestRef`, and fire-and-forget
- * `terminal_input` (no `reqId`/response).
+ * (`uncommitted`/`staged`/`branch`/`turn`/`commit`), issued `(from, to)` commit OIDs for
+ * `vcs_diff_file_contents`, resolved workspace roots with fleet `machine` routing, `cols`/`rows`,
+ * `PullRequestRef`, and fire-and-forget `terminal_input` chunked to 65,536 UTF-16 units.
  */
 internal class LiveGoatCoreClientDevSurfaces(
     private val performRpc: suspend (
@@ -41,96 +44,392 @@ internal class LiveGoatCoreClientDevSurfaces(
     ) -> Boolean,
     private val terminalState: LiveTerminalFrameState,
     private val terminalsStore: LiveThreadsTerminalsStore? = null,
+    private val runtime: LiveGoatCoreClientRuntime? = null,
+    private val subscribeTopicWithId: ((
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+    ) -> String?)? = null,
+    private val unsubscribeTopic: ((
+        environmentId: String?,
+        subId: String,
+    ) -> Unit)? = null,
 ) {
+    private data class DiffRangeKey(
+        val environmentId: String,
+        val threadId: String,
+        val scope: DiffScope,
+        val runId: String?,
+        val commitSha: String?,
+    )
+
+    private data class IssuedDiffRange(
+        val from: String,
+        val to: String,
+        val filesByPath: Map<String, DiffFileSummaryItem>,
+    )
+
+    private data class ActiveTerminalSub(
+        val environmentId: String?,
+        val subId: String,
+    )
+
+    private val issuedDiffRanges = ConcurrentHashMap<DiffRangeKey, IssuedDiffRange>()
+    private val localReviewedFiles = ConcurrentHashMap<String, Boolean>()
+    private val localReviewComments = ConcurrentHashMap<String, MutableList<PrReviewCommentItem>>()
+    private val activeTerminalSubs = ConcurrentHashMap<String, ActiveTerminalSub>()
+
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
+
+    private fun resolveRoute(
+        targetEnvironmentId: String?,
+        machineId: String? = null,
+    ): Pair<String?, JSONObject?> {
+        val rt = runtime ?: return targetEnvironmentId?.ifBlank { null } to null
+        return rt.resolveTransportAndMachine(
+            targetEnvironmentId = targetEnvironmentId?.ifBlank { null },
+            remoteMachineNodeId = machineId?.ifBlank { null },
+        )
+    }
+
+    private fun resolveWorkspaceCwd(
+        targetEnvironmentId: String?,
+        rawThreadId: String?,
+        projectId: String? = null,
+        explicitCwd: String? = null,
+    ): String {
+        val cleanedExplicit = explicitCwd?.trim().orEmpty()
+        if (cleanedExplicit.isNotEmpty() && cleanedExplicit != ".") {
+            return cleanedExplicit
+        }
+        val rt = runtime ?: return DEFAULT_WORKSPACE_CWD
+        val envId = targetEnvironmentId?.trim().orEmpty().ifEmpty { rt.activeEnvironmentId.orEmpty() }
+        if (!rawThreadId.isNullOrBlank()) {
+            val scoped = if (envId.isNotEmpty()) HostScopedThreadId.format(envId, rawThreadId) else rawThreadId
+            val thread = rt.workspaceFlow.value.threads.firstOrNull { row ->
+                row.id == scoped ||
+                    (row.environmentId == envId && HostScopedThreadId.parse(row.id, row.environmentId).threadId == rawThreadId) ||
+                    (envId.isEmpty() && HostScopedThreadId.parse(row.id, row.environmentId).threadId == rawThreadId)
+            }
+            thread?.threadCwd?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
+            thread?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
+        }
+        val projects = rt.frames.allNewTaskProjects()
+        if (!projectId.isNullOrBlank()) {
+            val match = projects.firstOrNull { proj ->
+                proj.id == projectId && (envId.isEmpty() || proj.environmentId == envId)
+            }
+            match?.workspaceRoot?.trim()?.takeIf { it.isNotEmpty() && it != "." }?.let { return it }
+        }
+        if (envId.isNotEmpty()) {
+            val envProjects = projects.filter { it.environmentId == envId && it.workspaceRoot.isNotBlank() }
+            if (envProjects.size == 1) {
+                return envProjects.first().workspaceRoot.trim()
+            }
+        }
+        return DEFAULT_WORKSPACE_CWD
+    }
+
+    private fun wireDiffScope(scope: DiffScope): String = when (scope) {
+        DiffScope.WORKING_TREE -> "uncommitted"
+        DiffScope.STAGED -> "staged"
+        DiffScope.BRANCH_BASE -> "branch"
+        DiffScope.TURN -> "turn"
+        DiffScope.COMMIT -> "commit"
+    }
+
+    private fun reviewedStorageKey(envId: String, rawTid: String, scope: DiffScope, path: String): String =
+        "$envId::$rawTid::${scope.name}::$path"
+
+    private fun commentStorageKey(envId: String, rawTid: String, path: String): String =
+        "$envId::$rawTid::$path"
+
+    private fun reviewedOverridesFor(envId: String, rawTid: String, scope: DiffScope): Map<String, Boolean> {
+        val prefix = "$envId::$rawTid::${scope.name}::"
+        val out = LinkedHashMap<String, Boolean>()
+        for ((k, v) in localReviewedFiles) {
+            if (k.startsWith(prefix)) {
+                out[k.removePrefix(prefix)] = v
+            }
+        }
+        return out
+    }
 
     // ---- Diff Viewer ----
 
-    suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope): CoreValueResult<DiffSnapshot> {
+    suspend fun loadVcsCommits(
+        threadId: String?,
+        runId: String? = null,
+    ): CoreValueResult<List<DiffCommitItem>> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
-            ?: return CoreValueResult.Failure("Thread ID is required for vcs_diff.")
+            ?: return CoreValueResult.Failure("Thread ID is required for vcs_commits.")
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val params = JSONObject().apply {
             put("threadId", rawTid)
-            put(
-                "scope",
-                when (scope) {
-                    DiffScope.WORKING_TREE -> "uncommitted"
-                    DiffScope.STAGED -> "staged"
-                    DiffScope.BRANCH_BASE -> "branch"
-                },
-            )
+            runId?.trim()?.takeIf { it.isNotEmpty() }?.let { put("runId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(parsed.environmentId.ifBlank { null }, METHOD_VCS_DIFF, params, cid = null) {
-            parseDiffSnapshot(it, scope)
+        return mapRpc(transportEnv, METHOD_VCS_COMMITS, params, cid = null) { raw ->
+            parseVcsCommits(raw)
         }
     }
 
-    suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String): CoreValueResult<DiffFileDetail> {
+    suspend fun loadDiffSnapshot(
+        threadId: String?,
+        scope: DiffScope,
+        runId: String? = null,
+        commitSha: String? = null,
+    ): CoreValueResult<DiffSnapshot> {
+        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+            ?: return CoreValueResult.Failure("Thread ID is required for vcs_diff.")
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+
+        var effectiveCommitSha = commitSha?.trim()?.takeIf { isValidCommitSha(it) }
+        if (scope == DiffScope.COMMIT && effectiveCommitSha == null) {
+            when (val commitsRes = loadVcsCommits(threadId, runId)) {
+                is CoreValueResult.Failure -> return commitsRes
+                is CoreValueResult.Success -> {
+                    effectiveCommitSha = commitsRes.value.firstOrNull { isValidCommitSha(it.sha) }?.sha
+                    if (effectiveCommitSha == null) {
+                        return CoreValueResult.Success(
+                            DiffSnapshot(
+                                scope = DiffScope.COMMIT,
+                                revision = 1L,
+                                totalFiles = 0,
+                                reviewedFiles = 0,
+                                totalAdditions = 0,
+                                totalDeletions = 0,
+                                files = emptyList(),
+                                message = "No commits available to inspect.",
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+        val params = JSONObject().apply {
+            put("threadId", rawTid)
+            put("scope", wireDiffScope(scope))
+            if (scope == DiffScope.TURN && !runId.isNullOrBlank()) put("runId", runId.trim())
+            if (scope == DiffScope.COMMIT && effectiveCommitSha != null) put("commitSha", effectiveCommitSha)
+            machineRef?.let { put("machine", it) }
+        }
+        val envKey = targetEnv.orEmpty()
+        return mapRpc(transportEnv, METHOD_VCS_DIFF, params, cid = null) { raw ->
+            val snapshot = parseDiffSnapshot(
+                rawJson = raw,
+                scope = scope,
+                reviewedOverrides = reviewedOverridesFor(envKey, rawTid, scope),
+                requestedCommitSha = effectiveCommitSha,
+            )
+            if (!snapshot.fromCommit.isNullOrBlank() && !snapshot.toCommit.isNullOrBlank()) {
+                val range = IssuedDiffRange(
+                    from = snapshot.fromCommit,
+                    to = snapshot.toCommit,
+                    filesByPath = snapshot.files.associateBy { it.path },
+                )
+                issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, runId, effectiveCommitSha)] = range
+                if (snapshot.activeRunId != null && snapshot.activeRunId != runId) {
+                    issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, snapshot.activeRunId, effectiveCommitSha)] = range
+                }
+                if (runId != null || effectiveCommitSha != null) {
+                    issuedDiffRanges[DiffRangeKey(envKey, rawTid, scope, null, null)] = range
+                }
+            }
+            snapshot
+        }
+    }
+
+    suspend fun loadDiffFile(
+        threadId: String?,
+        scope: DiffScope,
+        path: String,
+        runId: String? = null,
+        commitSha: String? = null,
+    ): CoreValueResult<DiffFileDetail> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for vcs_diff_file_contents.")
-        val (fromRef, toRef) = when (scope) {
-            DiffScope.STAGED -> "HEAD" to "INDEX"
-            DiffScope.BRANCH_BASE -> "MERGE_BASE" to "HEAD"
-            DiffScope.WORKING_TREE -> "HEAD" to "WORKTREE"
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val envKey = targetEnv.orEmpty()
+        val key = DiffRangeKey(envKey, rawTid, scope, runId, commitSha)
+
+        suspend fun resolveRange(forceRefresh: Boolean): CoreValueResult<IssuedDiffRange> {
+            if (!forceRefresh) {
+                issuedDiffRanges[key]?.let { return CoreValueResult.Success(it) }
+            }
+            return when (val snapRes = loadDiffSnapshot(threadId, scope, runId, commitSha)) {
+                is CoreValueResult.Failure -> snapRes
+                is CoreValueResult.Success -> {
+                    val snap = snapRes.value
+                    val from = snap.fromCommit?.takeIf { it.isNotBlank() }
+                    val to = snap.toCommit?.takeIf { it.isNotBlank() }
+                    if (from == null || to == null) {
+                        CoreValueResult.Failure(
+                            snap.message ?: "Diff commit range is unavailable for this comparison.",
+                        )
+                    } else {
+                        CoreValueResult.Success(
+                            IssuedDiffRange(from, to, snap.files.associateBy { it.path }),
+                        )
+                    }
+                }
+            }
         }
-        val params = JSONObject().apply {
-            put("threadId", rawTid)
-            put("from", fromRef)
-            put("to", toRef)
-            put("oldPath", path)
-            put("newPath", path)
-            put("changeType", "change")
+
+        suspend fun fetchContents(range: IssuedDiffRange): CoreValueResult<DiffFileDetail> {
+            val fileMeta = range.filesByPath[path]
+            if (fileMeta?.isBinary == true) {
+                return CoreValueResult.Success(
+                    DiffFileDetail(summary = fileMeta, hunks = emptyList()),
+                )
+            }
+            val oldPath = fileMeta?.oldPath?.takeIf { it.isNotBlank() } ?: path
+            val changeType = fileMeta?.resolvedWireChangeType ?: "change"
+            val (transportEnv, machineRef) = resolveRoute(targetEnv)
+            val params = JSONObject().apply {
+                put("threadId", rawTid)
+                put("from", range.from)
+                put("to", range.to)
+                put("oldPath", oldPath)
+                put("newPath", path)
+                put("changeType", changeType)
+                machineRef?.let { put("machine", it) }
+            }
+            return mapRpc(transportEnv, METHOD_VCS_DIFF_FILE_CONTENTS, params, cid = null) { raw ->
+                parseDiffFileDetail(
+                    rawJson = raw,
+                    path = path,
+                    oldPath = oldPath.takeIf { it != path },
+                    wireChangeType = changeType,
+                )
+            }
         }
-        return mapRpc(parsed.environmentId.ifBlank { null }, METHOD_VCS_DIFF_FILE_CONTENTS, params, cid = null) {
-            parseDiffFileDetail(it, path)
+
+        val initialRange = when (val r = resolveRange(forceRefresh = false)) {
+            is CoreValueResult.Failure -> return r
+            is CoreValueResult.Success -> r.value
         }
+        val firstAttempt = fetchContents(initialRange)
+        if (firstAttempt is CoreValueResult.Failure && shouldReissueDiffRange(firstAttempt)) {
+            val freshRange = when (val r = resolveRange(forceRefresh = true)) {
+                is CoreValueResult.Failure -> return r
+                is CoreValueResult.Success -> r.value
+            }
+            return fetchContents(freshRange)
+        }
+        return firstAttempt
+    }
+
+    private fun shouldReissueDiffRange(failure: CoreValueResult.Failure): Boolean {
+        val msg = failure.message.lowercase()
+        val code = failure.errorCode?.lowercase().orEmpty()
+        return msg.contains("ask vcs_diff first") || code == "bad_frame"
     }
 
     suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String): CoreValueResult<Boolean> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
-        val prRef = parsePullRequestRef(parsed?.threadId.orEmpty())
-            ?: return CoreValueResult.Failure("Pull request reference (repo#number) is required to mark file viewed.")
-        val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
-            put("pullRequest", prRef)
-            put("input", JSONObject().apply {
-                put("path", path)
-                put("viewed", true)
-            })
-            parsed?.threadId?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+        val targetEnv = parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId.orEmpty()
+        val storageKey = reviewedStorageKey(targetEnv.orEmpty(), rawTid, scope, path)
+        val cachedFileReviewed = issuedDiffRanges[DiffRangeKey(targetEnv.orEmpty(), rawTid, scope, null, null)]
+            ?.filesByPath?.get(path)?.reviewed
+        val currentReviewed = localReviewedFiles[storageKey] ?: cachedFileReviewed ?: false
+        val nextReviewed = !currentReviewed
+
+        val prRef = parsePullRequestRef(rawTid)
+        if (prRef == null) {
+            localReviewedFiles[storageKey] = nextReviewed
+            return CoreValueResult.Success(nextReviewed)
         }
-        return mapRpc(parsed?.environmentId?.ifBlank { null }, METHOD_PR_SET_FILE_VIEWED, params, cid = freshCid()) { raw ->
-            runCatching { JSONObject(raw).optBoolean("viewed", true) }.getOrDefault(true)
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid)
+        val params = JSONObject().apply {
+            put("cwd", cwd)
+            put("pullRequest", prRef)
+            put(
+                "input",
+                JSONObject().apply {
+                    put("path", path)
+                    put("viewed", nextReviewed)
+                },
+            )
+            // Omit threadId when rawTid was parsed as a PR ref ("owner/repo#N"): Rust host's
+            // require_local_thread_for_command rejects non-thread IDs with thread_not_found.
+            machineRef?.let { put("machine", it) }
+        }
+        return mapRpc(transportEnv, METHOD_PR_SET_FILE_VIEWED, params, cid = freshCid()) { raw ->
+            val confirmed = runCatching { JSONObject(raw).optBoolean("viewed", nextReviewed) }.getOrDefault(nextReviewed)
+            localReviewedFiles[storageKey] = confirmed
+            confirmed
+        }
+    }
+
+    fun recordLocalReviewComment(threadId: String?, comment: PrReviewCommentItem) {
+        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val key = commentStorageKey(parsed?.environmentId.orEmpty(), parsed?.threadId.orEmpty(), comment.path.orEmpty())
+        val list = localReviewComments.computeIfAbsent(key) { java.util.Collections.synchronizedList(mutableListOf()) }
+        synchronized(list) {
+            if (list.none { it.commentId == comment.commentId }) {
+                list.add(comment)
+            }
         }
     }
 
     suspend fun loadDiffReviewComments(threadId: String?, path: String): CoreValueResult<List<PrReviewCommentItem>> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
-        val prRef = parsePullRequestRef(parsed?.threadId.orEmpty())
-            ?: return CoreValueResult.Success(emptyList())
+        val targetEnv = parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId.orEmpty()
+        val localList = localReviewComments[commentStorageKey(targetEnv.orEmpty(), rawTid, path)]
+            ?.let { list -> synchronized(list) { list.toList() } }
+            .orEmpty()
+        val prRef = parsePullRequestRef(rawTid)
+            ?: return CoreValueResult.Success(localList)
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid)
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
+            put("cwd", cwd)
             put("pullRequest", prRef)
             put("includeDetail", true)
-            parsed?.threadId?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            // Omit threadId when rawTid was parsed as a PR ref ("owner/repo#N"): Rust host's
+            // require_local_thread_for_command rejects non-thread IDs with thread_not_found.
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(parsed?.environmentId?.ifBlank { null }, METHOD_PR_GET, params, cid = freshCid()) {
-            parseReviewComments(it, path)
+        return mapRpc(transportEnv, METHOD_PR_GET, params, cid = freshCid()) { raw ->
+            val remote = parseReviewComments(raw, path)
+            val seen = remote.mapTo(HashSet()) { it.commentId }
+            remote + localList.filter { it.commentId !in seen }
         }
     }
 
     // ---- Files Browser ----
 
-    suspend fun loadFilesSnapshot(threadId: String?, dirPath: String): CoreValueResult<FilesSnapshot> {
+    suspend fun loadFilesSnapshot(
+        threadId: String?,
+        dirPath: String,
+        environmentId: String? = null,
+        projectId: String? = null,
+        explicitCwd: String? = null,
+        machineId: String? = null,
+    ): CoreValueResult<FilesSnapshot> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val targetEnv = environmentId?.takeIf { it.isNotBlank() } ?: parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv, machineId)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid, projectId = projectId, explicitCwd = explicitCwd)
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
-            put("directoryPath", dirPath.ifBlank { "." })
-            parsed?.threadId?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            put("cwd", cwd)
+            put("directoryPath", normalizeWorkspaceDirectoryPath(dirPath))
+            rawTid?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(parsed?.environmentId?.ifBlank { null }, METHOD_WORKSPACE_LIST_ENTRIES, params, cid = freshCid()) {
+        return mapRpc(transportEnv, METHOD_WORKSPACE_LIST_ENTRIES, params, cid = freshCid()) {
             parseFilesSnapshot(it)
         }
     }
@@ -140,14 +439,23 @@ internal class LiveGoatCoreClientDevSurfaces(
         path: String,
         startLine: Int,
         endLine: Int,
+        environmentId: String? = null,
+        projectId: String? = null,
+        explicitCwd: String? = null,
+        machineId: String? = null,
     ): CoreValueResult<FilePreviewResult> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val targetEnv = environmentId?.takeIf { it.isNotBlank() } ?: parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv, machineId)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid, projectId = projectId, explicitCwd = explicitCwd)
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
-            put("relativePath", path)
-            parsed?.threadId?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            put("cwd", cwd)
+            put("relativePath", path.trimStart('/'))
+            rawTid?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(parsed?.environmentId?.ifBlank { null }, METHOD_WORKSPACE_READ_FILE, params, cid = freshCid()) {
+        return mapRpc(transportEnv, METHOD_WORKSPACE_READ_FILE, params, cid = freshCid()) {
             parseFilePreview(it, path, startLine, endLine)
         }
     }
@@ -156,22 +464,77 @@ internal class LiveGoatCoreClientDevSurfaces(
         threadId: String?,
         query: String,
         limit: Int,
+        environmentId: String? = null,
+        projectId: String? = null,
+        explicitCwd: String? = null,
+        machineId: String? = null,
     ): CoreValueResult<List<FileSearchMatchItem>> {
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val targetEnv = environmentId?.takeIf { it.isNotBlank() } ?: parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv, machineId)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid, projectId = projectId, explicitCwd = explicitCwd)
         val params = JSONObject().apply {
             put(
                 "input",
                 JSONObject().apply {
-                    put("cwd", DEFAULT_WORKSPACE_CWD)
+                    put("cwd", cwd)
                     put("query", query.trim().take(256))
                     put("limit", limit.coerceIn(1, 200))
                 },
             )
-            parsed?.threadId?.takeIf { it.isNotEmpty() }?.let { put("threadId", it) }
+            rawTid?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(parsed?.environmentId?.ifBlank { null }, METHOD_WORKSPACE_SEARCH_ENTRIES, params, cid = freshCid()) {
+        return mapRpc(transportEnv, METHOD_WORKSPACE_SEARCH_ENTRIES, params, cid = freshCid()) {
             parseFileSearchMatches(it)
         }
+    }
+
+    suspend fun createWorkspaceDirectory(
+        threadId: String?,
+        relativePath: String,
+        environmentId: String? = null,
+        projectId: String? = null,
+        explicitCwd: String? = null,
+        machineId: String? = null,
+    ): CoreValueResult<String> {
+        val cleanedPath = normalizeWorkspaceDirectoryPath(relativePath)
+        if (cleanedPath.isEmpty()) {
+            return CoreValueResult.Failure("Folder path cannot be empty.")
+        }
+        val parsed = threadId?.let { HostScopedThreadId.parse(it) }
+        val targetEnv = environmentId?.takeIf { it.isNotBlank() } ?: parsed?.environmentId?.ifBlank { null }
+        val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv, machineId)
+        val cwd = resolveWorkspaceCwd(targetEnv, rawTid, projectId = projectId, explicitCwd = explicitCwd)
+        if (rawTid != null) {
+            val params = JSONObject().apply {
+                put("cwd", cwd)
+                put("threadId", rawTid)
+                put("relativePath", cleanedPath)
+                machineRef?.let { put("machine", it) }
+            }
+            return mapRpc(transportEnv, METHOD_WORKSPACE_CREATE_DIRECTORY, params, cid = freshCid()) { raw ->
+                val created = runCatching {
+                    JSONObject(raw).optJSONObject("workspaceDirectoryCreated")?.optString("relativePath")
+                }.getOrNull()
+                created?.takeIf { it.isNotBlank() } ?: cleanedPath
+            }
+        }
+        val lastSlash = cleanedPath.lastIndexOf('/')
+        val parentPath = if (lastSlash >= 0) {
+            "${cwd.trimEnd('/')}/${cleanedPath.substring(0, lastSlash)}"
+        } else {
+            cwd
+        }
+        val leafName = if (lastSlash >= 0) cleanedPath.substring(lastSlash + 1) else cleanedPath
+        val params = JSONObject().apply {
+            put("parentPath", parentPath)
+            put("name", leafName)
+            machineRef?.let { put("machine", it) }
+        }
+        return mapRpc(transportEnv, METHOD_CREATE_DIRECTORY, params, cid = freshCid()) { cleanedPath }
     }
 
     // ---- Terminal ----
@@ -180,19 +543,23 @@ internal class LiveGoatCoreClientDevSurfaces(
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for terminal_list.")
-        val envId = parsed.environmentId.ifBlank { null }
-        val params = JSONObject().apply { put("threadId", rawTid) }
-        return mapRpc(envId, METHOD_TERMINAL_LIST, params, cid = freshCid()) { raw ->
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+        val params = JSONObject().apply {
+            put("threadId", rawTid)
+            machineRef?.let { put("machine", it) }
+        }
+        return mapRpc(transportEnv, METHOD_TERMINAL_LIST, params, cid = freshCid()) { raw ->
             val snapshot = parseTerminalSnapshot(raw)
             val normalized = snapshot.sessions.map { session ->
                 session.copy(
-                    environmentId = session.environmentId.ifBlank { envId.orEmpty() },
+                    environmentId = session.environmentId.ifBlank { targetEnv.orEmpty() },
                     threadId = session.threadId.ifBlank { rawTid },
                 )
             }
-            terminalState.seedSessions(envId.orEmpty(), normalized)
+            terminalState.seedSessions(targetEnv.orEmpty(), normalized)
             val merged = normalized.map { terminalState.getSession(it.sessionId) ?: it }
-            terminalsStore?.recordListedForThread(envId.orEmpty(), rawTid, merged)
+            terminalsStore?.recordListedForThread(targetEnv.orEmpty(), rawTid, merged)
             snapshot.copy(
                 activeSessionId = snapshot.activeSessionId ?: merged.firstOrNull()?.sessionId,
                 sessions = merged,
@@ -219,10 +586,14 @@ internal class LiveGoatCoreClientDevSurfaces(
             val parsed = HostScopedThreadId.parse(thread.id, thread.environmentId)
             val rawTid = parsed.threadId.ifBlank { continue }
             val envId = parsed.environmentId.ifBlank { thread.environmentId }
+            val (transportEnv, machineRef) = resolveRoute(envId)
+            val params = JSONObject().put("threadId", rawTid).apply {
+                machineRef?.let { put("machine", it) }
+            }
             val res = performRpc(
-                envId,
+                transportEnv,
                 METHOD_TERMINAL_LIST,
-                JSONObject().put("threadId", rawTid),
+                params,
                 freshCid(),
             )
             if (res is CoreValueResult.Success) {
@@ -247,29 +618,78 @@ internal class LiveGoatCoreClientDevSurfaces(
         return CoreValueResult.Success(byKey.values.toList())
     }
 
-    suspend fun selectTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {
-        val existing = terminalState.getSession(sessionId)
-        val envId = existing?.environmentId?.ifBlank { null }
-        val cols = existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS
-        val rows = existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS
+    private fun unsubscribeTerminalSubscription(sessionId: String) {
+        val existing = activeTerminalSubs.remove(sessionId) ?: return
+        val unsub = unsubscribeTopic
+        if (unsub != null) {
+            unsub(existing.environmentId, existing.subId)
+        } else {
+            runtime?.unsubscribeOnHost(existing.environmentId, existing.subId)
+        }
+    }
+
+    private fun subscribeTerminalSessionOnHost(
+        sessionId: String,
+        targetEnv: String?,
+        rawThreadId: String?,
+        cols: Int,
+        rows: Int,
+    ): Boolean {
+        unsubscribeTerminalSubscription(sessionId)
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val params = JSONObject().apply {
             put("terminalId", sessionId)
-            put("cols", cols)
-            put("rows", rows)
+            put("cols", cols.coerceIn(20, 500))
+            put("rows", rows.coerceIn(5, 200))
             put("resizeNotifications", true)
-            existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+            rawThreadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        val subscribed = subscribeTopic(
-            "terminal:$sessionId",
-            envId,
-            TOPIC_SUBSCRIBE_TERMINAL,
-            params,
+        val scopeId = "terminal:$sessionId"
+        val withId = subscribeTopicWithId
+        val subId = when {
+            withId != null -> withId(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)
+            runtime != null -> runtime.subscribeOnHostWithId(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)
+            else -> if (subscribeTopic(scopeId, transportEnv, TOPIC_SUBSCRIBE_TERMINAL, params)) scopeId else null
+        } ?: return false
+        activeTerminalSubs[sessionId] = ActiveTerminalSub(transportEnv, subId)
+        return true
+    }
+
+    suspend fun selectTerminalSession(
+        sessionId: String,
+        fallbackEnvironmentId: String? = null,
+        fallbackThreadId: String? = null,
+    ): CoreValueResult<TerminalSnapshot> {
+        val existing = terminalState.getSession(sessionId)
+        val targetEnv = existing?.environmentId?.ifBlank { null } ?: fallbackEnvironmentId?.ifBlank { null }
+        val rawTid = existing?.threadId?.ifBlank { null }
+            ?: fallbackThreadId?.let { HostScopedThreadId.parse(it).threadId }?.ifBlank { null }
+        val cols = existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS
+        val rows = existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS
+        // Release any other active terminal subscription belonging to the same thread so switching tabs does not leak.
+        for (otherId in activeTerminalSubs.keys.toList()) {
+            if (otherId != sessionId) {
+                val otherSession = terminalState.getSession(otherId)
+                val sameThread = rawTid == null || otherSession == null ||
+                    otherSession.threadId.isBlank() || otherSession.threadId == rawTid
+                if (sameThread) {
+                    unsubscribeTerminalSubscription(otherId)
+                }
+            }
+        }
+        val subscribed = subscribeTerminalSessionOnHost(
+            sessionId = sessionId,
+            targetEnv = targetEnv,
+            rawThreadId = rawTid,
+            cols = cols,
+            rows = rows,
         )
         if (!subscribed) {
             return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         }
         return CoreValueResult.Success(
-            terminalState.snapshotForThread(envId, existing?.threadId, preferredActiveId = sessionId),
+            terminalState.snapshotForThread(targetEnv, rawTid, preferredActiveId = sessionId),
         )
     }
 
@@ -281,43 +701,52 @@ internal class LiveGoatCoreClientDevSurfaces(
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
         val rawTid = parsed?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreValueResult.Failure("Thread ID is required for terminal_open.")
-        val envId = parsed.environmentId.ifBlank { null }
+        val targetEnv = parsed.environmentId.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val params = JSONObject().apply {
             put("threadId", rawTid)
             put("cols", DEFAULT_TERMINAL_COLS)
             put("rows", DEFAULT_TERMINAL_ROWS)
             if (!cwd.isNullOrBlank()) put("cwd", cwd)
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(envId, METHOD_TERMINAL_OPEN, params, cid = freshCid()) { raw ->
+        return mapRpc(transportEnv, METHOD_TERMINAL_OPEN, params, cid = freshCid()) { raw ->
             val created = parseTerminalSession(raw, cwd ?: "~", title ?: "Shell").let { item ->
                 item.copy(
-                    environmentId = item.environmentId.ifBlank { envId.orEmpty() },
+                    environmentId = item.environmentId.ifBlank { targetEnv.orEmpty() },
                     threadId = item.threadId.ifBlank { rawTid },
                 )
             }
-            terminalState.seedSession(envId.orEmpty(), created).also { seeded ->
-                terminalsStore?.recordOpened(envId.orEmpty(), rawTid, seeded)
+            terminalState.seedSession(targetEnv.orEmpty(), created).also { seeded ->
+                terminalsStore?.recordOpened(targetEnv.orEmpty(), rawTid, seeded)
             }
         }
     }
 
     suspend fun sendTerminalInput(sessionId: String, input: String): CoreValueResult<TerminalSessionItem> {
-        // ClientFrame::TerminalInput is fire-and-forget (no reqId/response on goat2-host-ws).
+        // ClientFrame::TerminalInput is fire-and-forget (no reqId/response on goat2-host-ws) and
+        // capped at TERMINAL_INPUT_MAX_UTF16 (65,536) UTF-16 code units per frame.
         val existing = terminalState.getSession(sessionId)
-        val envId = existing?.environmentId?.ifBlank { null }
-        val frame = JSONObject().apply {
-            put("type", METHOD_TERMINAL_INPUT)
-            put("terminalId", sessionId)
-            put("data", input)
-            existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
-        }
-        val sent = sendFireAndForget(envId, frame)
-        if (!sent) {
-            return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+        val targetEnv = existing?.environmentId?.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
+        val chunks = chunkTerminalInputUtf16(input)
+        for (chunk in chunks) {
+            if (chunk.isEmpty()) continue
+            val frame = JSONObject().apply {
+                put("type", METHOD_TERMINAL_INPUT)
+                put("terminalId", sessionId)
+                put("data", chunk)
+                existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+                machineRef?.let { put("machine", it) }
+            }
+            val sent = sendFireAndForget(transportEnv, frame)
+            if (!sent) {
+                return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
+            }
         }
         val preserved = existing ?: TerminalSessionItem(
             sessionId = sessionId,
-            environmentId = envId.orEmpty(),
+            environmentId = targetEnv.orEmpty(),
             threadId = "",
             cwd = "~",
             status = TerminalStatus.RUNNING,
@@ -336,16 +765,18 @@ internal class LiveGoatCoreClientDevSurfaces(
         val clampedRows = rows.coerceIn(5, 200)
         val existing = terminalState.getSession(sessionId)
         val parsed = threadId?.let { HostScopedThreadId.parse(it) }
-        val envId = existing?.environmentId?.ifBlank { null } ?: parsed?.environmentId?.ifBlank { null }
+        val targetEnv = existing?.environmentId?.ifBlank { null } ?: parsed?.environmentId?.ifBlank { null }
         val rawTid = existing?.threadId?.ifBlank { null } ?: parsed?.threadId?.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val frame = JSONObject().apply {
             put("type", METHOD_TERMINAL_RESIZE)
             put("terminalId", sessionId)
             put("cols", clampedCols)
             put("rows", clampedRows)
             rawTid?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        val sent = sendFireAndForget(envId, frame)
+        val sent = sendFireAndForget(transportEnv, frame)
         if (!sent) {
             return CoreValueResult.Failure("Host is not connected.", isUnavailable = true)
         }
@@ -355,12 +786,14 @@ internal class LiveGoatCoreClientDevSurfaces(
 
     suspend fun clearTerminalScrollback(sessionId: String): CoreValueResult<TerminalSessionItem> {
         val existing = terminalState.getSession(sessionId)
-        val envId = existing?.environmentId?.ifBlank { null }
+        val targetEnv = existing?.environmentId?.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val params = JSONObject().apply {
             put("terminalId", sessionId)
             existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(envId, METHOD_TERMINAL_CLEAR, params, cid = freshCid()) { raw ->
+        return mapRpc(transportEnv, METHOD_TERMINAL_CLEAR, params, cid = freshCid()) { raw ->
             terminalState.clearScrollback(sessionId)
                 ?: parseTerminalSession(raw, existing?.cwd ?: "~", existing?.metadata?.title ?: sessionId)
         }
@@ -368,7 +801,8 @@ internal class LiveGoatCoreClientDevSurfaces(
 
     suspend fun reconnectTerminalSession(sessionId: String): CoreValueResult<TerminalSessionItem> {
         val existing = terminalState.getSession(sessionId)
-        val envId = existing?.environmentId?.ifBlank { null }
+        val targetEnv = existing?.environmentId?.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val cols = existing?.dimensions?.cols ?: DEFAULT_TERMINAL_COLS
         val rows = existing?.dimensions?.rows ?: DEFAULT_TERMINAL_ROWS
         val params = JSONObject().apply {
@@ -376,32 +810,45 @@ internal class LiveGoatCoreClientDevSurfaces(
             put("cols", cols)
             put("rows", rows)
             existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(envId, METHOD_TERMINAL_RESTART, params, cid = freshCid()) { raw ->
+        return mapRpc(transportEnv, METHOD_TERMINAL_RESTART, params, cid = freshCid()) { raw ->
+            unsubscribeTerminalSubscription(sessionId)
             val restarted = parseTerminalSession(raw, existing?.cwd ?: "~", existing?.metadata?.title ?: sessionId)
             val seeded = restarted.copy(
-                environmentId = restarted.environmentId.ifBlank { envId.orEmpty() },
+                environmentId = restarted.environmentId.ifBlank { targetEnv.orEmpty() },
                 threadId = restarted.threadId.ifBlank { existing?.threadId.orEmpty() },
+                dimensions = existing?.dimensions ?: restarted.dimensions,
                 reconnectGeneration = (existing?.reconnectGeneration ?: 1L) + 1L,
             )
-            terminalState.seedSession(envId.orEmpty(), seeded).also { item ->
-                if (item.sessionId != sessionId) terminalsStore?.recordClosed(envId, sessionId)
+            if (seeded.sessionId != sessionId) {
+                terminalState.removeSession(sessionId)
+                terminalsStore?.recordClosed(targetEnv, sessionId)
+            }
+            val stored = terminalState.seedSession(targetEnv.orEmpty(), seeded).also { item ->
                 terminalsStore?.recordOpened(item.environmentId, item.threadId, item)
             }
+            // Do not auto-subscribe here (matching createTerminalSession): TerminalViewModel.observeLiveSession
+            // owns the single subscribeLiveViewTopicWithId / unsubscribeLiveViewTopic lifecycle so
+            // reconnect never double-subscribes or duplicates PTY output.
+            stored
         }
     }
 
     suspend fun closeTerminalSession(sessionId: String): CoreValueResult<TerminalSnapshot> {
         val existing = terminalState.getSession(sessionId)
-        val envId = existing?.environmentId?.ifBlank { null }
+        val targetEnv = existing?.environmentId?.ifBlank { null }
+        val (transportEnv, machineRef) = resolveRoute(targetEnv)
         val params = JSONObject().apply {
             put("terminalId", sessionId)
             existing?.threadId?.takeIf { it.isNotBlank() }?.let { put("threadId", it) }
+            machineRef?.let { put("machine", it) }
         }
-        return mapRpc(envId, METHOD_TERMINAL_CLOSE, params, cid = freshCid()) {
+        return mapRpc(transportEnv, METHOD_TERMINAL_CLOSE, params, cid = freshCid()) {
+            unsubscribeTerminalSubscription(sessionId)
             terminalState.removeSession(sessionId)
-            terminalsStore?.recordClosed(envId, sessionId)
-            terminalState.snapshotForThread(envId, existing?.threadId)
+            terminalsStore?.recordClosed(targetEnv, sessionId)
+            terminalState.snapshotForThread(targetEnv, existing?.threadId)
         }
     }
 
@@ -467,7 +914,7 @@ internal class LiveGoatCoreClientDevSurfaces(
             null -> "all"
         }
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
+            put("cwd", resolveWorkspaceCwd(null, null))
             put("state", wireState)
             put("involvement", "all")
             put("limit", 50)
@@ -482,7 +929,7 @@ internal class LiveGoatCoreClientDevSurfaces(
         val prRef = parsePullRequestRef(prId)
             ?: return CoreValueResult.Failure("Pull request ID must include repository and number (owner/repo#123).")
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
+            put("cwd", resolveWorkspaceCwd(null, null))
             put("pullRequest", prRef)
             put("includeDetail", true)
         }
@@ -520,7 +967,7 @@ internal class LiveGoatCoreClientDevSurfaces(
             }
         }
         val params = JSONObject().apply {
-            put("cwd", DEFAULT_WORKSPACE_CWD)
+            put("cwd", resolveWorkspaceCwd(null, null))
             put("pullRequest", prRef)
             put("input", actionInput)
         }
@@ -555,12 +1002,18 @@ internal class LiveGoatCoreClientDevSurfaces(
         private const val DEFAULT_TERMINAL_ROWS: Int = 24
         private const val MAX_THREADS_TERMINAL_QUERIES: Int = 12
 
+        /** `crates/goat2-contracts/src/limits.rs` `TERMINAL_INPUT_MAX_UTF16`. */
+        const val TERMINAL_INPUT_MAX_UTF16: Int = 65_536
+
+        const val METHOD_VCS_COMMITS: String = "vcs_commits"
         const val METHOD_VCS_DIFF: String = "vcs_diff"
         const val METHOD_VCS_DIFF_FILE_CONTENTS: String = "vcs_diff_file_contents"
         const val METHOD_PR_SET_FILE_VIEWED: String = "pull_request_set_file_viewed"
         const val METHOD_WORKSPACE_LIST_ENTRIES: String = "workspace_list_entries"
         const val METHOD_WORKSPACE_READ_FILE: String = "workspace_read_file"
         const val METHOD_WORKSPACE_SEARCH_ENTRIES: String = "workspace_search_entries"
+        const val METHOD_WORKSPACE_CREATE_DIRECTORY: String = "workspace_create_directory"
+        const val METHOD_CREATE_DIRECTORY: String = "create_directory"
         const val METHOD_TERMINAL_LIST: String = "terminal_list"
         const val TOPIC_SUBSCRIBE_TERMINAL: String = "subscribe_terminal"
         const val METHOD_TERMINAL_OPEN: String = "terminal_open"
@@ -573,5 +1026,47 @@ internal class LiveGoatCoreClientDevSurfaces(
         const val METHOD_PR_GET: String = "pull_request_get"
         const val METHOD_PR_WATCH: String = "watch_thread_pull_request"
         const val METHOD_PR_RUN_ACTION: String = "pull_request_run_action"
+
+        /**
+         * Normalizes a workspace-relative directory path for `workspace_list_entries` /
+         * `workspace_create_directory`: root is always `""` (never `"."`).
+         */
+        fun normalizeWorkspaceDirectoryPath(raw: String): String {
+            val trimmed = raw.trim().trim('/')
+            return if (trimmed == ".") "" else trimmed
+        }
+
+        fun isValidCommitSha(raw: String?): Boolean {
+            val s = raw?.trim() ?: return false
+            if (s.length != 40 && s.length != 64) return false
+            return s.all { ch -> ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F' }
+        }
+
+        /**
+         * Splits terminal input into chunks of at most [maxUtf16Units] UTF-16 code units without
+         * splitting UTF-16 surrogate pairs across frame boundaries.
+         */
+        fun chunkTerminalInputUtf16(
+            data: String,
+            maxUtf16Units: Int = TERMINAL_INPUT_MAX_UTF16,
+        ): List<String> {
+            val limit = maxUtf16Units.coerceAtLeast(2)
+            if (data.length <= limit) return listOf(data)
+            val chunks = ArrayList<String>((data.length / limit) + 1)
+            var start = 0
+            while (start < data.length) {
+                var end = minOf(start + limit, data.length)
+                if (end < data.length &&
+                    end - 1 > start &&
+                    Character.isHighSurrogate(data[end - 1]) &&
+                    Character.isLowSurrogate(data[end])
+                ) {
+                    end -= 1
+                }
+                chunks.add(data.substring(start, end))
+                start = end
+            }
+            return chunks
+        }
     }
 }

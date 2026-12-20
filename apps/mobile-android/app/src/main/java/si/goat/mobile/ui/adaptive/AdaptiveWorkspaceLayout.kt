@@ -39,6 +39,9 @@ class AdaptiveWorkspaceController {
     var sidebarPreferredVisible by mutableStateOf(true)
         private set
 
+    /** Cross-pane drag-and-drop handoff channel for the active detail pane composer (PAR-15). */
+    val dragDropHandoff: AdaptiveDragDropHandoffChannel = AdaptiveDragDropHandoffChannel()
+
     // Read only by the toggle actions, so plain fields the layout updates after each composition.
     internal var listPinned = true
     internal var composerKeyboardActive = false

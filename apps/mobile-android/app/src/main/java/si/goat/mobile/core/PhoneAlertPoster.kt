@@ -3,6 +3,7 @@ package si.goat.mobile.core
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
+import android.app.NotificationChannelGroup
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -15,6 +16,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import java.security.MessageDigest
 import org.json.JSONObject
+import si.goat.mobile.BuildConfig
 import si.goat.mobile.MainActivity
 import si.goat.mobile.R
 
@@ -78,7 +80,10 @@ internal class PhoneAlertPoster(
         post(environmentId, frame, thread, frame.optString("kind"), privacy, legacy = false)
     }
 
-    /** Legacy attention is supplied by a subscribed bot feed. Never forward the embedded request. */
+    /**
+     * Attention event supplied by a subscribed bot feed (`ChannelAttentionEvent`, `P0-16`).
+     * GOAT 2 sends `"threadId"` (legacy v1 sent `"taskId"`). Never forward the embedded request.
+     */
     fun onAttention(environmentId: String, raw: String, privacy: NotificationPrivacyMode) {
         val event = runCatching { JSONObject(raw) }.getOrNull() ?: return
         val kind = when (event.opt("kind")) {
@@ -87,8 +92,10 @@ internal class PhoneAlertPoster(
             "sign_in", "approval", "question" -> "needs_you"
             else -> return
         }
-        if (event.id("botId") == null || event.id("taskId") == null || event.opt("generation") !is Number) return
-        post(environmentId, event, event.optJSONObject("request")?.id("threadId"), kind, privacy, legacy = true)
+        val threadOrTask = event.id("threadId") ?: event.id("taskId") ?: return
+        if (event.id("botId") == null || event.opt("generation") !is Number) return
+        val resolvedThread = event.optJSONObject("request")?.id("threadId") ?: threadOrTask
+        post(environmentId, event, resolvedThread, kind, privacy, legacy = true)
     }
 
     @Synchronized
@@ -112,17 +119,27 @@ internal class PhoneAlertPoster(
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val generic = context.getString(resource)
         if (Build.VERSION.SDK_INT >= 26) {
-            val importance = if (channel == "needs_you") NotificationManager.IMPORTANCE_HIGH else NotificationManager.IMPORTANCE_DEFAULT
-            val name = if (channel == "turn_updates") context.getString(R.string.notifications_title) else generic
-            manager.createNotificationChannel(NotificationChannel(channel, name, importance))
+            ensureNotificationChannels(context)
             val configuredChannel = manager.getNotificationChannel(channel) ?: return
             if (configuredChannel.importance == NotificationManager.IMPORTANCE_NONE) return
         }
         val bot = frame.id("botId")
-        val uri = if (legacy && bot != null) {
-            Uri.parse("goat2://bot").buildUpon().appendQueryParameter("botId", bot).appendQueryParameter("rosterEnvironmentId", env)
+        val scheme = BuildConfig.APP_SCHEME
+        val uri = if ((legacy || thread == null) && bot != null) {
+            Uri.parse("$scheme://bot").buildUpon()
+                .appendQueryParameter("botId", bot)
+                .appendQueryParameter("rosterEnvironmentId", env)
         } else {
-            Uri.parse("goat2://threads").buildUpon().appendPath(env).appendPath(HostScopedThreadId(env, thread ?: return).compositeId)
+            val rawThread = thread ?: return
+            val rawThreadId = when {
+                rawThread.startsWith("::$") -> HostScopedThreadId.parse(rawThread, env)
+                    .takeIf { it.environmentId == env }?.threadId ?: rawThread
+                rawThread.startsWith("$env::") -> rawThread.removePrefix("$env::").ifEmpty { rawThread }
+                else -> rawThread
+            }
+            Uri.parse("$scheme://threads").buildUpon()
+                .appendPath(env)
+                .appendPath(rawThreadId)
         }.appendQueryParameter("eventId", event).build()
         val intent = Intent(Intent.ACTION_VIEW, uri, context, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -132,7 +149,7 @@ internal class PhoneAlertPoster(
         val request = frame.id("requestId") ?: if (legacy) frame.optJSONObject("request")?.id("requestId") else null
         request?.let { intent.putExtra("requestId", it) }
         if (legacy) {
-            intent.putExtra("taskId", frame.id("taskId"))
+            (frame.id("taskId") ?: frame.id("threadId"))?.let { intent.putExtra("taskId", it) }
             intent.putExtra("generation", frame.optLong("generation"))
         }
         val requestCode = notificationPendingIntentRequestCode(key, thread, request)
@@ -161,6 +178,70 @@ internal class PhoneAlertPoster(
             if (seen.size > 256) seen.remove(seen.first())
         } catch (_: SecurityException) {
             // Permission can be revoked between check and notify.
+        }
+    }
+
+    companion object {
+        const val GROUP_BOTS: String = "goat_bots"
+        const val CHANNEL_NEEDS_YOU: String = "needs_you"
+        const val CHANNEL_BOT_REPLIES: String = "bot_replies"
+        const val CHANNEL_TURN_UPDATES: String = "turn_updates"
+
+        /**
+         * Creates RN-parity Android notification channel group (`goat_bots`) and channels with
+         * descriptions and vibration patterns (`S4-07`, `pushChannels.ts:8-102`).
+         */
+        fun ensureNotificationChannels(context: Context) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return
+            manager.createNotificationChannelGroup(NotificationChannelGroup(GROUP_BOTS, "GOAT Bots"))
+
+            val needsYou = NotificationChannel(
+                CHANNEL_NEEDS_YOU,
+                context.getString(R.string.notifications_generic_needs_attention),
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "Approvals, questions, and decisions waiting for your response."
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 180L, 90L, 180L)
+            }
+            val botReplies = NotificationChannel(
+                CHANNEL_BOT_REPLIES,
+                context.getString(R.string.notifications_generic_bot_reply),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                group = GROUP_BOTS
+                description = "Replies and check-ins from GOAT Bots."
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 120L)
+            }
+            val turnUpdates = NotificationChannel(
+                CHANNEL_TURN_UPDATES,
+                context.getString(R.string.notifications_title),
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
+                description = "Completed and failed thread run updates."
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0L, 100L)
+            }
+            manager.createNotificationChannels(listOf(needsYou, botReplies, turnUpdates))
+        }
+
+        /** Cancels active OS notifications matching a silent FCM `kind: "dismiss"` payload. */
+        fun dismissFromPushData(context: Context, data: Map<String, String>) {
+            val host = data["environmentId"]?.trim().orEmpty()
+            val thread = data["threadId"]?.trim().orEmpty()
+            if (host.isEmpty() || thread.isEmpty()) return
+            val frame = JSONObject()
+                .put("type", "notification_dismissed")
+                .put("threadId", thread)
+                .put("reason", data["reason"]?.trim().orEmpty().ifEmpty { "thread_read" })
+                .apply {
+                    data["requestId"]?.trim()?.takeIf { it.isNotEmpty() }?.let { put("requestId", it) }
+                    data["threadOpenAsks"]?.toIntOrNull()?.let { put("threadOpenAsks", it) }
+                }
+            PhoneAlertPoster(context = context.applicationContext, foreground = { true })
+                .onFrame(host, frame.toString(), NotificationPrivacyMode.SAFE_GENERIC)
         }
     }
 }

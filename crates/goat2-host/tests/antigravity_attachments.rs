@@ -86,6 +86,9 @@ fn attached(name: &str) -> ChatAttachment {
             path: format!("blobs/{name}"),
             size_bytes: 13,
         }),
+        duration_ms: None,
+        width: None,
+        height: None,
     }
 }
 

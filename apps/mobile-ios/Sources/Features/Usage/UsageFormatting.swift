@@ -71,22 +71,13 @@ public enum UsageFormatting {
         formatCount(Double(value))
     }
 
-    /// `usageFormat.ts:108-124`.
-    public static func formatDayShort(_ day: String) -> String {
-        let parts = day.split(separator: "-").compactMap { Int($0) }
-        guard parts.count == 3, (1...12).contains(parts[1]) else { return day }
-        let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
-        return "\(months[parts[1] - 1]) \(parts[2])"
+    /// `usageFormat.ts:108-124`, localized via `GoatDateFormatters` (`P0-14`).
+    public static func formatDayShort(_ day: String, locale: Locale? = nil) -> String {
+        GoatDateFormatters.shortMonthDay(isoDay: day, locale: locale, timeZone: .gmt)
     }
 
-    public static func formatDayLong(_ day: String) -> String {
-        let parser = DateFormatter()
-        parser.locale = Locale(identifier: "en_US_POSIX")
-        parser.timeZone = .gmt
-        parser.dateFormat = "yyyy-MM-dd"
-        guard let date = parser.date(from: day) else { return day }
-        parser.dateFormat = "EEE, MMM d, yyyy"
-        return parser.string(from: date)
+    public static func formatDayLong(_ day: String, locale: Locale? = nil) -> String {
+        GoatDateFormatters.longWeekdayDate(isoDay: day, locale: locale, timeZone: .gmt)
     }
 
     /// `usageDuration.ts:5-12`.

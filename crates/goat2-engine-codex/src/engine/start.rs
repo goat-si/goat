@@ -726,24 +726,46 @@ async fn open_initialized_thread(
         bot_api_confined,
         disabled_user_mcp_servers,
     };
+    let format_rpc_err = |e: CallError| -> String {
+        match &e {
+            CallError::Rpc(rpc) => crate::retry::active_writer_message(rpc.code, &rpc.message)
+                .map(str::to_owned)
+                .unwrap_or_else(|| e.to_string()),
+            _ => e.to_string(),
+        }
+    };
     let opened: ThreadOpenResponse = match &spec.resume {
-        Some(engine_ref) => conn
+        Some(engine_ref) => match conn
             .request(
                 methods::THREAD_RESUME,
                 &thread.resume_params(&engine_ref.id),
             )
             .await
-            .map_err(|e| {
-                let msg = match &e {
-                    CallError::Rpc(rpc) => {
-                        crate::retry::active_writer_message(rpc.code, &rpc.message)
-                            .map(str::to_owned)
-                            .unwrap_or_else(|| e.to_string())
-                    }
-                    _ => e.to_string(),
-                };
-                ("thread/resume", msg)
-            })?,
+        {
+            Ok(resumed) => resumed,
+            Err(CallError::Rpc(rpc)) if crate::retry::is_model_provider_mismatch(&rpc) => {
+                if let Some(sink) = &options.diagnostics {
+                    let _ = sink(CodexDiagnostic {
+                        id: diagnostic_id(),
+                        thread_id: spec.thread_id.to_string(),
+                        what: "resume_fallback",
+                        text: "Codex thread/resume returned modelProviderMismatch; falling back to thread/fork to preserve conversation history on the requested model/provider".to_string(),
+                    });
+                }
+                let forked: ThreadOpenResponse = conn
+                    .request(methods::THREAD_FORK, &thread.fork_params(&engine_ref.id))
+                    .await
+                    .map_err(|e| ("thread/fork", format_rpc_err(e)))?;
+                if forked.thread.id.trim().is_empty() {
+                    return Err((
+                        "thread/fork",
+                        "Codex answered thread/fork without a thread id".to_string(),
+                    ));
+                }
+                forked
+            }
+            Err(e) => return Err(("thread/resume", format_rpc_err(e))),
+        },
         None => conn
             .request(methods::THREAD_START, &thread.start_params())
             .await

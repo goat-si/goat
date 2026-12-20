@@ -18,6 +18,7 @@ data class PullRequestEnvironment(
     val canWatch: Boolean,
     val linksThreads: Boolean,
     val reviewGuidesEnabled: Boolean,
+    val canManageThreadLinks: Boolean = true,
 )
 
 /** A pull request snapshot a thread link carries (thread link snapshot read by LinkedPullRequestList.tsx:64-80). */

@@ -7,7 +7,34 @@ import org.json.JSONObject
  */
 internal object LiveGoatCoreClientDevParsers {
 
-    fun parseDiffSnapshot(rawJson: String, scope: DiffScope): DiffSnapshot {
+    fun parseVcsCommits(rawJson: String): List<DiffCommitItem> {
+        val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
+        val listObj = root.optJSONObject("list") ?: root
+        val arr = listObj.optJSONArray("commits") ?: return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                val sha = c.optNonNullString("sha").trim()
+                if (sha.isEmpty()) continue
+                add(
+                    DiffCommitItem(
+                        sha = sha,
+                        shortSha = sha.take(7),
+                        subject = c.optNonNullString("subject").trim(),
+                        author = c.optNonNullString("author").trim().ifEmpty { null },
+                        committedAt = c.optNonNullString("committedAt").trim().ifEmpty { null },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun parseDiffSnapshot(
+        rawJson: String,
+        scope: DiffScope,
+        reviewedOverrides: Map<String, Boolean> = emptyMap(),
+        requestedCommitSha: String? = null,
+    ): DiffSnapshot {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
         val diffObj = root.optJSONObject("diff") ?: root
         val filesArr = diffObj.optJSONArray("files")
@@ -25,16 +52,50 @@ internal object LiveGoatCoreClientDevParsers {
                             DiffFileStatus.RENAMED
                         else -> DiffFileStatus.MODIFIED
                     }
+                    val canonicalWireChange = when (rawChange) {
+                        "new", "a", "added" -> "new"
+                        "deleted", "d" -> "deleted"
+                        "rename-pure" -> "rename-pure"
+                        "rename-changed", "r", "renamed" -> "rename-changed"
+                        "change", "m", "modified" -> "change"
+                        else -> null
+                    }
+                    val path = f.optNonNullString("path")
                     val oldPath = f.optNonNullString("previousPath").ifBlank { f.optNonNullString("oldPath") }.ifBlank { null }
+                    val reviewed = reviewedOverrides[path] ?: f.optBoolean("viewed", f.optBoolean("reviewed", false))
                     add(
                         DiffFileSummaryItem(
-                            path = f.optNonNullString("path"),
+                            path = path,
                             oldPath = oldPath,
                             status = status,
                             additions = f.optInt("additions", 0),
                             deletions = f.optInt("deletions", 0),
                             isBinary = isBinary,
-                            reviewed = f.optBoolean("viewed", false),
+                            reviewed = reviewed,
+                            syntaxHint = f.optNonNullString("syntaxHint").ifBlank { inferSyntaxHint(path) },
+                            wireChangeType = canonicalWireChange,
+                        ),
+                    )
+                }
+            }
+        }
+        val turnsArr = diffObj.optJSONArray("turns")
+        val turns = buildList {
+            if (turnsArr != null) {
+                for (i in 0 until turnsArr.length()) {
+                    val t = turnsArr.optJSONObject(i) ?: continue
+                    val turnNum = t.optInt("turn", i + 1)
+                    val runId = t.optNonNullString("runId").ifBlank { null }
+                    val title = t.optNonNullString("label")
+                        .ifBlank { t.optNonNullString("summary") }
+                        .ifBlank { "Turn $turnNum" }
+                    add(
+                        DiffTurnCheckpointItem(
+                            turn = turnNum,
+                            runId = runId,
+                            label = title,
+                            fromCommit = t.optNonNullString("from").ifBlank { null },
+                            toCommit = t.optNonNullString("to").ifBlank { null },
                         ),
                     )
                 }
@@ -49,10 +110,23 @@ internal object LiveGoatCoreClientDevParsers {
             totalAdditions = totals?.optInt("additions", files.sumOf { it.additions }) ?: files.sumOf { it.additions },
             totalDeletions = totals?.optInt("deletions", files.sumOf { it.deletions }) ?: files.sumOf { it.deletions },
             files = files,
+            fromCommit = diffObj.optNonNullString("from").ifBlank { null },
+            toCommit = diffObj.optNonNullString("to").ifBlank { null },
+            baseRef = diffObj.optNonNullString("baseRef").ifBlank { null },
+            headRef = diffObj.optNonNullString("headRef").ifBlank { null },
+            activeRunId = diffObj.optNonNullString("runId").ifBlank { null },
+            activeCommitSha = diffObj.optNonNullString("commitSha").ifBlank { requestedCommitSha },
+            turns = turns,
+            message = diffObj.optNonNullString("message").ifBlank { null },
         )
     }
 
-    fun parseDiffFileDetail(rawJson: String, path: String): DiffFileDetail {
+    fun parseDiffFileDetail(
+        rawJson: String,
+        path: String,
+        oldPath: String? = null,
+        wireChangeType: String? = null,
+    ): DiffFileDetail {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: JSONObject()
         val contentsObj = root.optJSONObject("contents")
             ?: root.optJSONObject("pullRequestDiffFileContents")
@@ -62,7 +136,10 @@ internal object LiveGoatCoreClientDevParsers {
         val patchText = patchObj?.optNonNullString("patch")?.takeIf { it.isNotEmpty() }
             ?: root.optNonNullString("patch").takeIf { it.isNotEmpty() }
 
+        val isBinary = root.optBoolean("binary", root.optBoolean("isBinary", false)) ||
+            contentsObj?.optBoolean("binary", contentsObj.optBoolean("isBinary", false)) == true
         val hunks = when {
+            isBinary -> emptyList()
             contentsObj != null -> buildHunksFromContents(
                 oldContents = contentsObj.optNonNullString("oldContents"),
                 newContents = contentsObj.optNonNullString("newContents"),
@@ -75,7 +152,14 @@ internal object LiveGoatCoreClientDevParsers {
             .takeIf { hunks.isNotEmpty() } ?: root.optInt("additions", 0)
         val deletions = allLines.count { it.kind == DiffLineKind.DELETION }
             .takeIf { hunks.isNotEmpty() } ?: root.optInt("deletions", 0)
+        val normalizedChange = wireChangeType?.trim()?.lowercase().orEmpty()
+        val resolvedOldPath = oldPath?.takeIf { it.isNotBlank() && it != path }
         val status = when {
+            isBinary -> DiffFileStatus.BINARY
+            normalizedChange == "new" || normalizedChange == "added" -> DiffFileStatus.ADDED
+            normalizedChange == "deleted" -> DiffFileStatus.DELETED
+            normalizedChange == "rename-pure" || normalizedChange == "rename-changed" || resolvedOldPath != null ->
+                DiffFileStatus.RENAMED
             contentsObj != null && contentsObj.optNonNullString("oldContents").isEmpty() && contentsObj.optNonNullString("newContents").isNotEmpty() ->
                 DiffFileStatus.ADDED
             contentsObj != null && contentsObj.optNonNullString("newContents").isEmpty() && contentsObj.optNonNullString("oldContents").isNotEmpty() ->
@@ -85,10 +169,13 @@ internal object LiveGoatCoreClientDevParsers {
         return DiffFileDetail(
             summary = DiffFileSummaryItem(
                 path = path,
+                oldPath = resolvedOldPath,
                 status = status,
                 additions = additions,
                 deletions = deletions,
-                isBinary = root.optBoolean("binary", root.optBoolean("isBinary", false)),
+                isBinary = isBinary,
+                syntaxHint = inferSyntaxHint(path),
+                wireChangeType = wireChangeType,
             ),
             hunks = hunks,
         )
@@ -265,24 +352,68 @@ internal object LiveGoatCoreClientDevParsers {
 
     fun parseReviewComments(rawJson: String, path: String): List<PrReviewCommentItem> {
         val root = runCatching { JSONObject(rawJson) }.getOrNull() ?: return emptyList()
-        val arr = root.optJSONArray("comments") ?: return emptyList()
-        return buildList {
-            for (i in 0 until arr.length()) {
-                val c = arr.optJSONObject(i) ?: continue
-                val cPath = c.optString("path", "")
+        val detail = root.optJSONObject("pullRequestDetail")
+            ?: root.optJSONObject("pullRequestActivity")
+            ?: root
+        val out = mutableListOf<PrReviewCommentItem>()
+
+        fun extractAuthor(obj: JSONObject): String =
+            obj.optJSONObject("author")?.optNonNullString("login")?.ifBlank { null }
+                ?: obj.optNonNullString("author").ifBlank { "Reviewer" }
+
+        val flatArr = detail.optJSONArray("comments") ?: root.optJSONArray("comments")
+        if (flatArr != null) {
+            for (i in 0 until flatArr.length()) {
+                val c = flatArr.optJSONObject(i) ?: continue
+                val cPath = c.optNonNullString("path")
                 if (cPath.isNotEmpty() && cPath != path) continue
-                add(
+                out.add(
                     PrReviewCommentItem(
-                        commentId = c.optString("id", "c-$i"),
-                        author = c.optString("author", "Reviewer"),
-                        body = c.optString("body", ""),
+                        commentId = c.optNonNullString("id").ifBlank { "c-$i" },
+                        author = extractAuthor(c),
+                        body = c.optNonNullString("body"),
                         path = cPath.ifBlank { path },
-                        line = if (c.has("line")) c.optInt("line") else null,
-                        resolved = c.optBoolean("resolved", false),
+                        line = if (c.has("line") && !c.isNull("line")) c.optInt("line") else null,
+                        resolved = c.optBoolean("resolved", c.optBoolean("isResolved", false)),
                     ),
                 )
             }
         }
+
+        val threadsArr = detail.optJSONArray("reviewThreads")
+            ?: detail.optJSONArray("threads")
+            ?: root.optJSONArray("reviewThreads")
+        if (threadsArr != null) {
+            for (i in 0 until threadsArr.length()) {
+                val thread = threadsArr.optJSONObject(i) ?: continue
+                val tPath = thread.optNonNullString("path")
+                if (tPath.isNotEmpty() && tPath != path) continue
+                val threadLine = when {
+                    thread.has("line") && !thread.isNull("line") -> thread.optInt("line")
+                    thread.has("originalLine") && !thread.isNull("originalLine") -> thread.optInt("originalLine")
+                    else -> null
+                }
+                val threadResolved = thread.optBoolean("isResolved", thread.optBoolean("resolved", false))
+                val threadComments = thread.optJSONArray("comments") ?: continue
+                for (j in 0 until threadComments.length()) {
+                    val c = threadComments.optJSONObject(j) ?: continue
+                    val cPath = c.optNonNullString("path").ifBlank { tPath }.ifBlank { path }
+                    if (cPath != path) continue
+                    val line = if (c.has("line") && !c.isNull("line")) c.optInt("line") else threadLine
+                    out.add(
+                        PrReviewCommentItem(
+                            commentId = c.optNonNullString("id").ifBlank { "rt-$i-$j" },
+                            author = extractAuthor(c),
+                            body = c.optNonNullString("body"),
+                            path = cPath,
+                            line = line,
+                            resolved = c.optBoolean("resolved", threadResolved),
+                        ),
+                    )
+                }
+            }
+        }
+        return out
     }
 
     fun parseFilesSnapshot(rawJson: String): FilesSnapshot {
@@ -334,42 +465,61 @@ internal object LiveGoatCoreClientDevParsers {
         } else {
             fileObj.optNonNullString("content")
         }
-        val encoding = fileObj.optJSONObject("textFormat")?.optNonNullString("encoding").orEmpty()
-        val isBinary = fileObj.optBoolean("isBinary", false) || encoding.equals("unsupported", ignoreCase = true)
-        val lines = if (isBinary || content.isEmpty()) {
-            emptyList()
-        } else {
-            content.lines().mapIndexed { idx, line -> FileLineItem(startLine + idx, line) }
-        }
         val totalBytes = when {
             fileObj.has("byteLength") && !fileObj.isNull("byteLength") -> fileObj.optLong("byteLength")
             fileObj.has("totalBytes") && !fileObj.isNull("totalBytes") -> fileObj.optLong("totalBytes")
             else -> content.toByteArray(Charsets.UTF_8).size.toLong()
         }
+        val encoding = fileObj.optJSONObject("textFormat")?.optNonNullString("encoding").orEmpty()
+        // Host-decoded non-UTF-8 text (e.g. EUC-KR/CP949) returns encoding="unsupported" with valid
+        // UTF-8 `contents`; only treat as binary when explicitly flagged or empty with non-zero bytes.
+        val isBinary = fileObj.optBoolean("isBinary", false) ||
+            (encoding.equals("unsupported", ignoreCase = true) && content.isEmpty() && totalBytes > 0L)
+        val allLines = if (isBinary || content.isEmpty()) emptyList() else content.lines()
+        val reportedTotalLines = if (fileObj.has("totalLines") && !fileObj.isNull("totalLines")) {
+            fileObj.optInt("totalLines", allLines.size)
+        } else {
+            allLines.size
+        }
+        val totalLines = maxOf(reportedTotalLines, allLines.size)
+        val safeStart = startLine.coerceAtLeast(1)
+        val safeRequestedEnd = endLine.coerceAtLeast(safeStart)
+        val clampedStart = if (allLines.isEmpty()) 1 else safeStart.coerceAtMost(allLines.size)
+        val actualEnd = if (allLines.isEmpty()) 0 else safeRequestedEnd.coerceAtMost(allLines.size)
+        val slicedLines = if (isBinary || allLines.isEmpty() || actualEnd < clampedStart) {
+            emptyList()
+        } else {
+            allLines.subList(clampedStart - 1, actualEnd).mapIndexed { idx, line ->
+                FileLineItem(clampedStart + idx, line)
+            }
+        }
         val truncated = fileObj.optBoolean("truncated", false)
         val exceeds = totalBytes > 262_144L
+        val resolvedPath = fileObj.optNonNullString("relativePath").ifBlank { path }
+        val hasMore = (!isBinary && actualEnd < totalLines) || fileObj.optBoolean("hasMore", truncated)
         return FilePreviewResult(
             meta = FilePreviewMetaItem(
-                path = fileObj.optNonNullString("relativePath").ifBlank { path },
+                path = resolvedPath,
                 totalBytes = totalBytes,
-                totalLines = fileObj.optInt("totalLines", lines.size),
+                totalLines = totalLines,
                 isBinary = isBinary,
-                truncated = truncated,
+                truncated = truncated || (!isBinary && actualEnd < totalLines),
                 exceedsSizeLimit = exceeds,
             ),
             slice = if (isBinary || exceeds) {
                 null
             } else {
                 FileLineSliceItem(
-                    path = fileObj.optNonNullString("relativePath").ifBlank { path },
-                    startLine = startLine,
-                    endLine = endLine.coerceAtLeast(startLine),
-                    totalLines = lines.size,
+                    path = resolvedPath,
+                    startLine = clampedStart,
+                    endLine = if (actualEnd == 0) clampedStart else actualEnd,
+                    totalLines = totalLines,
                     isBinary = false,
-                    hasMore = fileObj.optBoolean("hasMore", truncated),
-                    lines = lines,
+                    hasMore = hasMore,
+                    lines = slicedLines,
                 )
             },
+            syntaxHint = inferSyntaxHint(resolvedPath),
         )
     }
 
@@ -382,16 +532,44 @@ internal object LiveGoatCoreClientDevParsers {
                 val e = arr.optJSONObject(i) ?: continue
                 val path = e.optNonNullString("path")
                 val name = e.optNonNullString("name").ifBlank { path.substringAfterLast('/').ifBlank { path } }
+                val kind = when (e.optNonNullString("kind").ifBlank { "file" }.lowercase()) {
+                    "directory", "dir" -> FileEntryKind.DIRECTORY
+                    "symlink" -> FileEntryKind.SYMLINK
+                    else -> FileEntryKind.FILE
+                }
                 add(
                     FileSearchMatchItem(
                         path = path,
                         name = name,
-                        kind = FileEntryKind.FILE,
+                        kind = kind,
                         score = e.optInt("score", 100),
                     ),
                 )
             }
         }
+    }
+
+    fun inferSyntaxHint(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
+        "kt", "kts" -> "kotlin"
+        "swift" -> "swift"
+        "ts", "tsx" -> "typescript"
+        "js", "jsx", "mjs", "cjs" -> "javascript"
+        "rs" -> "rust"
+        "py" -> "python"
+        "md", "mdx", "markdown" -> "markdown"
+        "json" -> "json"
+        "yaml", "yml" -> "yaml"
+        "toml" -> "toml"
+        "xml" -> "xml"
+        "sh", "bash", "zsh" -> "shell"
+        "go" -> "go"
+        "java" -> "java"
+        "c", "h" -> "c"
+        "cpp", "cc", "cxx", "hpp" -> "cpp"
+        "css", "scss" -> "css"
+        "html", "htm" -> "html"
+        "sql" -> "sql"
+        else -> "text"
     }
 
     fun parseTerminalSnapshot(rawJson: String): TerminalSnapshot {

@@ -25,45 +25,10 @@ public struct GoatBotClock: Sendable {
         return date.formatted(style)
     }
 
-    /// RN goatBotDayLabel (client-runtime goatBot/labels.ts): "Today", "Yesterday", a weekday within the week, else the date.
+    /// RN goatBotDayLabel (client-runtime goatBot/labels.ts): localized "Today"/"Yesterday" ("오늘"/"어제"),
+    /// a weekday within the week, else the localized date.
     public func dayLabel(_ date: Date, now: Date) -> String {
-        let days = calendar.dateComponents(
-            [.day],
-            from: calendar.startOfDay(for: date),
-            to: calendar.startOfDay(for: now)
-        ).day ?? 0
-        if days == 0 { return "Today" }
-        if days == 1 { return "Yesterday" }
-        let template = (days > 1 && days <= 6) ? "EEEE" : "EEEMMMd"
-        return Self.cachedDayFormatter(
-            calendar: calendar,
-            locale: locale,
-            template: template
-        ).string(from: date)
-    }
-
-    private static let formatterLock = NSLock()
-    nonisolated(unsafe) private static var dayFormatters: [String: DateFormatter] = [:]
-
-    private static func cachedDayFormatter(
-        calendar: Calendar,
-        locale: Locale,
-        template: String
-    ) -> DateFormatter {
-        let key = "\(calendar.identifier)|\(calendar.timeZone.identifier)|\(locale.identifier)|\(template)"
-        return formatterLock.withLock {
-            if let existing = dayFormatters[key] { return existing }
-            let formatter = DateFormatter()
-            formatter.calendar = calendar
-            formatter.timeZone = calendar.timeZone
-            formatter.locale = locale
-            formatter.setLocalizedDateFormatFromTemplate(template)
-            if dayFormatters.count > 32 {
-                dayFormatters.removeAll(keepingCapacity: true)
-            }
-            dayFormatters[key] = formatter
-            return formatter
-        }
+        GoatDateFormatters.dayLabel(date, now: now, calendar: calendar, locale: locale)
     }
 }
 

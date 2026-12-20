@@ -28,6 +28,9 @@ fn render(model: Option<&str>, files: &[(&str, &str, &[u8], u64)]) -> Result<Vec
             mime_type: mime.into(),
             size_bytes: len,
             blob: None,
+            duration_ms: None,
+            width: None,
+            height: None,
         });
     }
     let args = items

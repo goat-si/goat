@@ -110,10 +110,11 @@ class FakeGitHubClient implements GitHubReleasesClient {
   putContentsCalls: Array<{ repoPath: string; tag: string; sha?: string }> = [];
   uploadCalls: string[] = [];
   deleteCalls: number[] = [];
-  publishCalls: Array<{ id: number; prerelease: boolean; body: string }> = [];
+  publishCalls: Array<{ id: number; tag: string; prerelease: boolean; makeLatest: "false" | "true"; body: string }> = [];
   createDraftCalls: Array<{ tag: string; prerelease: boolean; target?: string }> = [];
   events: string[] = [];
   failOnPublishDraft = false;
+  failOnPutContents = false;
   nextId = 100;
 
   async listReleases(): Promise<readonly GitHubRelease[]> {
@@ -159,21 +160,30 @@ class FakeGitHubClient implements GitHubReleasesClient {
 
   async publishDraft(input: {
     readonly id: number;
+    readonly tag: string;
     readonly prerelease: boolean;
+    readonly makeLatest: "false" | "true";
     readonly name: string;
     readonly body: string;
   }): Promise<void> {
-    this.events.push(`publishDraft:${input.id}`);
+    this.events.push(`publishDraft:${input.id}:${input.makeLatest}`);
     if (this.failOnPublishDraft) {
       throw new Error("simulated publishDraft failure");
     }
-    this.publishCalls.push({ id: input.id, prerelease: input.prerelease, body: input.body });
+    this.publishCalls.push({
+      id: input.id,
+      tag: input.tag,
+      prerelease: input.prerelease,
+      makeLatest: input.makeLatest,
+      body: input.body,
+    });
     const index = this.releases.findIndex((r) => r.id === input.id);
     if (index === -1) throw new Error(`release ${input.id} not found`);
     const existing = this.releases[index];
     if (!existing) throw new Error("missing release");
     this.releases[index] = {
       ...existing,
+      tag_name: input.tag,
       draft: false,
       prerelease: input.prerelease,
       name: input.name,
@@ -230,6 +240,9 @@ class FakeGitHubClient implements GitHubReleasesClient {
     sha?: string,
   ): Promise<void> {
     this.events.push(`putContents:${repoPath}`);
+    if (this.failOnPutContents) {
+      throw new Error(`simulated putContents failure on ${repoPath}`);
+    }
     this.putContentsCalls.push({ repoPath, tag, sha });
     this.contentsByPath.set(repoPath, gitBlobSha(bytes));
   }
@@ -588,7 +601,7 @@ NodeTest.test("publishRelease reconciles draft, syncs stable latest+host feeds, 
     ],
   );
 
-  // Retry when current & feed was missing (simulates interrupted sync): repairs feed!
+  // Retry when current & feed was missing (simulates interrupted sync): repairs feed and completes Stage 2 make_latest=true!
   client.contentsByPath.delete("feeds/host-latest.json");
   const publishedAssets = client.assetsByRelease.get(draft.id) ?? [];
   if (publishedAssets[0]) publishedAssets[0] = { ...publishedAssets[0], digest: null };
@@ -599,13 +612,16 @@ NodeTest.test("publishRelease reconciles draft, syncs stable latest+host feeds, 
   const repaired = await publishRelease({ options, client });
   NodeAssert.equal(repaired.outcome, "already-published");
   NodeAssert.equal(client.uploadCalls.length, 0);
-  NodeAssert.equal(client.publishCalls.length, 0);
+  NodeAssert.deepEqual(
+    client.publishCalls.map((c) => ({ tag: c.tag, makeLatest: c.makeLatest, prerelease: c.prerelease })),
+    [{ tag: `goat2-v${STABLE_VERSION}`, makeLatest: "true", prerelease: false }],
+  );
   NodeAssert.deepEqual(
     client.putContentsCalls.map((c) => c.repoPath),
     ["feeds/host-latest.json"],
   );
 
-  // Retry when a NEWER stable is already published: MUST skip feed sync (no rollback)!
+  // Retry when a NEWER stable is already published: MUST skip feed sync AND Stage 2 make_latest promotion!
   client.releases.push({
     id: 999,
     tag_name: "goat2-v0.2.0",
@@ -615,10 +631,12 @@ NodeTest.test("publishRelease reconciles draft, syncs stable latest+host feeds, 
   });
   client.contentsByPath.set("feeds/latest.json", "f".repeat(40));
   client.putContentsCalls = [];
+  client.publishCalls = [];
 
   const supersededRetry = await publishRelease({ options, client });
   NodeAssert.equal(supersededRetry.outcome, "already-published");
   NodeAssert.equal(client.putContentsCalls.length, 0);
+  NodeAssert.equal(client.publishCalls.length, 0);
 
   // Tamper remote asset bytes -> must refuse!
   if (publishedAssets[0]) {

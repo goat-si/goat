@@ -332,22 +332,22 @@ internal fun PullRequestLabelsSection(
         pr.labels.forEach { label ->
             val argb = PullRequestActionsLogic.parseLabelColorArgb(label.color)
             val tint = argb?.let(::Color)
-            val bg = tint?.copy(alpha = 0.14f) ?: colors.groupedCard
+            val badge = si.goat.mobile.features.pullrequests.ui.pullRequestLabelBadgeColors(colors, tint)
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(bg)
+                    .background(badge.background)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (tint != null) {
-                    Box(Modifier.size(6.dp).clip(CircleShape).background(tint))
+                if (badge.dot != null) {
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(badge.dot))
                 }
                 Text(
                     text = label.name,
                     style = MaterialTheme.typography.labelMedium,
-                    color = colors.foregroundMuted,
+                    color = badge.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -423,11 +423,6 @@ internal fun PullRequestDiffStats(additions: Int, deletions: Int, modifier: Modi
 
 @Composable
 internal fun stateToneColors(tone: PullRequestStateTone): Pair<Color, Color> {
-    val colors = GoatTheme.colors
-    return when (tone) {
-        PullRequestStateTone.OPEN -> colors.prOpen to colors.prOpenSurface
-        PullRequestStateTone.MERGED -> colors.prMerged to colors.prMergedSurface
-        PullRequestStateTone.CLOSED -> colors.prClosed to colors.prClosedSurface
-        PullRequestStateTone.DRAFT -> colors.prDraft to colors.prDraftSurface
-    }
+    val badge = si.goat.mobile.features.pullrequests.ui.pullRequestStateBadgeColors(GoatTheme.colors, tone)
+    return badge.foreground to badge.background
 }

@@ -645,6 +645,9 @@ fn remote_send_input_round_trips_all_serializable_fields_and_rejects_unknown_fie
                 mime_type: "text/markdown".into(),
                 size_bytes: 42,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             }]),
             workspace_strategy: Some(WorkspaceStrategy::Root { branch: None }),
             context_records: Some(vec![

@@ -1,17 +1,16 @@
 package si.goat.mobile.features.media
 
 import android.app.Activity
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
@@ -19,6 +18,7 @@ import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.MediaHostCalls
 import si.goat.mobile.core.MediaKind
 import si.goat.mobile.core.MediaLibraryItem
+import si.goat.mobile.features.richcontent.RichContentSharing
 
 /** Matches RN `PROVIDER_SEND_TURN_MAX_IMAGE_BYTES` (`packages/contracts/src/chatAttachment.ts:15`). */
 internal const val MEDIA_MAX_IMAGE_BYTES: Int = 10 * 1024 * 1024
@@ -51,15 +51,16 @@ internal sealed interface PickedImageReadResult {
 }
 
 /**
- * Android system share sheet & MediaStore helper porting `mobileMediaShare.ts` and
- * `lib/attachmentDownload.ts` without any new dependency or manifest FileProvider changes.
+ * Android system share sheet helper porting `mobileMediaShare.ts` using the app's existing
+ * `FileProvider` cache (`RichContentSharing`) so sharing works on API 24-35+ without polluting
+ * the user's Photos gallery via MediaStore.
  */
-suspend fun shareMediaItem(
+internal suspend fun prepareShareMediaFileUri(
     context: Context,
     hostCalls: MediaHostCalls,
     environmentId: String,
     item: MediaLibraryItem,
-): Result<Unit> = withContext(Dispatchers.IO) {
+): Result<Pair<Uri, String>> = withContext(Dispatchers.IO) {
     val url = item.url?.takeIf { it.isNotBlank() }
         ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.a8_media_unavailable)))
     val payload = when (val fetched = hostCalls.fetchMediaBytes(environmentId, url)) {
@@ -68,18 +69,27 @@ suspend fun shareMediaItem(
     }
     val mimeType = item.mimeType.substringBefore(';').trim()
         .ifEmpty { payload.mimeType.ifEmpty { if (item.kind == MediaKind.VIDEO) "video/mp4" else "image/png" } }
-    val savedUri = saveMediaBytesToMediaStore(
+    val shareUri = saveMediaBytesToShareCache(
         context = context,
         bytes = payload.bytes,
         fileName = sanitizeShareFileName(item.fileName),
-        mimeType = mimeType,
-        kind = item.kind,
     ) ?: return@withContext Result.failure(IllegalStateException(context.getString(R.string.a8_media_err_share_prepare)))
+    Result.success(shareUri to mimeType)
+}
+
+suspend fun shareMediaItem(
+    context: Context,
+    hostCalls: MediaHostCalls,
+    environmentId: String,
+    item: MediaLibraryItem,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    val (shareUri, mimeType) = prepareShareMediaFileUri(context, hostCalls, environmentId, item)
+        .getOrElse { return@withContext Result.failure(it) }
 
     withContext(Dispatchers.Main) {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
-            putExtra(Intent.EXTRA_STREAM, savedUri)
+            putExtra(Intent.EXTRA_STREAM, shareUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         val chooser = Intent.createChooser(shareIntent, item.fileName).apply {
@@ -89,48 +99,18 @@ suspend fun shareMediaItem(
     }
 }
 
-private fun saveMediaBytesToMediaStore(
+private fun saveMediaBytesToShareCache(
     context: Context,
     bytes: ByteArray,
     fileName: String,
-    mimeType: String,
-    kind: MediaKind,
-): Uri? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-    val collection = if (kind == MediaKind.VIDEO) {
-        MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    } else {
-        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    }
-    val relativeDir = if (kind == MediaKind.VIDEO) {
-        "${Environment.DIRECTORY_MOVIES}/GOAT"
-    } else {
-        "${Environment.DIRECTORY_PICTURES}/GOAT"
-    }
-    val values = ContentValues().apply {
-        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-        put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-        put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
-        put(MediaStore.MediaColumns.IS_PENDING, 1)
-    }
-    val resolver = context.contentResolver
-    val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: return null
-    return try {
-        resolver.openOutputStream(uri)?.use { out ->
-            out.write(bytes)
-            out.flush()
-        } ?: run {
-            resolver.delete(uri, null, null)
-            return null
-        }
-        val publish = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-        resolver.update(uri, publish, null, null)
-        uri
-    } catch (_: Throwable) {
-        runCatching { resolver.delete(uri, null, null) }
-        null
-    }
-}
+): Uri? = runCatching {
+    val folder = File(context.cacheDir, "rich-content-shares")
+    RichContentSharing.staleShareFolders(folder.listFiles()?.toList().orEmpty(), System.currentTimeMillis())
+        .forEach { it.deleteRecursively() }
+    val dir = File(folder, UUID.randomUUID().toString()).apply { mkdirs() }
+    val file = File(dir, RichContentSharing.safeFileName(fileName)).apply { writeBytes(bytes) }
+    FileProvider.getUriForFile(context, RichContentSharing.authority(context), file)
+}.getOrNull()
 
 /**
  * Streams a picked image with a hard byte cap ([MEDIA_MAX_IMAGE_BYTES] = 10 MiB), stopping as soon

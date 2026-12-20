@@ -74,6 +74,15 @@ func (rm *room) renewUplinkAuth(k *sock, text string) {
 	case ent.ExpiresAt <= k.ent.ExpiresAt:
 		no("entitlement not later")
 		return
+	case ent.RouteTokenHash != "":
+		want, ok := DecodeRouteTokenHash(ent.RouteTokenHash)
+		if !ok || !k.hasRouteTokenHash || !EqualRouteTokenDigest(k.routeTokenHash, want) {
+			no("entitlement route token mismatch")
+			return
+		}
+	case k.ent.RouteTokenHash != "" && ent.RouteTokenHash == "":
+		no("entitlement route token mismatch")
+		return
 	}
 	if f := s.Hooks.beforeAuthSwap; f != nil {
 		f()
