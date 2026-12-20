@@ -167,7 +167,7 @@ extension LiveGoatCoreClientFrames {
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
             launchedByVia: launchedByVia,
-            launchedByEnvironmentID: launchedByEnvironmentID,
+            launchedByEnvironmentID: foldMeta.launchOrigin?.environmentID ?? launchedByEnvironmentID,
             lineageParentThreadID: lineageParent,
             lineageRelationship: lineageRelationship,
             sideChatOfThreadID: sideChatOf,

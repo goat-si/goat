@@ -115,9 +115,9 @@ final class ThreadsPageOneActiveTests: XCTestCase {
         await vm.loadPage(fetch: host.fetch)
         vm.notePriorityRows(["sub-0", "side-0"])
         let listed = vm.listedThreads(snapshot: snapshot, selectedThreadID: "sub-0")
-        XCTAssertEqual(listed.map(\.id), ["t0", "parent-0"])
+        XCTAssertEqual(listed.map(\.id), ["t0", "parent-0", "child-running"])
         let browseRows = vm.layout(threads: listed + [hiddenSubagent, sideChat], selectedThreadID: "sub-0").rows.map(\.thread.id)
-        XCTAssertEqual(browseRows, ["t0", "parent-0"])
+        XCTAssertEqual(browseRows, ["parent-0", "t0"])
 
         // 2. `PreviewGoatCoreClient.searchThreads` active query with `rootOnly: true` rescues quiet parent launcher.
         let client = PreviewGoatCoreClient(snapshot: snapshot, page2Threads: [], messagesByThreadID: [:])
@@ -199,7 +199,9 @@ final class ThreadsPageOneActiveTests: XCTestCase {
         let vmA = F.viewModel()
         vmA.selectMachine("env-a")
         await vmA.loadPage(fetch: emptyHost.fetch)
-        XCTAssertEqual(vmA.listedThreads(snapshot: snapshot).map(\.id), ["env-a::launcher-a"])
+        let listedA = vmA.listedThreads(snapshot: snapshot)
+        XCTAssertEqual(listedA.map(\.id), ["env-a::launcher-a", "env-b::remote-child-b"])
+        XCTAssertEqual(vmA.layout(threads: listedA, selectedThreadID: nil).rows.map(\.thread.id), ["env-a::launcher-a"])
 
         let vmB = F.viewModel()
         vmB.selectMachine("env-b")

@@ -239,9 +239,9 @@ extension ThreadListPartition {
                     let childState = state(child)
                     let isRemoteTask = child.organizedParent == .unspecified
                         && isRemoteDelegatedChild(
-                            launchedByKind: child.launchOrigin?.kind,
-                            via: child.launchOrigin?.via,
-                            launcherEnvironmentID: child.launchOrigin?.environmentID,
+                            launchedByKind: child.launchOrigin?.kind ?? child.launchedBy,
+                            via: child.launchOrigin?.via ?? child.launchedByVia,
+                            launcherEnvironmentID: child.launchOrigin?.environmentID ?? child.launchedByEnvironmentID,
                             isSubagentLineage: child.parentThreadID != nil
                         )
                     // C-Gate P1-3: local `parent.threadId` workers are never settled individually;

@@ -456,6 +456,18 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         return launchedByEnvironmentID.map { !$0.isEmpty } ?? false
     }
 
+    private var effectiveLaunchedBy: String? {
+        launchOrigin?.kind ?? launchedBy
+    }
+
+    private var effectiveLaunchedByVia: String? {
+        launchOrigin?.via ?? launchedByVia
+    }
+
+    private var effectiveLaunchedByEnvironmentID: String? {
+        launchOrigin?.environmentID ?? launchedByEnvironmentID
+    }
+
     /// True when this thread is a hidden subagent or side chat (always excluded from top-level browse roots).
     public var isHiddenLineageChild: Bool {
         Self.isHiddenLineageChild(
@@ -467,37 +479,42 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
 
     /// True when this thread is an unpinned folded launched child (folds under its launcher when in scope).
     public var isFoldedLaunchedChild: Bool {
-        Self.isFoldedLaunchedChild(
+        if organizedParent == .detached {
+            return false
+        }
+        if case .parent = organizedParent {
+            return false
+        }
+        if let directParent = parentThreadID, !directParent.isEmpty {
+            return false
+        }
+        return Self.isFoldedLaunchedChild(
             isPinned: isPinned,
-            launchedBy: launchedBy,
-            launchedByVia: launchedByVia,
-            launchedByEnvironmentID: launchedByEnvironmentID,
+            launchedBy: effectiveLaunchedBy,
+            launchedByVia: effectiveLaunchedByVia,
+            launchedByEnvironmentID: effectiveLaunchedByEnvironmentID,
             sideChatOfThreadID: sideChatOfThreadID,
             lineageRelationship: lineageRelationship,
             botWorkKind: botWorkKind
         )
     }
 
-    /// True when this thread is a hidden subagent, side chat, or unpinned folded launched child
+    /// True when this thread is a hidden subagent, side chat, or unpinned folded launched/organized child
     /// (not a top-level browse root).
     public var isFoldedChild: Bool {
-        if let sideChat = sideChatOfThreadID, !sideChat.isEmpty {
+        if isHiddenLineageChild {
             return true
         }
-        let isSubagent = lineageRelationship?.lowercased() == "subagent"
-        if isSubagent {
+        if organizedParent == .detached {
+            return false
+        }
+        if !isPinned, case .parent(let target) = organizedParent, !target.isEmpty {
+            return true
+        }
+        if let directParent = parentThreadID, !directParent.isEmpty {
             return botWorkKind?.lowercased() != "coding"
         }
-        guard !isPinned, let launchedBy, !launchedBy.isEmpty else {
-            return false
-        }
-        if launchedBy.lowercased() == "promotion" {
-            return false
-        }
-        if launchedByVia != "delegate_task" {
-            return true
-        }
-        return launchedByEnvironmentID.map { !$0.isEmpty } ?? false
+        return isFoldedLaunchedChild
     }
 
     /// True when this thread belongs in top-level browse root listings (excludes hidden subagents,
@@ -515,16 +532,16 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
         }
         guard let machineID, !machineID.isEmpty,
               isFoldedLaunchedChild,
-              let launcherEnv = launchedByEnvironmentID, !launcherEnv.isEmpty else {
+              let launcherEnv = effectiveLaunchedByEnvironmentID, !launcherEnv.isEmpty else {
             return false
         }
         return launcherEnv != machineID
     }
 
-    /// Walks `sideChatOfThreadID` / `lineageParentThreadID` from a folded child to find its top-level root launcher
-    /// in `byID` / `byScopedKey`, with cycle protection.
-    /// Only uses `launchedByEnvironmentID` when traversing a `launchedBy` edge — never on `sideChatOfThreadID`
-    /// or local subagent `lineageParentThreadID`.
+    /// Walks `sideChatOfThreadID` / `organizedParent` / `parentThreadID` / `lineageParentThreadID` / `launchOrigin`
+    /// from a folded child to find its top-level root launcher in `byID` / `byScopedKey`, with cycle protection.
+    /// Only uses `effectiveLaunchedByEnvironmentID` when traversing a `launchedBy` edge — never on `sideChatOfThreadID`,
+    /// `organizedParent`, or local subagent `parentThreadID` / `lineageParentThreadID`.
     public static func rootLauncher(
         for child: ThreadSummary,
         byID: [String: ThreadSummary],
@@ -539,10 +556,19 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             if let sideChat = current.sideChatOfThreadID, !sideChat.isEmpty {
                 parentRef = sideChat
                 isTraversingLaunchedByEdge = false
+            } else if !current.isPinned, case .parent(let organizedTarget) = current.organizedParent, !organizedTarget.isEmpty {
+                parentRef = organizedTarget
+                isTraversingLaunchedByEdge = false
+            } else if let directParent = current.parentThreadID, !directParent.isEmpty {
+                parentRef = directParent
+                isTraversingLaunchedByEdge = false
             } else if let lineageParent = current.lineageParentThreadID, !lineageParent.isEmpty {
                 parentRef = lineageParent
                 let isLocalSubagent = current.lineageRelationship?.lowercased() == "subagent"
-                isTraversingLaunchedByEdge = !isLocalSubagent && (current.launchedBy.map { !$0.isEmpty } ?? false)
+                isTraversingLaunchedByEdge = !isLocalSubagent && (current.effectiveLaunchedBy.map { !$0.isEmpty } ?? false)
+            } else if let origin = current.launchOrigin, !origin.threadID.isEmpty {
+                parentRef = origin.threadID
+                isTraversingLaunchedByEdge = true
             } else {
                 parentRef = nil
                 isTraversingLaunchedByEdge = false
@@ -550,7 +576,7 @@ public struct ThreadSummary: Identifiable, Sendable, Equatable, Hashable {
             guard let parentRef else { return nil }
             let parentEnv: String
             if isTraversingLaunchedByEdge,
-               let env = current.launchedByEnvironmentID, !env.isEmpty {
+               let env = current.effectiveLaunchedByEnvironmentID, !env.isEmpty {
                 parentEnv = env
             } else {
                 parentEnv = current.machineID
