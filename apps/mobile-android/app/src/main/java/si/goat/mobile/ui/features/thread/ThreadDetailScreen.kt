@@ -54,6 +54,7 @@ import si.goat.mobile.core.ClientPresenceClient
 import si.goat.mobile.core.ComposerModelOption
 import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.MachineInterestLevel
 import si.goat.mobile.features.agentawareness.CapsuleStopAction
 import si.goat.mobile.features.agentawareness.CapsuleStopKind
 import si.goat.mobile.features.agentawareness.SubagentFloatingCapsule
@@ -160,6 +161,35 @@ fun ThreadDetailScreen(
     val feedController = remember(coreClient, threadKey, vmScope, resources) {
         ThreadFeedController(threadKey, coreClient, vmScope) { it.resolve(resources) }
     }
+    val controlCoordinator = remember(coreClient, threadKey, environmentId, vmScope, viewModel) {
+        ThreadControlCoordinator(
+            threadKey = threadKey,
+            environmentId = environmentId,
+            coreClient = coreClient,
+            scope = vmScope,
+            onFeedback = viewModel::showFeedback,
+        )
+    }
+    val shareNotices by ThreadShareComposerBridge.notices.collectAsStateWithLifecycle()
+    val pendingShareNotice = shareNotices[threadKey]
+    LaunchedEffect(threadKey, pendingShareNotice) {
+        if (pendingShareNotice != null) {
+            viewModel.showFeedback(pendingShareNotice)
+            ThreadShareComposerBridge.consumeNotice(threadKey)
+        }
+    }
+    DisposableEffect(controlCoordinator, environmentId) {
+        val hostSummary = coreClient.workspace.value.hosts.firstOrNull { it.id == environmentId }
+        val nodeId = environmentId.takeIf { it.isNotBlank() }
+        if (nodeId != null && hostSummary != null && !hostSummary.isActive) {
+            controlCoordinator.setMachineInterest(nodeId, hostSummary.name, MachineInterestLevel.FOCUS)
+        }
+        onDispose {
+            if (nodeId != null && hostSummary != null && !hostSummary.isActive) {
+                controlCoordinator.setMachineInterest(nodeId, hostSummary.name, MachineInterestLevel.VISIBLE)
+            }
+        }
+    }
     val clipboard = LocalClipboardManager.current
     val wave11f = rememberWave11FThreadSurfaces(coreClient, environmentId, rawId)
     ThreadBoardBindingSync(viewModel = viewModel, wave11f = wave11f)
@@ -167,7 +197,7 @@ fun ThreadDetailScreen(
     val onOpenComputerUseHistory = remember(coreClient, threadKey) { { showComputerUseHistory = true } }
     // Keyed strictly per (coreClient, threadId) so scroll position never bleeds across threads.
     val listState = remember(coreClient, threadKey) { LazyListState() }
-    val feedActions = remember(feedController, viewModel, clipboard, onOpenThread) {
+    val feedActions = remember(feedController, viewModel, controlCoordinator, clipboard, onOpenThread) {
         ThreadFeedActions(
             onToggleRunFold = feedController::toggleRunFold,
             onToggleWorkGroup = feedController::toggleWorkGroup,
@@ -177,6 +207,15 @@ fun ThreadDetailScreen(
             onRetryPending = viewModel::retryOutbox,
             onCancelPending = viewModel::cancelOutbox,
             onEditPending = viewModel::editPending,
+            onPromoteToSteer = if (controlCoordinator.isAvailable) controlCoordinator::promoteQueuedToSteer else null,
+            onMoveQueuedUp = if (controlCoordinator.isAvailable) {
+                { outboxId ->
+                    val queuedIds = viewModel.uiState.value.outbox.map { it.id }
+                    controlCoordinator.moveQueuedInputUp(queuedIds, outboxId)
+                }
+            } else {
+                null
+            },
             onFork = onOpenThread?.let { open -> { messageId -> feedController.fork(messageId, open) } },
             onOpenThread = onOpenThread,
         )
@@ -196,6 +235,7 @@ fun ThreadDetailScreen(
             coreClient = coreClient,
             viewModel = viewModel,
             feedController = feedController,
+            controlCoordinator = controlCoordinator,
             wave11f = wave11f,
             onNavigateBack = onNavigateBack,
             onOpenThread = onOpenThread,
@@ -275,6 +315,7 @@ private fun ThreadHeaderSlot(
     coreClient: GoatCoreClient,
     viewModel: ThreadViewModel,
     feedController: ThreadFeedController,
+    controlCoordinator: ThreadControlCoordinator,
     wave11f: Wave11FThreadSurfaces,
     onNavigateBack: (() -> Unit)?,
     onOpenThread: ((String) -> Unit)?,
@@ -319,6 +360,12 @@ private fun ThreadHeaderSlot(
             localWorkspaceAvailable = headerSlice.localWorkspaceAvailable,
         )
     }
+    val hasQueuedFlow = remember(viewModel) {
+        viewModel.uiState.map { it.outbox.isNotEmpty() }.distinctUntilChanged()
+    }
+    val hasQueuedMessages by hasQueuedFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.uiState.value.outbox.isNotEmpty(),
+    )
     Box(modifier = Modifier.fillMaxWidth().zIndex(1f)) {
         ThreadRouteHeader(
             ref = ref,
@@ -331,6 +378,8 @@ private fun ThreadHeaderSlot(
             onCopyThreadFeedback = viewModel::showFeedback,
             onOpenSideChat = { viewModel.prepareSideChat(onOpenThread) },
             onOpenComputerUseHistory = onOpenComputerUseHistory,
+            controlCoordinator = controlCoordinator,
+            hasQueuedMessages = hasQueuedMessages,
         )
     }
 }

@@ -107,6 +107,8 @@ internal fun ThreadRouteHeader(
     onCopyThreadFeedback: ((String) -> Unit)? = null,
     onOpenSideChat: (() -> Unit)? = null,
     onOpenComputerUseHistory: (() -> Unit)? = null,
+    controlCoordinator: ThreadControlCoordinator? = null,
+    hasQueuedMessages: Boolean = false,
 ) {
     val context = LocalContext.current
     val haptics = LocalGoatHaptics.current
@@ -153,15 +155,33 @@ internal fun ThreadRouteHeader(
             openBoard = null,
             openSideChat = resolvedSideChat,
             openComputerUseHistory = resolvedComputerUseHistory,
+            mergeBack = routes.mergeBack ?: chrome.mergeTarget?.takeIf { it.isNotBlank() }?.let { target ->
+                controlCoordinator?.takeIf { it.isAvailable }?.let { coord -> { coord.mergeBack(target) } }
+            },
+            restoreWorkspace = routes.restoreWorkspace ?: if (chrome.hasWorkspaceRoot && controlCoordinator?.isAvailable == true) {
+                { controlCoordinator.restoreThreadWorkspace() }
+            } else {
+                null
+            },
+            resumeQueue = routes.resumeQueue ?: if (hasQueuedMessages && controlCoordinator?.isAvailable == true) {
+                { controlCoordinator.resumeQueue() }
+            } else {
+                null
+            },
         ),
     )
     val menu = actions.filter { it.id == "board" } + other.filter { it.id == "copy-thread" } +
         actions.filter { it.id == "find-in-thread" } + other.filter { it.id != "copy-thread" }
+    val resolvedRoutes = routes.copy(
+        mergeBack = routes.mergeBack ?: chrome.mergeTarget?.takeIf { it.isNotBlank() }?.let { target ->
+            controlCoordinator?.takeIf { it.isAvailable }?.let { coord -> { coord.mergeBack(target) } }
+        },
+    )
     ThreadHeaderBar(
         title = title,
         subtitle = threadHeaderSubtitle(chrome),
         onNavigateBack = onBack,
-        directActions = threadHeaderActions(chrome, routes),
+        directActions = threadHeaderActions(chrome, resolvedRoutes),
         menuItems = menu,
         compact = WindowInsets.ime.getBottom(LocalDensity.current) > 0,
     )

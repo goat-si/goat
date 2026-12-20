@@ -56,6 +56,8 @@ data class ThreadFeedActions(
     val onRetryPending: (outboxId: String) -> Unit,
     val onCancelPending: (outboxId: String) -> Unit,
     val onEditPending: (outboxId: String) -> Unit,
+    val onPromoteToSteer: ((outboxId: String) -> Unit)? = null,
+    val onMoveQueuedUp: ((outboxId: String) -> Unit)? = null,
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
 )
@@ -218,6 +220,16 @@ private fun ThreadFeedRowView(
                 waitReason = row.waitReason,
                 onRetry = if (row.canRetry) ({ actions.onRetryPending(row.item.id) }) else null,
                 onEditPending = if (row.canEdit) ({ actions.onEditPending(row.item.id) }) else null,
+                onPromoteToSteer = if (row.canEdit && !row.item.intent.isSteer) {
+                    actions.onPromoteToSteer?.let { promote -> { promote(row.item.id) } }
+                } else {
+                    null
+                },
+                onMoveQueuedUp = if (row.canEdit) {
+                    actions.onMoveQueuedUp?.let { moveUp -> { moveUp(row.item.id) } }
+                } else {
+                    null
+                },
             ),
             onCopy = { onCopy(row.key, it) },
             onOpenThreadLink = actions.onOpenThread,

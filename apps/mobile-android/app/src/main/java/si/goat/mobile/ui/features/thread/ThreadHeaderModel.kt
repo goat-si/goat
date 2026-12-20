@@ -299,6 +299,62 @@ fun threadActionsMenuItems(
                 )
             }
         }
+        destinations.restoreWorkspace?.let { restore ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "restore-workspace",
+                    title = "Restore workspace",
+                    onClick = restore,
+                ),
+            )
+        }
+        destinations.pauseGoal?.let { pause ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "goal-pause",
+                    title = "Pause goal",
+                    onClick = pause,
+                ),
+            )
+        }
+        destinations.resumeGoal?.let { resume ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "goal-resume",
+                    title = "Resume goal",
+                    onClick = resume,
+                ),
+            )
+        }
+        destinations.clearGoal?.let { clear ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "goal-clear",
+                    title = "Clear goal",
+                    onClick = clear,
+                    destructive = true,
+                ),
+            )
+        }
+        destinations.resumeQueue?.let { resume ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "resume-queue",
+                    title = "Resume queue",
+                    onClick = resume,
+                ),
+            )
+        }
+        destinations.revertCheckpoint?.let { revert ->
+            add(
+                ThreadActionsMenuItem(
+                    id = "revert-checkpoint",
+                    title = "Revert last checkpoint",
+                    onClick = revert,
+                    destructive = true,
+                ),
+            )
+        }
     }
 }
 

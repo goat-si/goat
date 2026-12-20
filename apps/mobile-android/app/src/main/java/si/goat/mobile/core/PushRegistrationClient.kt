@@ -1,5 +1,7 @@
 package si.goat.mobile.core
 
+import android.app.NotificationManager
+import android.content.Context
 import java.security.MessageDigest
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +19,59 @@ data class PushRegistrationState(
     val registered: Boolean = false,
     val registeredEnvironments: Set<String> = emptySet(),
     val tokenFingerprint: String? = null,
+    val badgeCount: Int = 0,
 )
+
+/**
+ * Synchronizes Android notification badge counts with live host `needsYouCount` and inline
+ * notification action completions (`PAR-14`).
+ */
+object NotificationBadgeSynchronizer {
+    private const val PREFS_NAME = "goat_notification_badge_state"
+    private const val KEY_BADGE_COUNT = "badge_count"
+    const val MAX_BADGE_COUNT: Int = 999
+
+    @Synchronized
+    fun sync(context: Context, rawCount: Int): Int {
+        val clamped = rawCount.coerceIn(0, MAX_BADGE_COUNT)
+        val appCtx = context.applicationContext
+        appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_BADGE_COUNT, clamped)
+            .apply()
+        if (clamped == 0) {
+            runCatching {
+                val manager = appCtx.getSystemService(NotificationManager::class.java)
+                manager?.activeNotifications?.forEach { active ->
+                    if (active.notification.extras.getBoolean("goat.badge_summary", false)) {
+                        manager.cancel(active.tag, active.id)
+                    }
+                }
+            }
+        }
+        return clamped
+    }
+
+    @Synchronized
+    fun decrement(context: Context): Int {
+        val next = (currentCount(context) - 1).coerceAtLeast(0)
+        return sync(context, next)
+    }
+
+    fun currentCount(context: Context): Int =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt(KEY_BADGE_COUNT, 0)
+            .coerceIn(0, MAX_BADGE_COUNT)
+
+    internal fun resetForTests(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+    }
+}
 
 /**
  * Optional client seam for active-thread presence reporting (`set_client_presence.activeThreadIds`)
@@ -241,6 +295,13 @@ internal class LiveFcmPushController(
         }
         onStateChanged(_state.value)
         return CoreActionResult.Accepted
+    }
+
+    fun syncBadgeCount(count: Int) {
+        val clamped = count.coerceIn(0, NotificationBadgeSynchronizer.MAX_BADGE_COUNT)
+        if (_state.value.badgeCount == clamped) return
+        _state.update { it.copy(badgeCount = clamped) }
+        onStateChanged(_state.value)
     }
 
     fun clearEnvironment(environmentId: String) {

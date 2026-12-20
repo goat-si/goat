@@ -29,6 +29,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AppThemeMode
@@ -36,22 +38,25 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
 import si.goat.mobile.core.GoatPushMessageHandler
 import si.goat.mobile.core.MobileOAuthContract
+import si.goat.mobile.core.NotificationBadgeSynchronizer
 import si.goat.mobile.core.OAuthCallbackClient
 import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.PhoneAlertPoster
 import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
-import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
 import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
 import si.goat.mobile.features.voiceinput.VoiceAudioPermissionHost
 import si.goat.mobile.features.voiceinput.VoicePermission
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
+import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatShellViewModel
+import si.goat.mobile.navigation.GoatThreadTarget
 import si.goat.mobile.navigation.open
 import si.goat.mobile.ui.features.inbox.InboxBiometricAuthorizer
 import si.goat.mobile.ui.features.inbox.InboxBiometricOutcome
+import si.goat.mobile.ui.features.thread.ShareIntentIntake
 import si.goat.mobile.ui.workspace.WorkspaceTabViewModelsHolder
 import si.goat.mobile.ui.theme.GoatNativeTheme
 import si.goat.mobile.ui.theme.GoatPaletteTheme
@@ -196,6 +201,15 @@ class MainActivity : FragmentActivity() {
                 attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
             }
         }
+        // Keep Android notification badge count synchronized with live workspace attention count (PAR-14).
+        lifecycleScope.launch {
+            client.workspace
+                .map { it.needsYouCount }
+                .distinctUntilChanged()
+                .collect { count ->
+                    NotificationBadgeSynchronizer.sync(applicationContext, count)
+                }
+        }
     }
 
     private fun scheduleAfterFirstFrame(contentView: View, action: () -> Unit) {
@@ -281,7 +295,16 @@ class MainActivity : FragmentActivity() {
         if (intent == null) return
         val action = intent.action
         if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
-            IncomingShareIntentInbox.ingestIntent(this, intent)
+            val activeThreadRef = ((shell.navigation.stack.lastOrNull()?.route as? GoatRoute.Thread)
+                ?.target as? GoatThreadTarget.Existing)
+                ?.ref
+            ShareIntentIntake.routeShareIntent(
+                context = this,
+                intent = intent,
+                activeThreadRef = activeThreadRef,
+                threadKeyResolver = { envId, tid -> activeCoreClient.threadKey(envId, tid) },
+                draftStore = workspace.draftStore(activeCoreClient),
+            )
             return
         }
         val extras = intent.extras
