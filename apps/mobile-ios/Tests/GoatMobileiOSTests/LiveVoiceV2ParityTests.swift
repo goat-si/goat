@@ -335,17 +335,173 @@ final class LiveVoiceV2ParityTests: XCTestCase {
         XCTAssertTrue(controller.reconnectCount >= 1)
         XCTAssertEqual(controller.phase, .listening)
 
-        // Audio interruption immediately tears down audio capture & mutes cleanly.
+        // Audio interruption immediately pauses audio capture & mutes while keeping observers alive for resume.
         await controller.handleAudioInterruption(began: true, shouldResume: false)
         XCTAssertTrue(controller.isMuted)
-        XCTAssertGreaterThanOrEqual(audio.teardownCount, 1)
+        XCTAssertGreaterThanOrEqual(audio.pauseCount, 1)
 
-        // Background transition guarantees clean audio teardown and exits active capture.
+        // Background transition guarantees full terminal audio teardown and exits active capture.
         let teardownsBeforeBg = audio.teardownCount
         await controller.handleBackgroundTransition()
         XCTAssertEqual(controller.phase, .idle)
         XCTAssertGreaterThan(audio.teardownCount, teardownsBeforeBg)
         XCTAssertEqual(audio.lastTeardownReason, .enteredBackground)
+    }
+
+    @MainActor
+    func testInitialSeqGapStaleScopeRevisionCutEdgeCasesAndCrossEpochReconnectReset() async throws {
+        let client = MockLiveVoiceClient()
+        let audio = MockLiveVoiceAudioManager()
+        let controller = LiveVoiceV2SessionController(
+            client: client,
+            audioManager: audio,
+            permissionAuthorizer: StaticVoicePermissionAuthorizer(status: .granted),
+            reconnectDelayNanoseconds: 0
+        )
+
+        let target = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Edge Cases")
+        await controller.startSession(
+            target: target,
+            offer: .geminiPcm(format: .pcm16, sampleRateHz: 16_000)
+        )
+        let firstSocket = try XCTUnwrap(client.latestSocket)
+
+        // 1. Gap from initial seq 0 (seq == 2 arrives first) must trigger resync(afterSeq: 0).
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":2,"scopeRevision":2,"payload":{"kind":"phase","turnId":"t-1","input":"listening","output":"thinking"}}"#)
+        await waitUntil { controller.needsResync }
+        XCTAssertTrue(controller.needsResync)
+        XCTAssertTrue(firstSocket.sentTexts.contains { $0.contains(#""kind":"resync""#) && $0.contains(#""afterSeq":0"#) })
+
+        // Recover via snapshot at throughSeq=2, scopeRevision=2.
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":2,"scopeRevision":2,"payload":{"kind":"snapshot","throughSeq":2,"activeSegments":[],"recentFinals":[],"jobs":[],"generations":[],"notices":[]}}"#)
+        await waitUntil { !controller.needsResync && controller.lastSeq == 2 }
+
+        // 2. Stale scopeRevision (1 < 2) must be ignored.
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":3,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-1","input":"listening","output":"thinking"}}"#)
+        await waitUntil(maxYields: 16) { false }
+        XCTAssertEqual(controller.lastSeq, 2)
+        XCTAssertEqual(controller.phase, .listening)
+
+        // 3. Server phase(output: .cut) records stopped generation and clears canBargeIn.
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":3,"scopeRevision":2,"payload":{"kind":"phase","turnId":"t-1","outputGeneration":"gen-1","input":"listening","output":"playing"}}"#)
+        await waitUntil { controller.phase == .speaking }
+        XCTAssertTrue(controller.canBargeIn)
+
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":4,"scopeRevision":2,"payload":{"kind":"phase","turnId":"t-1","outputGeneration":"gen-1","input":"listening","output":"cut"}}"#)
+        await waitUntil { controller.lastSeq == 4 }
+        XCTAssertTrue(controller.isOutputCut)
+        XCTAssertFalse(controller.canBargeIn)
+        XCTAssertEqual(controller.phase, .listening)
+
+        // 4. Playing phase with nil outputGeneration must NOT bypass cut gate.
+        firstSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":5,"scopeRevision":2,"payload":{"kind":"phase","turnId":"t-1","input":"listening","output":"playing"}}"#)
+        await waitUntil { controller.lastSeq == 5 }
+        XCTAssertEqual(controller.phase, .listening)
+
+        // 5. Reconnect must reset cut state so identical generation ID "gen-1" in new epoch plays cleanly.
+        firstSocket.emitClosed(code: 1006, reason: "network_drop")
+        await waitUntil { controller.reconnectCount == 1 }
+        XCTAssertFalse(controller.isOutputCut)
+
+        let secondSocket = try XCTUnwrap(client.latestSocket)
+        secondSocket.emitText(#"{"v":2,"sessionId":"sess-v2-1","epoch":"ep-1","seq":1,"scopeRevision":1,"payload":{"kind":"phase","turnId":"t-1","outputGeneration":"gen-1","input":"listening","output":"playing"}}"#)
+        await waitUntil { controller.phase == .speaking }
+        XCTAssertEqual(controller.phase, .speaking)
+    }
+
+    @MainActor
+    func testAudioInterruptionResumeGuardsAgainstConcurrentSessionEnd() async throws {
+        let client = MockLiveVoiceClient()
+        let audio = MockLiveVoiceAudioManager()
+        let controller = LiveVoiceV2SessionController(
+            client: client,
+            audioManager: audio,
+            permissionAuthorizer: StaticVoicePermissionAuthorizer(status: .granted)
+        )
+
+        let target = LiveVoiceV2Target(environmentID: "env-1", threadID: "thr-1", title: "Resume Race")
+        await controller.startSession(
+            target: target,
+            offer: .geminiPcm(format: .pcm16, sampleRateHz: 16_000)
+        )
+        await controller.handleAudioInterruption(began: true, shouldResume: false)
+        XCTAssertEqual(audio.pauseCount, 1)
+
+        // Suspend activateFullDuplex during resume, then call endSession concurrently.
+        audio.suspendNextActivation = true
+        let resumeTask = Task { @MainActor in
+            await controller.handleAudioInterruption(began: false, shouldResume: true)
+        }
+        await waitUntil { audio.hasPendingActivationContinuation }
+        let teardownsBeforeEnd = audio.teardownCount
+        await controller.endSession(reason: "user_end")
+        audio.resumePendingActivation()
+        await resumeTask.value
+
+        // Both endSession AND the superseded resume branch must tear down cleanly (no dangling AVAudioSession).
+        XCTAssertEqual(controller.phase, .idle)
+        XCTAssertGreaterThanOrEqual(audio.teardownCount, teardownsBeforeEnd + 2)
+    }
+
+    func testScopePreChecksAndTransportErrorClassification() async throws {
+        let (bootstrap, gated, bridge, envID, cleanupDir) = try await Self.makeConnectedLiveStack(
+            scopes: ["orchestration:operate"] // missing orchestration:read and settings:write
+        )
+        defer {
+            _ = bootstrap
+            try? FileManager.default.removeItem(at: cleanupDir)
+        }
+
+        let httpCallCount = LiveVoiceTestBox<Int>(0)
+        bridge.penHttpRequestHandler = { _ in
+            httpCallCount.withLock { $0 += 1 }
+            return PenHttpUploadResponse(status: 200, body: "{}")
+        }
+
+        // Missing settings:write must fail closed BEFORE transmitting any BYOK API key!
+        do {
+            _ = try await gated.saveLiveVoiceByokProviderKey(
+                environmentID: envID,
+                provider: .openai,
+                apiKey: "sk-must-not-be-sent"
+            )
+            XCTFail("Expected permissionDenied without settings:write")
+        } catch let error as LiveVoiceV2Error {
+            if case .permissionDenied = error {
+                // Expected.
+            } else {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(httpCallCount.withLock { $0 }, 0)
+
+        // Missing orchestration:read must fail closed before calling Live Voice v2 capabilities!
+        do {
+            _ = try await gated.fetchLiveVoiceV2Capabilities(environmentID: envID)
+            XCTFail("Expected permissionDenied without orchestration:read")
+        } catch let error as LiveVoiceV2Error {
+            if case .permissionDenied = error {
+                // Expected.
+            } else {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+        XCTAssertEqual(httpCallCount.withLock { $0 }, 0)
+
+        // Transport method-unsupported errors must classify as transportUnavailable, NOT environmentOffline.
+        bridge.penHttpRequestHandler = { _ in
+            throw GoatCoreError.rpcFailure(message: "upload method must be POST, PUT, or PATCH")
+        }
+        do {
+            _ = try await gated.fetchLiveVoiceCapabilities(environmentID: envID)
+            XCTFail("Expected transportUnavailable")
+        } catch let error as LiveVoiceV2Error {
+            if case .transportUnavailable = error {
+                // Expected.
+            } else {
+                XCTFail("Expected transportUnavailable, got \(error)")
+            }
+        }
     }
 
     @MainActor
@@ -656,7 +812,9 @@ final class LiveVoiceV2ParityTests: XCTestCase {
     }
     """
 
-    private static func makeConnectedLiveStack() async throws -> (GoatAppBootstrap, CutoverGatedGoatCoreClient, FakeNativeClientBridge, String, URL) {
+    private static func makeConnectedLiveStack(
+        scopes: [String] = ["orchestration:read", "orchestration:operate", "settings:write"]
+    ) async throws -> (GoatAppBootstrap, CutoverGatedGoatCoreClient, FakeNativeClientBridge, String, URL) {
         let envID = "env-lv2-test"
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("lv2-live-\(UUID().uuidString)", isDirectory: true)
@@ -725,7 +883,7 @@ final class LiveVoiceV2ParityTests: XCTestCase {
                 "minProtocolVersion": 1,
                 "capabilities": ["speech", "http_tunnel"],
             ],
-            "scopes": ["orchestration:read", "orchestration:operate", "settings:write"],
+            "scopes": scopes,
         ])
         bridge.emitInboundFrame(environmentID: envID, socketID: activeSocketID, rawJSON: phoneHello)
         await live.waitForDrainIdle()
@@ -761,22 +919,50 @@ private struct StaticVoicePermissionAuthorizer: VoicePermissionAuthorizing {
 private final class MockLiveVoiceAudioManager: LiveVoiceAudioSessionManaging, @unchecked Sendable {
     private let lock = NSLock()
     private var _activateCount = 0
+    private var _pauseCount = 0
     private var _teardownCount = 0
     private var _cutPlaybackCount = 0
     private var _lastTeardownReason: LiveVoiceAudioTeardownReason?
     private var _muted = false
     private var _speaker = true
+    private var _suspendNextActivation = false
+    private var _pendingActivation: CheckedContinuation<Void, Never>?
 
     var activateCount: Int { lock.withLock { _activateCount } }
+    var pauseCount: Int { lock.withLock { _pauseCount } }
     var teardownCount: Int { lock.withLock { _teardownCount } }
     var cutPlaybackCount: Int { lock.withLock { _cutPlaybackCount } }
     var lastTeardownReason: LiveVoiceAudioTeardownReason? { lock.withLock { _lastTeardownReason } }
+    var suspendNextActivation: Bool {
+        get { lock.withLock { _suspendNextActivation } }
+        set { lock.withLock { _suspendNextActivation = newValue } }
+    }
+    var hasPendingActivationContinuation: Bool { lock.withLock { _pendingActivation != nil } }
+
+    func resumePendingActivation() {
+        let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let current = _pendingActivation
+            _pendingActivation = nil
+            return current
+        }
+        cont?.resume()
+    }
 
     func activateFullDuplex(speakerEnabled: Bool, onEvent: @escaping @Sendable (LiveVoiceAudioEvent) -> Void) async throws {
-        lock.withLock {
+        let shouldSuspend = lock.withLock { () -> Bool in
             _activateCount += 1
             _speaker = speakerEnabled
             _muted = false
+            if _suspendNextActivation {
+                _suspendNextActivation = false
+                return true
+            }
+            return false
+        }
+        if shouldSuspend {
+            await withCheckedContinuation { continuation in
+                lock.withLock { _pendingActivation = continuation }
+            }
         }
     }
 
@@ -790,6 +976,13 @@ private final class MockLiveVoiceAudioManager: LiveVoiceAudioSessionManaging, @u
 
     func cutAssistantPlayback() async {
         lock.withLock { _cutPlaybackCount += 1 }
+    }
+
+    func pauseForInterruption() async {
+        lock.withLock {
+            _pauseCount += 1
+            _muted = true
+        }
     }
 
     func deactivateAndTeardown(reason: LiveVoiceAudioTeardownReason) async {

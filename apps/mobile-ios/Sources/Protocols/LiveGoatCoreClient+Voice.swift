@@ -328,72 +328,30 @@ extension DeferredLiveGoatCoreClient: GoatCoreVoiceTranscribing {
 
 // MARK: - Live Voice v2 + BYOK Pen HTTP & WebSocket Wiring (`PAR-01` / `#6862`)
 
-#if canImport(GoatClientCore)
-private final class PenLiveVoiceSocketChannel: LiveVoiceSocketChannel, PenSocketListener, @unchecked Sendable {
-    private let transport: PenTransportHandle
-    private let socketID: String
-    private let lock = NSLock()
-    private var closed = false
-    private let streamPair: (stream: AsyncStream<LiveVoiceSocketEvent>, continuation: AsyncStream<LiveVoiceSocketEvent>.Continuation)
-
-    var events: AsyncStream<LiveVoiceSocketEvent> { streamPair.stream }
-
-    init(transport: PenTransportHandle, socketID: String) {
-        self.transport = transport
-        self.socketID = socketID
-        var cont: AsyncStream<LiveVoiceSocketEvent>.Continuation!
-        let stream = AsyncStream<LiveVoiceSocketEvent> { continuation in
-            cont = continuation
-        }
-        self.streamPair = (stream, cont)
-    }
-
-    func onOpen(socketId: String, generation: UInt64, path: PenPathKind) throws {
-        streamPair.continuation.yield(.opened)
-    }
-
-    func onTextFrame(socketId: String, generation: UInt64, text: String) throws {
-        streamPair.continuation.yield(.text(text))
-    }
-
-    func onBinaryFrame(socketId: String, generation: UInt64, data: Data) throws {
-        streamPair.continuation.yield(.binary(data))
-    }
-
-    func onClose(event: PenCloseEvent) throws {
-        let shouldFinish = lock.withLock { () -> Bool in
-            guard !closed else { return false }
-            closed = true
-            return true
-        }
-        if shouldFinish {
-            streamPair.continuation.yield(.closed(code: event.code, reason: event.reason))
-            streamPair.continuation.finish()
-        }
-    }
-
-    func sendText(_ text: String) async throws {
-        try transport.sendText(socketId: socketID, text: text)
-    }
-
-    func sendBinary(_ data: Data) async throws {
-        try transport.sendBinary(socketId: socketID, data: data)
-    }
-
-    func close(reason: String) async {
-        let shouldClose = lock.withLock { () -> Bool in
-            guard !closed else { return false }
-            closed = true
-            return true
-        }
-        guard shouldClose else { return }
-        _ = try? transport.closeSocket(socketId: socketID, code: 1000, reason: reason)
-        streamPair.continuation.finish()
-    }
-}
-#endif
-
 extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
+    private func requireLiveVoiceScopes(
+        for envID: String,
+        requireRead: Bool = false,
+        requireSettingsWrite: Bool = false
+    ) throws {
+        let botSnap = frames.botSettings.snapshot(for: envID)
+        guard botSnap.canOperate(connected: true) else {
+            throw LiveVoiceV2Error.permissionDenied(
+                "This device does not have permission to use Live Voice on this computer."
+            )
+        }
+        if requireRead, let scopes = botSnap.scopes, !scopes.contains("orchestration:read") {
+            throw LiveVoiceV2Error.permissionDenied(
+                "This device does not have orchestration:read permission for Live Voice v2."
+            )
+        }
+        if requireSettingsWrite, !botSnap.canWriteSettings(connected: true) {
+            throw LiveVoiceV2Error.permissionDenied(
+                "This device does not have settings:write permission to change Live Voice providers."
+            )
+        }
+    }
+
     private func performLiveVoicePenHttp(
         environmentID: String,
         method: String,
@@ -401,7 +359,8 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         headers: [String: String] = ["Accept": "application/json"],
         bodyText: String? = nil,
         timeoutMs: UInt64 = LiveVoiceV2Wire.controlTimeoutMs,
-        requireOperateScope: Bool = true
+        requireReadScope: Bool = false,
+        requireSettingsWriteScope: Bool = false
     ) async throws -> PenHttpUploadResponse {
         let envID: String
         do {
@@ -410,14 +369,11 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         } catch {
             throw LiveVoiceV2Error.environmentOffline
         }
-        if requireOperateScope {
-            let botSnap = frames.botSettings.snapshot(for: envID)
-            guard botSnap.canOperate(connected: true) else {
-                throw LiveVoiceV2Error.permissionDenied(
-                    "This device does not have permission to use Live Voice on this computer."
-                )
-            }
-        }
+        try requireLiveVoiceScopes(
+            for: envID,
+            requireRead: requireReadScope,
+            requireSettingsWrite: requireSettingsWriteScope
+        )
         let req: PenHttpRequest
         do {
             req = try makePenHttpRequest(
@@ -435,7 +391,15 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             return try await bridge.penHttpRequest(request: req)
         } catch is CancellationError {
             throw CancellationError()
+        } catch let liveError as LiveVoiceV2Error {
+            throw liveError
         } catch {
+            let detail = error.localizedDescription
+            if detail.localizedCaseInsensitiveContains("method must be")
+                || detail.localizedCaseInsensitiveContains("unsupported")
+                || detail.localizedCaseInsensitiveContains("not attached") {
+                throw LiveVoiceV2Error.transportUnavailable(detail)
+            }
             throw LiveVoiceV2Error.environmentOffline
         }
     }
@@ -445,7 +409,8 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             environmentID: environmentID,
             method: "GET",
             path: LiveVoiceV2Wire.capabilitiesPath,
-            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs
+            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs,
+            requireReadScope: true
         )
         return try LiveVoiceV2Wire.decodeCapabilities(body: response.body, status: Int(response.status))
     }
@@ -461,7 +426,8 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             path: LiveVoiceV2Wire.sessionsPath,
             headers: ["Content-Type": "application/json", "Accept": "application/json"],
             bodyText: bodyText,
-            timeoutMs: LiveVoiceV2Wire.sessionStartTimeoutMs
+            timeoutMs: LiveVoiceV2Wire.sessionStartTimeoutMs,
+            requireReadScope: true
         )
         return try LiveVoiceV2Wire.decodeStarted(body: response.body, status: Int(response.status))
     }
@@ -480,12 +446,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         } catch {
             throw LiveVoiceV2Error.environmentOffline
         }
-        let botSnap = frames.botSettings.snapshot(for: envID)
-        guard botSnap.canOperate(connected: true) else {
-            throw LiveVoiceV2Error.permissionDenied(
-                "This device does not have permission to open a Live Voice stream on this computer."
-            )
-        }
+        try requireLiveVoiceScopes(for: envID, requireRead: true)
 
         #if canImport(GoatClientCore)
         let machine = lock.withLock { pairedMachines[envID] }
@@ -504,7 +465,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         )
         var config = defaultPenTransportConfig()
         config.channel = identity.penChannel == .dev ? .dev : .release
-        let transport = try PenTransportHandle(config: config)
+        let transport = try PenTransportManager(config: config)
         let socketID = "live-voice-v2-\(UUID().uuidString)"
         let channel = PenLiveVoiceSocketChannel(transport: transport, socketID: socketID)
         let options = PenOpenOptions(
@@ -521,7 +482,13 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             wsPath: LiveVoiceV2Wire.wsPath(sessionID: sessionID),
             timeoutMs: LiveVoiceV2Wire.sessionStartTimeoutMs
         )
-        try transport.openSocket(options: options, listener: channel)
+        do {
+            try transport.openSocket(options: options, listener: channel)
+            try await channel.waitUntilOpen()
+        } catch {
+            await channel.close(reason: "open_failed")
+            throw error
+        }
         return channel
         #else
         throw LiveVoiceV2Error.transportUnavailable(
@@ -584,8 +551,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             environmentID: environmentID,
             method: "GET",
             path: LiveVoiceV2Wire.providersPath,
-            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs,
-            requireOperateScope: false
+            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs
         )
         return try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: response.body, status: Int(response.status))
     }
@@ -599,7 +565,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         guard !trimmed.isEmpty else {
             throw LiveVoiceV2Error.invalidPayload("API key cannot be empty.")
         }
-        // Write-only transmission over Pen 2 Noise encryption; never logged or persisted locally.
+        // Pre-check settings:write & operate scopes before encoding/transmitting any secret.
         let requestBody = LiveVoiceV2Wire.encodeKeySetRequest(LiveVoiceKeySetRequest(apiKey: trimmed))
         let response = try await performLiveVoicePenHttp(
             environmentID: environmentID,
@@ -608,7 +574,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             headers: ["Content-Type": "application/json", "Accept": "application/json"],
             bodyText: requestBody,
             timeoutMs: LiveVoiceV2Wire.controlTimeoutMs,
-            requireOperateScope: false
+            requireSettingsWriteScope: true
         )
         return try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: response.body, status: Int(response.status))
     }
@@ -617,6 +583,21 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         environmentID: String,
         provider: LiveVoiceByokProvider
     ) async throws -> LiveVoiceByokConfigSnapshot {
+        // Fail closed on UniFFINativeClientBridge while PenHttpMedia HttpPool::upload_with_progress
+        // only permits POST/PUT/PATCH (`http_tunnel.rs:387`).
+        if bridge is UniFFINativeClientBridge {
+            let envID: String
+            do {
+                envID = try resolveEnvironmentID(explicit: environmentID)
+                _ = try requireAttachedSocket(for: envID)
+            } catch {
+                throw LiveVoiceV2Error.environmentOffline
+            }
+            try requireLiveVoiceScopes(for: envID, requireSettingsWrite: true)
+            throw LiveVoiceV2Error.transportUnavailable(
+                "Removing a stored BYOK key over Pen HTTP requires PenHttpMedia DELETE support; remove the key on the paired computer."
+            )
+        }
         let response = try await performLiveVoicePenHttp(
             environmentID: environmentID,
             method: "DELETE",
@@ -624,7 +605,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             headers: ["Accept": "application/json"],
             bodyText: nil,
             timeoutMs: LiveVoiceV2Wire.controlTimeoutMs,
-            requireOperateScope: false
+            requireSettingsWriteScope: true
         )
         return try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: response.body, status: Int(response.status))
     }
@@ -640,7 +621,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             headers: ["Content-Type": "application/json", "Accept": "application/json"],
             bodyText: LiveVoiceV2Wire.encodeSettings(settings),
             timeoutMs: LiveVoiceV2Wire.controlTimeoutMs,
-            requireOperateScope: false
+            requireSettingsWriteScope: true
         )
         return try LiveVoiceV2Wire.decodeByokConfigSnapshot(body: response.body, status: Int(response.status))
     }
@@ -653,8 +634,7 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
             environmentID: environmentID,
             method: "GET",
             path: LiveVoiceV2Wire.providerVoicesPath(provider: provider),
-            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs,
-            requireOperateScope: false
+            timeoutMs: LiveVoiceV2Wire.capabilitiesTimeoutMs
         )
         return LiveVoiceV2Wire.decodeVoiceOptions(body: response.body, status: Int(response.status))
     }
@@ -674,6 +654,16 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         } catch {
             throw LiveVoiceV2Error.environmentOffline
         }
+        try requireLiveVoiceScopes(for: envID)
+
+        // Fail closed on UniFFINativeClientBridge while PenHttpMedia::fetch_to_sink only permits
+        // GET/HEAD (`http_tunnel.rs:319`) and upload_with_progress returns UTF-8-lossy text (`:484`),
+        // allowing callers to fall back cleanly to on-device speech synthesis instead of corrupted audio.
+        if bridge is UniFFINativeClientBridge {
+            throw LiveVoiceV2Error.transportUnavailable(
+                "Pen HTTP binary POST audio synthesis requires PenHttpMedia POST-to-sink support; use on-device speech fallback."
+            )
+        }
         let penReq: PenHttpRequest
         do {
             penReq = try makePenHttpRequest(
@@ -687,7 +677,21 @@ extension LiveGoatCoreClient: GoatCoreLiveVoiceProviding {
         } catch {
             throw LiveVoiceV2Error.environmentOffline
         }
-        let binary = try await bridge.penHttpFetchData(request: penReq, maxBytes: 8 * 1024 * 1024)
+        let binary: PenHttpBinaryResponse
+        do {
+            binary = try await bridge.penHttpFetchData(request: penReq, maxBytes: 8 * 1024 * 1024)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let liveError as LiveVoiceV2Error {
+            throw liveError
+        } catch {
+            let detail = error.localizedDescription
+            if detail.localizedCaseInsensitiveContains("method must be")
+                || detail.localizedCaseInsensitiveContains("unsupported") {
+                throw LiveVoiceV2Error.transportUnavailable(detail)
+            }
+            throw LiveVoiceV2Error.environmentOffline
+        }
         guard (200..<300).contains(Int(binary.status)), !binary.data.isEmpty else {
             throw LiveVoiceV2Error.serverError(
                 code: "http_\(binary.status)",

@@ -303,7 +303,7 @@ public final class LiveVoiceV2SessionController {
     }
 
     /// Cleanly handles system audio interruptions (phone call, Siri, alarm) without leaving a
-    /// dangling audio session or stuck `.speaking` state.
+    /// dangling audio session or losing the `.interruptionEnded` observer.
     public func handleAudioInterruption(began: Bool, shouldResume: Bool) async {
         if began {
             isMuted = true
@@ -312,13 +312,25 @@ public final class LiveVoiceV2SessionController {
                 await audioManager.cutAssistantPlayback()
                 phase = .listening
             }
-            await audioManager.deactivateAndTeardown(reason: .audioInterruption)
+            if phase.isActiveSession {
+                await audioManager.pauseForInterruption()
+            } else {
+                await audioManager.deactivateAndTeardown(reason: .audioInterruption)
+            }
         } else if shouldResume, phase.isActiveSession {
             let token = operationToken
-            try? await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled) { [weak self] event in
-                Task { @MainActor [weak self] in
-                    await self?.handleAudioEvent(event, token: token)
+            do {
+                try await audioManager.activateFullDuplex(speakerEnabled: isSpeakerEnabled) { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        await self?.handleAudioEvent(event, token: token)
+                    }
                 }
+            } catch {
+                return
+            }
+            guard isCurrent(token), phase.isActiveSession else {
+                await audioManager.deactivateAndTeardown(reason: .userEnded)
+                return
             }
             await audioManager.setMuted(isMuted)
         }
@@ -374,6 +386,11 @@ public final class LiveVoiceV2SessionController {
             lastSeq = 0
             needsResync = false
             resyncRequestedForSeq = nil
+            // Reset per-epoch output cut and approval state so reconnects never bleed old generation IDs.
+            activeOutputGeneration = nil
+            stoppedOutputGeneration = nil
+            isOutputCut = false
+            decidedRequestIDs.removeAll()
             if isReconnect {
                 reconnectCount += 1
             }
@@ -418,11 +435,7 @@ public final class LiveVoiceV2SessionController {
             return
         }
 
-        if frame.scopeRevision > currentBinding.scopeRevision {
-            binding?.scopeRevision = frame.scopeRevision
-        }
-
-        // Terminal frames always apply regardless of sequence gap.
+        // Terminal frames always apply regardless of sequence gap or scope revision.
         switch frame.payload {
         case .closed(let code, _, _):
             if let cause = LiveVoiceErrorCause.fromV2Code(code) {
@@ -441,6 +454,14 @@ public final class LiveVoiceV2SessionController {
             break
         }
 
+        // Drop non-terminal frames from older scope revisions (matching RN liveV2.ts).
+        guard frame.scopeRevision >= currentBinding.scopeRevision else {
+            return
+        }
+        if frame.scopeRevision > currentBinding.scopeRevision {
+            binding?.scopeRevision = frame.scopeRevision
+        }
+
         // Snapshot recovers from any sequence gap.
         if case .snapshot(let snapshot) = frame.payload {
             let recovering = needsResync || lastSeq == 0
@@ -451,8 +472,8 @@ public final class LiveVoiceV2SessionController {
             return
         }
 
-        // Sequence gap detection: trigger one resync request per gap.
-        if lastSeq > 0 && frame.seq > lastSeq + 1 {
+        // Sequence gap detection (including gaps from initial seq 0): trigger one resync per gap.
+        if frame.seq > lastSeq + 1 {
             needsResync = true
             if resyncRequestedForSeq != lastSeq {
                 resyncRequestedForSeq = lastSeq
@@ -502,8 +523,14 @@ public final class LiveVoiceV2SessionController {
         case .thinking:
             phase = .thinking
         case .playing:
+            // When outputGeneration is nil while output is cut, keep cut gate active.
+            if isOutputCut {
+                return
+            }
             phase = .speaking
         case .cut:
+            stoppedOutputGeneration = payload.outputGeneration ?? activeOutputGeneration ?? stoppedOutputGeneration
+            activeOutputGeneration = nil
             isOutputCut = true
             phase = .listening
         case .idle:

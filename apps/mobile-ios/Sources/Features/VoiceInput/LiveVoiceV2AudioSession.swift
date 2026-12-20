@@ -31,6 +31,9 @@ public protocol LiveVoiceAudioSessionManaging: AnyObject, Sendable {
     func setMuted(_ muted: Bool) async
     func setSpeakerEnabled(_ enabled: Bool) async
     func cutAssistantPlayback() async
+    /// Suspends active audio capture/playback on a system interruption while preserving
+    /// interruption observers so a later `.interruptionEnded` event can still be delivered.
+    func pauseForInterruption() async
     func deactivateAndTeardown(reason: LiveVoiceAudioTeardownReason) async
 }
 
@@ -106,6 +109,24 @@ public final class AVFoundationLiveVoiceAudioManager: LiveVoiceAudioSessionManag
         #if os(iOS) && canImport(AVFoundation)
         // Keeping session active while muted/interrupted allows instant next-turn listening.
         _ = lock.withLock { isActivated }
+        #endif
+    }
+
+    public func pauseForInterruption() async {
+        let shouldDeactivate = lock.withLock { () -> Bool in
+            let wasActive = isActivated
+            isActivated = false
+            isMuted = true
+            return wasActive
+        }
+        #if os(iOS) && canImport(AVFoundation)
+        if shouldDeactivate {
+            let session = AVAudioSession.sharedInstance()
+            try? session.overrideOutputAudioPort(.none)
+            try? session.setActive(false, options: [.notifyOthersOnDeactivation])
+        }
+        #else
+        _ = shouldDeactivate
         #endif
     }
 
