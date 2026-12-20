@@ -52,6 +52,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
@@ -71,6 +72,85 @@ import si.goat.mobile.ui.theme.GoatTheme
 internal sealed interface SheetAnchor {
     data object Hidden : SheetAnchor
     data class Detent(val index: Int) : SheetAnchor
+}
+
+/** Minimum expanded window height fraction while the IME is open (ensures capped sheets like Pair stay usable). */
+internal const val IME_MIN_EXPANDED_FRACTION: Float = 0.92f
+
+/**
+ * Pure IME-aware layout geometry for [GoatDetentSheet].
+ *
+ * When the IME opens, fraction-based sheets (including routes capped below 0.92 such as Pair
+ * `[0.55, 0.70]`) expand their tallest detent to at least [IME_MIN_EXPANDED_FRACTION] and reserve
+ * `clampedOffsetPx + max(imeBottomPx, navBottomPx)` from the bottom of the surface so content and
+ * primary action bars always rest strictly above the keyboard rather than behind it.
+ */
+internal data class DetentSheetImeGeometry(
+    val imeVisible: Boolean,
+    val effectiveTallestFraction: Float,
+    val surfaceHeightPx: Float,
+    val bottomInsetPx: Int,
+    val contentBottomReservePx: Int,
+    val visibleContentHeightPx: Int,
+    val contentBottomWindowPx: Float,
+    val anchorOffsetsPx: Map<SheetAnchor, Float>,
+    val targetImeAnchor: SheetAnchor.Detent?,
+)
+
+internal fun computeDetentSheetImeGeometry(
+    windowHeightPx: Float,
+    fractions: List<Float>,
+    imeBottomPx: Int,
+    navBottomPx: Int,
+    currentOffsetPx: Float = 0f,
+): DetentSheetImeGeometry {
+    val safeWindowHeight = windowHeightPx.coerceAtLeast(0f)
+    val imeVisible = imeBottomPx > 0
+    val fitsContent = fractions.isEmpty()
+    val rawTallest = fractions.lastOrNull() ?: IME_MIN_EXPANDED_FRACTION
+    val effectiveTallest = if (imeVisible) {
+        maxOf(rawTallest, IME_MIN_EXPANDED_FRACTION)
+    } else {
+        rawTallest
+    }.coerceIn(0f, 1f)
+    val surfaceHeightPx = safeWindowHeight * effectiveTallest
+    val bottomInsetPx = maxOf(imeBottomPx, navBottomPx).coerceAtLeast(0)
+    val anchors = LinkedHashMap<SheetAnchor, Float>()
+    anchors[SheetAnchor.Hidden] = surfaceHeightPx
+    if (fitsContent) {
+        anchors[SheetAnchor.Detent(0)] = 0f
+    } else {
+        fractions.forEachIndexed { index, fraction ->
+            val offset = if (imeVisible && index == fractions.lastIndex) {
+                0f
+            } else {
+                ((effectiveTallest - fraction) * safeWindowHeight).coerceAtLeast(0f)
+            }
+            anchors[SheetAnchor.Detent(index)] = offset
+        }
+    }
+    val clampedOffsetPx = if (fitsContent) 0f else currentOffsetPx.coerceIn(0f, surfaceHeightPx)
+    val maxReserve = surfaceHeightPx.roundToInt().coerceAtLeast(0)
+    val contentBottomReservePx = (clampedOffsetPx.roundToInt() + bottomInsetPx).coerceIn(0, maxReserve)
+    val visibleContentHeightPx = (maxReserve - contentBottomReservePx).coerceAtLeast(0)
+    val surfaceTopWindowPx = safeWindowHeight - surfaceHeightPx + clampedOffsetPx
+    val contentBottomWindowPx = surfaceTopWindowPx + visibleContentHeightPx.toFloat()
+    val targetImeAnchor = if (imeVisible && !fitsContent) {
+        SheetAnchor.Detent(fractions.lastIndex)
+    } else {
+        null
+    }
+    return DetentSheetImeGeometry(
+        imeVisible = imeVisible,
+        effectiveTallestFraction = effectiveTallest,
+        surfaceHeightPx = surfaceHeightPx,
+        bottomInsetPx = bottomInsetPx,
+        contentBottomReservePx = contentBottomReservePx,
+        visibleContentHeightPx = visibleContentHeightPx,
+        contentBottomWindowPx = contentBottomWindowPx,
+        anchorOffsetsPx = anchors,
+        targetImeAnchor = targetImeAnchor,
+    )
 }
 
 /**
@@ -133,9 +213,20 @@ internal fun GoatDetentSheet(
         }
     }
 
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val imeVisible = imeBottomPx > 0
+    val bottomInsetPx = maxOf(imeBottomPx, navBottomPx).coerceAtLeast(0)
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val windowHeight = constraints.maxHeight.toFloat()
-        val tallest = fractions.lastOrNull() ?: 1f
+        val geometry = computeDetentSheetImeGeometry(
+            windowHeightPx = windowHeight,
+            fractions = fractions,
+            imeBottomPx = imeBottomPx,
+            navBottomPx = navBottomPx,
+        )
+        val effectiveTallest = geometry.effectiveTallestFraction
         // Scrim: Material's scrim, announced and clickable like M3's "Close sheet".
         Box(
             Modifier
@@ -153,9 +244,9 @@ internal fun GoatDetentSheet(
                 .fillMaxWidth()
                 .then(
                     if (fitsContent) {
-                        Modifier.heightIn(max = with(density) { (windowHeight * 0.92f).toDp() })
+                        Modifier.heightIn(max = with(density) { (windowHeight * IME_MIN_EXPANDED_FRACTION).toDp() })
                     } else {
-                        Modifier.height(with(density) { (windowHeight * tallest).toDp() })
+                        Modifier.height(with(density) { (windowHeight * effectiveTallest).toDp() })
                     },
                 )
                 .onSizeChanged { size ->
@@ -167,7 +258,12 @@ internal fun GoatDetentSheet(
                                 SheetAnchor.Detent(0) at 0f
                             } else {
                                 fractions.forEachIndexed { index, fraction ->
-                                    SheetAnchor.Detent(index) at (tallest - fraction) * windowHeight
+                                    val offset = if (imeVisible && index == fractions.lastIndex) {
+                                        0f
+                                    } else {
+                                        ((effectiveTallest - fraction) * windowHeight).coerceAtLeast(0f)
+                                    }
+                                    SheetAnchor.Detent(index) at offset
                                 }
                             }
                         },
@@ -198,14 +294,49 @@ internal fun GoatDetentSheet(
             color = colors.sheet,
         ) {
             Column(
-                Modifier.windowInsetsPadding(
-                    WindowInsets.ime.union(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom),
-                ),
+                Modifier.layout { measurable, constraints ->
+                    val rawOffset = state.offset.takeUnless { it.isNaN() } ?: 0f
+                    val clampedOffset = if (fitsContent) {
+                        0f
+                    } else {
+                        rawOffset.coerceIn(0f, constraints.maxHeight.toFloat())
+                    }
+                    val bottomReserve = (clampedOffset.roundToInt() + bottomInsetPx)
+                        .coerceIn(0, constraints.maxHeight)
+                    val visibleMaxHeight = (constraints.maxHeight - bottomReserve).coerceAtLeast(0)
+                    val childConstraints = if (fitsContent) {
+                        constraints.copy(maxHeight = visibleMaxHeight)
+                    } else {
+                        constraints.copy(
+                            minHeight = visibleMaxHeight.coerceAtMost(constraints.maxHeight),
+                            maxHeight = visibleMaxHeight,
+                        )
+                    }
+                    val placeable = measurable.measure(childConstraints)
+                    val layoutHeight = if (fitsContent) {
+                        (placeable.height + bottomReserve).coerceAtMost(constraints.maxHeight)
+                    } else {
+                        constraints.maxHeight
+                    }
+                    layout(placeable.width, layoutHeight) {
+                        placeable.placeRelative(0, 0)
+                    }
+                },
             ) {
                 if (presentation.grabberVisible) {
                     GoatSheetGrabber()
                 }
                 content()
+            }
+        }
+    }
+
+    LaunchedEffect(imeVisible, fractions) {
+        if (imeVisible && !fitsContent && !dismissed) {
+            val expandedAnchor = SheetAnchor.Detent(fractions.lastIndex)
+            snapshotFlow { state.anchors.hasAnchorFor(expandedAnchor) }.first { it }
+            if (!dismissed && state.currentValue != SheetAnchor.Hidden) {
+                state.animateTo(expandedAnchor)
             }
         }
     }
