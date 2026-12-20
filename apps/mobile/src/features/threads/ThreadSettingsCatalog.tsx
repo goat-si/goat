@@ -2,7 +2,7 @@ import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { AnimatedLegendList } from "@legendapp/list/reanimated";
 import { formatProviderUpdateRequiredNotice } from "@goat2/client-runtime/providerUpdateRequiredModels";
 import { RegistryContext } from "@effect/atom-react";
-import { useContext, useEffect, useEffectEvent, useState, type ReactNode } from "react";
+import { use, useContext, useEffect, useEffectEvent, useState, type ReactNode } from "react";
 import { Platform, Pressable, RefreshControl, TextInput, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
@@ -19,6 +19,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { IconButton } from "../../components/ui/IconButton";
+import { RoutedFormSheetContext } from "../../components/ui/RoutedFormSheetContext";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SheetHeader } from "../../components/ui/SheetHeader";
 import { Toolbar } from "../../components/ui/Toolbar";
@@ -325,6 +326,7 @@ export function useThreadSettingsCatalogRefresh() {
 
 function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
   const gt = useSafeGT();
+  const inFormSheet = use(RoutedFormSheetContext);
   const insets = useSafeAreaInsets();
   // The keyboard covers the list's bottom, and on iOS the search toolbar rides above it.
   const keyboardHeight = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -392,6 +394,7 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
     <AnimatedLegendList
       alwaysBounceVertical
       automaticallyAdjustsScrollIndicatorInsets
+      nestedScrollEnabled
       className="flex-1 bg-sheet"
       style={
         Platform.OS === "android"
@@ -470,7 +473,7 @@ function ThreadSettingsCatalogList(props: { readonly onPicked: () => void }) {
       }
       recycleItems
       refreshControl={
-        session.environmentId ? (
+        !(Platform.OS === "android" && inFormSheet) && session.environmentId ? (
           <RefreshControl refreshing={isRefreshingProviders} onRefresh={refreshProviders} />
         ) : undefined
       }

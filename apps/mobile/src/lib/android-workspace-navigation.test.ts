@@ -215,6 +215,42 @@ describe("Android workspace navigation", () => {
     expect(action?.target).toBe(root.key);
     expect(names(apply(root, action!))).toEqual(["Home"]);
   });
+
+  it("returns false without resetting when already at root Home, and avoids calling goBack when canGoBack is false", () => {
+    const homeOnly = router.getInitialState(options);
+    const dispatches: RootStackResetAction[] = [];
+    let goBackCalls = 0;
+    const atRoot = returnToAndroidWorkspaceList({
+      dispatch: (action) => dispatches.push(action),
+      getParent: () => undefined,
+      getState: () => homeOnly,
+      canGoBack: () => false,
+      goBack: () => {
+        goBackCalls += 1;
+      },
+    });
+    expect(atRoot).toBe(false);
+    expect(dispatches).toHaveLength(0);
+    expect(goBackCalls).toBe(0);
+
+    // If a detail route is active but canGoBack() reports false, fall back to resetting to Home
+    // instead of throwing in navigation.goBack().
+    const withDetail = withThread();
+    const handled = returnToAndroidWorkspaceList({
+      dispatch: (action) => dispatches.push(action),
+      getParent: () => undefined,
+      getState: () => withDetail,
+      canGoBack: () => false,
+      goBack: () => {
+        goBackCalls += 1;
+        throw new Error("goBack must not be called when canGoBack is false");
+      },
+    });
+    expect(handled).toBe(true);
+    expect(goBackCalls).toBe(0);
+    expect(dispatches).toHaveLength(1);
+    expect(names(apply(withDetail, dispatches[0]!))).toEqual(["Home"]);
+  });
 });
 
 describe("Android Settings tab", () => {

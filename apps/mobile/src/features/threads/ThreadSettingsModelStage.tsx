@@ -1,7 +1,8 @@
 import { formatProviderUpdateRequiredNotice } from "@goat2/client-runtime/providerUpdateRequiredModels";
-import { LegendList } from "@legendapp/list/react-native";
-import { useState } from "react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { useEffect, useRef, useState } from "react";
 import {
+  Platform,
   Pressable,
   RefreshControl,
   ScrollView,
@@ -96,6 +97,7 @@ function ProviderDock(props: { readonly session: ThreadSettingsSessionValue; rea
   return (
     <ScrollView
       horizontal
+      nestedScrollEnabled={false}
       showsHorizontalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
       className="grow-0"
@@ -352,6 +354,20 @@ export function ThreadSettingsModelStage(props: {
   const { models, notice } = providerTabModels(session, tab);
   // Open with the model in use on screen, however far down its provider lists it.
   const appliedIndex = models.findIndex((option) => session.isApplied(option));
+  const listRef = useRef<LegendListRef>(null);
+  const prevTabRef = useRef(tab);
+  // Keep one mounted ScrollView across provider tab switches so Android BottomSheetBehavior
+  // keeps its nestedScrollingChildRef attached to the live list instead of a detached view.
+  // oxlint-disable-next-line goat/react-effect-budget -- Scroll the reused model list when switching provider tabs.
+  useEffect(() => {
+    if (prevTabRef.current === tab) return;
+    prevTabRef.current = tab;
+    if (appliedIndex > 3) {
+      listRef.current?.scrollToIndex({ index: appliedIndex, viewPosition: 0.5, animated: false });
+    } else {
+      listRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }
+  }, [tab, appliedIndex]);
   const searching = session.searchQuery.trim().length > 0;
   const emptyText =
     tab === FAVORITES_TAB && !searching
@@ -390,7 +406,8 @@ export function ThreadSettingsModelStage(props: {
           {/* Its own flex cell: the list gets exactly the space under the search line. */}
           <View className="min-h-0 flex-1">
             <LegendList
-              key={tab ?? "none"}
+              ref={listRef}
+              nestedScrollEnabled
               data={models}
               keyExtractor={(option) => option.key}
               estimatedItemSize={44}
@@ -412,7 +429,10 @@ export function ThreadSettingsModelStage(props: {
                 notice ? <Text className="mx-3 mt-2 text-xs text-foreground-muted">{notice}</Text> : undefined
               }
               refreshControl={
-                session.environmentId ? (
+                // Android Material BottomSheetBehavior binds nestedScrollingChildRef to RefreshControl's
+                // SwipeRefreshLayout (which always reports canScrollVertically(-1) === false), stealing
+                // scroll-up drags to dismiss the formSheet. Catalog still refreshes on mount.
+                Platform.OS !== "android" && session.environmentId ? (
                   <RefreshControl refreshing={isRefreshingProviders} onRefresh={refreshProviders} />
                 ) : undefined
               }

@@ -7,13 +7,22 @@ const mocks = vi.hoisted(() => ({
   platform: "android" as "ios" | "android",
   keyboardVisible: false,
   keyboardDismiss: vi.fn(),
+  controllerKeyboardVisible: false,
+  controllerKeyboardDismiss: vi.fn(),
   backListener: null as null | (() => boolean),
   backRemove: vi.fn(),
-  returnToList: vi.fn(),
+  returnToList: vi.fn(() => true),
   member: null as null | { botId: string; environmentId: string; sessionThreadId: string; state: string; name: string },
   refusedBy: null as string | null,
   missing: false,
   navigation: { canGoBack: () => false, goBack: vi.fn(), dispatch: vi.fn(), getState: () => ({ routes: [{ name: "GoatBot" }], index: 0 }) },
+}));
+
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: {
+    isVisible: () => mocks.controllerKeyboardVisible,
+    dismiss: mocks.controllerKeyboardDismiss,
+  },
 }));
 
 vi.mock("react-native", () => ({
@@ -96,6 +105,7 @@ describe("GoatBotRouteScreen Android hardware Back", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     mocks.platform = "android";
     mocks.keyboardVisible = false;
+    mocks.controllerKeyboardVisible = false;
     mocks.backListener = null;
     mocks.member = null;
     mocks.refusedBy = null;
@@ -116,14 +126,33 @@ describe("GoatBotRouteScreen Android hardware Back", () => {
       });
       expect(mocks.backListener).toBeTypeOf("function");
 
+      mocks.controllerKeyboardVisible = true;
       mocks.keyboardVisible = true;
       expect(mocks.backListener?.()).toBe(true);
-      expect(mocks.keyboardDismiss).toHaveBeenCalledOnce();
+      expect(mocks.controllerKeyboardDismiss).toHaveBeenCalledOnce();
       expect(mocks.returnToList).not.toHaveBeenCalled();
 
+      mocks.controllerKeyboardVisible = false;
       mocks.keyboardVisible = false;
       expect(mocks.backListener?.()).toBe(true);
       expect(mocks.returnToList).toHaveBeenCalledWith(mocks.navigation);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("does not freeze Back when legacy Keyboard.isVisible() is stale true while KeyboardController.isVisible() is false", () => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(<GoatBotRouteScreen route={{ params: {} } as never} />);
+      });
+      mocks.keyboardVisible = true;
+      mocks.controllerKeyboardVisible = false;
+      expect(mocks.backListener?.()).toBe(true);
+      expect(mocks.returnToList).toHaveBeenCalledWith(mocks.navigation);
+      expect(mocks.keyboardDismiss).not.toHaveBeenCalled();
     } finally {
       act(() => root.unmount());
     }

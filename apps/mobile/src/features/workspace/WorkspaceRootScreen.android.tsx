@@ -22,6 +22,7 @@ import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area
 import { NativeStackScreenOptions } from "../../native/StackHeader";
 import { HomeRouteScreen } from "../home/deferredHomeRouteScreen";
 import { useAdaptiveWorkspaceLayout } from "../layout/AdaptiveWorkspaceLayout";
+import { WorkspaceEmptyDetail } from "../layout/WorkspaceEmptyDetail";
 import { AccountMenuPopover } from "./AccountMenuPopover";
 import { androidFallbackBackTab } from "./android-workspace-tabs";
 import { ThreadsTabHeader } from "./ThreadsTabHeader";
@@ -74,7 +75,13 @@ export function WorkspaceRootScreen(props: {
   const tab = workspace.state.selectedTab;
   const showsComposer = !workspace.settingsOpen && (tab === "bots" || tab === "threads");
   useConnectionSurfaceTab(tab, workspace.settingsOpen);
-  const shouldPreloadBots = !workspace.settingsOpen && tab !== "bots" && enabled.includes("bots");
+  const { usesMuseDock } = resolveWorkspaceChrome({
+    platform: "android",
+    deviceType: "phone",
+    layout,
+  });
+
+  const shouldPreloadBots = usesMuseDock && !workspace.settingsOpen && tab !== "bots" && enabled.includes("bots");
   // oxlint-disable-next-line goat/react-effect-budget -- warms BotsTabScreen during idle time when a link opened another tab
   useEffect(() => {
     if (!shouldPreloadBots) return;
@@ -93,12 +100,6 @@ export function WorkspaceRootScreen(props: {
     },
   );
 
-  const { usesMuseDock } = resolveWorkspaceChrome({
-    platform: "android",
-    deviceType: "phone",
-    layout,
-  });
-
   if (!usesMuseDock) {
     if (enabled.length === 0) return <View className="flex-1 bg-screen" />;
     return (
@@ -110,7 +111,7 @@ export function WorkspaceRootScreen(props: {
           prewarm={prewarmTabs}
           renderTab={(currentTab) =>
             currentTab === "bots" ? (
-              <DeferredBotsTabScreen onOpenAccountMenu={openAccountMenu} />
+              <WorkspaceEmptyDetail tab="bots" />
             ) : currentTab === "threads" ? (
               <HomeRouteScreen />
             ) : (
