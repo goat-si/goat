@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
 /// Structured RPC refusal carrying the host's canonical `CommandError.reason` alongside its message
 /// so live-view and workspace callers can classify refusals without relying on free-text matching.
@@ -9,9 +12,829 @@ struct LiveStructuredRPCError: Error, LocalizedError, Sendable {
     var errorDescription: String? { message }
 }
 
+// MARK: - RS-6 HostRpcClientHandle Coordinator (`maxPendingPerEnv: 128`, Reconnect Replay & Error Mapping)
+
+/// Replayed or registered stream subscription entry emitted by `HostRpcClientHandle`.
+struct ReplayedHostSubscription: Equatable, Sendable {
+    let subscriptionID: String?
+    let scopeID: String
+    let environmentID: String
+    let topic: String
+    let paramsJSON: String?
+    let cursor: String?
+    let payloadJSON: String?
+}
+
+/// Thread-safe Rust `HostRpcClientHandle` (`LANE-RS-6`) coordinator enforcing fair per-environment
+/// pending RPC quotas (`maxPendingPerEnv: 128`), epoch-fenced socket attachment, reconnect
+/// subscription replay (`replaySubscriptionsForEnvironment`), and redacted `FfiRpcError` mapping.
+final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
+    static let defaultMaxPendingPerEnv: UInt32 = 128
+    static let initialHostScopePrefix = "host-init::"
+    static let threadScopePrefix = "thread::"
+
+    private struct DesiredSubscription: Equatable {
+        let scopeID: String
+        let environmentID: String
+        let topic: String
+        let paramsJSON: String?
+        var cursor: String?
+    }
+
+    let maxPendingPerEnv: UInt32
+    private let lock = NSLock()
+    #if canImport(GoatClientCore)
+    private let ffiHandle: HostRpcClientHandle
+    #endif
+    private var attachmentEpochByEnv: [String: UInt64] = [:]
+    private var activeSocketByEnv: [String: String] = [:]
+    private var revokedEnvs: Set<String> = []
+    private var desiredSubscriptionsByEnv: [String: [DesiredSubscription]] = [:]
+    private var desiredBySubID: [String: DesiredSubscription] = [:]
+    private var pendingRequestIDsByEnv: [String: Set<String>] = [:]
+    private var envByPendingRequestID: [String: String] = [:]
+    private var quotaTokenByExternalRequestID: [String: (environmentID: String, token: String)] = [:]
+    private var nextSeq: UInt64 = 0
+
+    init(maxPendingPerEnv: UInt32 = LiveHostRpcSessionCoordinator.defaultMaxPendingPerEnv) {
+        self.maxPendingPerEnv = max(1, maxPendingPerEnv)
+        #if canImport(GoatClientCore)
+        let defaults = GoatClientCore.defaultRpcSessionConfig()
+        let config = FfiRpcSessionConfig(
+            wireProtocol: .hostWs,
+            maxFrameBytes: defaults.maxFrameBytes,
+            maxPendingRequests: defaults.maxPendingRequests,
+            maxPendingPerEnv: self.maxPendingPerEnv,
+            maxActiveSubscriptions: defaults.maxActiveSubscriptions,
+            defaultTimeoutMs: defaults.defaultTimeoutMs,
+            maxTimeoutMs: defaults.maxTimeoutMs
+        )
+        self.ffiHandle = (try? HostRpcClientHandle.withConfig(config: config)) ?? HostRpcClientHandle()
+        #endif
+    }
+
+    private static func nowMs() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970 * 1000.0))
+    }
+
+    @discardableResult
+    func attachSocket(environmentID: String, socketID: String) throws -> (attachmentEpoch: UInt64, previousSocketID: String?) {
+        try lock.withLock {
+            guard !environmentID.isEmpty, !socketID.isEmpty else {
+                throw GoatCoreError.rpcFailure(message: "Invalid RPC socket attachment parameters.")
+            }
+            revokedEnvs.remove(environmentID)
+            let previousSocket = activeSocketByEnv[environmentID]
+            #if canImport(GoatClientCore)
+            do {
+                let outcome = try ffiHandle.attachSocket(environmentId: environmentID, socketId: socketID)
+                attachmentEpochByEnv[environmentID] = outcome.attachmentEpoch
+                activeSocketByEnv[environmentID] = socketID
+                if previousSocket != socketID {
+                    clearPendingLocked(for: environmentID)
+                }
+                return (outcome.attachmentEpoch, outcome.previousSocket?.socketId ?? previousSocket)
+            } catch let ffiError as FfiRpcError {
+                throw Self.mapFfiRpcError(ffiError)
+            }
+            #else
+            let nextEpoch = (attachmentEpochByEnv[environmentID] ?? 0) &+ 1
+            attachmentEpochByEnv[environmentID] = nextEpoch
+            activeSocketByEnv[environmentID] = socketID
+            if previousSocket != socketID {
+                clearPendingLocked(for: environmentID)
+            }
+            return (nextEpoch, previousSocket)
+            #endif
+        }
+    }
+
+    func beginPendingRequest(
+        environmentID: String,
+        socketID: String,
+        method: String,
+        paramsJSON: String,
+        clientRequestID: String? = nil,
+        timeoutMs: UInt64? = nil
+    ) throws -> String {
+        try lock.withLock {
+            if revokedEnvs.contains(environmentID) {
+                throw GoatCoreError.rpcFailure(message: "Session for this machine expired. Re-pair to reconnect.")
+            }
+            if activeSocketByEnv[environmentID] != socketID {
+                _ = try attachSocketLocked(environmentID: environmentID, socketID: socketID)
+            }
+            let epoch = attachmentEpochByEnv[environmentID] ?? 1
+            #if canImport(GoatClientCore)
+            do {
+                let frame = try ffiHandle.beginRequest(
+                    spec: FfiRpcRequestSpec(
+                        environmentId: environmentID,
+                        method: method,
+                        paramsJson: paramsJSON,
+                        timeoutMs: timeoutMs
+                    ),
+                    socketId: socketID,
+                    attachmentEpoch: epoch,
+                    clientRequestId: clientRequestID,
+                    nowMs: Self.nowMs()
+                )
+                let reqID = frame.requestId ?? "rpc-\(nextSeqLocked())"
+                pendingRequestIDsByEnv[environmentID, default: []].insert(reqID)
+                envByPendingRequestID[reqID] = environmentID
+                return reqID
+            } catch let ffiError as FfiRpcError {
+                throw Self.mapFfiRpcError(ffiError)
+            }
+            #else
+            _ = (method, paramsJSON, clientRequestID, timeoutMs, epoch)
+            let active = pendingRequestIDsByEnv[environmentID] ?? []
+            if active.count >= Int(maxPendingPerEnv) {
+                throw GoatCoreError.rpcFailure(
+                    message: "Host is busy (limit \(maxPendingPerEnv) pending requests). Please retry in a moment."
+                )
+            }
+            let reqID = "rpc-\(nextSeqLocked())"
+            pendingRequestIDsByEnv[environmentID, default: []].insert(reqID)
+            envByPendingRequestID[reqID] = environmentID
+            return reqID
+            #endif
+        }
+    }
+
+    func bindExternalRequestID(_ externalRequestID: String, environmentID: String, quotaToken: String) {
+        lock.withLock {
+            quotaTokenByExternalRequestID[externalRequestID] = (environmentID: environmentID, token: quotaToken)
+        }
+    }
+
+    func completeExternalRequestID(_ externalRequestID: String) {
+        let bound: (environmentID: String, token: String)? = lock.withLock {
+            quotaTokenByExternalRequestID.removeValue(forKey: externalRequestID)
+        }
+        if let bound {
+            completePendingRequest(environmentID: bound.environmentID, requestID: bound.token)
+        }
+    }
+
+    func completePendingRequest(environmentID: String? = nil, requestID: String) {
+        lock.withLock {
+            let env = environmentID ?? envByPendingRequestID[requestID]
+            envByPendingRequestID.removeValue(forKey: requestID)
+            if let env {
+                pendingRequestIDsByEnv[env]?.remove(requestID)
+            }
+            #if canImport(GoatClientCore)
+            _ = try? ffiHandle.cancelRequest(requestId: requestID)
+            #endif
+        }
+    }
+
+    func hasRetainedSubscriptions(for environmentID: String) -> Bool {
+        lock.withLock { !(desiredSubscriptionsByEnv[environmentID]?.isEmpty ?? true) }
+    }
+
+    @discardableResult
+    func registerSubscription(
+        scopeID: String,
+        environmentID: String,
+        socketID: String,
+        topic: String,
+        paramsJSON: String?,
+        cursor: String? = nil
+    ) throws -> ReplayedHostSubscription {
+        try lock.withLock {
+            if activeSocketByEnv[environmentID] != socketID {
+                _ = try attachSocketLocked(environmentID: environmentID, socketID: socketID)
+            }
+            let desired = DesiredSubscription(
+                scopeID: scopeID,
+                environmentID: environmentID,
+                topic: topic,
+                paramsJSON: paramsJSON,
+                cursor: cursor
+            )
+            var list = desiredSubscriptionsByEnv[environmentID] ?? []
+            if let idx = list.firstIndex(where: { $0.scopeID == scopeID && $0.topic == topic && $0.paramsJSON == paramsJSON }) {
+                list[idx].cursor = cursor ?? list[idx].cursor
+            } else {
+                list.append(desired)
+            }
+            desiredSubscriptionsByEnv[environmentID] = list
+
+            let epoch = attachmentEpochByEnv[environmentID] ?? 1
+            #if canImport(GoatClientCore)
+            do {
+                let frame = try ffiHandle.subscribe(
+                    scopeId: scopeID,
+                    socketId: socketID,
+                    attachmentEpoch: epoch,
+                    topic: FfiStreamTopic(environmentId: environmentID, topic: topic, cursor: cursor),
+                    paramsJson: paramsJSON
+                )
+                if let subID = frame.subscriptionId {
+                    desiredBySubID[subID] = desired
+                }
+                return ReplayedHostSubscription(
+                    subscriptionID: frame.subscriptionId,
+                    scopeID: scopeID,
+                    environmentID: environmentID,
+                    topic: topic,
+                    paramsJSON: paramsJSON,
+                    cursor: cursor,
+                    payloadJSON: frame.payloadJson
+                )
+            } catch let ffiError as FfiRpcError {
+                throw Self.mapFfiRpcError(ffiError)
+            }
+            #else
+            let subID = "sub-\(nextSeqLocked())"
+            desiredBySubID[subID] = desired
+            _ = epoch
+            return ReplayedHostSubscription(
+                subscriptionID: subID,
+                scopeID: scopeID,
+                environmentID: environmentID,
+                topic: topic,
+                paramsJSON: paramsJSON,
+                cursor: cursor,
+                payloadJSON: nil
+            )
+            #endif
+        }
+    }
+
+    func replaySubscriptionsForEnvironment(
+        environmentID: String,
+        socketID: String
+    ) throws -> [ReplayedHostSubscription] {
+        try lock.withLock {
+            if activeSocketByEnv[environmentID] != socketID {
+                _ = try attachSocketLocked(environmentID: environmentID, socketID: socketID)
+            }
+            let epoch = attachmentEpochByEnv[environmentID] ?? 1
+            let retained = desiredSubscriptionsByEnv[environmentID] ?? []
+            #if canImport(GoatClientCore)
+            do {
+                let frames = try ffiHandle.replaySubscriptionsForEnvironment(
+                    environmentId: environmentID,
+                    socketId: socketID,
+                    attachmentEpoch: epoch
+                )
+                var out: [ReplayedHostSubscription] = []
+                out.reserveCapacity(max(frames.count, retained.count))
+                for frame in frames {
+                    let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(frame.payloadJson)
+                    let wireTopic = (parsedRoot?["type"] as? String) ?? ""
+                    let wireThreadID = parsedRoot?["threadId"] as? String
+                    let meta = frame.subscriptionId.flatMap { desiredBySubID[$0] }
+                        ?? retained.first(where: { item in
+                            guard item.topic == wireTopic else { return false }
+                            if wireTopic == "subscribe_thread", let wireThreadID {
+                                return item.paramsJSON?.contains(wireThreadID) == true
+                            }
+                            return true
+                        })
+                    if let subID = frame.subscriptionId, let meta {
+                        desiredBySubID[subID] = meta
+                    }
+                    let topic = !wireTopic.isEmpty ? wireTopic : (meta?.topic ?? "")
+                    guard !topic.isEmpty else { continue }
+                    out.append(ReplayedHostSubscription(
+                        subscriptionID: frame.subscriptionId,
+                        scopeID: meta?.scopeID ?? "\(Self.initialHostScopePrefix)\(environmentID)",
+                        environmentID: environmentID,
+                        topic: topic,
+                        paramsJSON: meta?.paramsJSON,
+                        cursor: meta?.cursor,
+                        payloadJSON: frame.payloadJson
+                    ))
+                }
+                return out
+            } catch let ffiError as FfiRpcError {
+                throw Self.mapFfiRpcError(ffiError)
+            }
+            #else
+            _ = epoch
+            return retained.map { item in
+                ReplayedHostSubscription(
+                    subscriptionID: "sub-\(nextSeqLocked())",
+                    scopeID: item.scopeID,
+                    environmentID: item.environmentID,
+                    topic: item.topic,
+                    paramsJSON: item.paramsJSON,
+                    cursor: item.cursor,
+                    payloadJSON: nil
+                )
+            }
+            #endif
+        }
+    }
+
+    func onSocketClosed(environmentID: String, socketID: String, closeCode: UInt16?) {
+        lock.withLock {
+            let epoch = attachmentEpochByEnv[environmentID] ?? 0
+            if closeCode == 4401 {
+                revokedEnvs.insert(environmentID)
+                desiredSubscriptionsByEnv.removeValue(forKey: environmentID)
+            }
+            if activeSocketByEnv[environmentID] == socketID || socketID.isEmpty {
+                activeSocketByEnv.removeValue(forKey: environmentID)
+                clearPendingLocked(for: environmentID)
+            }
+            #if canImport(GoatClientCore)
+            if epoch > 0 {
+                _ = try? ffiHandle.onSocketClosed(
+                    environmentId: environmentID,
+                    socketId: socketID,
+                    attachmentEpoch: epoch,
+                    closeCode: closeCode
+                )
+            }
+            #else
+            _ = epoch
+            #endif
+        }
+    }
+
+    func clearEnvironment(_ environmentID: String) {
+        lock.withLock {
+            let previousSocket = activeSocketByEnv.removeValue(forKey: environmentID)
+            let epoch = attachmentEpochByEnv.removeValue(forKey: environmentID) ?? 0
+            revokedEnvs.remove(environmentID)
+            let scopes = Set((desiredSubscriptionsByEnv.removeValue(forKey: environmentID) ?? []).map(\.scopeID))
+            desiredBySubID = desiredBySubID.filter { $0.value.environmentID != environmentID }
+            clearPendingLocked(for: environmentID)
+            #if canImport(GoatClientCore)
+            for scope in scopes {
+                _ = try? ffiHandle.removeScope(scopeId: scope)
+            }
+            if let previousSocket, epoch > 0 {
+                _ = try? ffiHandle.onSocketClosed(
+                    environmentId: environmentID,
+                    socketId: previousSocket,
+                    attachmentEpoch: epoch,
+                    closeCode: nil
+                )
+            }
+            #else
+            _ = (previousSocket, epoch, scopes)
+            #endif
+        }
+    }
+
+    /// Canonical `RS-6` error mapping preserving structured `errorReason` / `errorCode` while
+    /// preventing raw `FfiRpcError` / `FfiNativeClientError` debug strings from leaking to UI alerts.
+    static func mapRpcError(
+        errorCode: String?,
+        errorReason: String?,
+        message: String?
+    ) -> any Error {
+        let trimmedMessage = sanitizeRpcUserMessage(message)
+        let candidateReason = [errorReason, errorCode]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty && Int($0) == nil }
+        if let candidateReason {
+            return LiveStructuredRPCError(reason: candidateReason, message: trimmedMessage)
+        }
+        return GoatCoreError.rpcFailure(message: trimmedMessage)
+    }
+
+    static func sanitizeRpcUserMessage(_ raw: String?) -> String {
+        let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !trimmed.isEmpty else { return "Host RPC failed." }
+        if trimmed.contains("FfiRpcError") || trimmed.contains("FfiNativeClientError") || trimmed.contains("SubsystemFailed") {
+            let lower = trimmed.lowercased()
+            if lower.contains("capacityexceeded") || lower.contains("outbound queue full") || lower.contains("backpressure") {
+                return "Host connection is busy. Please try again in a moment."
+            }
+            if lower.contains("timeout") {
+                return "Host request timed out. Please try again."
+            }
+            if lower.contains("revoked") || lower.contains("4401") {
+                return "Session expired. Re-pair this machine to reconnect."
+            }
+            return "Host request could not be completed. Please try again."
+        }
+        return trimmed
+    }
+
+    #if canImport(GoatClientCore)
+    static func mapFfiRpcErrorPayload(_ payload: FfiRpcErrorPayload) -> any Error {
+        mapRpcError(
+            errorCode: payload.errorCode,
+            errorReason: payload.errorReason,
+            message: payload.detailMessage
+        )
+    }
+
+    static func mapFfiRpcError(_ error: FfiRpcError) -> any Error {
+        switch error {
+        case .Cancelled:
+            return CancellationError()
+        case .SocketNotAttached(let environmentId):
+            return GoatCoreError.environmentOffline(environmentID: environmentId)
+        case .Revoked:
+            return GoatCoreError.rpcFailure(message: "Session expired. Re-pair this machine to reconnect.")
+        case .Timeout(_, let timeoutMs):
+            return GoatCoreError.rpcFailure(message: "Host request timed out after \(timeoutMs)ms.")
+        case .CapacityExceeded(_, let limit):
+            return GoatCoreError.rpcFailure(message: "Host is busy (limit \(limit) pending requests). Please retry in a moment.")
+        case .PayloadTooLarge:
+            return GoatCoreError.rpcFailure(message: "Request payload exceeds host frame size limit.")
+        case .HostError(_, _, let reason):
+            return mapRpcError(errorCode: nil, errorReason: nil, message: reason)
+        case .InvalidRequest(let reason), .MalformedFrame(let reason), .Conflict(let reason), .Internal(let reason):
+            return GoatCoreError.rpcFailure(message: sanitizeRpcUserMessage(reason))
+        case .Poisoned:
+            return GoatCoreError.rpcFailure(message: "Host connection reset. Reconnecting now.")
+        }
+    }
+    #endif
+
+    private func attachSocketLocked(environmentID: String, socketID: String) throws -> UInt64 {
+        #if canImport(GoatClientCore)
+        do {
+            let outcome = try ffiHandle.attachSocket(environmentId: environmentID, socketId: socketID)
+            attachmentEpochByEnv[environmentID] = outcome.attachmentEpoch
+            activeSocketByEnv[environmentID] = socketID
+            return outcome.attachmentEpoch
+        } catch let ffiError as FfiRpcError {
+            throw Self.mapFfiRpcError(ffiError)
+        }
+        #else
+        let nextEpoch = (attachmentEpochByEnv[environmentID] ?? 0) &+ 1
+        attachmentEpochByEnv[environmentID] = nextEpoch
+        activeSocketByEnv[environmentID] = socketID
+        return nextEpoch
+        #endif
+    }
+
+    private func clearPendingLocked(for environmentID: String) {
+        if let pending = pendingRequestIDsByEnv.removeValue(forKey: environmentID) {
+            for reqID in pending {
+                envByPendingRequestID.removeValue(forKey: reqID)
+            }
+        }
+        quotaTokenByExternalRequestID = quotaTokenByExternalRequestID.filter { $0.value.environmentID != environmentID }
+    }
+
+    private func nextSeqLocked() -> UInt64 {
+        nextSeq &+= 1
+        return nextSeq
+    }
+}
+
+// MARK: - RS-9 Mobile Wire Routing Bridge (`mobile_wire_ffi`)
+
+enum MobileWireRoutingError: Error, Equatable, Sendable {
+    case invalidHostEnvironmentID
+    case conflatedPenNodeID
+    case invalidPenNodeID
+    case invalidMachineName
+    case invalidPoolOwner(reason: String)
+    case poolOwnerNotReady(phase: String)
+    case invalidRoutePath
+    case noReachableTransport
+    case routeNotProxyable
+}
+
+struct MobileWirePairedHost: Equatable, Sendable {
+    let environmentID: String
+    let penNodeID: String?
+    let displayName: String?
+}
+
+struct MobileWirePoolOwnerView: Equatable, Sendable {
+    let v: UInt32
+    let clusterID: String
+    let nodeID: String
+    let generation: UInt64
+    let rosterRevision: UInt64
+    let phase: String
+    let hubManaged: Bool
+    let rosterBotIDs: [String]
+}
+
+struct MobileWireExpectedPoolOwner: Equatable, Sendable {
+    let clusterID: String
+    let nodeID: String
+    let generation: UInt64
+    let rosterRevision: UInt64
+    let wireJSON: String
+}
+
+struct MobileWirePenHttpTarget: Equatable, Sendable {
+    let transportEnvID: String
+    let resolvedPath: String
+    let machineQueryNodeID: String?
+    let isRelayed: Bool
+}
+
+/// Thin Swift facade over Rust `LANE-RS-9` `mobile_wire_ffi` routing exports
+/// (`wire_resolve_machine_ref`, `wire_resolve_expected_pool_owner`, `wire_resolve_pen_http_target`,
+/// `wire_resolve_pen_relays`, and ID-space validators).
+enum MobileWireRoutingBridge {
+    static func isValidPenNodeID(_ raw: String) -> Bool {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.wireIsValidPenNodeId(raw: raw)
+        #else
+        let bytes = raw.utf8
+        guard bytes.count == 26 else { return false }
+        return bytes.allSatisfy { ($0 >= 0x61 && $0 <= 0x7A) || ($0 >= 0x32 && $0 <= 0x37) }
+        #endif
+    }
+
+    static func isValidHostEnvironmentID(_ raw: String) -> Bool {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.wireIsValidHostEnvironmentId(raw: raw)
+        #else
+        let bytes = Array(raw.utf8)
+        guard !bytes.isEmpty, bytes.count <= 256, !isValidPenNodeID(raw) else { return false }
+        for (idx, b) in bytes.enumerated() {
+            let isAlnum = (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
+            let isSep = idx > 0 && (b == 0x2E || b == 0x5F || b == 0x2D)
+            if !isAlnum && !isSep { return false }
+        }
+        return true
+        #endif
+    }
+
+    static func resolveWireMachineRef(
+        targetEnvID: String,
+        pairedHosts: [MobileWirePairedHost]
+    ) throws -> RemoteMachineWireTarget {
+        #if canImport(GoatClientCore)
+        do {
+            let ffiHosts = pairedHosts.map {
+                FfiWirePairedHost(environmentId: $0.environmentID, penNodeId: $0.penNodeID, displayName: $0.displayName)
+            }
+            let ref = try GoatClientCore.wireResolveMachineRef(targetEnvId: targetEnvID, pairedHosts: ffiHosts)
+            return RemoteMachineWireTarget(nodeID: ref.nodeId, name: ref.name)
+        } catch let err as FfiMobileWireError {
+            throw mapWireError(err)
+        }
+        #else
+        let trimmed = targetEnvID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isValidPenNodeID(trimmed) { throw MobileWireRoutingError.conflatedPenNodeID }
+        guard isValidHostEnvironmentID(trimmed) else { throw MobileWireRoutingError.invalidHostEnvironmentID }
+        let display = pairedHosts.first(where: { $0.environmentID.trimmingCharacters(in: .whitespacesAndNewlines) == trimmed })?
+            .displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = (display?.isEmpty == false) ? display! : trimmed
+        return RemoteMachineWireTarget(nodeID: trimmed, name: name)
+        #endif
+    }
+
+    static func resolveExpectedPoolOwner(
+        targetEnvID: String,
+        threadKind: String,
+        botID: String? = nil,
+        poolOwner: MobileWirePoolOwnerView?
+    ) throws -> MobileWireExpectedPoolOwner? {
+        #if canImport(GoatClientCore)
+        do {
+            let ffiOwner = poolOwner.map {
+                FfiWirePoolOwnerView(
+                    v: $0.v,
+                    clusterId: $0.clusterID,
+                    nodeId: $0.nodeID,
+                    generation: $0.generation,
+                    rosterRevision: $0.rosterRevision,
+                    phase: $0.phase,
+                    hubManaged: $0.hubManaged,
+                    rosterBotIds: $0.rosterBotIDs
+                )
+            }
+            guard let resolved = try GoatClientCore.wireResolveExpectedPoolOwner(
+                targetEnvId: targetEnvID,
+                threadKind: threadKind,
+                botId: botID,
+                poolOwner: ffiOwner
+            ) else {
+                return nil
+            }
+            return MobileWireExpectedPoolOwner(
+                clusterID: resolved.clusterId,
+                nodeID: resolved.nodeId,
+                generation: resolved.generation,
+                rosterRevision: resolved.rosterRevision,
+                wireJSON: resolved.wireJson
+            )
+        } catch let err as FfiMobileWireError {
+            throw mapWireError(err)
+        }
+        #else
+        let target = targetEnvID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isValidPenNodeID(target) { throw MobileWireRoutingError.conflatedPenNodeID }
+        guard isValidHostEnvironmentID(target) else { throw MobileWireRoutingError.invalidHostEnvironmentID }
+        guard threadKind.trimmingCharacters(in: .whitespacesAndNewlines) == "bot",
+              let owner = poolOwner, owner.hubManaged else {
+            return nil
+        }
+        let ownerNode = owner.nodeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isValidPenNodeID(ownerNode) { throw MobileWireRoutingError.conflatedPenNodeID }
+        guard isValidHostEnvironmentID(ownerNode) else { throw MobileWireRoutingError.invalidHostEnvironmentID }
+        let clusterID = owner.clusterID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isValidHostEnvironmentID(clusterID) else {
+            throw MobileWireRoutingError.invalidPoolOwner(reason: "invalid clusterId")
+        }
+        guard owner.v == 1 else {
+            throw MobileWireRoutingError.invalidPoolOwner(reason: "unsupported pool owner version \(owner.v)")
+        }
+        guard owner.generation > 0, owner.rosterRevision > 0 else {
+            throw MobileWireRoutingError.invalidPoolOwner(reason: "generation and rosterRevision must be >= 1")
+        }
+        guard ownerNode == target else { return nil }
+        let phase = owner.phase.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard phase == "ready" else { throw MobileWireRoutingError.poolOwnerNotReady(phase: phase) }
+        if let botID = botID?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !botID.isEmpty,
+           !owner.rosterBotIDs.isEmpty,
+           !owner.rosterBotIDs.contains(botID) {
+            return nil
+        }
+        let wireJSON = LiveGoatCoreClientProjections.encodeJSON([
+            "clusterId": clusterID,
+            "nodeId": ownerNode,
+            "generation": String(owner.generation),
+            "rosterRevision": String(owner.rosterRevision),
+        ])
+        return MobileWireExpectedPoolOwner(
+            clusterID: clusterID,
+            nodeID: ownerNode,
+            generation: owner.generation,
+            rosterRevision: owner.rosterRevision,
+            wireJSON: wireJSON
+        )
+        #endif
+    }
+
+    static func resolvePenHttpTarget(
+        targetEnvID: String,
+        routePath: String,
+        pairedHosts: [MobileWirePairedHost],
+        fleetHub: String?
+    ) throws -> MobileWirePenHttpTarget {
+        #if canImport(GoatClientCore)
+        do {
+            let ffiHosts = pairedHosts.map {
+                FfiWirePairedHost(environmentId: $0.environmentID, penNodeId: $0.penNodeID, displayName: $0.displayName)
+            }
+            let target = try GoatClientCore.wireResolvePenHttpTarget(
+                targetEnvId: targetEnvID,
+                routePath: routePath,
+                pairedHosts: ffiHosts,
+                fleetHub: fleetHub
+            )
+            return MobileWirePenHttpTarget(
+                transportEnvID: target.transportEnvId,
+                resolvedPath: target.resolvedPath,
+                machineQueryNodeID: target.machineQueryNodeId,
+                isRelayed: target.isRelayed
+            )
+        } catch let err as FfiMobileWireError {
+            throw mapWireError(err)
+        }
+        #else
+        let target = targetEnvID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if isValidPenNodeID(target) { throw MobileWireRoutingError.conflatedPenNodeID }
+        guard isValidHostEnvironmentID(target) else { throw MobileWireRoutingError.invalidHostEnvironmentID }
+        guard routePath.hasPrefix("/"),
+              !routePath.contains("://"),
+              !routePath.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            throw MobileWireRoutingError.invalidRoutePath
+        }
+        if pairedHosts.contains(where: { $0.environmentID.trimmingCharacters(in: .whitespacesAndNewlines) == target }) {
+            return MobileWirePenHttpTarget(
+                transportEnvID: target,
+                resolvedPath: routePath,
+                machineQueryNodeID: nil,
+                isRelayed: false
+            )
+        }
+        guard let rawHub = fleetHub?.trimmingCharacters(in: .whitespacesAndNewlines), !rawHub.isEmpty else {
+            throw MobileWireRoutingError.noReachableTransport
+        }
+        if isValidPenNodeID(rawHub) { throw MobileWireRoutingError.conflatedPenNodeID }
+        guard isValidHostEnvironmentID(rawHub) else { throw MobileWireRoutingError.invalidHostEnvironmentID }
+        if rawHub == target {
+            return MobileWirePenHttpTarget(
+                transportEnvID: rawHub,
+                resolvedPath: routePath,
+                machineQueryNodeID: nil,
+                isRelayed: false
+            )
+        }
+        let pathOnly = String(routePath.split(separator: "?", maxSplits: 1).first ?? Substring(routePath))
+        let segments = pathOnly.split(separator: "/").map(String.init)
+        let proxyable = (segments.count == 4 && segments[0] == "api" && segments[1] == "bots" && segments[2] == "avatars")
+            || (segments.count == 3 && segments[0] == "api" && segments[1] == "media-gen" && (segments[2] == "generate-image" || segments[2] == "library"))
+            || (segments.count == 4 && segments[0] == "api" && segments[1] == "media-gen" && segments[2] == "file")
+            || (segments.count >= 3 && segments[0] == "api" && segments[1] == "bots" && segments[2] == "connectors")
+        guard proxyable else { throw MobileWireRoutingError.routeNotProxyable }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_.~"))
+        let encoded = target.addingPercentEncoding(withAllowedCharacters: allowed) ?? target
+        let parts = routePath.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+        let beforeFrag = String(parts[0])
+        let fragSuffix = parts.count > 1 ? "#\(parts[1])" : ""
+        let resolved: String
+        if let qIdx = beforeFrag.firstIndex(of: "?") {
+            let base = String(beforeFrag[..<qIdx])
+            let query = String(beforeFrag[beforeFrag.index(after: qIdx)...])
+            let kept = query.split(separator: "&").filter { !$0.isEmpty && $0.split(separator: "=", maxSplits: 1).first != "machine" }.map(String.init)
+            resolved = kept.isEmpty ? "\(base)?machine=\(encoded)" : "\(base)?\((kept + ["machine=\(encoded)"]).joined(separator: "&"))"
+        } else {
+            resolved = "\(beforeFrag)?machine=\(encoded)"
+        }
+        return MobileWirePenHttpTarget(
+            transportEnvID: rawHub,
+            resolvedPath: resolved + fragSuffix,
+            machineQueryNodeID: target,
+            isRelayed: true
+        )
+        #endif
+    }
+
+    static func resolvePenRelays(
+        relays: [String],
+        directEndpoints: [String],
+        defaultRelays: [String]
+    ) -> [String] {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.wireResolvePenRelays(
+            relays: relays,
+            directEndpoints: directEndpoints,
+            defaultRelays: defaultRelays
+        )
+        #else
+        let clean: ([String]) -> [String] = { items in
+            items.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        let explicit = clean(relays)
+        if !explicit.isEmpty { return explicit }
+        if directEndpoints.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
+            return []
+        }
+        return clean(defaultRelays)
+        #endif
+    }
+
+    #if canImport(GoatClientCore)
+    private static func mapWireError(_ error: FfiMobileWireError) -> MobileWireRoutingError {
+        switch error {
+        case .InvalidHostEnvironmentId: return .invalidHostEnvironmentID
+        case .ConflatedPenNodeId: return .conflatedPenNodeID
+        case .InvalidPenNodeId: return .invalidPenNodeID
+        case .InvalidMachineName: return .invalidMachineName
+        case .InvalidPoolOwner(let reason): return .invalidPoolOwner(reason: reason)
+        case .PoolOwnerNotReady(let phase): return .poolOwnerNotReady(phase: phase)
+        case .InvalidRoutePath: return .invalidRoutePath
+        case .NoReachableTransport: return .noReachableTransport
+        case .RouteNotProxyable: return .routeNotProxyable
+        default: return .invalidHostEnvironmentID
+        }
+    }
+    #endif
+}
+
 /// Transport, RPC continuation lifecycle, zero-ping-pong wake/drain loop, and snapshot helpers
 /// for `LiveGoatCoreClient`.
 extension LiveGoatCoreClient {
+    private static func unwrapStructuredRPCError(_ error: any Error, preserveStructuredReason: Bool) -> any Error {
+        if let structured = error as? LiveStructuredRPCError, !preserveStructuredReason {
+            return GoatCoreError.rpcFailure(message: structured.message)
+        }
+        return error
+    }
+
+    func pairedWireHostsSnapshot() -> [MobileWirePairedHost] {
+        lock.withLock {
+            machineOrder.compactMap { envID -> MobileWirePairedHost? in
+                guard let rec = pairedMachines[envID] else { return nil }
+                return MobileWirePairedHost(
+                    environmentID: rec.environmentID,
+                    penNodeID: rec.nodeID.isEmpty ? nil : rec.nodeID,
+                    displayName: frames.hostLabel(for: envID) ?? rec.displayName
+                )
+            }
+        }
+    }
+
+    func resolveWireMachineRef(targetEnvID: String) throws -> RemoteMachineWireTarget {
+        try MobileWireRoutingBridge.resolveWireMachineRef(
+            targetEnvID: targetEnvID,
+            pairedHosts: pairedWireHostsSnapshot()
+        )
+    }
+
+    func resolvePenHttpTarget(targetEnvID: String, routePath: String, fleetHub: String? = nil) throws -> MobileWirePenHttpTarget {
+        try MobileWireRoutingBridge.resolvePenHttpTarget(
+            targetEnvID: targetEnvID,
+            routePath: routePath,
+            pairedHosts: pairedWireHostsSnapshot(),
+            fleetHub: fleetHub
+        )
+    }
     func performCanonicalRPCWithStructuredError(
         environmentID: String,
         method: String,
@@ -151,6 +974,16 @@ extension LiveGoatCoreClient {
             )
         }
 
+        let quotaToken = try frames.rpcSession.beginPendingRequest(
+            environmentID: environmentID,
+            socketID: socketID,
+            method: method,
+            paramsJSON: paramsJSON,
+            clientRequestID: clientRequestID,
+            timeoutMs: timeoutMs
+        )
+        defer { frames.rpcSession.completePendingRequest(environmentID: environmentID, requestID: quotaToken) }
+
         let requestID = try bridge.sendRpcRequest(
             socketID: socketID,
             environmentID: environmentID,
@@ -164,7 +997,6 @@ extension LiveGoatCoreClient {
             do {
                 try await Task.sleep(nanoseconds: timeoutMs * 1_000_000)
             } catch {
-                // Task cancelled on normal completion: exit cleanly without touching pending/early caches.
                 return
             }
             self?.bridge.cancelRpcRequest(requestID: requestID)
@@ -205,8 +1037,8 @@ extension LiveGoatCoreClient {
                 self?.bridge.cancelRpcRequest(requestID: requestID)
                 self?.resolvePendingRPCOnly(requestID: requestID, result: .failure(CancellationError()))
             }
-        } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
-            throw GoatCoreError.rpcFailure(message: err.message)
+        } catch {
+            throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
         }
     }
 
@@ -252,7 +1084,17 @@ extension LiveGoatCoreClient {
 
         if isLeader {
             // Never call `bridge.sendRpcRequest` while holding `self.lock` (avoids lock-order inversion).
+            var quotaToken: String?
             do {
+                let token = try frames.rpcSession.beginPendingRequest(
+                    environmentID: key.environmentID,
+                    socketID: key.socketID,
+                    method: key.method,
+                    paramsJSON: paramsJSON,
+                    clientRequestID: clientRequestID,
+                    timeoutMs: sendTimeoutMs
+                )
+                quotaToken = token
                 let requestID = try bridge.sendRpcRequest(
                     socketID: key.socketID,
                     environmentID: key.environmentID,
@@ -261,6 +1103,8 @@ extension LiveGoatCoreClient {
                     clientRequestID: clientRequestID,
                     timeoutMs: sendTimeoutMs
                 )
+                frames.rpcSession.bindExternalRequestID(requestID, environmentID: key.environmentID, quotaToken: token)
+                quotaToken = nil
                 enum LeaderOutcome {
                     case attached
                     case immediate(Result<String?, any Error>, [CheckedContinuation<String?, any Error>], cancelRequestID: String?)
@@ -290,6 +1134,7 @@ extension LiveGoatCoreClient {
                     return .attached
                 }
                 if case .immediate(let result, let joinedWaiters, let cancelReqID) = outcome {
+                    frames.rpcSession.completeExternalRequestID(requestID)
                     if let cancelReqID {
                         bridge.cancelRpcRequest(requestID: cancelReqID)
                     }
@@ -300,13 +1145,13 @@ extension LiveGoatCoreClient {
                     case .success(let value):
                         return value
                     case .failure(let err):
-                        if let structured = err as? LiveStructuredRPCError, !preserveStructuredReason {
-                            throw GoatCoreError.rpcFailure(message: structured.message)
-                        }
-                        throw err
+                        throw Self.unwrapStructuredRPCError(err, preserveStructuredReason: preserveStructuredReason)
                     }
                 }
             } catch {
+                if let quotaToken {
+                    frames.rpcSession.completePendingRequest(environmentID: key.environmentID, requestID: quotaToken)
+                }
                 let joinedWaiters: [CheckedContinuation<String?, any Error>] = lock.withLock {
                     flight.pendingRegistrations = max(0, flight.pendingRegistrations - 1)
                     return finishSharedFlightLocked(flight, result: .failure(error))
@@ -314,10 +1159,7 @@ extension LiveGoatCoreClient {
                 for cont in joinedWaiters {
                     cont.resume(throwing: error)
                 }
-                if let structured = error as? LiveStructuredRPCError, !preserveStructuredReason {
-                    throw GoatCoreError.rpcFailure(message: structured.message)
-                }
-                throw error
+                throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
             }
         }
 
@@ -362,6 +1204,7 @@ extension LiveGoatCoreClient {
                         return (nil, nil)
                     }
                     if let cancelRequestID {
+                        frames.rpcSession.completeExternalRequestID(cancelRequestID)
                         bridge.cancelRpcRequest(requestID: cancelRequestID)
                     }
                     if let immediateResult {
@@ -371,8 +1214,8 @@ extension LiveGoatCoreClient {
             } onCancel: { [weak self] in
                 self?.cancelSingleFlightWaiter(flight: flight, waiterID: waiterID, error: CancellationError())
             }
-        } catch let err as LiveStructuredRPCError where !preserveStructuredReason {
-            throw GoatCoreError.rpcFailure(message: err.message)
+        } catch {
+            throw Self.unwrapStructuredRPCError(error, preserveStructuredReason: preserveStructuredReason)
         }
     }
 
@@ -394,6 +1237,7 @@ extension LiveGoatCoreClient {
             return (cont, reqToCancel)
         }
         if let cancelRequestID {
+            frames.rpcSession.completeExternalRequestID(cancelRequestID)
             bridge.cancelRpcRequest(requestID: cancelRequestID)
         }
         continuation?.resume(throwing: error)
@@ -425,11 +1269,16 @@ extension LiveGoatCoreClient {
             socketGenerationByEnv[machine.environmentID] = next
             return next
         }
+        let resolvedRelays = MobileWireRoutingBridge.resolvePenRelays(
+            relays: machine.relays,
+            directEndpoints: machine.direct,
+            defaultRelays: bridge.compiledRelays()
+        )
         let req = LiveGoatCoreClientPairing.openSocketRequest(
             for: machine,
             generation: gen,
             localNoiseKeyB64: phoneIdentity.noiseKeyB64,
-            compiledRelays: bridge.compiledRelays()
+            compiledRelays: resolvedRelays
         )
         let replacedPendingSocket = lock.withLock { () -> String? in
             reconnectWorkItemByEnv.removeValue(forKey: machine.environmentID)?.cancel()
@@ -461,71 +1310,89 @@ extension LiveGoatCoreClient {
         }
     }
 
+    private static let initialHostSubscriptionTopics: [(topic: String, paramsJSON: String?)] = [
+        ("subscribe_cards", LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])),
+        ("subscribe_projects", nil),
+        ("subscribe_providers", nil),
+        ("subscribe_inbox", nil),
+        ("subscribe_fleet", nil),
+        ("subscribe_fleet_summary", nil),
+        ("subscribe_host_status", nil),
+        ("subscribe_settings", nil),
+    ]
+
+    /// Registers initial host topics (first connect) or replays all retained host + thread
+    /// subscriptions via Rust `HostRpcClientHandle.replaySubscriptionsForEnvironment` (reconnect).
     func emitInitialHostSubscriptions(environmentID: String, socketID: String) {
-        let topics = [
-            "subscribe_cards",
-            "subscribe_projects",
-            "subscribe_providers",
-            "subscribe_inbox",
-            "subscribe_fleet",
-            "subscribe_fleet_summary",
-            "subscribe_host_status",
-            "subscribe_settings",
-        ]
-        var failedTopics: [String] = []
-        for topic in topics {
-            // RN `connection.ts:176`: `subscribe_cards` must include `includeRemote: true` so relayed
-            // remote-machine cards stream live (older hosts ignore it and still serve local cards).
-            let paramsJSON: String? = (topic == "subscribe_cards")
-                ? LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])
-                : nil
-            do {
-                try bridge.subscribeTopic(
-                    socketID: socketID,
+        let toDispatch: [(topic: String, paramsJSON: String?, cursor: String?)]
+        if frames.rpcSession.hasRetainedSubscriptions(for: environmentID),
+           let replayed = try? frames.rpcSession.replaySubscriptionsForEnvironment(
+               environmentID: environmentID,
+               socketID: socketID
+           ),
+           !replayed.isEmpty {
+            toDispatch = replayed.map { ($0.topic, $0.paramsJSON, $0.cursor) }
+        } else {
+            let scopeID = "\(LiveHostRpcSessionCoordinator.initialHostScopePrefix)\(environmentID)"
+            toDispatch = Self.initialHostSubscriptionTopics.map { entry in
+                _ = try? frames.rpcSession.registerSubscription(
+                    scopeID: scopeID,
                     environmentID: environmentID,
-                    topic: topic,
-                    paramsJSON: paramsJSON,
+                    socketID: socketID,
+                    topic: entry.topic,
+                    paramsJSON: entry.paramsJSON,
                     cursor: nil
                 )
-            } catch {
-                failedTopics.append(topic)
+                return (entry.topic, entry.paramsJSON, nil)
             }
         }
         sendCurrentClientPresence(socketID: socketID)
-        if !failedTopics.isEmpty {
+        let failed = dispatchSubscriptionBatch(toDispatch, environmentID: environmentID, socketID: socketID)
+        if !failed.isEmpty {
             let delays = lock.withLock { subscriptionRetryDelaysNs }
             Task.detached(priority: .utility) { [weak self] in
                 guard let self else { return }
-                var remaining = failedTopics
+                var remaining = failed
                 for delayNs in delays {
                     guard !remaining.isEmpty, self.isCurrentSocket(environmentID: environmentID, socketID: socketID) else {
                         return
                     }
-                    if delayNs > 0 {
-                        try? await Task.sleep(nanoseconds: delayNs)
-                    }
+                    if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
                     guard self.isCurrentSocket(environmentID: environmentID, socketID: socketID) else { return }
-                    var stillFailed: [String] = []
-                    for topic in remaining {
-                        let paramsJSON: String? = (topic == "subscribe_cards")
-                            ? LiveGoatCoreClientProjections.encodeJSON(["includeRemote": true])
-                            : nil
-                        do {
-                            try self.bridge.subscribeTopic(
-                                socketID: socketID,
-                                environmentID: environmentID,
-                                topic: topic,
-                                paramsJSON: paramsJSON,
-                                cursor: nil
-                            )
-                        } catch {
-                            stillFailed.append(topic)
-                        }
-                    }
-                    remaining = stillFailed
+                    remaining = self.dispatchSubscriptionBatch(remaining, environmentID: environmentID, socketID: socketID)
                 }
             }
         }
+    }
+
+    private func dispatchSubscriptionBatch(
+        _ entries: [(topic: String, paramsJSON: String?, cursor: String?)],
+        environmentID: String,
+        socketID: String
+    ) -> [(topic: String, paramsJSON: String?, cursor: String?)] {
+        var failed: [(topic: String, paramsJSON: String?, cursor: String?)] = []
+        for entry in entries {
+            do {
+                try bridge.subscribeTopic(
+                    socketID: socketID,
+                    environmentID: environmentID,
+                    topic: entry.topic,
+                    paramsJSON: entry.paramsJSON,
+                    cursor: entry.cursor
+                )
+                if entry.topic == "subscribe_thread",
+                   let params = entry.paramsJSON,
+                   let obj = LiveGoatCoreClientProjections.parseJSONObject(params),
+                   let rawThreadID = obj["threadId"] as? String {
+                    let remoteNode = (obj["machine"] as? [String: Any])?["nodeId"] as? String
+                    let key = (remoteNode?.isEmpty == false) ? "\(remoteNode!)::\(rawThreadID)" : rawThreadID
+                    lock.withLock { _ = subscribedThreadsByEnv[environmentID, default: []].insert(key) }
+                }
+            } catch {
+                failed.append(entry)
+            }
+        }
+        return failed
     }
 
     func notifyWorkspaceChanged() {
@@ -632,40 +1499,41 @@ extension LiveGoatCoreClient {
         )
     }
 
-    func handlePhoneHelloConnected(environmentID: String, socketID: String) {
-        let becameConnected = lock.withLock { () -> String? in
-            let resolvedSocket = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
-            guard let resolvedSocket, !resolvedSocket.isEmpty else {
+    /// Shared socket-promotion path for both `socketStateChanged("connected")` and `phone_hello`.
+    /// Attaches the socket in Rust `HostRpcClientHandle`, replays retained subscriptions, and
+    /// ensures any newly focused thread is subscribed.
+    @discardableResult
+    private func promoteConnectedSocket(environmentID: String, socketID: String) -> Bool {
+        let resolvedSocket: String? = lock.withLock {
+            let candidate = socketID.isEmpty ? (socketIDByEnv[environmentID] ?? pendingSocketIDByEnv[environmentID]) : socketID
+            guard let candidate, !candidate.isEmpty else {
                 connectionStatusByEnv[environmentID] = .online
                 return nil
             }
-            if pendingSocketIDByEnv[environmentID] == resolvedSocket {
+            if pendingSocketIDByEnv[environmentID] == candidate {
                 pendingSocketIDByEnv.removeValue(forKey: environmentID)
             }
             let previous = socketIDByEnv[environmentID]
-            socketIDByEnv[environmentID] = resolvedSocket
+            socketIDByEnv[environmentID] = candidate
             connectionStatusByEnv[environmentID] = .online
             reconnectWorkItemByEnv.removeValue(forKey: environmentID)?.cancel()
             reconnectTokenByEnv.removeValue(forKey: environmentID)
             reconnectAttemptByEnv.removeValue(forKey: environmentID)
             revokedEnvIDs.remove(environmentID)
-            if previous != resolvedSocket {
-                subscribedThreadsByEnv.removeValue(forKey: environmentID)
-                return resolvedSocket
-            }
-            return nil
+            guard previous != candidate else { return nil }
+            subscribedThreadsByEnv.removeValue(forKey: environmentID)
+            return candidate
         }
-        if let sock = becameConnected {
-            emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
-            resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
-            refreshBotsAsync(environmentID: environmentID)
-        }
+        guard let sock = resolvedSocket else { return false }
+        _ = try? frames.rpcSession.attachSocket(environmentID: environmentID, socketID: sock)
+        emitInitialHostSubscriptions(environmentID: environmentID, socketID: sock)
+        resubscribeFocusedThreadIfNeeded(environmentID: environmentID)
+        _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
+        return true
     }
 
-    private func refreshBotsAsync(environmentID: String) {
-        // Route through the shared c533cc7356 cap-3 / 10s guard so 21-host connects never launch
-        // 21 concurrent `list_bots` RPCs.
-        _ = enqueueBotHydration(envIDs: [environmentID], fromConnect: true)
+    func handlePhoneHelloConnected(environmentID: String, socketID: String) {
+        _ = promoteConnectedSocket(environmentID: environmentID, socketID: socketID)
     }
 
     func resubscribeFocusedThreadIfNeeded(environmentID: String) {
@@ -723,6 +1591,14 @@ extension LiveGoatCoreClient {
                 payload["machine"] = remoteMachineWire
             }
             let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+            _ = try? frames.rpcSession.registerSubscription(
+                scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(environmentID)::\(subscriptionKey)",
+                environmentID: environmentID,
+                socketID: socketID,
+                topic: "subscribe_thread",
+                paramsJSON: params,
+                cursor: nil
+            )
             try? bridge.subscribeTopic(
                 socketID: socketID,
                 environmentID: environmentID,
@@ -804,49 +1680,25 @@ extension LiveGoatCoreClient {
             if ok {
                 deliverRPCResponse(requestID: requestID, result: .success(resultJSON))
             } else {
-                let message = errorMessage ?? "Host RPC failed."
-                let trimmedCode = errorCode?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let structuredReason: String? = (!trimmedCode.isEmpty && Int(trimmedCode) == nil) ? trimmedCode : nil
-                if let structuredReason {
-                    deliverRPCResponse(
-                        requestID: requestID,
-                        result: .failure(LiveStructuredRPCError(reason: structuredReason, message: message))
+                deliverRPCResponse(
+                    requestID: requestID,
+                    result: .failure(
+                        LiveHostRpcSessionCoordinator.mapRpcError(
+                            errorCode: errorCode,
+                            errorReason: nil,
+                            message: errorMessage
+                        )
                     )
-                } else {
-                    deliverRPCResponse(
-                        requestID: requestID,
-                        result: .failure(GoatCoreError.rpcFailure(message: message))
-                    )
-                }
+                )
             }
         case .socketStateChanged(let envID, let socketID, let state, let detail):
             let lower = state.lowercased()
             if lower == "connected" || lower == "open" {
-                let becameConnected = lock.withLock { () -> Bool in
-                    if pendingSocketIDByEnv[envID] == socketID {
-                        pendingSocketIDByEnv.removeValue(forKey: envID)
-                    }
-                    let previous = socketIDByEnv[envID]
-                    socketIDByEnv[envID] = socketID
-                    connectionStatusByEnv[envID] = .online
-                    reconnectWorkItemByEnv.removeValue(forKey: envID)?.cancel()
-                    reconnectTokenByEnv.removeValue(forKey: envID)
-                    reconnectAttemptByEnv.removeValue(forKey: envID)
-                    revokedEnvIDs.remove(envID)
-                    if previous != socketID {
-                        subscribedThreadsByEnv.removeValue(forKey: envID)
-                        return true
-                    }
-                    return false
-                }
-                if becameConnected {
-                    emitInitialHostSubscriptions(environmentID: envID, socketID: socketID)
-                    resubscribeFocusedThreadIfNeeded(environmentID: envID)
-                    refreshBotsAsync(environmentID: envID)
-                }
+                promoteConnectedSocket(environmentID: envID, socketID: socketID)
                 notifyWorkspaceChanged()
             } else {
                 let isRevoked = (detail ?? "").contains("4401")
+                let closeCode: UInt16? = isRevoked ? 4401 : detail.flatMap(UInt16.init)
                 let (wasActive, wasPending, shouldRetry) = lock.withLock { () -> (Bool, Bool, Bool) in
                     let activeMatch = (socketIDByEnv[envID] == socketID || socketID.isEmpty)
                     let pendingMatch = (pendingSocketIDByEnv[envID] == socketID)
@@ -870,6 +1722,7 @@ extension LiveGoatCoreClient {
                     }
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
+                frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
                 if wasActive {
                     lock.withLock {
                         _ = cachedUsageLedgerByEnv.removeValue(forKey: envID)
@@ -913,6 +1766,7 @@ extension LiveGoatCoreClient {
 
     /// Delivers a real Rust drain response, caching into bounded `earlyRPCResponses` if it arrived pre-registration.
     func deliverRPCResponse(requestID: String, result: Result<String?, any Error>) {
+        frames.rpcSession.completeExternalRequestID(requestID)
         let continuations: [CheckedContinuation<String?, any Error>] = lock.withLock {
             if let entry = pendingRPCs.removeValue(forKey: requestID) {
                 return [entry.continuation]
@@ -1210,26 +2064,14 @@ extension LiveGoatCoreClient {
         // hydrate cached bot roster summaries from `NativeHotShellSnapshot` so BotsTab never blanks
         // while 0/21 sockets are still connecting. Once a connected host returns an authoritative
         // `bots_snapshot` OR `list_bots` response (even if empty `{"bots":[]}`), never resurrect cached bots.
-        if let cachedBots = hotShell?.bots, !cachedBots.isEmpty {
-            let coveredMachines = Set(bots.map(\.machineID))
-            let knownMachineIDs = Set(machines.map(\.id))
-            var seenBotIDs = Set(bots.map(\.id))
-            for cached in cachedBots {
-                let envID = cached.environmentID
-                guard knownMachineIDs.contains(envID),
-                      !coveredMachines.contains(envID),
-                      seenBotIDs.insert(cached.id).inserted else {
-                    continue
-                }
-                if connectedEnvs.contains(envID) {
-                    let botSnap = frames.botSettings.snapshot(for: envID)
-                    if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil {
-                        continue
-                    }
-                }
-                bots.append(cached.toBotRosterItem())
-            }
-        }
+        let hydratedCachedBots = mergeCachedHotShellBots(
+            into: bots,
+            cachedBots: hotShell?.bots,
+            validMachineIDs: Set(machines.map(\.id)),
+            connectedEnvs: connectedEnvs,
+            rawBotsByEnv: rawBotsByEnv
+        )
+        bots.append(contentsOf: hydratedCachedBots.map { $0.toBotRosterItem() })
         let anyOnlineBotsPending: Bool = {
             guard !connectedEnvs.isEmpty else { return false }
             if lock.withLock({ remotePoolBotsRefreshInFlight }) { return true }
@@ -1290,6 +2132,31 @@ extension LiveGoatCoreClient {
         }
     }
 
+    private func mergeCachedHotShellBots(
+        into liveBots: [BotRosterItem],
+        cachedBots: [NativeHotShellBotSummary]?,
+        validMachineIDs: Set<String>,
+        connectedEnvs: Set<String>,
+        rawBotsByEnv: [String: String]
+    ) -> [NativeHotShellBotSummary] {
+        guard let cachedBots, !cachedBots.isEmpty else { return [] }
+        let coveredMachines = Set(liveBots.map(\.machineID))
+        var seenBotIDs = Set(liveBots.map(\.id))
+        var retained: [NativeHotShellBotSummary] = []
+        for cached in cachedBots {
+            let envID = cached.environmentID
+            guard validMachineIDs.contains(envID),
+                  !coveredMachines.contains(envID),
+                  seenBotIDs.insert(cached.id).inserted else { continue }
+            if connectedEnvs.contains(envID) {
+                let botSnap = frames.botSettings.snapshot(for: envID)
+                if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil { continue }
+            }
+            retained.append(cached)
+        }
+        return retained
+    }
+
     private func scheduleHotShellPersist(
         from snapshot: WorkspaceSnapshot,
         connectedEnvs: Set<String> = [],
@@ -1300,37 +2167,23 @@ extension LiveGoatCoreClient {
             // Preserve previously cached bots for connected hosts that are still streaming cards before
             // `bot_changed` / `cards_caught_up` arrive (`cards_answer.rs:202`) so early `card_changed`
             // bursts never wipe persisted hot-shell bots to `[]`.
-            if let existingBots = cachedHotShellSnapshot?.bots, !existingBots.isEmpty {
-                let presentMachines = Set(candidate.bots.map(\.environmentID))
-                var seenBotIDs = Set(candidate.bots.map(\.id))
-                let validMachines = Set(snapshot.machines.map(\.id))
-                var mergedBots = candidate.bots
-                for cached in existingBots {
-                    let envID = cached.environmentID
-                    guard validMachines.contains(envID),
-                          !presentMachines.contains(envID),
-                          seenBotIDs.insert(cached.id).inserted else {
-                        continue
-                    }
-                    if connectedEnvs.contains(envID) {
-                        let botSnap = frames.botSettings.snapshot(for: envID)
-                        if botSnap.botsSnapshotReady || rawBotsByEnv[envID] != nil {
-                            continue
-                        }
-                    }
-                    mergedBots.append(cached)
-                }
-                if mergedBots.count != candidate.bots.count {
-                    candidate = NativeHotShellSnapshot(
-                        schemaVersion: candidate.schemaVersion,
-                        savedAtMs: candidate.savedAtMs,
-                        activeMachineID: candidate.activeMachineID,
-                        machines: candidate.machines,
-                        cards: candidate.cards,
-                        bots: mergedBots,
-                        inboxCounts: candidate.inboxCounts
-                    )
-                }
+            let preserved = mergeCachedHotShellBots(
+                into: snapshot.bots,
+                cachedBots: cachedHotShellSnapshot?.bots,
+                validMachineIDs: Set(snapshot.machines.map(\.id)),
+                connectedEnvs: connectedEnvs,
+                rawBotsByEnv: rawBotsByEnv
+            )
+            if !preserved.isEmpty {
+                candidate = NativeHotShellSnapshot(
+                    schemaVersion: candidate.schemaVersion,
+                    savedAtMs: candidate.savedAtMs,
+                    activeMachineID: candidate.activeMachineID,
+                    machines: candidate.machines,
+                    cards: candidate.cards,
+                    bots: candidate.bots + preserved,
+                    inboxCounts: candidate.inboxCounts
+                )
             }
             let signature = "\(candidate.activeMachineID ?? "")|\(candidate.machines.count)|\(candidate.cards.count)|\(candidate.cards.first?.threadID ?? "")|\(candidate.cards.first?.updatedAtMs ?? 0)|\(candidate.bots.count)|\(candidate.inboxCounts.needsYou)"
             cachedHotShellSnapshot = candidate
@@ -1485,9 +2338,9 @@ extension LiveGoatCoreClient {
         }
         var anyUpdated = false
         for candidate in candidates {
-            let params = LiveGoatCoreClientProjections.encodeJSON([
-                "machine": RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel).wireObject,
-            ])
+            let machineRef = (try? resolveWireMachineRef(targetEnvID: candidate.hubNodeID))
+                ?? RemoteMachineWireTarget(nodeID: candidate.hubNodeID, name: candidate.hubLabel)
+            let params = LiveGoatCoreClientProjections.encodeJSON(["machine": machineRef.wireObject])
             if let raw = try? await performCanonicalRPC(
                 environmentID: candidate.transportEnvID,
                 method: "list_bots",

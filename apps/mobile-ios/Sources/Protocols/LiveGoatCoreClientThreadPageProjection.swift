@@ -1,8 +1,10 @@
 import Foundation
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
 
-/// Shared zero-allocation UTF-8 RFC3339 timestamp parser eliminating up to 3,200 per-page
-/// `ISO8601DateFormatter` allocations across `ThreadHistoryPagination`, `ThreadPageProjection`,
-/// and `FeedProjection`. Falls back to a single `NSLock`-guarded formatter only for exotic ISO8601 inputs.
+/// Shared zero-allocation UTF-8 RFC3339 timestamp parser delegating directly to
+/// `RFC3339FastParser` with a single `NSLock`-guarded fallback formatter for exotic ISO8601 inputs.
 enum ThreadRFC3339Parser {
     private final class LockedFallbackFormatters: @unchecked Sendable {
         private let lock = NSLock()
@@ -20,10 +22,8 @@ enum ThreadRFC3339Parser {
 
         func parseMs(_ value: String) -> Int64? {
             lock.withLock {
-                if let d = fractional.date(from: value) ?? plain.date(from: value) {
-                    return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
-                }
-                return nil
+                guard let d = fractional.date(from: value) ?? plain.date(from: value) else { return nil }
+                return Int64((d.timeIntervalSince1970 * 1000.0).rounded())
             }
         }
     }
@@ -32,141 +32,348 @@ enum ThreadRFC3339Parser {
     private static let perfLock = NSLock()
     private nonisolated(unsafe) static var _perfFallbackCalls: Int = 0
 
-    static var perfFallbackFormatterCalls: Int {
-        perfLock.withLock { _perfFallbackCalls }
-    }
-
-    static func resetPerfCountersForTesting() {
-        perfLock.withLock { _perfFallbackCalls = 0 }
-    }
+    static var perfFallbackFormatterCalls: Int { perfLock.withLock { _perfFallbackCalls } }
+    static func resetPerfCountersForTesting() { perfLock.withLock { _perfFallbackCalls = 0 } }
 
     static func parseDate(_ raw: String?) -> Date? {
-        guard let ms = parseMs(raw) else { return nil }
-        return Date(timeIntervalSince1970: Double(ms) / 1000.0)
+        parseMs(raw).map { Date(timeIntervalSince1970: Double($0) / 1000.0) }
     }
 
     static func parseMs(_ raw: String?) -> Int64? {
         guard let raw, !raw.isEmpty else { return nil }
-        if let fast = parseFastUTF8(raw) {
-            return fast
-        }
+        if let fast = RFC3339FastParser.parseEpochMs(raw) { return fast }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        if trimmed.utf8.count != raw.utf8.count, let fast = parseFastUTF8(trimmed) {
-            return fast
-        }
         perfLock.withLock { _perfFallbackCalls &+= 1 }
         return fallback.parseMs(trimmed)
     }
+}
 
-    /// Parses standard RFC3339 `YYYY-MM-DD[T|t| ]HH:MM:SS[.fff...](Z|z|±HH:MM|±HHMM)` directly from UTF-8 bytes.
-    private static func parseFastUTF8(_ string: String) -> Int64? {
-        var bytes = string
-        return bytes.withUTF8 { buf -> Int64? in
-            let n = buf.count
-            // Minimum length: "YYYY-MM-DDTHH:MM:SSZ" = 20
-            guard n >= 20 else { return nil }
-            @inline(__always) func digit(_ idx: Int) -> Int? {
-                let b = buf[idx]
-                guard b >= 0x30 && b <= 0x39 else { return nil }
-                return Int(b - 0x30)
-            }
-            guard buf[4] == 0x2D, buf[7] == 0x2D, // '-'
-                  (buf[10] == 0x54 || buf[10] == 0x74 || buf[10] == 0x20), // 'T', 't', ' '
-                  buf[13] == 0x3A, buf[16] == 0x3A // ':'
-            else { return nil }
+// MARK: - RS-9 `mobile_wire_ffi` Feed / CaughtUp Bridge & RS-8 Feed Rules
 
-            guard let y0 = digit(0), let y1 = digit(1), let y2 = digit(2), let y3 = digit(3),
-                  let m0 = digit(5), let m1 = digit(6),
-                  let d0 = digit(8), let d1 = digit(9),
-                  let h0 = digit(11), let h1 = digit(12),
-                  let min0 = digit(14), let min1 = digit(15),
-                  let s0 = digit(17), let s1 = digit(18) else { return nil }
+enum WireFeedRowDeliveryState: String, Sendable, Equatable {
+    case queued, sending, sent, delivered, read, failed
+}
 
-            let year = y0 * 1000 + y1 * 100 + y2 * 10 + y3
-            let month = m0 * 10 + m1
-            let day = d0 * 10 + d1
-            let hour = h0 * 10 + h1
-            let minute = min0 * 10 + min1
-            let second = s0 * 10 + s1
+struct WireFeedReadReceiptRow: Sendable, Equatable {
+    let id: String
+    let isUser: Bool
+    let delivery: WireFeedRowDeliveryState
+}
 
-            guard month >= 1 && month <= 12,
-                  day >= 1 && day <= daysInMonth(year: year, month: month),
-                  hour <= 23, minute <= 59, second <= 60 else { return nil }
+struct WireClassifiedLogLine: Sendable, Equatable {
+    let seq: UInt64?
+    let rawType: String
+    let eventKind: String
+    let role: String?
+    let isHuman: Bool
+    let clearsAssistantStreaming: Bool
+    let suppressedPlaceholder: Bool
+    let mirrorDedupKey: String?
+}
 
-            var idx = 19
-            var millis: Int64 = 0
-            if idx < n, buf[idx] == 0x2E { // '.'
-                idx += 1
-                var fracDigits = 0
-                var scale: Int64 = 100
-                while idx < n, let d = digit(idx) {
-                    if scale > 0 {
-                        millis += Int64(d) * scale
-                        scale /= 10
-                    }
-                    fracDigits += 1
-                    idx += 1
-                }
-                guard fracDigits > 0 else { return nil }
-            }
+struct WireProjectedFoldedTurn: Sendable, Equatable {
+    let turnIndex: UInt32
+    let runID: String
+    let fromSeq: UInt64
+    let toSeq: UInt64
+    let omittedItems: UInt32
+    let omittedBytes: UInt64
+    let durationMs: UInt64?
+}
 
-            guard idx < n else { return nil }
-            let tzOffsetSeconds: Int64
-            let tzByte = buf[idx]
-            if tzByte == 0x5A || tzByte == 0x7A { // 'Z' or 'z'
-                guard idx + 1 == n else { return nil }
-                tzOffsetSeconds = 0
-            } else if tzByte == 0x2B || tzByte == 0x2D { // '+' or '-'
-                let sign: Int64 = (tzByte == 0x2B) ? 1 : -1
-                idx += 1
-                if idx + 5 == n, buf[idx + 2] == 0x3A,
-                   let th0 = digit(idx), let th1 = digit(idx + 1),
-                   let tm0 = digit(idx + 3), let tm1 = digit(idx + 4) {
-                    let th = th0 * 10 + th1
-                    let tm = tm0 * 10 + tm1
-                    guard th <= 23, tm <= 59 else { return nil }
-                    tzOffsetSeconds = sign * Int64(th * 3600 + tm * 60)
-                } else if idx + 4 == n,
-                          let th0 = digit(idx), let th1 = digit(idx + 1),
-                          let tm0 = digit(idx + 2), let tm1 = digit(idx + 3) {
-                    let th = th0 * 10 + th1
-                    let tm = tm0 * 10 + tm1
-                    guard th <= 23, tm <= 59 else { return nil }
-                    tzOffsetSeconds = sign * Int64(th * 3600 + tm * 60)
-                } else {
-                    return nil
-                }
-            } else {
-                return nil
-            }
+struct WireProjectedNativeAgent: Sendable, Equatable {
+    let subagentID: String
+    let driverDisplayID: String
+    let runID: String
+    let status: String
+    let title: String?
+    let task: String?
+}
 
-            let days = daysFromCivil(year: year, month: month, day: day)
-            let clampedSecond = min(second, 59)
-            let totalSeconds = days * 86_400 + Int64(hour * 3600 + minute * 60 + clampedSecond) - tzOffsetSeconds
-            return totalSeconds * 1000 + millis
+struct WireProjectedThreadCaughtUp: Sendable, Equatable {
+    let machineNodeID: String?
+    let threadID: String
+    let activeRunID: String?
+    let foldedTurns: [WireProjectedFoldedTurn]
+    let nativeAgents: [WireProjectedNativeAgent]
+    let hasFold: Bool
+}
+
+/// Thin Swift facade over Rust `LANE-RS-9` (`wire_classify_log_line`, `wire_project_thread_caught_up_json`)
+/// and `LANE-RS-8` (`is_no_reply_suppressed`, `could_be_no_reply_suppressed_prefix`,
+/// `resolve_latest_read_user_row_id`, `join_assistant_turn_segments`).
+enum MobileWireFeedBridge {
+    static func isNoReplySuppressed(_ text: String) -> Bool {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.isNoReplySuppressed(text: text)
+        #else
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let stripped = stripMarkerWrappers(trimmed)
+        let upper = stripped.uppercased()
+        if upper == "NO_REPLY" || upper == "NOTHING_TO_DO" || upper == "[SILENT]"
+            || stripped == "No response." || stripped == "(응답 없음)" {
+            return true
         }
+        if upper.hasPrefix("[SILENT]") { return true }
+        return false
+        #endif
     }
 
-    /// Howard Hinnant's O(1) Gregorian civil-to-epoch-days algorithm (`1970-01-01` -> `0`).
-    private static func daysFromCivil(year: Int, month: Int, day: Int) -> Int64 {
-        let y = Int64(month <= 2 ? year - 1 : year)
-        let era = (y >= 0 ? y : y - 399) / 400
-        let yoe = y - era * 400
-        let m = Int64(month)
-        let doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + Int64(day) - 1
-        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
-        return era * 146_097 + doe - 719_468
+    static func couldBeNoReplySuppressedPrefix(_ text: String) -> Bool {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.couldBeNoReplySuppressedPrefix(text: text)
+        #else
+        if isNoReplySuppressed(text) { return true }
+        let stripped = stripMarkerWrappers(text.trimmingCharacters(in: .whitespacesAndNewlines)).uppercased()
+        guard !stripped.isEmpty, stripped.utf8.count <= 64 else { return false }
+        return ["NO_REPLY", "[SILENT]", "NOTHING_TO_DO", "NO RESPONSE.", "(응답 없음)"].contains { $0.hasPrefix(stripped) }
+        #endif
     }
 
-    private static func daysInMonth(year: Int, month: Int) -> Int {
-        switch month {
-        case 1, 3, 5, 7, 8, 10, 12: return 31
-        case 4, 6, 9, 11: return 30
-        case 2:
-            let leap = (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
-            return leap ? 29 : 28
-        default: return 0
+    static func resolveLatestReadUserRowID(rows: [WireFeedReadReceiptRow]) -> String? {
+        #if canImport(GoatClientCore)
+        let ffiRows = rows.map { row in
+            let delivery: FfiFeedRowDeliveryState = switch row.delivery {
+            case .queued: .queued
+            case .sending: .sending
+            case .sent: .sent
+            case .delivered: .delivered
+            case .read: .read
+            case .failed: .failed
+            }
+            return FfiFeedReadReceiptRow(id: row.id, isUser: row.isUser, delivery: delivery)
+        }
+        return GoatClientCore.resolveLatestReadUserRowId(rows: ffiRows)
+        #else
+        return rows.last(where: { $0.isUser && $0.delivery == .read && !$0.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.id
+        #endif
+    }
+
+    static func joinAssistantTurnSegments(_ segments: [String]) -> String {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.joinAssistantTurnSegments(segments: segments)
+        #else
+        return segments
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && !isNoReplySuppressed($0) }
+            .joined(separator: "\n\n")
+        #endif
+    }
+
+    static func classifyLogLine(
+        lineJSON: String,
+        inheritedInputRolesJSON: String? = nil
+    ) throws -> WireClassifiedLogLine {
+        #if canImport(GoatClientCore)
+        let projected = try GoatClientCore.wireClassifyLogLine(
+            lineJson: lineJSON,
+            inheritedInputRolesJson: inheritedInputRolesJSON
+        )
+        return WireClassifiedLogLine(
+            seq: projected.seq,
+            rawType: projected.rawType,
+            eventKind: projected.eventKind,
+            role: projected.role,
+            isHuman: projected.isHuman,
+            clearsAssistantStreaming: projected.clearsAssistantStreaming,
+            suppressedPlaceholder: projected.suppressedPlaceholder,
+            mirrorDedupKey: projected.mirrorDedupKey
+        )
+        #else
+        guard let obj = LiveGoatCoreClientProjections.parseJSONObject(lineJSON) else {
+            throw GoatCoreError.rpcFailure(message: "Invalid log line JSON.")
+        }
+        let inherited = inheritedInputRolesJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+        return classifyLogLineDictionary(obj, inheritedInputRoles: inherited)
+        #endif
+    }
+
+    static func classifyLogLine(
+        entry: [String: Any],
+        inheritedInputRolesJSON: String? = nil
+    ) -> WireClassifiedLogLine {
+        #if canImport(GoatClientCore)
+        if let encoded = try? JSONSerialization.data(withJSONObject: entry),
+           let json = String(data: encoded, encoding: .utf8),
+           let projected = try? classifyLogLine(lineJSON: json, inheritedInputRolesJSON: inheritedInputRolesJSON) {
+            return projected
+        }
+        #endif
+        let inherited = inheritedInputRolesJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)
+        return classifyLogLineDictionary(entry, inheritedInputRoles: inherited)
+    }
+
+    static func projectThreadCaughtUp(rawJSON: String) -> WireProjectedThreadCaughtUp? {
+        #if canImport(GoatClientCore)
+        guard let projectedJSON = try? GoatClientCore.wireProjectThreadCaughtUpJson(json: rawJSON),
+              let root = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON),
+              let threadID = (root["threadId"] as? String), !threadID.isEmpty else {
+            return nil
+        }
+        let rawOrig = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
+        let fold = rawOrig?["fold"] as? [String: Any]
+        let card = rawOrig?["card"] as? [String: Any]
+        let activeRunID = (fold?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (card?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        return decodeProjectedThreadCaughtUp(root: root, activeRunID: activeRunID)
+        #else
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
+              let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !threadID.isEmpty else {
+            return nil
+        }
+        let fold = root["fold"] as? [String: Any]
+        let card = root["card"] as? [String: Any]
+        let activeRunID = (fold?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (card?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let machineNodeID = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let foldedTurns: [WireProjectedFoldedTurn] = ((root["foldedTurns"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let runID = obj["runId"] as? String else { return nil }
+            return WireProjectedFoldedTurn(
+                turnIndex: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]) ?? 0),
+                runID: runID,
+                fromSeq: LiveGoatCoreClientProjections.uint64Value(obj["fromSeq"]) ?? 0,
+                toSeq: LiveGoatCoreClientProjections.uint64Value(obj["toSeq"]) ?? 0,
+                omittedItems: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["omittedItems"]) ?? 0),
+                omittedBytes: LiveGoatCoreClientProjections.uint64Value(obj["omittedBytes"]) ?? 0,
+                durationMs: LiveGoatCoreClientProjections.uint64Value(obj["durationMs"])
+            )
+        }
+        let rawAgents = (root["nativeAgents"] as? [[String: Any]]) ?? (fold?["nativeAgents"] as? [[String: Any]]) ?? []
+        let nativeAgents: [WireProjectedNativeAgent] = rawAgents.compactMap { obj in
+            guard let subID = obj["subagentId"] as? String, !subID.isEmpty,
+                  let driver = LiveThreadRuntimeStore.parseDriverString(obj["driver"]) else { return nil }
+            return WireProjectedNativeAgent(
+                subagentID: subID,
+                driverDisplayID: driver,
+                runID: (obj["runId"] as? String) ?? "",
+                status: (obj["status"] as? String) ?? "running",
+                title: (obj["title"] as? String) ?? (obj["prompt"] as? String),
+                task: (obj["task"] as? String) ?? (obj["progress"] as? String) ?? (obj["result"] as? String) ?? (obj["prompt"] as? String)
+            )
+        }
+        return WireProjectedThreadCaughtUp(
+            machineNodeID: (machineNodeID?.isEmpty == false) ? machineNodeID : nil,
+            threadID: threadID,
+            activeRunID: activeRunID,
+            foldedTurns: foldedTurns,
+            nativeAgents: nativeAgents,
+            hasFold: fold != nil
+        )
+        #endif
+    }
+
+    #if canImport(GoatClientCore)
+    private static func decodeProjectedThreadCaughtUp(root: [String: Any], activeRunID: String?) -> WireProjectedThreadCaughtUp {
+        let machineNodeID = ((root["machine"] as? [String: Any])?["nodeId"] as? String)
+        let foldedTurns: [WireProjectedFoldedTurn] = ((root["foldedTurns"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let runID = obj["runId"] as? String else { return nil }
+            return WireProjectedFoldedTurn(
+                turnIndex: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]) ?? 0),
+                runID: runID,
+                fromSeq: LiveGoatCoreClientProjections.uint64Value(obj["fromSeq"]) ?? 0,
+                toSeq: LiveGoatCoreClientProjections.uint64Value(obj["toSeq"]) ?? 0,
+                omittedItems: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["omittedItems"]) ?? 0),
+                omittedBytes: LiveGoatCoreClientProjections.uint64Value(obj["omittedBytes"]) ?? 0,
+                durationMs: LiveGoatCoreClientProjections.uint64Value(obj["durationMs"])
+            )
+        }
+        let nativeAgents: [WireProjectedNativeAgent] = ((root["nativeAgents"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let subID = obj["subagentId"] as? String, !subID.isEmpty else { return nil }
+            let driverObj = obj["driver"] as? [String: Any]
+            let acpID = (driverObj?["acpAgentId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let driver = acpID ?? (driverObj?["displayId"] as? String) ?? (driverObj?["driverKind"] as? String) ?? "antigravity"
+            return WireProjectedNativeAgent(
+                subagentID: subID,
+                driverDisplayID: driver,
+                runID: (obj["runId"] as? String) ?? "",
+                status: (obj["status"] as? String) ?? "running",
+                title: obj["title"] as? String,
+                task: obj["task"] as? String
+            )
+        }
+        return WireProjectedThreadCaughtUp(
+            machineNodeID: machineNodeID,
+            threadID: (root["threadId"] as? String) ?? "",
+            activeRunID: activeRunID,
+            foldedTurns: foldedTurns,
+            nativeAgents: nativeAgents,
+            hasFold: (root["hasFold"] as? Bool) ?? false
+        )
+    }
+    #endif
+
+    private static func stripMarkerWrappers(_ value: String) -> String {
+        var s = value
+        while (s.hasPrefix("`") && s.hasSuffix("`") && s.count >= 2)
+            || (s.hasPrefix("\"") && s.hasSuffix("\"") && s.count >= 2)
+            || (s.hasPrefix("'") && s.hasSuffix("'") && s.count >= 2) {
+            s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return s
+    }
+
+    private static func classifyLogLineDictionary(
+        _ entry: [String: Any],
+        inheritedInputRoles: [String: Any]?
+    ) -> WireClassifiedLogLine {
+        let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+        let rawType = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
+        switch rawType {
+        case "user.notified":
+            let kind = ((entry["kind"] as? String) ?? "").lowercased()
+            let source = ((entry["source"] as? String) ?? "").lowercased()
+            let isNotice = kind == "notice" || source == "watchdog" || source == "routine" || entry["stall"] != nil
+            let text = (entry["text"] as? String) ?? ""
+            return WireClassifiedLogLine(
+                seq: seq, rawType: rawType, eventKind: "user_notified",
+                role: isNotice ? "system" : "assistant", isHuman: false,
+                clearsAssistantStreaming: false, suppressedPlaceholder: isNoReplySuppressed(text),
+                mirrorDedupKey: nil
+            )
+        case "input.accepted":
+            let nonHuman = LiveGoatCoreClientProjections.isNonHumanInput(entry)
+            return WireClassifiedLogLine(
+                seq: seq, rawType: rawType, eventKind: "input_accepted",
+                role: nonHuman ? "system" : "human", isHuman: !nonHuman,
+                clearsAssistantStreaming: !nonHuman, suppressedPlaceholder: false, mirrorDedupKey: nil
+            )
+        case "item.completed":
+            let item = (entry["item"] as? [String: Any]) ?? [:]
+            let bodyType = ((item["type"] as? String) ?? "").lowercased()
+            if bodyType == "user_message" {
+                let msgID = (item["messageId"] as? String) ?? (item["id"] as? String) ?? ""
+                let inheritedNonHuman = (inheritedInputRoles?[msgID] as? [String: Any]).map { ($0["isHuman"] as? Bool) == false } ?? false
+                let nonHuman = inheritedNonHuman || LiveGoatCoreClientProjections.isNonHumanInput(item)
+                return WireClassifiedLogLine(
+                    seq: seq, rawType: rawType, eventKind: "item_completed:user_message",
+                    role: nonHuman ? "system" : "human", isHuman: !nonHuman,
+                    clearsAssistantStreaming: !nonHuman, suppressedPlaceholder: false, mirrorDedupKey: nil
+                )
+            }
+            if bodyType == "assistant_message" {
+                let text = (item["text"] as? String) ?? ""
+                return WireClassifiedLogLine(
+                    seq: seq, rawType: rawType, eventKind: "item_completed:assistant_message",
+                    role: "assistant", isHuman: false, clearsAssistantStreaming: false,
+                    suppressedPlaceholder: isNoReplySuppressed(text), mirrorDedupKey: nil
+                )
+            }
+            let role = bodyType == "dynamic_tool" ? "tool" : (["error", "system_notice", "workspace_preparation"].contains(bodyType) ? "system" : "assistant")
+            return WireClassifiedLogLine(
+                seq: seq, rawType: rawType, eventKind: "item_completed:\(bodyType)",
+                role: role, isHuman: false, clearsAssistantStreaming: false, suppressedPlaceholder: false, mirrorDedupKey: nil
+            )
+        case "request.opened", "request_opened":
+            return WireClassifiedLogLine(seq: seq, rawType: rawType, eventKind: "request_opened", role: "system", isHuman: false, clearsAssistantStreaming: false, suppressedPlaceholder: false, mirrorDedupKey: nil)
+        case "request.resolved", "request_resolved":
+            return WireClassifiedLogLine(seq: seq, rawType: rawType, eventKind: "request_resolved", role: "system", isHuman: false, clearsAssistantStreaming: false, suppressedPlaceholder: false, mirrorDedupKey: nil)
+        case "run.started", "run.finished":
+            return WireClassifiedLogLine(seq: seq, rawType: rawType, eventKind: "run_lifecycle", role: "system", isHuman: false, clearsAssistantStreaming: false, suppressedPlaceholder: false, mirrorDedupKey: nil)
+        default:
+            return WireClassifiedLogLine(seq: seq, rawType: rawType, eventKind: "other", role: nil, isHuman: false, clearsAssistantStreaming: false, suppressedPlaceholder: false, mirrorDedupKey: nil)
         }
     }
 }
@@ -973,6 +1180,10 @@ extension LiveGoatCoreClientProjections {
     /// host notices (`kind == "notice"` or `source == "watchdog"|"routine"`) map to `.system`,
     /// session results/acks map to `.assistant`, and same-run duplicates of an existing completed
     /// `assistant_message` are suppressed so they never duplicate or pin out of order. NEVER `.user`.
+    static func resolveLatestReadUserRowID(rows: [WireFeedReadReceiptRow]) -> String? {
+        MobileWireFeedBridge.resolveLatestReadUserRowID(rows: rows)
+    }
+
     static func projectUserNotifiedEntry(
         _ entry: [String: Any],
         index: Int,
@@ -983,13 +1194,10 @@ extension LiveGoatCoreClientProjections {
     ) -> ThreadMessageItem? {
         let text = extractLineBody(entry)
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        if trimmed == "NO_REPLY" || trimmed == "No response." || trimmed == "[SILENT]" {
-            return nil
-        }
-        let kind = ((entry["kind"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let source = ((entry["source"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let isHostNotice = kind == "notice" || source == "watchdog" || source == "routine" || entry["stall"] != nil
+        guard !trimmed.isEmpty, !MobileWireFeedBridge.isNoReplySuppressed(trimmed) else { return nil }
+        let classified = MobileWireFeedBridge.classifyLogLine(entry: entry)
+        guard !classified.suppressedPlaceholder else { return nil }
+        let isHostNotice = classified.role == "system"
         if !isHostNotice, let runID, let runReplies = completedAssistantTextsByRun[runID] {
             if runReplies.contains(where: { $0 == trimmed || $0.hasPrefix(trimmed) || trimmed.hasPrefix($0) }) {
                 return nil

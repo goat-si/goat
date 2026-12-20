@@ -15,92 +15,81 @@ public extension Notification.Name {
 /// per-call `ISO8601DateFormatter` / `DateFormatter` allocations on 21-host startup hot paths.
 enum RFC3339FastParser {
     static func parseEpochMs(_ raw: String?) -> Int64? {
-        guard let raw else { return nil }
-        let bytes = Array(raw.utf8)
-        var start = 0
-        var end = bytes.count
-        while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
-        while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
-        let len = end - start
-        // Minimum: "YYYY-MM-DDTHH:MM:SSZ" (20 bytes)
-        guard len >= 20 else { return nil }
-
-        guard let year = parseDigits(bytes, start, 4),
-              bytes[start + 4] == 0x2D, // '-'
-              let month = parseDigits(bytes, start + 5, 2),
-              bytes[start + 7] == 0x2D, // '-'
-              let day = parseDigits(bytes, start + 8, 2),
-              month >= 1, month <= 12,
-              day >= 1, day <= daysInMonth(year: year, month: month) else {
-            return nil
-        }
-
-        let sep = bytes[start + 10]
-        guard sep == 0x54 || sep == 0x74 || sep == 0x20 else { return nil } // 'T', 't', ' '
-
-        guard let hour = parseDigits(bytes, start + 11, 2),
-              bytes[start + 13] == 0x3A, // ':'
-              let minute = parseDigits(bytes, start + 14, 2),
-              bytes[start + 16] == 0x3A, // ':'
-              let second = parseDigits(bytes, start + 17, 2),
-              hour <= 23, minute <= 59, second <= 60 else {
-            return nil
-        }
-
-        var idx = start + 19
-        var millis: Int64 = 0
-        if idx < end, bytes[idx] == 0x2E { // '.'
-            idx += 1
-            var fracCount = 0
-            var scale: Int64 = 100
-            while idx < end {
-                let b = bytes[idx]
-                guard b >= 0x30 && b <= 0x39 else { break }
-                if scale > 0 {
-                    millis += Int64(b - 0x30) * scale
-                    scale /= 10
-                }
-                fracCount += 1
-                idx += 1
+        guard var string = raw, !string.isEmpty else { return nil }
+        return string.withUTF8 { bytes -> Int64? in
+            var start = 0
+            var end = bytes.count
+            while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
+            while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
+            guard end - start >= 20,
+                  let year = parseDigits(bytes, start, 4),
+                  bytes[start + 4] == 0x2D,
+                  let month = parseDigits(bytes, start + 5, 2),
+                  bytes[start + 7] == 0x2D,
+                  let day = parseDigits(bytes, start + 8, 2),
+                  month >= 1, month <= 12,
+                  day >= 1, day <= daysInMonth(year: year, month: month) else {
+                return nil
             }
-            guard fracCount > 0 else { return nil }
-        }
-
-        guard idx < end else { return nil }
-        let tzOffsetSeconds: Int64
-        let tzByte = bytes[idx]
-        if tzByte == 0x5A || tzByte == 0x7A { // 'Z' or 'z'
-            idx += 1
-            tzOffsetSeconds = 0
-        } else if tzByte == 0x2B || tzByte == 0x2D { // '+' or '-'
-            let sign: Int64 = (tzByte == 0x2B) ? 1 : -1
-            idx += 1
-            let remaining = end - idx
-            if remaining == 5, bytes[idx + 2] == 0x3A,
-               let tzH = parseDigits(bytes, idx, 2),
-               let tzM = parseDigits(bytes, idx + 3, 2),
-               tzH <= 23, tzM <= 59 {
-                tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
-                idx += 5
-            } else if remaining == 4,
-                      let tzH = parseDigits(bytes, idx, 2),
-                      let tzM = parseDigits(bytes, idx + 2, 2),
-                      tzH <= 23, tzM <= 59 {
-                tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
-                idx += 4
+            let sep = bytes[start + 10]
+            guard sep == 0x54 || sep == 0x74 || sep == 0x20,
+                  let hour = parseDigits(bytes, start + 11, 2),
+                  bytes[start + 13] == 0x3A,
+                  let minute = parseDigits(bytes, start + 14, 2),
+                  bytes[start + 16] == 0x3A,
+                  let second = parseDigits(bytes, start + 17, 2),
+                  hour <= 23, minute <= 59, second <= 60 else {
+                return nil
+            }
+            var idx = start + 19
+            var millis: Int64 = 0
+            if idx < end, bytes[idx] == 0x2E {
+                idx += 1
+                var fracCount = 0
+                var scale: Int64 = 100
+                while idx < end, bytes[idx] >= 0x30, bytes[idx] <= 0x39 {
+                    if scale > 0 {
+                        millis += Int64(bytes[idx] - 0x30) * scale
+                        scale /= 10
+                    }
+                    fracCount += 1
+                    idx += 1
+                }
+                guard fracCount > 0 else { return nil }
+            }
+            guard idx < end else { return nil }
+            let tzOffsetSeconds: Int64
+            let tzByte = bytes[idx]
+            if tzByte == 0x5A || tzByte == 0x7A {
+                idx += 1
+                tzOffsetSeconds = 0
+            } else if tzByte == 0x2B || tzByte == 0x2D {
+                let sign: Int64 = (tzByte == 0x2B) ? 1 : -1
+                idx += 1
+                let remaining = end - idx
+                if remaining == 5, bytes[idx + 2] == 0x3A,
+                   let tzH = parseDigits(bytes, idx, 2),
+                   let tzM = parseDigits(bytes, idx + 3, 2),
+                   tzH <= 23, tzM <= 59 {
+                    tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
+                    idx += 5
+                } else if remaining == 4,
+                          let tzH = parseDigits(bytes, idx, 2),
+                          let tzM = parseDigits(bytes, idx + 2, 2),
+                          tzH <= 23, tzM <= 59 {
+                    tzOffsetSeconds = sign * (Int64(tzH) * 3600 + Int64(tzM) * 60)
+                    idx += 4
+                } else {
+                    return nil
+                }
             } else {
                 return nil
             }
-        } else {
-            return nil
+            guard idx == end else { return nil }
+            let days = daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
+            let totalSeconds = days * 86_400 + Int64(hour) * 3600 + Int64(minute) * 60 + Int64(min(second, 59)) - tzOffsetSeconds
+            return totalSeconds * 1000 + millis
         }
-        guard idx == end else { return nil }
-
-        let days = daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
-        let clampedSec = Int64(second == 60 ? 59 : second)
-        let extraSec: Int64 = second == 60 ? 1 : 0
-        let totalSeconds = days * 86_400 + Int64(hour) * 3600 + Int64(minute) * 60 + clampedSec + extraSec - tzOffsetSeconds
-        return totalSeconds * 1000 + millis
     }
 
     static func parseDate(_ raw: String?) -> Date? {
@@ -108,47 +97,40 @@ enum RFC3339FastParser {
     }
 
     static func parseYMDToEpochDays(_ raw: String) -> Int64? {
-        let bytes = Array(raw.utf8)
-        var start = 0
-        var end = bytes.count
-        while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
-        while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
-        guard end - start == 10,
-              let year = parseDigits(bytes, start, 4),
-              bytes[start + 4] == 0x2D,
-              let month = parseDigits(bytes, start + 5, 2),
-              bytes[start + 7] == 0x2D,
-              let day = parseDigits(bytes, start + 8, 2),
-              month >= 1, month <= 12,
-              day >= 1, day <= daysInMonth(year: year, month: month) else {
-            return nil
+        var string = raw
+        return string.withUTF8 { bytes -> Int64? in
+            var start = 0
+            var end = bytes.count
+            while start < end, isASCIIWhitespace(bytes[start]) { start += 1 }
+            while end > start, isASCIIWhitespace(bytes[end - 1]) { end -= 1 }
+            guard end - start == 10,
+                  let year = parseDigits(bytes, start, 4),
+                  bytes[start + 4] == 0x2D,
+                  let month = parseDigits(bytes, start + 5, 2),
+                  bytes[start + 7] == 0x2D,
+                  let day = parseDigits(bytes, start + 8, 2),
+                  month >= 1, month <= 12,
+                  day >= 1, day <= daysInMonth(year: year, month: month) else {
+                return nil
+            }
+            return daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
         }
-        return daysFromCivil(year: Int64(year), month: Int64(month), day: Int64(day))
     }
 
     static func formatUTC(_ date: Date) -> String {
         let epochSec = Int64(floor(date.timeIntervalSince1970))
         var days = epochSec / 86_400
         var rem = epochSec % 86_400
-        if rem < 0 {
-            rem += 86_400
-            days -= 1
-        }
-        let hour = Int(rem / 3600)
-        let minute = Int((rem % 3600) / 60)
-        let second = Int(rem % 60)
+        if rem < 0 { rem += 86_400; days -= 1 }
         let (year, month, day) = civilFromDays(days)
-        return String(
-            format: "%04lld-%02d-%02dT%02d:%02d:%02dZ",
-            year, month, day, hour, minute, second
-        )
+        return String(format: "%04lld-%02d-%02dT%02d:%02d:%02dZ", year, month, day, Int(rem / 3600), Int((rem % 3600) / 60), Int(rem % 60))
     }
 
     private static func isASCIIWhitespace(_ b: UInt8) -> Bool {
         b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
     }
 
-    private static func parseDigits(_ bytes: [UInt8], _ offset: Int, _ count: Int) -> Int? {
+    private static func parseDigits(_ bytes: UnsafeBufferPointer<UInt8>, _ offset: Int, _ count: Int) -> Int? {
         var value = 0
         for i in 0..<count {
             let b = bytes[offset + i]
@@ -613,6 +595,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var seenTempWebAlertKeys: Set<String> = []
     private var seenTempWebAlertOrder: [String] = []
     private static let maxAlertDedupEntries = 256
+    let rpcSession = LiveHostRpcSessionCoordinator()
     let catalog = LiveHostCatalogStore()
     let botSettings = LiveGoatCoreClientBotSettingsStore()
     let memory = LiveMemoryStore()
@@ -1049,6 +1032,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for item in survivingLifecycles {
             threadList.recordLifecycle(item.record, forScopedID: item.scopedID)
         }
+        rpcSession.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
         botSettings.clearEnvironment(environmentID)
         memory.clear(environmentID)
@@ -1091,7 +1075,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                !phoneID.isEmpty {
                 lock.withLock { phoneIDByEnv[environmentID] = phoneID }
             }
-            if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
+            if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv),
+               MobileWireRoutingBridge.isValidHostEnvironmentID(nodeID) {
                 catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
             let helloObj = root["hello"] as? [String: Any]
@@ -1250,33 +1235,13 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             handleInboxFrame(root, environmentID: environmentID, machineNameLookup: machineNameLookup)
             workspaceChanged = true
 
-        case "thread_event":
-            if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawThreadID.isEmpty {
-                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
-                if let line = root["line"] as? [String: Any] {
+        case "thread_event", "thread_event_batch", "thread_reset", "thread_caught_up", "item_started":
+            if let (targetEnv, rawThreadID) = Self.extractThreadFrameTarget(from: root, environmentID: environmentID) {
+                if frameType == "thread_event", let line = root["line"] as? [String: Any] {
                     registerInlineRequestTargets(in: [line], environmentID: targetEnv, rawThreadID: rawThreadID)
-                }
-                onThreadChanged?(targetEnv, rawThreadID)
-            }
-
-        case "thread_event_batch":
-            if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawThreadID.isEmpty {
-                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
-                if let lines = root["lines"] as? [[String: Any]] {
+                } else if frameType == "thread_event_batch", let lines = root["lines"] as? [[String: Any]] {
                     registerInlineRequestTargets(in: lines, environmentID: targetEnv, rawThreadID: rawThreadID)
                 }
-                onThreadChanged?(targetEnv, rawThreadID)
-            }
-
-        case "thread_reset", "thread_caught_up", "item_started":
-            if let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !rawThreadID.isEmpty {
-                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
                 onThreadChanged?(targetEnv, rawThreadID)
             }
 
@@ -1326,6 +1291,20 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         for changed in changedThreadsToNotify {
             onThreadChanged?(changed.environmentID, changed.rawThreadID)
         }
+    }
+
+    private static func extractThreadFrameTarget(
+        from root: [String: Any],
+        environmentID: String
+    ) -> (environmentID: String, rawThreadID: String)? {
+        guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawThreadID.isEmpty else {
+            return nil
+        }
+        let remoteNode = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let targetEnv = remoteNode.flatMap { MobileWireRoutingBridge.isValidHostEnvironmentID($0) ? $0 : nil } ?? environmentID
+        return (targetEnv, rawThreadID)
     }
 
     private func handlePhoneAlertFrame(_ root: [String: Any], environmentID: String, socketID: String) {

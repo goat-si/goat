@@ -471,19 +471,7 @@ public final class ThreadBoardViewModel {
         } else {
             posts.append(post)
         }
-        let updated = ThreadBoardSnapshot(
-            boardID: current.boardID,
-            threadID: current.threadID,
-            title: current.title,
-            goal: current.goal,
-            outcomes: current.outcomes,
-            members: current.members,
-            posts: posts,
-            channels: current.channels,
-            isReadOnly: current.isReadOnly,
-            canResolve: current.canResolve,
-            highWaterSeq: max(current.highWaterSeq, post.seq)
-        )
+        let updated = current.with(posts: posts, highWaterSeq: max(current.highWaterSeq, post.seq))
         lastLoadedSnapshot = updated
         if case .loaded = loadState {
             loadState = .loaded(updated)
