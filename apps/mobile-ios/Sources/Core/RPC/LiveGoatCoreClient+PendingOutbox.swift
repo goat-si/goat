@@ -237,11 +237,28 @@ extension LiveGoatCoreClient {
             }
 
             do {
-                let dispatchPayloadJSON = try await prepareOutboxPayloadForDispatch(
-                    record: record,
-                    environmentID: envID,
-                    method: method
-                )
+                let dispatchPayloadJSON: String
+                if record.kind == .threadMessage {
+                    if let payloadObj = LiveGoatCoreClientProjections.parseJSONObject(record.payloadJSON) {
+                        let threadIDForUpload: String? = (method == "send_input" && !record.scopeID.isEmpty) ? record.scopeID : nil
+                        dispatchPayloadJSON = try await prepareOutboxPayloadForSend(
+                            environmentID: envID,
+                            threadID: threadIDForUpload,
+                            payloadObj: payloadObj,
+                            fallbackPayloadJSON: record.payloadJSON,
+                            entryID: record.entryID,
+                            expectedAttachmentPathCount: record.attachmentPathCount
+                        ).paramsJSON
+                    } else if record.attachmentPathCount > 0 {
+                        throw GoatCoreError.rpcFailure(
+                            message: "Queued message attachments could not be recovered after restart."
+                        )
+                    } else {
+                        dispatchPayloadJSON = record.payloadJSON
+                    }
+                } else {
+                    dispatchPayloadJSON = record.payloadJSON
+                }
                 let rpcJSON = try await performCanonicalRPC(
                     environmentID: envID,
                     method: method,
@@ -302,120 +319,6 @@ extension LiveGoatCoreClient {
         } catch {
             GoatCoreLog.warning("drainPendingOutbox post-drain listOutbox failed env=\(envID): \(error)")
         }
-    }
-
-    /// Preserves already-uploaded wire attachments and uploads any unstaged local attachments
-    /// (`localURI` entries or cached `attachmentPaths`) before dispatching an outbox entry.
-    /// Never silently drops attachments when `attachmentPathCount > 0`.
-    func prepareOutboxPayloadForDispatch(
-        record: NativeOutboxEntryRecord,
-        environmentID envID: String,
-        method: String
-    ) async throws -> String {
-        guard record.kind == .threadMessage else { return record.payloadJSON }
-        guard var payload = LiveGoatCoreClientProjections.parseJSONObject(record.payloadJSON) else {
-            return record.payloadJSON
-        }
-        let threadIDForUpload: String? = (method == "send_input" && !record.scopeID.isEmpty) ? record.scopeID : nil
-        let rawAttachments = payload["attachments"] as? [[String: Any]] ?? []
-        var resolvedWire: [[String: Any]] = []
-        var mutated = false
-
-        if !rawAttachments.isEmpty {
-            resolvedWire.reserveCapacity(rawAttachments.count)
-            for entry in rawAttachments {
-                let localURI = ((entry["localURI"] as? String) ?? "")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                if localURI.isEmpty, let wire = Self.extractAlreadyUploadedWireAttachment(entry) {
-                    resolvedWire.append(wire)
-                    continue
-                }
-                guard !localURI.isEmpty else {
-                    throw GoatCoreError.rpcFailure(
-                        message: "Queued attachment metadata is incomplete and cannot be sent safely."
-                    )
-                }
-                let fallbackName = URL(fileURLWithPath: Self.resolveLocalAttachmentFileURL(from: localURI).path).lastPathComponent
-                let fileName = ((entry["fileName"] as? String) ?? (entry["name"] as? String))?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .nonEmptyFrameValue ?? (fallbackName.isEmpty ? "attachment" : fallbackName)
-                let mimeType = ((entry["mimeType"] as? String)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .nonEmptyFrameValue) ?? "application/octet-stream"
-                let item = ComposerAttachmentItem(
-                    id: ((entry["id"] as? String)?.nonEmptyFrameValue) ?? UUID().uuidString,
-                    fileName: fileName,
-                    mimeType: mimeType,
-                    sizeLabel: (entry["sizeLabel"] as? String) ?? "",
-                    localURI: localURI
-                )
-                let uploaded = try await uploadComposerAttachment(
-                    transportEnvironmentID: envID,
-                    threadID: threadIDForUpload,
-                    attachment: item,
-                    progress: { _ in }
-                )
-                resolvedWire.append(uploaded.metadata.wireDictionary())
-                mutated = true
-            }
-        } else if record.attachmentPathCount > 0 {
-            let localPaths = Self.localOutboxAttachmentPaths(for: record.entryID)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            guard localPaths.count >= record.attachmentPathCount else {
-                throw GoatCoreError.rpcFailure(
-                    message: "Queued message attachments could not be recovered after restart."
-                )
-            }
-            resolvedWire.reserveCapacity(localPaths.count)
-            for path in localPaths {
-                let url = Self.resolveLocalAttachmentFileURL(from: path)
-                let name = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
-                let item = ComposerAttachmentItem(
-                    id: UUID().uuidString,
-                    fileName: name,
-                    mimeType: "application/octet-stream",
-                    sizeLabel: "",
-                    localURI: path
-                )
-                let uploaded = try await uploadComposerAttachment(
-                    transportEnvironmentID: envID,
-                    threadID: threadIDForUpload,
-                    attachment: item,
-                    progress: { _ in }
-                )
-                resolvedWire.append(uploaded.metadata.wireDictionary())
-                mutated = true
-            }
-        }
-
-        if mutated {
-            payload["attachments"] = resolvedWire
-            return LiveGoatCoreClientProjections.encodeJSON(payload)
-        }
-        return record.payloadJSON
-    }
-
-    private static func extractAlreadyUploadedWireAttachment(_ entry: [String: Any]) -> [String: Any]? {
-        guard let wireType = (entry["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-              wireType == "image" || wireType == "file",
-              let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
-              let name = (entry["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
-              let mimeType = (entry["mimeType"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !mimeType.isEmpty,
-              let sizeBytes = LiveGoatCoreClientProjections.uint64Value(entry["sizeBytes"]), sizeBytes > 0 else {
-            return nil
-        }
-        var cleaned: [String: Any] = [
-            "type": wireType,
-            "id": id,
-            "name": name,
-            "mimeType": mimeType,
-            "sizeBytes": sizeBytes,
-        ]
-        if let blob = entry["blob"] as? [String: Any] {
-            cleaned["blob"] = blob
-        }
-        return cleaned
     }
 }
 

@@ -180,7 +180,9 @@ extension LiveGoatCoreClient {
             environmentID: envID,
             threadID: threadID,
             payloadObj: payloadObj,
-            fallbackPayloadJSON: payloadJSON
+            fallbackPayloadJSON: payloadJSON,
+            entryID: entryID,
+            expectedAttachmentPathCount: persisted?.attachmentPathCount ?? 0
         )
 
         let rpcJSON = try await performCanonicalRPC(
@@ -277,56 +279,107 @@ extension LiveGoatCoreClient {
         return nil
     }
 
-    /// Resolves and uploads any unstaged local attachment dictionaries inside an outbox `send_input` payload
-    /// into canonical wire `ChatAttachment` metadata, preserving already-uploaded wire attachments verbatim.
+    /// Resolves and uploads any unstaged local attachment dictionaries inside an outbox `send_input`
+    /// or `start_thread` payload into canonical wire `ChatAttachment` metadata, preserving already-uploaded
+    /// wire attachments verbatim and failing closed if `expectedAttachmentPathCount > 0` cannot be recovered.
     /// Exposed `internal` so both `retryOutboxMessage` and reconnect auto-drain (`drainPendingOutbox`) share one path.
     func prepareOutboxPayloadForSend(
         environmentID envID: String,
-        threadID: String,
+        threadID: String?,
         payloadObj: [String: Any],
-        fallbackPayloadJSON: String
+        fallbackPayloadJSON: String,
+        entryID: String? = nil,
+        expectedAttachmentPathCount: Int = 0
     ) async throws -> (paramsJSON: String, attachments: [ThreadMessageAttachment]) {
-        guard let rawList = payloadObj["attachments"] as? [[String: Any]], !rawList.isEmpty else {
-            return (fallbackPayloadJSON, [])
-        }
+        let rawList = payloadObj["attachments"] as? [[String: Any]] ?? []
         var alreadyWire: [[String: Any]] = []
         var sentAttachments: [ThreadMessageAttachment] = []
         var localToUpload: [ComposerAttachmentItem] = []
         var totalUploadedImageBytes: UInt64 = 0
 
-        for entry in rawList {
-            let localURI = (entry["localURI"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let hasWireType = (entry["type"] as? String)?.isEmpty == false
-            if hasWireType && localURI.isEmpty,
-               let decodedWire = LiveGoatCoreClientProjections.decodeMessageAttachments([entry]).first {
-                if decodedWire.kind == .image {
-                    let wireBytes = UInt64(max(0, decodedWire.sizeBytes))
-                    let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(wireBytes)
-                    guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
-                        throw GoatCoreError.rpcFailure(
-                            message: "Attached images exceed the 80 MB per-message limit."
-                        )
+        if !rawList.isEmpty {
+            for entry in rawList {
+                let localURI = (entry["localURI"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let hasWireType = (entry["type"] as? String)?.isEmpty == false
+                if hasWireType && localURI.isEmpty,
+                   let decodedWire = LiveGoatCoreClientProjections.decodeMessageAttachments([entry]).first {
+                    if decodedWire.kind == .image {
+                        let wireBytes = UInt64(max(0, decodedWire.sizeBytes))
+                        let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(wireBytes)
+                        guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
+                            throw GoatCoreError.rpcFailure(
+                                message: "Attached images exceed the 80 MB per-message limit."
+                            )
+                        }
+                        totalUploadedImageBytes = nextTotal
                     }
-                    totalUploadedImageBytes = nextTotal
+                    alreadyWire.append(entry)
+                    sentAttachments.append(decodedWire)
+                } else if let decoded = LiveGoatCoreClientProjections.decodeOutboxAttachments([entry]).first,
+                          !decoded.localURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    localToUpload.append(decoded)
+                } else if !localURI.isEmpty {
+                    let fallbackName = URL(fileURLWithPath: Self.resolveLocalAttachmentFileURL(from: localURI).path).lastPathComponent
+                    let fileName = ((entry["fileName"] as? String) ?? (entry["name"] as? String))?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .nonEmptyFrameValue ?? (fallbackName.isEmpty ? "attachment" : fallbackName)
+                    let mimeType = ((entry["mimeType"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                        .nonEmptyFrameValue) ?? "application/octet-stream"
+                    localToUpload.append(
+                        ComposerAttachmentItem(
+                            id: ((entry["id"] as? String)?.nonEmptyFrameValue) ?? UUID().uuidString,
+                            fileName: fileName,
+                            mimeType: mimeType,
+                            sizeLabel: (entry["sizeLabel"] as? String) ?? "",
+                            localURI: localURI
+                        )
+                    )
+                } else {
+                    throw GoatCoreError.rpcFailure(
+                        message: "Queued attachment metadata is invalid or missing its local file path."
+                    )
                 }
-                alreadyWire.append(entry)
-                sentAttachments.append(decodedWire)
-            } else if let decoded = LiveGoatCoreClientProjections.decodeOutboxAttachments([entry]).first,
-                      !decoded.localURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                localToUpload.append(decoded)
-            } else {
+            }
+        } else if expectedAttachmentPathCount > 0 {
+            let localPaths = (entryID.map { Self.localOutboxAttachmentPaths(for: $0) } ?? [])
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            guard localPaths.count >= expectedAttachmentPathCount else {
                 throw GoatCoreError.rpcFailure(
-                    message: "Queued attachment metadata is invalid or missing its local file path."
+                    message: "Queued message attachments could not be recovered after restart."
                 )
             }
+            localToUpload.reserveCapacity(localPaths.count)
+            for path in localPaths {
+                let url = Self.resolveLocalAttachmentFileURL(from: path)
+                let name = url.lastPathComponent.isEmpty ? "attachment" : url.lastPathComponent
+                localToUpload.append(
+                    ComposerAttachmentItem(
+                        id: UUID().uuidString,
+                        fileName: name,
+                        mimeType: "application/octet-stream",
+                        sizeLabel: "",
+                        localURI: path
+                    )
+                )
+            }
+        } else {
+            return (fallbackPayloadJSON, [])
         }
 
         guard !localToUpload.isEmpty else {
             return (fallbackPayloadJSON, sentAttachments)
         }
 
+        guard alreadyWire.count + localToUpload.count <= Self.maxAttachmentsPerInput else {
+            throw GoatCoreError.rpcFailure(
+                message: "Cannot attach more than \(Self.maxAttachmentsPerInput) files in a single message."
+            )
+        }
         try Self.prevalidateAttachmentsForInput(localToUpload)
-        let uploadThreadID: String? = payloadObj["machine"] == nil ? threadID : nil
+        let normalizedThreadID = threadID?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmptyFrameValue
+        let uploadThreadID: String? = payloadObj["machine"] == nil ? normalizedThreadID : nil
         var wireAttachments = alreadyWire
         wireAttachments.reserveCapacity(alreadyWire.count + localToUpload.count)
 
