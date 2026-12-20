@@ -1,8 +1,6 @@
 package si.goat.mobile
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -11,12 +9,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.BotMachine
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import si.goat.mobile.core.BotRosterEntry
 import si.goat.mobile.core.BotRosterPersistence
 import si.goat.mobile.core.BotRosterPhase
+import si.goat.mobile.core.ConnectionRouteKind
+import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
-import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.FleetKeyValueStore
 import si.goat.mobile.core.HostConnectionSummary
 import si.goat.mobile.core.LiveBotRoster
@@ -27,7 +28,10 @@ import si.goat.mobile.core.LiveGoatCoreClientRpc
 import si.goat.mobile.core.LiveGoatCoreClientRuntime
 import si.goat.mobile.core.LivePenHttp
 import si.goat.mobile.core.NativeChangeKind
-import si.goat.mobile.core.NativeClientChange
+import si.goat.mobile.core.PairingState
+import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PenPhoneIdentityRecord
+import si.goat.mobile.core.ThreadDetailSnapshot
 import si.goat.mobile.core.ThreadListItemMetadata
 import si.goat.mobile.core.ThreadListStatus
 import si.goat.mobile.core.ThreadSummary
@@ -41,44 +45,81 @@ import si.goat.mobile.ui.features.threads.ThreadListV2Input
 import si.goat.mobile.ui.features.threads.buildThreadListV2Partition
 import java.lang.reflect.InvocationTargetException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class AndroidBeta5IntegratorInvariantsTest {
+
+    private fun emptyWorkspace(
+        connectionState: CoreConnectionState = CoreConnectionState.Connected(
+            environmentId = "env-1",
+            environmentName = "Mac Studio",
+            transportLabel = "Pen Relay",
+        ),
+        hosts: List<HostConnectionSummary> = emptyList(),
+    ): WorkspaceSnapshot = WorkspaceSnapshot(
+        connectionState = connectionState,
+        activeEnvironmentName = hosts.firstOrNull()?.name ?: "Mac Studio",
+        accountInitial = "G",
+        needsYouCount = 0,
+        bots = emptyList(),
+        threads = emptyList(),
+        inboxItems = emptyList(),
+        librarySections = emptyList(),
+        hosts = hosts,
+    )
+
+    private fun testThread(
+        id: String,
+        title: String,
+        updatedEpochMs: Long,
+        needsAttention: Boolean = false,
+        isRunning: Boolean = false,
+        threadStatus: ThreadListStatus? = null,
+    ): ThreadSummary = ThreadSummary(
+        id = id,
+        environmentId = "env-a",
+        title = title,
+        projectName = "goat",
+        environmentName = "Mac Studio",
+        updatedRelativeLabel = "now",
+        updatedEpochMs = updatedEpochMs,
+        needsAttention = needsAttention,
+        isRunning = isRunning,
+        threadStatus = threadStatus,
+    )
 
     // ---- CEO Build 6 Invariant 1: Priority sort order ----
 
     @Test
     fun prioritySort_ignoresStreamingUpdatedAtChurn_ordersByRankThenLastPromptThenKey_andRanksFailedAboveIdle() {
-        val approval = ThreadSummary(
+        val approval = testThread(
             id = "env-a::t-approval",
-            environmentId = "env-a",
             title = "Approval older prompt",
             updatedEpochMs = 1_000L,
             needsAttention = true,
         )
-        val workingEarlierPrompt = ThreadSummary(
+        val workingEarlierPrompt = testThread(
             id = "env-a::t-work-old",
-            environmentId = "env-a",
             title = "Working old prompt with fresh stream churn",
             updatedEpochMs = 999_999L, // Streaming churn moved updatedAt far ahead
             isRunning = true,
         )
-        val workingNewerPrompt = ThreadSummary(
+        val workingNewerPrompt = testThread(
             id = "env-a::t-work-new",
-            environmentId = "env-a",
             title = "Working newer prompt",
             updatedEpochMs = 2_000L,
             isRunning = true,
         )
-        val failedThread = ThreadSummary(
+        val failedThread = testThread(
             id = "env-a::t-failed",
-            environmentId = "env-a",
             title = "Failed turn",
             updatedEpochMs = 500L,
             threadStatus = ThreadListStatus.FAILED,
         )
-        val idleNewest = ThreadSummary(
+        val idleNewest = testThread(
             id = "env-a::t-idle",
-            environmentId = "env-a",
             title = "Idle newest",
             updatedEpochMs = 2_000_000L,
             threadStatus = ThreadListStatus.READY,
@@ -125,7 +166,7 @@ class AndroidBeta5IntegratorInvariantsTest {
             ),
         )
 
-        val rowIds = partition.entries.filterIsInstance<ThreadListV2Entry.Row>().map { it.thread.id }
+        val rowIds = partition.entries.filterIsInstance<ThreadListV2Entry.ThreadRow>().map { it.thread.id }
         assertEquals(
             listOf(
                 approval.id,
@@ -136,7 +177,7 @@ class AndroidBeta5IntegratorInvariantsTest {
             ),
             rowIds,
         )
-        assertEquals(4, partition.priorityCount)
+        assertEquals(4, partition.priorityRootKeys.size)
     }
 
     @Test
@@ -165,7 +206,7 @@ class AndroidBeta5IntegratorInvariantsTest {
 
     @Test
     fun botRosterFrames_adoptsNewSubIdOnCardsReset_neverStuckSyncingAfterResubscribe() {
-        val ws = MutableStateFlow(WorkspaceSnapshot())
+        val ws = MutableStateFlow(emptyWorkspace())
         val frames = LiveBotRosterFrames(ws)
         frames.connect("env-1", "sock-1", "Mac Studio")
         // Initial subscribe_cards on sub-1
@@ -213,38 +254,41 @@ class AndroidBeta5IntegratorInvariantsTest {
             )
         }
         val ws = MutableStateFlow(
-            WorkspaceSnapshot(
-                connectionState = CoreConnectionState.Connected,
+            emptyWorkspace(
                 hosts = listOf(
                     HostConnectionSummary(
                         id = "env-1",
                         name = "Mac Studio",
+                        routeKind = ConnectionRouteKind.PEN_RELAY,
+                        endpointSummary = "relay",
                         isOnline = true,
                         isActive = true,
                     ),
                 ),
             ),
         )
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         val runtime = LiveGoatCoreClientRuntime(
-            bridge = si.goat.mobile.core.UnboundNativeClientBridge,
+            penChannel = PenChannel.RELEASE,
+            bridge = FakeNativeClientBridge(),
             workspaceFlow = ws,
-            threadFlows = java.util.concurrent.ConcurrentHashMap(),
-            scope = scope,
-            ioDispatcher = Dispatchers.Unconfined,
-            allHostsProvider = { emptyList() },
+            pairingFlow = MutableStateFlow(PairingState.Ready),
+            threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(),
             hostLookup = { null },
-            onWorkspaceChanged = {},
+            allHostsProvider = { emptyList() },
+            ioDispatcher = Dispatchers.Unconfined,
             clockMs = { 1_700_000_000_000L },
         )
         val roster = LiveBotRoster(
             runtime = runtime,
             workspace = ws,
             paired = { true },
-            reconnect = { si.goat.mobile.core.CoreActionResult.Accepted },
+            reconnect = { CoreActionResult.Accepted },
             http = LivePenHttp(
-                bridge = si.goat.mobile.core.UnboundNativeClientBridge,
-                resolveEnvironment = { null },
+                channel = PenChannel.RELEASE,
+                hostFor = { null },
+                identityFor = { PenPhoneIdentityRecord("n1", "k1", "s1", "nk1") },
+                socketFor = { null },
             ),
             persistence = persistence,
         )
@@ -296,12 +340,25 @@ class AndroidBeta5IntegratorInvariantsTest {
 
     @Test
     fun coreFrames_forwardsBoardUpdateBrowserTabOwnerAndComputerUseState() {
-        val ws = MutableStateFlow(WorkspaceSnapshot())
+        val ws = MutableStateFlow(emptyWorkspace())
         val frames = LiveGoatCoreClientFrames(
             workspaceFlow = ws,
-            threadFlows = java.util.concurrent.ConcurrentHashMap(),
-            onPhoneHelloConnected = { _, _ -> },
-            onFleetUpdated = {},
+            threadFlows = ConcurrentHashMap(),
+            streamingDeltaFlows = ConcurrentHashMap(),
+            latestSeqByThread = ConcurrentHashMap(),
+            defaultThreadSnapshot = { tid ->
+                ThreadDetailSnapshot(
+                    threadId = tid,
+                    title = tid,
+                    projectName = "goat",
+                    environmentName = "Mac Studio",
+                    modelLabel = "Claude",
+                    isStreaming = false,
+                    items = emptyList(),
+                )
+            },
+            isConnected = { true },
+            clockMs = { 1_700_000_000_000L },
         )
         val boards = mutableListOf<String>()
         val tabs = mutableListOf<Pair<String, String>>()
@@ -342,7 +399,7 @@ class AndroidBeta5IntegratorInvariantsTest {
 
     // ---- RS-1 ABI lockstep: VisibleThreadDelta new fields ----
 
-    private data class VisibleThreadDelta(
+    class VisibleThreadDelta(
         val environmentId: String,
         val threadId: String,
         val itemId: String,

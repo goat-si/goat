@@ -356,7 +356,7 @@ class LiveTF5BDevToolsParityTest {
                 },
                 subscribeTopic = { _, _, _, _ -> true },
                 sendFireAndForget = { _, _ -> true },
-                terminalState = LiveTerminalFrameState { 1_000L },
+                terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
             )
 
             val snapRes = surfaces.loadDiffSnapshot("env-1::thr-1", DiffScope.WORKING_TREE)
@@ -750,7 +750,7 @@ class LiveTF5BDevToolsParityTest {
                 },
                 subscribeTopic = { _, _, _, _ -> true },
                 sendFireAndForget = { _, _ -> true },
-                terminalState = LiveTerminalFrameState { 1_000L },
+                terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
             )
 
             // 1. Non-PR thread toggles reviewed true -> false cleanly instead of failing.
@@ -1018,7 +1018,7 @@ class LiveTF5BDevToolsParityTest {
             // Regression for C-Gate P1 #2: reconnectTerminalSession must NOT auto-subscribe (avoids double-sub).
             var devSurfacesSubscribeCount = 0
             val unsubscribed = mutableListOf<String>()
-            val termState = LiveTerminalFrameState { 1_000L }
+            val termState = LiveTerminalFrameState(clockMs = { 1_000L })
             termState.seedSession(
                 "env-1",
                 TerminalSessionItem(
@@ -1267,7 +1267,7 @@ class LiveTF5BDevToolsParityTest {
                     }
                     true
                 },
-                terminalState = LiveTerminalFrameState { 1_000L },
+                terminalState = LiveTerminalFrameState(clockMs = { 1_000L }),
             )
             val hugeKorean = "한글테스트".repeat(15_000) // 75,000 UTF-16 units
             val res = surfaces.sendTerminalInput("term-1", hugeKorean)
