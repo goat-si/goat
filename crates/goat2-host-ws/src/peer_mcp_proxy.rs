@@ -39,6 +39,10 @@ use crate::api::WsHost;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthenticatedPeerNode(pub String);
 
+/// Authenticated Pen 2 peer role inserted by `ws::peer::require_peer_capability` for audit logs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AuthenticatedPeerRole(pub Option<goat2_host_peer::peer::PeerRole>);
+
 #[derive(Clone)]
 struct PeerMcpProxyState {
     host: Arc<dyn WsHost>,
@@ -81,6 +85,57 @@ fn no_store_json(status: StatusCode, body: Value) -> Response {
 async fn handle_peer_mcp_proxy(
     State(state): State<PeerMcpProxyState>,
     Path(connector_id): Path<String>,
+    peer_ext: Option<Extension<AuthenticatedPeerNode>>,
+    role_ext: Option<Extension<AuthenticatedPeerRole>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let caller_node_id = peer_ext
+        .as_ref()
+        .map(|e| e.0.0.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "unknown".to_owned());
+    let caller_role = goat2_host_peer::audit::peer_role_label(role_ext.and_then(|r| r.0.0));
+    let audit_dir = state.host.audit_data_dir();
+
+    let resp = handle_peer_mcp_proxy_inner(state, connector_id, peer_ext, headers, body).await;
+
+    if let Some(data_dir) = audit_dir {
+        let status = resp.status();
+        let (outcome, error_code) = if status.is_success() {
+            (goat2_host_kit::remote_audit::RemoteAuditOutcome::Ok, None)
+        } else if status == StatusCode::FORBIDDEN || status == StatusCode::UNAUTHORIZED {
+            (
+                goat2_host_kit::remote_audit::RemoteAuditOutcome::Denied,
+                Some(format!("http_{}", status.as_u16())),
+            )
+        } else {
+            (
+                goat2_host_kit::remote_audit::RemoteAuditOutcome::Error,
+                Some(format!("http_{}", status.as_u16())),
+            )
+        };
+        goat2_host_kit::remote_audit::record_remote_audit_best_effort(
+            &data_dir,
+            goat2_host_kit::remote_audit::RemoteAuditInput {
+                surface: goat2_host_kit::remote_audit::RemoteAuditSurface::PeerMcpProxy,
+                caller_node_id,
+                caller_role: caller_role.to_owned(),
+                action: "peer_mcp_proxy".to_owned(),
+                target_thread_id: None,
+                target_project_id: None,
+                outcome,
+                error_code,
+            },
+        );
+    }
+
+    resp
+}
+
+async fn handle_peer_mcp_proxy_inner(
+    state: PeerMcpProxyState,
+    connector_id: String,
     peer_ext: Option<Extension<AuthenticatedPeerNode>>,
     headers: HeaderMap,
     body: Body,
