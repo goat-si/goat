@@ -138,7 +138,6 @@ enum class SettingsDesktopGrace(val label: String) {
 data class SettingsNotificationPrefs(
     val botAlertsOnDevice: Boolean = true,
     val lockScreenHideContent: Boolean = true,
-    val agentAlertScope: SettingsAgentAlertScope = SettingsAgentAlertScope.ALL_AGENTS,
     val permission: SettingsNotificationPermission = SettingsNotificationPermission.NOT_ASKED,
     val quietHoursEnabled: Boolean = false,
     val quietStart: String = "22:00",
@@ -154,7 +153,11 @@ data class SettingsNotificationPrefs(
     val agentScope: SettingsAgentAlertScope? = null,
     /** Whether this phone may change the computer's notification settings (RN canWrite). */
     val canWriteNotifications: Boolean = false,
-)
+) {
+    /** W2A parity alias backed by the single server-read [agentScope] field. */
+    val agentAlertScope: SettingsAgentAlertScope
+        get() = agentScope ?: SettingsAgentAlertScope.ALL_AGENTS
+}
 
 enum class SettingsDecisionState { OPEN, ANSWERED, EXPIRED, WITHDRAWN }
 

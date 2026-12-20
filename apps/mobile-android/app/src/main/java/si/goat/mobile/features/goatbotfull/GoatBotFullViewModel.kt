@@ -558,50 +558,14 @@ class GoatBotFullViewModel(
         }
     }
 
-    private suspend fun passedBiometric(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean {
-        if (!option.approves || !request.requiresBiometric) return true
-        return when (val outcome = biometricAuthorizer.authorize(GoatBotApprovalCopy.reason(request.presentation.title))) {
-            M4CBiometricOutcome.Authorized -> true
-            M4CBiometricOutcome.Cancelled -> {
-                edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.BIOMETRIC_CANCELLED) }
-                false
-            }
-            is M4CBiometricOutcome.Denied -> {
-                edit { it.copy(actionErrorMessage = outcome.detail) }
-                false
-            }
-            is M4CBiometricOutcome.Unavailable -> {
-                edit { it.copy(actionErrorMessage = outcome.detail) }
-                false
-            }
-        }
-    }
+    private suspend fun passedBiometric(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean =
+        checkGoatBotBiometric(biometricAuthorizer, request, option) { msg -> edit { it.copy(actionErrorMessage = msg) } }
 
-    private suspend fun approvalUnchanged(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean {
-        if (!option.approves || !request.requiresBiometric) return true
-        return when (val read = service.readApproval(request.requestId)) {
-            is M4CResult.Failure -> {
-                edit { it.copy(actionErrorMessage = read.error.message) }
-                false
-            }
-            is M4CResult.Success -> {
-                if (read.value == null || read.value != request) {
-                    edit { it.copy(actionErrorMessage = GoatBotApprovalCopy.changed(request.requestId)) }
-                    false
-                } else {
-                    true
-                }
-            }
-        }
-    }
+    private suspend fun approvalUnchanged(request: GoatBotApprovalRequest, option: GoatBotApprovalOption): Boolean =
+        checkGoatBotApprovalUnchanged(service, request, option) { msg -> edit { it.copy(actionErrorMessage = msg) } }
 
-    private fun onRespondFailure(requestId: String, error: M4CServiceError) {
-        if (error is M4CServiceError.NotFound) {
-            edit { it.copy(closedApprovalIds = it.closedApprovalIds + requestId, actionErrorMessage = null) }
-        } else {
-            edit { it.copy(actionErrorMessage = error.message) }
-        }
-    }
+    private fun onRespondFailure(requestId: String, error: M4CServiceError) =
+        edit { applyGoatBotRespondFailure(it, requestId, error) }
 
     private fun approvalEntry(state: GoatBotFullUiState, requestId: String): GoatBotEntry.Approval? =
         state.snapshot?.entries?.filterIsInstance<GoatBotEntry.Approval>()

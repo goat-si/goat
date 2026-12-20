@@ -25,7 +25,6 @@ import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
@@ -309,7 +308,7 @@ internal fun ThreadAgentsSheetContent(
                                 { onStopSubagent(subagent) }
                             } else null,
                         )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
                     }
                 }
             }

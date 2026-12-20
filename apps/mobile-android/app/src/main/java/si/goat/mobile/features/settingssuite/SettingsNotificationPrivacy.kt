@@ -231,15 +231,12 @@ internal class SettingsNotificationPrivacyController(
                     when (val result = service.setAgentAlertScope(next)) {
                         is M4CResult.Success -> {
                             val saved = result.value.notifications.agentScope
-                            val normalized = result.value.copy(
-                                notifications = result.value.notifications.copy(agentAlertScope = saved ?: next),
-                            )
                             if (saved != null) onSnapshotStored()
                             state.update {
                                 when {
-                                    saved == next -> it.copy(loadState = SettingsSuiteLoadState.Loaded(normalized))
+                                    saved == next -> it.copy(loadState = SettingsSuiteLoadState.Loaded(result.value))
                                     saved != null -> it.copy(
-                                        loadState = SettingsSuiteLoadState.Loaded(normalized),
+                                        loadState = SettingsSuiteLoadState.Loaded(result.value),
                                         agentScopeError = SettingsAgentScopeError.UpdateComputer,
                                     )
                                     else -> it.copy(agentScopeError = SettingsAgentScopeError.NotSaved)

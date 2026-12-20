@@ -52,7 +52,17 @@ class LiveThreadModelTest {
         val client = LiveGoatCoreClient(PenChannel.DEV, bridge, ioDispatcher = UnconfinedTestDispatcher(testScheduler))
         bridge.emitInboundFrame("a", "s", """{"type":"phone_hello","environmentId":"a"}""")
         bridge.emitInboundFrame("a", "s", """{"type":"providers","providers":[{"instanceId":"real","models":[{"id":"m"}]}]}""")
-        client.disconnectHost("a")
+        bridge.emitChange(
+            NativeClientChange(
+                kind = NativeChangeKind.SOCKET_STATE_CHANGED,
+                environmentId = "a",
+                socketId = "s",
+                connected = false,
+                attachmentEpoch = 1L,
+                closeCode = 1006,
+                revision = 1L,
+            ),
+        )
         val selection = ComposerSelection("m", "Actual", "Low", "Plan")
         assertTrue(client.sendMessageWithOptions("a::t", "hello", selection, emptyList()) is CoreActionResult.QueuedOffline)
         bridge.emitInboundFrame("a", "s2", """{"type":"phone_hello","environmentId":"a"}""")

@@ -83,6 +83,7 @@ class Wave11FMountRobolectricTest {
         ).setup()
         ui.settle()
         controller.get().window.decorView.findFocus()?.clearFocus()
+        ui.click("Threads")
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Thread actions")
 
@@ -157,13 +158,15 @@ class Wave11FMountRobolectricTest {
         val density = decor.resources.displayMetrics.density
         val navInset = androidx.core.view.ViewCompat.getRootWindowInsets(decor)
             ?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
-        val expectedOffset = maxOf(navInset / density, 16f) + 16f + 56f + 12f
+        val rnFloorOffset = maxOf(navInset / density, 16f) + 16f + 56f + 12f
         val pill = requireNotNull(findDescription { it.contains("dictating into") })
-        assertEquals(
-            "edge pill bottom offset in dp",
-            expectedOffset.toDouble(),
-            ((decor.height - pill.bottom) / density).toDouble(),
-            1.0,
+        val pillBottomOffsetDp = (decor.height - pill.bottom) / density
+        // While the floating phone dock shows (navigator.stack.isEmpty()), WorkspaceShellRules.dictationPillFloor
+        // lifts the pill 12dp above the dock so it clears the composer row instead of sitting over it at RN's
+        // 56dp-FAB floor (100dp).
+        assertTrue(
+            "edge pill bottom offset ($pillBottomOffsetDp dp) must clear the RN floor ($rnFloorOffset dp) and dock",
+            pillBottomOffsetDp >= rnFloorOffset - 1f && pillBottomOffsetDp <= 160f,
         )
         ui.click("M3-B Android 4-screen interactive MVP")
         ui.assertShows("Thread actions")

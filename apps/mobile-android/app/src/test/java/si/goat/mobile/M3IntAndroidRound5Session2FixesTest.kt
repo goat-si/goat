@@ -142,28 +142,31 @@ class M3IntAndroidRound5Session2FixesTest {
         )
         runCurrent()
 
-        // Make subsequent reconnect dials fail synchronously AND asynchronously to verify zero double-counting.
-        bridge.openManagedSocketError = IllegalStateException("relay 4404")
-        advanceTimeBy(1_050L)
-        runCurrent()
-        advanceTimeBy(2_050L)
-        runCurrent()
-        advanceTimeBy(4_050L)
-        runCurrent()
+        try {
+            // Make subsequent reconnect dials fail synchronously AND asynchronously to verify zero double-counting.
+            bridge.openManagedSocketError = IllegalStateException("relay 4404")
+            advanceTimeBy(1_050L)
+            runCurrent()
+            advanceTimeBy(2_050L)
+            runCurrent()
+            advanceTimeBy(4_050L)
+            runCurrent()
 
-        val attemptLines = logs.filter { it.startsWith("Auto-reconnecting Pen socket env=env-demo") }
-        assertEquals(
-            "Expected attempts 1 (1000ms), 2 (2000ms), 3 (4000ms) with no skipped even attempts: $attemptLines",
-            listOf(
-                "Auto-reconnecting Pen socket env=env-demo attempt=1 delayMs=1000",
-                "Auto-reconnecting Pen socket env=env-demo attempt=2 delayMs=2000",
-                "Auto-reconnecting Pen socket env=env-demo attempt=3 delayMs=4000",
-            ),
-            attemptLines.take(3),
-        )
-        // Stop backoff timer before exiting runTest so advanceUntilIdle teardown does not loop.
-        client.disconnectHost("env-demo")
-        runCurrent()
+            val attemptLines = logs.filter { it.startsWith("Auto-reconnecting Pen socket env=env-demo") }
+            assertEquals(
+                "Expected attempts 1 (1000ms), 2 (2000ms), 3 (4000ms) with no skipped even attempts: $attemptLines",
+                listOf(
+                    "Auto-reconnecting Pen socket env=env-demo attempt=1 delayMs=1000",
+                    "Auto-reconnecting Pen socket env=env-demo attempt=2 delayMs=2000",
+                    "Auto-reconnecting Pen socket env=env-demo attempt=3 delayMs=4000",
+                ),
+                attemptLines.take(3),
+            )
+        } finally {
+            // Always stop backoff timer before exiting runTest so advanceUntilIdle teardown never loops.
+            client.disconnectHost("env-demo")
+            runCurrent()
+        }
     }
 
     @Test
@@ -467,36 +470,40 @@ class M3IntAndroidRound5Session2FixesTest {
     }
 
     @Test
-    fun n11_203_n11_206_n15_302_deepLinkGuardsBiometricFragmentActivityAndEmptyLibrarySections() = runTest {
-        // N11-206: MainActivity extends FragmentActivity and adapts BiometricApprovalAuthorizer.
-        assertTrue(FragmentActivity::class.java.isAssignableFrom(MainActivity::class.java))
-        val authAuthorizer = MainActivity.createInboxBiometricAuthorizer(
-            object : BiometricApprovalAuthorizer {
-                override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Authorized
-            },
-        )
-        assertEquals(InboxBiometricOutcome.Authorized, authAuthorizer.authorizeApproval("Approve"))
-        val cancelAuthorizer = MainActivity.createInboxBiometricAuthorizer(
-            object : BiometricApprovalAuthorizer {
-                override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Cancelled("user")
-            },
-        )
-        assertEquals(InboxBiometricOutcome.Cancelled, cancelAuthorizer.authorizeApproval("Approve"))
+    fun n11_203_n11_206_n15_302_deepLinkGuardsBiometricFragmentActivityAndEmptyLibrarySections() {
+        runTest {
+            // N11-206: MainActivity extends FragmentActivity and adapts BiometricApprovalAuthorizer.
+            assertTrue(FragmentActivity::class.java.isAssignableFrom(MainActivity::class.java))
+            val authAuthorizer = MainActivity.createInboxBiometricAuthorizer(
+                object : BiometricApprovalAuthorizer {
+                    override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Authorized
+                },
+            )
+            assertEquals(InboxBiometricOutcome.Authorized, authAuthorizer.authorizeApproval("Approve"))
+            val cancelAuthorizer = MainActivity.createInboxBiometricAuthorizer(
+                object : BiometricApprovalAuthorizer {
+                    override suspend fun authorize(title: String, subtitle: String) = BiometricAuthorizationResult.Cancelled("user")
+                },
+            )
+            assertEquals(InboxBiometricOutcome.Cancelled, cancelAuthorizer.authorizeApproval("Approve"))
 
-        // N15-302: no UnboundGoatCoreClient.DEFAULT_LIBRARY_SECTIONS in live/cutover initial snapshots.
-        val live = LiveGoatCoreClient(PenChannel.DEV, FakeNativeClientBridge(), InMemoryStore(), UnconfinedTestDispatcher(testScheduler))
-        assertTrue(live.workspace.value.librarySections.isEmpty())
-        val gated = CutoverGatedGoatCoreClient(
-            penChannel = PenChannel.DEV,
-            cutoverState = MutableStateFlow(CutoverMigrationState.Pending),
-            underlyingProvider = { live },
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
-        )
-        assertTrue(gated.workspace.value.librarySections.isEmpty())
+            // N15-302: no UnboundGoatCoreClient.DEFAULT_LIBRARY_SECTIONS in live/cutover initial snapshots.
+            val live = LiveGoatCoreClient(PenChannel.DEV, FakeNativeClientBridge(), InMemoryStore(), UnconfinedTestDispatcher(testScheduler))
+            assertTrue(live.workspace.value.librarySections.isEmpty())
+            val gated = CutoverGatedGoatCoreClient(
+                penChannel = PenChannel.DEV,
+                cutoverState = MutableStateFlow(CutoverMigrationState.Pending),
+                underlyingProvider = { live },
+                ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            )
+            assertTrue(gated.workspace.value.librarySections.isEmpty())
+        }
 
         // N11-203: MainActivity.applyDeepLinkToShell refuses unregistered routes without crashing,
         // handles goat2://settings, pushes Settings parent for settings pages, and uses selectDetail.
-        val controller = Robolectric.buildActivity(MainActivity::class.java).setup()
+        // Only create() is needed to initialize navigator and navigationState without attaching a
+        // full-window Compose tree into Robolectric's shared WindowManagerGlobal / AndroidUiDispatcher.
+        val controller = Robolectric.buildActivity(MainActivity::class.java).create()
         try {
             val activity = controller.get()
             assertFalse(
@@ -529,8 +536,7 @@ class M3IntAndroidRound5Session2FixesTest {
             assertEquals(WorkspaceTab.INBOX, activity.navigationState.selectedTab)
             assertTrue(activity.navigationState.stack.isEmpty())
         } finally {
-            controller.pause().stop().destroy()
-            // Drain the disposed composition's pending frame so later Robolectric Compose tests still recompose.
+            controller.destroy()
             shadowOf(Looper.getMainLooper()).idle()
         }
     }

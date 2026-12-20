@@ -95,7 +95,7 @@ internal fun previewApplyChoose(snapshot: SettingsSuiteSnapshot, id: String, ind
         }
         SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE -> {
             val scope = pick(SettingsAgentAlertScope.entries) ?: return previewOutOfRange(id)
-            snapshot.copy(notifications = snapshot.notifications.copy(agentAlertScope = scope))
+            snapshot.copy(notifications = snapshot.notifications.copy(agentScope = scope))
         }
         SettingsControlIds.KEYBOARD_RETURN_KEY -> {
             val key = pick(SettingsReturnKeyBehavior.entries) ?: return previewOutOfRange(id)

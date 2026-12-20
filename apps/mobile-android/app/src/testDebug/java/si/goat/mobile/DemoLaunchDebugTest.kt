@@ -63,7 +63,7 @@ class DemoLaunchDebugTest {
 
         assertSame(before, controller.get().activeCoreClient)
         controller.pause().stop().destroy()
-        shadowOf(Looper.getMainLooper()).idle()
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
     }
 
     @Test
@@ -76,9 +76,10 @@ class DemoLaunchDebugTest {
 
         assertTrue(controller.get().activeCoreClient is PreviewGoatCoreClient)
         controller.pause().stop().destroy()
-        // Let the disposed composition finish its pending frame. Robolectric drops queued main-looper
-        // work between tests, and a frame dropped that way leaves Compose's process-wide UI dispatcher
-        // believing a frame is still scheduled, so later Compose tests in this JVM never recompose.
-        shadowOf(Looper.getMainLooper()).idle()
+        // Let the disposed composition finish its pending frame (+16ms Choreographer vsync).
+        // Robolectric drops queued main-looper work between tests, and a frame dropped that way
+        // leaves Compose's process-wide UI dispatcher believing a frame is still scheduled, so
+        // later Compose tests in this JVM never recompose.
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
     }
 }

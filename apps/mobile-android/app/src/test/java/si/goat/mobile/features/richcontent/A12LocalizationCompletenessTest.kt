@@ -76,51 +76,56 @@ class A12LocalizationCompletenessTest {
         return doc.documentElement
     }
 
-    private fun parsePlurals(root: Element, localeDir: String): LinkedHashMap<String, LinkedHashMap<String, String>> {
-        val nodes = root.getElementsByTagName("plurals")
-        val result = LinkedHashMap<String, LinkedHashMap<String, String>>()
-        for (i in 0 until nodes.length) {
-            val pluralEl = nodes.item(i) as Element
-            val name = pluralEl.getAttribute("name")
-            assertTrue("$localeDir has invalid plural key '$name'", VALID_ANDROID_KEY_REGEX.matches(name))
-            assertFalse("$localeDir has duplicate plural key '$name'", result.containsKey(name))
+    private fun parseLocaleXmlFiles(resDir: File, localeDir: String): List<Element> =
+        listOf("strings.xml", "strings_android_native.xml")
+            .map { File(resDir, "$localeDir/$it") }
+            .filter { it.isFile }
+            .also { assertTrue("Missing strings XML files in $localeDir", it.isNotEmpty()) }
+            .map(::parseXml)
 
-            val items = LinkedHashMap<String, String>()
-            val itemNodes = pluralEl.getElementsByTagName("item")
-            for (j in 0 until itemNodes.length) {
-                val itemEl = itemNodes.item(j) as Element
-                val quantity = itemEl.getAttribute("quantity")
-                assertTrue(
-                    "$localeDir plural '$name' has invalid quantity '$quantity'",
-                    quantity in VALID_QUANTITIES,
-                )
-                assertFalse(
-                    "$localeDir plural '$name' has duplicate quantity '$quantity'",
-                    items.containsKey(quantity),
-                )
-                items[quantity] = itemEl.textContent
+    private fun parsePlurals(roots: List<Element>, localeDir: String): LinkedHashMap<String, LinkedHashMap<String, String>> {
+        val result = LinkedHashMap<String, LinkedHashMap<String, String>>()
+        for (root in roots) {
+            val nodes = root.getElementsByTagName("plurals")
+            for (i in 0 until nodes.length) {
+                val pluralEl = nodes.item(i) as Element
+                val name = pluralEl.getAttribute("name")
+                assertTrue("$localeDir has invalid plural key '$name'", VALID_ANDROID_KEY_REGEX.matches(name))
+                assertFalse("$localeDir has duplicate plural key '$name'", result.containsKey(name))
+
+                val items = LinkedHashMap<String, String>()
+                val itemNodes = pluralEl.getElementsByTagName("item")
+                for (j in 0 until itemNodes.length) {
+                    val itemEl = itemNodes.item(j) as Element
+                    val quantity = itemEl.getAttribute("quantity")
+                    assertTrue(
+                        "$localeDir plural '$name' has invalid quantity '$quantity'",
+                        quantity in VALID_QUANTITIES,
+                    )
+                    assertFalse(
+                        "$localeDir plural '$name' has duplicate quantity '$quantity'",
+                        items.containsKey(quantity),
+                    )
+                    items[quantity] = itemEl.textContent
+                }
+                result[name] = items
             }
-            result[name] = items
         }
         return result
     }
 
-    private fun parseLaneA12Strings(root: Element): LinkedHashMap<String, String> {
+    private fun parseLaneA12Strings(roots: List<Element>): LinkedHashMap<String, String> {
         val result = LinkedHashMap<String, String>()
-        var inLaneA12Block = false
-        val children = root.childNodes
-        for (i in 0 until children.length) {
-            val node = children.item(i)
-            when (node.nodeType) {
-                Node.COMMENT_NODE -> {
-                    val comment = node.nodeValue.orEmpty()
-                    if (comment.contains("Lane A12:")) {
-                        inLaneA12Block = true
-                    }
-                }
-                Node.ELEMENT_NODE -> if (inLaneA12Block && node.nodeName == "string") {
+        for (root in roots) {
+            val children = root.childNodes
+            for (i in 0 until children.length) {
+                val node = children.item(i)
+                if (node.nodeType == Node.ELEMENT_NODE && node.nodeName == "string") {
                     val el = node as Element
-                    result[el.getAttribute("name")] = el.textContent
+                    val name = el.getAttribute("name")
+                    if (REQUIRED_A12_DOMAIN_PREFIXES.any { name.startsWith(it) }) {
+                        result[name] = el.textContent
+                    }
                 }
             }
         }
@@ -189,13 +194,13 @@ class A12LocalizationCompletenessTest {
     @Test
     fun a12PluralsExistAcrossAllNineLocalesWithMatchingFormatSpecifiers() {
         val resDir = resolveResDir()
-        val defaultPlurals = parsePlurals(parseXml(File(resDir, "values/strings.xml")), "values")
+        val defaultPlurals = parsePlurals(parseLocaleXmlFiles(resDir, "values"), "values")
         for (expectedKey in EXPECTED_A12_PLURALS) {
-            assertTrue("values/strings.xml missing plural '$expectedKey'", expectedKey in defaultPlurals)
+            assertTrue("values strings XML missing plural '$expectedKey'", expectedKey in defaultPlurals)
         }
 
         for (localeDir in REQUIRED_LOCALE_DIRS) {
-            val plurals = parsePlurals(parseXml(File(resDir, "$localeDir/strings.xml")), localeDir)
+            val plurals = parsePlurals(parseLocaleXmlFiles(resDir, localeDir), localeDir)
             assertEquals(
                 "$localeDir/strings.xml plural key set must match values/strings.xml",
                 defaultPlurals.keys,
@@ -249,9 +254,9 @@ class A12LocalizationCompletenessTest {
     @Test
     fun laneA12StringsBlockCoversAllDomainsAndMatchesAcrossAllNineLocales() {
         val resDir = resolveResDir()
-        val defaultA12 = parseLaneA12Strings(parseXml(File(resDir, "values/strings.xml")))
+        val defaultA12 = parseLaneA12Strings(parseLocaleXmlFiles(resDir, "values"))
         assertTrue(
-            "Expected >= 250 Lane A12 string keys in values/strings.xml, found ${defaultA12.size}",
+            "Expected >= 250 Lane A12 string keys in values strings XML, found ${defaultA12.size}",
             defaultA12.size >= 250,
         )
         for (prefix in REQUIRED_A12_DOMAIN_PREFIXES) {
@@ -262,7 +267,7 @@ class A12LocalizationCompletenessTest {
         }
 
         for (localeDir in REQUIRED_LOCALE_DIRS) {
-            val localeA12 = parseLaneA12Strings(parseXml(File(resDir, "$localeDir/strings.xml")))
+            val localeA12 = parseLaneA12Strings(parseLocaleXmlFiles(resDir, localeDir))
             assertEquals(
                 "$localeDir/strings.xml Lane A12 string keys must match values/strings.xml",
                 defaultA12.keys,

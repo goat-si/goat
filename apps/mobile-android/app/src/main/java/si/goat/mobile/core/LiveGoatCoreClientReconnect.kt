@@ -114,9 +114,13 @@ internal class LiveGoatCoreClientReconnect(
             if (isConnected(environmentId) ||
                 hasPendingSocket(environmentId) ||
                 userDisconnectedEnvs.contains(environmentId) ||
-                revokedEnvs.contains(environmentId)
+                revokedEnvs.contains(environmentId) ||
+                !foreground
             ) {
                 return@launch
+            }
+            if (hostLookup(environmentId) != null) {
+                GoatCoreLog.i("Auto-reconnecting Pen socket env=$environmentId attempt=$attempt delayMs=$delayMs")
             }
             retry(environmentId)
         }

@@ -572,85 +572,12 @@ private fun GoatBotTranscript(
             when (row) {
                 is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
                 is GoatBotChatRow.Item -> {
-                    val top = if (
-                        row.position == GoatBotGroupPosition.FIRST ||
-                        row.position == GoatBotGroupPosition.SINGLE
-                    ) {
-                        16.dp
-                    } else {
-                        4.dp
-                    }
+                    val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                     Column(modifier = Modifier.fillMaxWidth().padding(top = top)) {
-                        GoatBotEntryBody(
-                            entry = row.entry,
-                            position = row.position,
-                            showReceipt = row.showReceipt,
-                            botName = botName,
-                            canAnswer = canAnswer,
-                            state = state,
-                            onOpenArtifact = onOpenArtifact,
-                            onAnswer = onAnswer,
-                            onRespond = onRespond,
-                            onResolve = onResolve,
-                        )
+                        GoatBotEntryBody(row.entry, row.position, row.showReceipt, botName, canAnswer, state, onOpenArtifact, onAnswer, onRespond, onResolve)
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun GoatBotEntryBody(
-    entry: GoatBotEntry,
-    position: GoatBotGroupPosition,
-    showReceipt: Boolean,
-    botName: String,
-    canAnswer: Boolean,
-    state: GoatBotFullUiState,
-    onOpenArtifact: ((String, Int?) -> Unit)?,
-    onAnswer: (String, Int) -> Unit,
-    onRespond: (String, String) -> Unit,
-    onResolve: (String, Boolean) -> Unit,
-) {
-    when (entry) {
-        is GoatBotEntry.User -> GoatBotUserBubble(entry = entry, botName = botName, showReceipt = showReceipt)
-        is GoatBotEntry.Bot -> {
-            if (entry.text.isNotBlank()) {
-                GoatBotProseRow(
-                    text = entry.text,
-                    botName = botName,
-                    tone = entry.tone,
-                    proactive = entry.proactive,
-                    position = position,
-                )
-            }
-            if (entry.options.isNotEmpty()) {
-                GoatBotQuestionCard(
-                    entry = entry,
-                    canAnswer = canAnswer && entry.id !in state.answeringMessageIds,
-                    onAnswer = { index -> onAnswer(entry.id, index) },
-                )
-            }
-        }
-        is GoatBotEntry.Approval -> GoatBotApprovalCard(
-            entry = entry,
-            respondingApprovalId = state.respondingApprovalId,
-            closed = entry.request.requestId in state.closedApprovalIds,
-            onRespond = { optionId -> onRespond(entry.request.requestId, optionId) },
-        )
-        is GoatBotEntry.Proposal -> GoatBotProposalCard(
-            proposal = entry.proposal,
-            settled = state.settledProposals[entry.proposal.proposalId],
-            saving = entry.proposal.proposalId in state.savingProposalIds,
-            nowMillis = state.nowMillis,
-            onResolve = { accept -> onResolve(entry.proposal.proposalId, accept) },
-        )
-        is GoatBotEntry.Artifact -> GoatBotArtifactRow(
-            title = entry.displayTitle,
-            version = entry.version,
-            onClick = onOpenArtifact?.let { open -> { open(entry.artifactId, entry.version) } },
-        )
-        is GoatBotEntry.Event -> GoatBotEventRow(entry.text)
     }
 }

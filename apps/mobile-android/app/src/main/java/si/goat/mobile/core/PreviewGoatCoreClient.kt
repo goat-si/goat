@@ -476,11 +476,23 @@ class PreviewGoatCoreClient private constructor(
         selection: ComposerSelection,
     ): CoreActionResult = threadStore.updateComposerSelection(threadId, selection)
     override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
-        threadStore.respondToApproval(threadId, requestId, decision)
+        threadRequests.respondToApproval(threadId, requestId, decision)
     override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
-        threadStore.submitUserInput(threadId, requestId, answers, dismiss = false)
+        threadRequests.submitUserInput(threadId, requestId, answers)
     override suspend fun dismissUserInput(threadId: String, requestId: String) =
-        threadStore.submitUserInput(threadId, requestId, null, dismiss = true)
+        threadRequests.dismissUserInput(threadId, requestId)
+    override suspend fun submitUserInputWithAttachments(
+        threadId: String,
+        requestId: String,
+        answers: Map<String, List<String>>,
+        attachmentsByQuestionId: Map<String, List<ComposerAttachment>>,
+    ) = threadRequests.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId)
+    override suspend fun dismissInlineAsk(threadId: String, askId: String) =
+        threadRequests.dismissInlineAsk(threadId, askId)
+    override suspend fun loadOlderThreadHistory(threadId: String): CoreActionResult =
+        threadStore.loadOlderThreadHistory(threadId)
+    override suspend fun forkThreadFromMessage(threadId: String, messageId: String): Pair<CoreActionResult, String?> =
+        forkPreviewMessage(threadId, messageId)
     override suspend fun respondToInlineApproval(
         threadId: String,
         approvalId: String,

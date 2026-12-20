@@ -185,7 +185,7 @@ class OptionAModelPickerTest {
 
     @Test
     fun sheetSourceKeepsOneSheetGrammarAndBackFolding() {
-        val sheets = source("ThreadComposerSheets.kt") + source("ThreadProviderModelList.kt")
+        val sheets = source("ThreadComposerSheets.kt")
         assertFalse("legacy horizontal pill rows are gone", sheets.contains("GoatFilterPill"))
         assertTrue("Back is owned by the sheet so Stage 2 can fold", sheets.contains("shouldDismissOnBackPress = false"))
         assertTrue(sheets.contains("BackHandler("))
@@ -309,7 +309,7 @@ class OptionAModelPickerTest {
 
     @Test
     fun sheetSourceDragsTheRailClosesOnFailedCommitAndScrollsStageOne() {
-        val sheets = source("ThreadComposerSheets.kt") + source("ThreadProviderModelList.kt")
+        val sheets = source("ThreadComposerSheets.kt")
         val rail = functionBody(sheets, "private fun EffortRail(")
         assertTrue("rail drags across stops", rail.contains("detectHorizontalDragGestures"))
         assertTrue("rail maps pointers with the layout direction", rail.contains("LocalLayoutDirection.current") && Regex("""effortIndexAt\([^\n]*, rtl\)""").findAll(rail).count() == 3)
@@ -317,7 +317,11 @@ class OptionAModelPickerTest {
         assertFalse("rail is one slider, not per-step radio buttons", rail.contains("Role.RadioButton"))
         val sheet = functionBody(sheets, "internal fun ComposerModelPickerSheet(")
         assertTrue("finish always dismisses, even when the commit fails", Regex("""committedSelection\(\)\?\.let\(onSelect\)\s*\n\s*onDismiss\(\)""").containsMatchIn(sheet))
-        assertTrue("Back hides first and finishes only once hidden", sheet.contains("if (!sheetState.isVisible) finish()"))
+        assertTrue(
+            "Back hides first and always finishes after hide",
+            sheet.contains("closeAnimated()") &&
+                Regex("""try\s*\{\s*sheetState\.hide\(\)\s*\}\s*finally\s*\{\s*finish\(\)\s*\}""").containsMatchIn(sheet),
+        )
         // internal since lane A9's NewTaskThreadSettings route hosts it.
         val stageOne = functionBody(sheets, "internal fun PickerEffortStage(")
         assertTrue("Stage 1 scrolls in short windows", stageOne.contains("verticalScroll("))

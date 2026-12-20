@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -259,7 +258,7 @@ private fun EnvironmentDecisions(section: DecisionHistorySection, includeClosed:
             } else {
                 page.items.forEach { record ->
                     key(record.environmentId ?: section.environment.environmentId, record.host, record.id) {
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+                        Box(Modifier.fillMaxWidth().height(0.5.dp).background(colors.divider))
                         DecisionRow(record)
                     }
                 }

@@ -367,6 +367,7 @@ internal data class ModelPickerState(
             draft = draft.copy(
                 modelId = option.id,
                 modelLabel = option.label,
+                providerInstanceId = option.providerInstanceId,
                 effort = option.efforts.firstOrNull { it == draft.effort }
                     ?: steps.firstOrNull { it.equals("High", ignoreCase = true) }
                     ?: steps.firstOrNull()
@@ -506,7 +507,8 @@ internal data class ModelPickerState(
 
         fun rowMarking(option: ComposerModelOption, draft: ComposerSelection): ModelRowMarking =
             ModelRowMarking(
-                selectedFill = option.id == draft.modelId,
+                selectedFill = option.id == draft.modelId &&
+                    (option.providerInstanceId == null || draft.providerInstanceId == null || option.providerInstanceId == draft.providerInstanceId),
                 trailingCheckmark = false,
                 border = false,
             )

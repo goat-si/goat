@@ -392,10 +392,47 @@ tasks.register("testDebugUnitTest") {
 // one fresh JVM per test class, and the regular preview debug unit-test task skips them.
 // The shared component gallery and its semantics test (src/testPreviewDebug/.../gallery) host Compose
 // the same way, so they run in that task too.
-val contactSheetTestPatterns = listOf("si.goat.mobile.contactsheet.*", "si.goat.mobile.gallery.*")
+val contactSheetTestPatterns = listOf(
+    "si.goat.mobile.contactsheet.*",
+    "si.goat.mobile.gallery.*",
+)
+// Robolectric tests that drive Compose without the Compose test rule or a per-test Recomposer depend
+// on Compose's process-wide AndroidUiDispatcher/Choreographer. Across 2,200+ tests spanning SDK
+// 30/32/33/34/35 sandboxes in one JVM, a dropped frame or sandbox transition leaves that dispatcher
+// wedged so later Compose tests never recompose. Run these classes with one JVM per class automatically
+// as part of test<Variant>UnitTest (unless a CLI --tests filter targets specific tests directly).
+val isolatedComposeRobolectricPatterns = listOf(
+    "si.goat.mobile.Wave12FHeadlessEvidenceRenderTest",
+    "si.goat.mobile.Wave12GDecisionHistoryTest",
+    "si.goat.mobile.Wave12GFinalReviewUiTest",
+    "si.goat.mobile.Wave12GQrApprovalLauncherUiTest",
+    "si.goat.mobile.Wave12GRoundTwoCardTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardInteractionsRobolectricTest",
+    "si.goat.mobile.features.richcontent.genui.card.GenUiCardSurfaceRobolectricTest",
+    "si.goat.mobile.features.usage.UsageAccountScreenTest",
+    "si.goat.mobile.features.usage.UsageFleetControlsTest",
+    "si.goat.mobile.parity4.Wave11FParity4N5203Test",
+    "si.goat.mobile.parity4.Wave11FParity4N5205Test",
+    "si.goat.mobile.parity6.Wave11FParity6N7403Test",
+    "si.goat.mobile.parity6.Wave11FParity6N7404Test",
+    "si.goat.mobile.ui.features.Wave2BSheetsComposeTest",
+    "si.goat.mobile.ui.features.inbox.InboxCardInteractionTest",
+    "si.goat.mobile.ui.features.threads.ThreadsKeyboardSelectionTest",
+    "si.goat.mobile.wave11fmount.Wave11FMountRobolectricTest",
+)
+val hasCliTestFilter = gradle.startParameter.taskRequests.any { req ->
+    req.args.any { it == "--tests" || it.startsWith("--tests=") }
+}
+val isolatedComposeUnitTestVariants = listOf("PreviewDebug", "DevDebug", "DevCutoverDebug", "ProductionDebug")
+
 tasks.withType<Test>().configureEach {
+    // 2,200+ Robolectric tests across SDK 34/35 exceed Gradle's default 512 MB test worker heap.
+    maxHeapSize = "2g"
     if (name == "testPreviewDebugUnitTest") {
         contactSheetTestPatterns.forEach { filter.excludeTestsMatching(it) }
+    }
+    if (!hasCliTestFilter && name in isolatedComposeUnitTestVariants.map { "test${it}UnitTest" }) {
+        isolatedComposeRobolectricPatterns.forEach { filter.excludeTestsMatching(it) }
     }
 }
 afterEvaluate {
@@ -408,6 +445,29 @@ afterEvaluate {
         contactSheetTestPatterns.forEach { filter.includeTestsMatching(it) }
         forkEvery = 1
         outputs.upToDateWhen { false }
+    }
+
+    isolatedComposeUnitTestVariants.forEach { variant ->
+        val baseTaskName = "test${variant}UnitTest"
+        val baseTask = tasks.findByName(baseTaskName) as? Test ?: return@forEach
+        val baseDeps = baseTask.taskDependencies.getDependencies(baseTask).toSet()
+        val isolatedTaskName = "test${variant}ComposeUnitTest"
+        val isolatedTask = tasks.register<Test>(isolatedTaskName) {
+            group = "verification"
+            description = "Runs Robolectric Compose tests for $variant with one fresh JVM per test class."
+            dependsOn(baseDeps)
+            testClassesDirs = baseTask.testClassesDirs
+            classpath = baseTask.classpath
+            systemProperties(baseTask.systemProperties)
+            maxHeapSize = "1g"
+            maxParallelForks = 2
+            forkEvery = 1
+            filter.isFailOnNoMatchingTests = false
+            isolatedComposeRobolectricPatterns.forEach { filter.includeTestsMatching(it) }
+        }
+        if (!hasCliTestFilter) {
+            baseTask.dependsOn(isolatedTask)
+        }
     }
 }
 
