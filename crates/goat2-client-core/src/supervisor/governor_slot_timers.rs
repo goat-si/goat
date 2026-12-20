@@ -55,11 +55,15 @@ impl SlotGovernor {
             && direct.environment_id == environment_id
             && direct.socket_id == socket_id
             && !is_bg
-            && self
-                .direct_timer
-                .is_some_and(|t| t.reason == SocketEvictionReason::Idle)
+            && let Some(existing) = self.direct_timer
+            && existing.reason == SocketEvictionReason::Idle
         {
             self.arm_direct_timer(lifecycle, now_ms);
+            if let Some(updated) = &mut self.direct_timer
+                && updated.reason == SocketEvictionReason::Idle
+            {
+                updated.deadline_ms = updated.deadline_ms.max(existing.deadline_ms);
+            }
         }
     }
 

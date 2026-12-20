@@ -12,6 +12,7 @@ use super::events::{
     SupervisorCommand, SupervisorEvent, SupervisorEventBatch, SupervisorStats,
 };
 use super::governor::{ConnectionGovernor, GovernorEffects};
+use super::governor_lifecycle::is_stale_background_command;
 use super::route_race::RouteRaceEngine;
 use super::types::{
     CatalogDiff, CatalogHostEntry, CatalogMachineSummary, ConnectionStatus, DirectAddressHint,
@@ -208,6 +209,15 @@ impl ConnectionSupervisor {
             .set_lifecycle_phase(phase, now_ms, &mut effects);
         if self.governor.is_background_restricted() {
             self.cancel_pending_dials_for_restriction(&mut effects);
+        } else if matches!(
+            phase,
+            AppLifecyclePhase::Active | AppLifecyclePhase::Foregrounding
+        ) {
+            self.commands
+                .retain(|cmd| !is_stale_background_command(cmd));
+            effects
+                .commands
+                .retain(|cmd| !is_stale_background_command(cmd));
         }
         self.absorb_effects(effects);
         self.schedule_ranked_eligible_hosts(to_resume, now_ms);
