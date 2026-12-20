@@ -185,9 +185,17 @@ public struct UsageLimitWindow: Sendable, Equatable, Identifiable {
         self.exhausted = exhausted
     }
 
-    /// `packages/shared/src/usageLimits.ts:640-655`.
+    /// `packages/shared/src/usageLimits.ts:640-655`, routed through Rust `usageCalculateResetCountdown`.
     public func evenPaceRemaining(now: Date) -> Int? {
         guard let resetsAt, let minutes = windowDurationMins, minutes.isFinite, minutes > 0 else { return nil }
+        if let cd = UsageRustBridge.resetCountdown(
+            resetsAtEpochMs: Int64((resetsAt.timeIntervalSince1970 * 1000).rounded()),
+            nowEpochMs: Int64((now.timeIntervalSince1970 * 1000).rounded()),
+            observedAtEpochMs: observedAt.map { Int64(($0.timeIntervalSince1970 * 1000).rounded()) },
+            windowDurationMins: Int32(clamping: Int(minutes.rounded()))
+        ), let pct = cd.evenPaceRemainingPct {
+            return pct
+        }
         let remaining = resetsAt.timeIntervalSince(now) / (minutes * 60)
         guard remaining.isFinite else { return nil }
         return Int((min(1, max(0, remaining)) * 100).rounded())
