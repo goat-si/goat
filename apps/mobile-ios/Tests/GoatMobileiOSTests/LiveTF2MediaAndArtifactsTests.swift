@@ -763,14 +763,50 @@ final class LiveTF2MediaAndArtifactsTests: XCTestCase {
         addTeardownBlock { try? FileManager.default.removeItem(at: localURL) }
 
         let params = try XCTUnwrap(recorder.lastParams(for: "workspace_asset_url"))
+        XCTAssertEqual(params["cwd"] as? String, "/Users/jun/repo")
         XCTAssertEqual(params["relativePath"] as? String, "/tmp/output/shot.png")
         XCTAssertEqual(params["threadId"] as? String, "thr_remote_media")
         let machine = try XCTUnwrap(params["machine"] as? [String: Any])
         XCTAssertEqual(machine["nodeId"] as? String, "node-studio")
         XCTAssertEqual(try Data(contentsOf: localURL), pngData)
+
+        // Fleet-relayed relative path also resolves canonical workspace root (not ".")
+        let relURL = try await client.loadWorkspaceMedia(
+            threadID: "node-studio::thr_remote_media",
+            path: "docs/diagram.png"
+        )
+        addTeardownBlock { try? FileManager.default.removeItem(at: relURL) }
+        let relParams = try XCTUnwrap(recorder.lastParams(for: "workspace_asset_url"))
+        XCTAssertEqual(relParams["cwd"] as? String, "/Users/jun/repo")
+        XCTAssertEqual(relParams["relativePath"] as? String, "docs/diagram.png")
+
+        // Relative path without known workspaceRoot fails closed (never synthesizes cwd ".")
+        do {
+            _ = try await client.loadWorkspaceMedia(
+                threadID: "env-mac::thr_no_workspace_root",
+                path: "docs/missing.png"
+            )
+            XCTFail("Expected fail-closed error when workspaceRoot is unknown for relative path")
+        } catch {
+            // expected
+        }
+
+        // Missing filesystem:read scope blocks workspace media without hitting Pen HTTP
+        let (noFsClient, noFsBridge, _) = try await makeConnectedLiveClient(
+            scopesJSON: #"["orchestration:read","orchestration:operate"]"#
+        )
+        do {
+            _ = try await noFsClient.loadWorkspaceMedia(
+                threadID: "env-mac::thr_1",
+                path: "/tmp/shot.png"
+            )
+            XCTFail("Expected filesystem:read permission denial")
+        } catch {
+            XCTAssertTrue(noFsBridge.recordedPenHttpFetches.isEmpty)
+        }
     }
 
-    func testLiveArtifactsFleetPeerForwardingAndOfflineErrors() async throws {
+    func testLiveArtifactsDirectNodeIDMatchRefusesUnpairedFleetPeerAndValidatesVersions() async throws {
         let (client, bridge, socket) = try await makeConnectedLiveClient()
         bridge.emitInboundFrame(
             environmentID: "env-mac",
@@ -800,11 +836,30 @@ final class LiveTF2MediaAndArtifactsTests: XCTestCase {
             return (false, nil, "version_conflict: stale version")
         }
 
-        let fleetList = try await client.listArtifacts(machineID: "node-studio")
-        XCTAssertTrue(fleetList.isEmpty)
+        // Directly paired machine addressed by its nodeID ("node-mac") succeeds 1-hop with NO "machine" field.
+        let directByNode = try await client.listArtifacts(machineID: "node-mac")
+        XCTAssertTrue(directByNode.isEmpty)
         let listParams = try XCTUnwrap(recorder.lastParams(for: "artifact_list"))
-        let machine = try XCTUnwrap(listParams["machine"] as? [String: Any])
-        XCTAssertEqual(machine["nodeId"] as? String, "node-studio")
+        XCTAssertNil(listParams["machine"], "Phone artifact RPCs must never send LocalUiOnly machine field")
+
+        // Unpaired fleet peer ("node-studio") fails locally with notConnected and sends zero RPCs.
+        let countBeforePeer = recorder.methods().count
+        do {
+            _ = try await client.listArtifacts(machineID: "node-studio")
+            XCTFail("Expected notConnected for unpaired fleet peer")
+        } catch let error as ArtifactsClientError {
+            XCTAssertEqual(error, .notConnected)
+        }
+        XCTAssertEqual(recorder.methods().count, countBeforePeer)
+
+        // Invalid non-positive version fails locally before hitting closed u32 wire frame.
+        do {
+            _ = try await client.readArtifactText(machineID: "env-mac", artifactID: "art_1", version: 0)
+            XCTFail("Expected badAnswer for non-positive version")
+        } catch let error as ArtifactsClientError {
+            XCTAssertEqual(error, .badAnswer)
+        }
+        XCTAssertEqual(recorder.methods().count, countBeforePeer)
 
         do {
             _ = try await client.restoreArtifact(
@@ -827,6 +882,53 @@ final class LiveTF2MediaAndArtifactsTests: XCTestCase {
             XCTFail("Expected notConnected error")
         } catch let error as ArtifactsClientError {
             XCTAssertEqual(error, .notConnected)
+        }
+    }
+
+    func testDispatchMessageCancelsOutboxOnSendFailureAndRechecksPairingBeforeUpload() async throws {
+        let (client, bridge, _) = try await makeConnectedLiveClient()
+        let pngData = try makeSamplePNGData()
+        let fileURL = try writeTempFile(name: "retry-clean.png", data: pngData)
+        let staged = ComposerAttachmentItem(
+            id: "staged-fail-1",
+            fileName: "retry-clean.png",
+            mimeType: "image/png",
+            sizeLabel: "1 KB",
+            localURI: fileURL.absoluteString
+        )
+
+        bridge.rpcResponder = { method, _ in
+            if method == "create_attachment_upload_url" {
+                return (
+                    true,
+                    #"{"attachmentUpload":{"attachmentId":"att_fail_1","relativeUrl":"/api/attachments/upload/tok_fail_1","expiresAt":9999999999999}}"#,
+                    nil
+                )
+            }
+            if method == "send_input" {
+                return (false, nil, "invalid_request: host rejected send_input")
+            }
+            return (true, "{}", nil)
+        }
+        bridge.penHttpUploadHandler = { _ in
+            PenHttpUploadResponse(
+                status: 200,
+                body: #"{"type":"image","id":"att_fail_1","name":"retry-clean.png","mimeType":"image/png","sizeBytes":\#(pngData.count)}"#
+            )
+        }
+
+        do {
+            _ = try await client.dispatchMessage(
+                threadID: "env-mac::thr_fail_1",
+                text: "fail cleanly",
+                attachments: [staged],
+                configuration: nil,
+                dispatchMode: .auto
+            )
+            XCTFail("Expected send_input failure")
+        } catch {
+            let remaining = try bridge.listOutbox(environmentID: "env-mac", scopeID: "thr_fail_1")
+            XCTAssertTrue(remaining.isEmpty, "Failed send_input must cancel its outbox row to prevent duplicate/leaked entries")
         }
     }
 }

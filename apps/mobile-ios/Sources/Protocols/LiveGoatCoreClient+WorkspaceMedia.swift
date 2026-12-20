@@ -5,6 +5,10 @@ import Foundation
 /// matching RN `createGoat2AssetUrl` (`packages/client-runtime/src/goat2/mediaMethods.ts:320-368`)
 /// and `crates/goat2-host-ws/src/files/ws.rs:264-315`.
 extension LiveGoatCoreClient {
+    private static let workspaceMediaCacheDirectoryName = "goat-workspace-media"
+    private static let workspaceMediaCacheMaxFiles = 64
+    private static let workspaceMediaCacheMaxTotalBytes: UInt64 = 100 * 1024 * 1024
+
     public var canLoadWorkspaceMedia: Bool { true }
 
     public func loadWorkspaceMedia(threadID: String, path: String) async throws -> URL {
@@ -24,12 +28,19 @@ extension LiveGoatCoreClient {
             }
             return (machine, socket)
         }
+        guard canReadWorkspaceMedia(environmentID: env) else {
+            throw GoatCoreError.rpcFailure(message: "Workspace media access is not permitted.")
+        }
 
         let resolvedRoot = resolveThreadWorkspaceRoot(
-            environmentID: target.threadEnvironmentID,
+            transportEnvironmentID: env,
+            threadEnvironmentID: target.threadEnvironmentID,
             rawThreadID: rawThreadID
         )
-        let (cwd, relativePath) = Self.resolveWorkspaceMediaRequest(path: trimmedPath, workspaceRoot: resolvedRoot)
+        let (cwd, relativePath) = try Self.resolveWorkspaceMediaRequest(
+            path: trimmedPath,
+            workspaceRoot: resolvedRoot
+        )
         var params: [String: Any] = [
             "cwd": cwd,
             "relativePath": relativePath,
@@ -56,7 +67,8 @@ extension LiveGoatCoreClient {
             throw GoatCoreError.rpcFailure(message: "Host returned an invalid workspace media target.")
         }
 
-        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }) else {
+        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
+              canReadWorkspaceMedia(environmentID: env) else {
             throw GoatCoreError.environmentOffline(environmentID: env)
         }
 
@@ -77,7 +89,8 @@ extension LiveGoatCoreClient {
         let response = try await bridge.penHttpFetchData(request: req, maxBytes: Self.maxSentAttachmentBytes)
         try Task.checkCancellation()
 
-        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }) else {
+        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
+              canReadWorkspaceMedia(environmentID: env) else {
             throw GoatCoreError.environmentOffline(environmentID: env)
         }
         guard (200..<300).contains(response.status),
@@ -94,22 +107,74 @@ extension LiveGoatCoreClient {
         )
     }
 
-    private func resolveThreadWorkspaceRoot(environmentID: String, rawThreadID: String) -> String? {
-        if let meta = frames.threadCardMetadata(environmentID: environmentID, rawThreadID: rawThreadID) {
-            if let root = meta.workspaceRoot?.trimmingCharacters(in: .whitespacesAndNewlines), !root.isEmpty {
+    private func canReadWorkspaceMedia(environmentID: String) -> Bool {
+        let snap = frames.botSettings.snapshot(for: environmentID)
+        guard snap.phoneHelloReceived else { return false }
+        guard let scopes = snap.scopes else { return true }
+        return scopes.contains("filesystem:read")
+    }
+
+    private func resolveThreadWorkspaceRoot(
+        transportEnvironmentID: String,
+        threadEnvironmentID: String,
+        rawThreadID: String
+    ) -> String? {
+        func nonEmpty(_ raw: String?) -> String? {
+            guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            return trimmed
+        }
+
+        // Direct local thread card indexed under cardsByEnv[transportEnv][transportEnv::rawThreadID].
+        if threadEnvironmentID == transportEnvironmentID,
+           let meta = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: rawThreadID) {
+            if let root = nonEmpty(meta.workspaceRoot) {
                 return root
             }
-            if let projectID = meta.projectID?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !projectID.isEmpty,
-               let project = frames.catalog.liveProjects(environmentID: environmentID).first(where: { $0.id == projectID }),
-               !project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let projectID = nonEmpty(meta.projectID),
+               let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
+                return projectRoot
+            }
+        }
+
+        // Fleet-relayed cards (and fallback) live in cardsByEnv[transportEnv] keyed by threadEnv::rawThreadID.
+        let scoped = HostScopedThreadID.format(environmentID: threadEnvironmentID, threadID: rawThreadID)
+        let summary = frames.liveThreads(environmentID: transportEnvironmentID).first(where: { $0.id == scoped })
+        if summary != nil,
+           let meta = frames.liveCardMetadataByRawID(environmentID: transportEnvironmentID)[rawThreadID] {
+            if let root = nonEmpty(meta.workspaceRoot) {
+                return root
+            }
+            if let projectID = nonEmpty(meta.projectID),
+               let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
+                return projectRoot
+            }
+        }
+        if let root = nonEmpty(summary?.projectWorkspaceRoot) {
+            return root
+        }
+        if let projectID = nonEmpty(summary?.projectID),
+           let projectRoot = projectWorkspaceRoot(projectID: projectID, environmentIDs: [threadEnvironmentID, transportEnvironmentID]) {
+            return projectRoot
+        }
+        return nil
+    }
+
+    private func projectWorkspaceRoot(projectID: String, environmentIDs: [String]) -> String? {
+        for envID in environmentIDs {
+            if let project = frames.catalog.liveProjects(environmentID: envID).first(where: { $0.id == projectID }) {
+                let root = project.workspaceRoot.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !root.isEmpty { return root }
             }
         }
         return nil
     }
 
-    static func resolveWorkspaceMediaRequest(path: String, workspaceRoot: String?) -> (cwd: String, relativePath: String) {
+    static func resolveWorkspaceMediaRequest(
+        path: String,
+        workspaceRoot: String?
+    ) throws -> (cwd: String, relativePath: String) {
         let normalizedRoot: String? = workspaceRoot.flatMap { raw in
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
@@ -135,7 +200,8 @@ extension LiveGoatCoreClient {
         if path.hasPrefix("~/") {
             return (cwd: "~", relativePath: path)
         }
-        return (cwd: ".", relativePath: path)
+        // Fail closed for relative paths when the thread's workspace root is unknown (matches RN mediaMethods.ts:320-325).
+        throw GoatCoreError.rpcFailure(message: "Workspace context is unavailable for '\(path)'.")
     }
 
     static func writeCachedWorkspaceMedia(
@@ -145,7 +211,7 @@ extension LiveGoatCoreClient {
         assetPath: String
     ) throws -> URL {
         let dir = FileManager.default.temporaryDirectory
-            .appendingPathComponent("goat-workspace-media", isDirectory: true)
+            .appendingPathComponent(workspaceMediaCacheDirectoryName, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
         let digest = SHA256.hash(data: Data(cacheKey.utf8))
@@ -154,7 +220,50 @@ extension LiveGoatCoreClient {
         let ext = sanitizedMediaExtension(primary: originalPath, fallback: assetPath)
         let fileURL = dir.appendingPathComponent("\(digest).\(ext)")
         try data.write(to: fileURL, options: .atomic)
+        pruneWorkspaceMediaCache(in: dir, keeping: fileURL.lastPathComponent)
         return fileURL
+    }
+
+    private static func pruneWorkspaceMediaCache(in directory: URL, keeping keptFileName: String) {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return
+        }
+        struct Entry {
+            let url: URL
+            let modifiedAt: Date
+            let size: UInt64
+        }
+        var entries: [Entry] = []
+        var totalBytes: UInt64 = 0
+        for url in urls {
+            guard let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]),
+                  values.isRegularFile == true else {
+                continue
+            }
+            let size = UInt64(max(0, values.fileSize ?? 0))
+            totalBytes += size
+            entries.append(Entry(url: url, modifiedAt: values.contentModificationDate ?? .distantPast, size: size))
+        }
+        guard entries.count > workspaceMediaCacheMaxFiles || totalBytes > workspaceMediaCacheMaxTotalBytes else {
+            return
+        }
+        let sortedOldestFirst = entries.sorted { $0.modifiedAt < $1.modifiedAt }
+        var remainingCount = entries.count
+        var remainingBytes = totalBytes
+        for entry in sortedOldestFirst {
+            guard remainingCount > workspaceMediaCacheMaxFiles || remainingBytes > workspaceMediaCacheMaxTotalBytes else {
+                break
+            }
+            if entry.url.lastPathComponent == keptFileName { continue }
+            try? fm.removeItem(at: entry.url)
+            remainingCount -= 1
+            remainingBytes = remainingBytes >= entry.size ? (remainingBytes - entry.size) : 0
+        }
     }
 
     private static func sanitizedMediaExtension(primary: String, fallback: String) -> String {

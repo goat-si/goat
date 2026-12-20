@@ -374,17 +374,21 @@ extension LiveGoatCoreClient {
         let clientRequestID = UUID().uuidString
         let entryID = "outbox-\(clientRequestID)"
 
-        let isConnected = lock.withLock({ socketIDByEnv[envID] != nil })
-        if !attachments.isEmpty && !isConnected {
+        let isInitiallyConnected = lock.withLock {
+            socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
+        }
+        if !attachments.isEmpty && !isInitiallyConnected {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
         var uploadedWire: [[String: Any]] = []
         var optimisticAttachments: [ThreadMessageAttachment] = []
         if !attachments.isEmpty {
+            try Self.prevalidateAttachmentsForInput(attachments)
             uploadedWire.reserveCapacity(attachments.count)
             optimisticAttachments.reserveCapacity(attachments.count)
             let uploadThreadID: String? = target.remoteMachineWire == nil ? rawThreadID : nil
+            var totalUploadedImageBytes: UInt64 = 0
             for item in attachments {
                 let uploaded = try await uploadComposerAttachment(
                     transportEnvironmentID: envID,
@@ -392,6 +396,14 @@ extension LiveGoatCoreClient {
                     attachment: item,
                     progress: { _ in }
                 )
+                if uploaded.metadata.type == "image" {
+                    totalUploadedImageBytes &+= uploaded.metadata.sizeBytes
+                    guard totalUploadedImageBytes <= Self.maxImageBytesPerInput else {
+                        throw GoatCoreError.rpcFailure(
+                            message: "Attached images exceed the 80 MB per-message limit."
+                        )
+                    }
+                }
                 uploadedWire.append(uploaded.metadata.wireDictionary())
                 optimisticAttachments.append(
                     ThreadMessageAttachment(
@@ -404,6 +416,14 @@ extension LiveGoatCoreClient {
                     )
                 )
             }
+        }
+
+        // Recheck connectivity after multi-second attachment uploads before touching SQLite outbox.
+        let isConnected = lock.withLock {
+            socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
+        }
+        if !attachments.isEmpty && !isConnected {
+            throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
         var payload: [String: Any] = [
@@ -439,16 +459,24 @@ extension LiveGoatCoreClient {
 
         var resolvedMessageID = clientRequestID
         if isConnected {
-            let rpcJSON = try await performCanonicalRPC(
-                environmentID: envID,
-                method: "send_input",
-                paramsJSON: payloadJSON,
-                clientRequestID: clientRequestID
-            )
-            try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
-            _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
-            if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
-                resolvedMessageID = serverInputID
+            do {
+                let rpcJSON = try await performCanonicalRPC(
+                    environmentID: envID,
+                    method: "send_input",
+                    paramsJSON: payloadJSON,
+                    clientRequestID: clientRequestID
+                )
+                try? bridge.ackOutboxDelivered(clientRequestID: clientRequestID)
+                _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                if let serverInputID = LiveGoatCoreClientProjections.extractInputID(from: rpcJSON) {
+                    resolvedMessageID = serverInputID
+                }
+            } catch {
+                // Clean up the just-enqueued outbox entry so callers (ThreadDetailViewModel) never
+                // leave a duplicate/phantom SQLite outbox row on offline drop or RPC rejection.
+                _ = try? bridge.cancelOutbox(entryID: entryID)
+                _ = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
+                throw error
             }
         }
 

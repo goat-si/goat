@@ -4,12 +4,16 @@ import Foundation
 /// `goat2-contracts` artifact RPCs (`artifact_list`, `artifact_get`, `artifact_read_text`,
 /// `artifact_set_pinned`, `artifact_rename`, `artifact_set_starred`, `artifact_delete`,
 /// `artifact_restore`), matching RN `apps/mobile/src/features/artifacts/artifactsClient.ts`.
+///
+/// Per `crates/goat2-host-ws/src/ws/phone_policy.rs:94-139`, every phone `artifact_*` frame is
+/// strictly 1-hop (`machine` is `PhoneFramePolicy::LocalUiOnly`), so calls only target directly
+/// paired machines (matched by either `environmentID` or `nodeID`) and never send `"machine"`.
 extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     private static let artifactListPageLimit = 100
     private static let artifactListMaxPages = 20
 
     public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
-        let target = try resolveArtifactTransport(for: machineID)
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
         var records: [ArtifactRecord] = []
         var cursor: String? = nil
         var seenCursors = Set<String>()
@@ -19,11 +23,8 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
             if let cursor {
                 params["cursor"] = cursor
             }
-            if let remote = target.remoteMachine {
-                params["machine"] = remote.wireObject
-            }
             let root = try await performArtifactRPC(
-                transportEnvironmentID: target.transportEnvironmentID,
+                environmentID: envID,
                 method: "artifact_list",
                 params: params
             )
@@ -51,32 +52,29 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
     }
 
     public func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = ["artifactId": artifactID]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
-        }
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_get",
-            params: params
+            params: ["artifactId": id]
         )
         return try Self.parseArtifactDetail(from: root)
     }
 
     public func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "version": version,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
+        guard version > 0 else {
+            throw ArtifactsClientError.badAnswer
         }
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_read_text",
-            params: params
+            params: [
+                "artifactId": id,
+                "version": version,
+            ]
         )
         guard let textObj = root["artifactText"] as? [String: Any],
               let artifactRaw = textObj["artifact"] as? [String: Any],
@@ -95,19 +93,19 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         version: Int,
         pinned: Bool
     ) async throws -> ArtifactDetail {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "version": version,
-            "pinned": pinned,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
+        guard version > 0 else {
+            throw ArtifactsClientError.badAnswer
         }
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_set_pinned",
-            params: params
+            params: [
+                "artifactId": id,
+                "version": version,
+                "pinned": pinned,
+            ]
         )
         return try Self.parseArtifactDetail(from: root)
     }
@@ -117,18 +115,15 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         artifactID: String,
         title: String
     ) async throws -> ArtifactDetail {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "title": title,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
-        }
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_rename",
-            params: params
+            params: [
+                "artifactId": id,
+                "title": title,
+            ]
         )
         return try Self.parseArtifactDetail(from: root)
     }
@@ -138,18 +133,15 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         artifactID: String,
         starred: Bool
     ) async throws -> ArtifactDetail {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "starred": starred,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
-        }
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_set_starred",
-            params: params
+            params: [
+                "artifactId": id,
+                "starred": starred,
+            ]
         )
         return try Self.parseArtifactDetail(from: root)
     }
@@ -159,18 +151,18 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         artifactID: String,
         expectedVersion: Int
     ) async throws {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "expectedVersion": expectedVersion,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
+        guard expectedVersion > 0 else {
+            throw ArtifactsClientError.badAnswer
         }
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_delete",
-            params: params
+            params: [
+                "artifactId": id,
+                "expectedVersion": expectedVersion,
+            ]
         )
         guard let deletedObj = root["artifactDeleted"] as? [String: Any],
               let artifactRaw = deletedObj["artifact"] as? [String: Any],
@@ -185,19 +177,19 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
         version: Int,
         expectedVersion: Int
     ) async throws -> ArtifactWrite {
-        let target = try resolveArtifactTransport(for: machineID)
-        var params: [String: Any] = [
-            "artifactId": artifactID,
-            "version": version,
-            "expectedVersion": expectedVersion,
-        ]
-        if let remote = target.remoteMachine {
-            params["machine"] = remote.wireObject
+        let envID = try resolveDirectlyPairedArtifactEnvironment(for: machineID)
+        let id = try Self.validatedArtifactID(artifactID)
+        guard version > 0, expectedVersion > 0 else {
+            throw ArtifactsClientError.badAnswer
         }
         let root = try await performArtifactRPC(
-            transportEnvironmentID: target.transportEnvironmentID,
+            environmentID: envID,
             method: "artifact_restore",
-            params: params
+            params: [
+                "artifactId": id,
+                "version": version,
+                "expectedVersion": expectedVersion,
+            ]
         )
         guard let writeObj = root["artifactWrite"] as? [String: Any],
               let artifactRaw = writeObj["artifact"] as? [String: Any],
@@ -211,41 +203,40 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
 
     // MARK: - Transport & Wire Decoders
 
-    private func resolveArtifactTransport(
-        for machineID: String
-    ) throws -> (transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?) {
+    private func resolveDirectlyPairedArtifactEnvironment(for machineID: String) throws -> String {
         let trimmed = machineID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             throw ArtifactsClientError.notConnected
         }
-        let (transportEnvID, remote): (String, RemoteMachineWireTarget?)
-        if lock.withLock({ pairedMachines[trimmed] != nil }) {
-            transportEnvID = trimmed
-            remote = nil
-        } else if let peer = frames.catalog.fleetPeer(nodeID: trimmed) {
-            transportEnvID = peer.transportEnvironmentID
-            remote = RemoteMachineWireTarget(nodeID: peer.nodeID, name: peer.label)
-        } else {
+        let resolvedEnvID: String? = lock.withLock {
+            let envID: String?
+            if pairedMachines[trimmed] != nil {
+                envID = trimmed
+            } else {
+                envID = pairedMachines.values.first(where: { $0.nodeID == trimmed })?.environmentID
+            }
+            guard let envID,
+                  socketIDByEnv[envID] != nil,
+                  !revokedEnvIDs.contains(envID) else {
+                return nil
+            }
+            return envID
+        }
+        guard let resolvedEnvID else {
             throw ArtifactsClientError.notConnected
         }
-        let isConnected = lock.withLock {
-            socketIDByEnv[transportEnvID] != nil && !revokedEnvIDs.contains(transportEnvID)
-        }
-        guard isConnected else {
-            throw ArtifactsClientError.notConnected
-        }
-        return (transportEnvID, remote)
+        return resolvedEnvID
     }
 
     private func performArtifactRPC(
-        transportEnvironmentID: String,
+        environmentID: String,
         method: String,
         params: [String: Any]
     ) async throws -> [String: Any] {
         let raw: String?
         do {
             raw = try await performCanonicalRPC(
-                environmentID: transportEnvironmentID,
+                environmentID: environmentID,
                 method: method,
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
@@ -261,6 +252,14 @@ extension LiveGoatCoreClient: GoatArtifactsClientProtocol {
             throw ArtifactsClientError.badAnswer
         }
         return root
+    }
+
+    private static func validatedArtifactID(_ raw: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw ArtifactsClientError.badAnswer
+        }
+        return trimmed
     }
 
     private static func parseArtifactDetail(from root: [String: Any]) throws -> ArtifactDetail {

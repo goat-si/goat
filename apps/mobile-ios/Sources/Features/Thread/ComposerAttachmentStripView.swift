@@ -209,7 +209,10 @@ private struct ComposerImageThumbnailTile: View {
             Button(action: onRemove) {
                 ZStack(alignment: .topTrailing) {
                     Color.clear
-                        .frame(width: 34, height: 34)
+                        .frame(
+                            width: GoatTokens.Layout.minTouchTarget,
+                            height: GoatTokens.Layout.minTouchTarget
+                        )
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Color.white)
@@ -228,9 +231,14 @@ private struct ComposerImageThumbnailTile: View {
         .task(id: item.localURI) {
             let uri = item.localURI
             guard loadedURI != uri else { return }
-            let decoded = await Task.detached(priority: .userInitiated) {
+            let decodeTask = Task.detached(priority: .userInitiated) {
                 ComposerAttachmentPresentation.decodeThumbnailCGImage(from: uri)
-            }.value
+            }
+            let decoded = await withTaskCancellationHandler {
+                await decodeTask.value
+            } onCancel: {
+                decodeTask.cancel()
+            }
             guard !Task.isCancelled else { return }
             thumbnail = decoded
             loadedURI = uri
