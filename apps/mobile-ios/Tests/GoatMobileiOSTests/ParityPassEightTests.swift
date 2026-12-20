@@ -228,6 +228,20 @@ final class ParityPassEightTests: XCTestCase {
         XCTAssertTrue(missing.botUnavailable)
     }
 
+    func testRosterRawBotIDMatchesOnlyItsScopedMachine() async {
+        let bots = ["m1", "m2"].map { machine in
+            GoatBotFullBot(id: HostScopedThreadID.format(environmentID: machine, threadID: "bot-review"),
+                           name: "Review", machineName: machine, machineID: machine, isConnected: true,
+                           chats: [GoatBotChat(id: "chat", title: "Review")])
+        }
+        let model = GoatBotFullViewModel(service: ScriptedGoatBotService(bots: bots), clock: GoatBotFullFixtures.clock,
+                                         now: { GoatBotFullFixtures.referenceDate })
+        model.requestedBotID = "bot-review"
+        model.requestedMachineID = "m2"
+        await model.start()
+        XCTAssertEqual(model.bot?.id, "m2::bot-review")
+    }
+
     /// P8A1-06: @ lists live threads only, names their machine from the workspace by id, and a thread on the bot's own
     /// machine needs no "(on …)" even when another machine shares its name (useGoatBotTriggerSources.ts:76-103).
     func testThreadSourcesSkipArchivedAndUseMachineIDs() async throws {

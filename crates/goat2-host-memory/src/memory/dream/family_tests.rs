@@ -72,6 +72,7 @@ async fn dream(svc: &MemoryService) {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Never,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await
@@ -581,6 +582,7 @@ async fn a_skipped_page_keeps_its_expired_episodic_shard() {
             force: true,
             require_l1_approval: false,
             episodic_retention: MemoryEpisodicRetention::Days30,
+            model_policy: Some(DreamModelPolicy::DeterministicOnly),
             ..TransactionalDreamOptions::default()
         })
         .await

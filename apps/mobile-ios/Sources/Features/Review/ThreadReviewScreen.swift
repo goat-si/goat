@@ -7,6 +7,7 @@ public struct ThreadReviewScreen: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.threadHeaderLayout) private var threadHeaderLayout
+    @Environment(\.openURL) private var openURL
     @Environment(GoatNavigator.self) private var navigator: GoatNavigator?
 
     @State private var viewModel: ThreadReviewViewModel
@@ -41,6 +42,8 @@ public struct ThreadReviewScreen: View {
     }
 
     public var body: some View {
+        @Bindable var bindableModel = viewModel
+
         HStack(spacing: 0) {
             mainPane
 
@@ -79,6 +82,14 @@ public struct ThreadReviewScreen: View {
         }
         .task(id: viewModel.thread) {
             await viewModel.load()
+        }
+        .alert(
+            bindableModel.alertTitle ?? "",
+            isPresented: $bindableModel.isAlertPresented
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(bindableModel.alertMessage ?? "")
         }
     }
 
@@ -176,14 +187,23 @@ public struct ThreadReviewScreen: View {
         }
 
         if viewModel.allFilesHidden {
-            GoatEmptyStateView(
-                symbolName: "line.3.horizontal.decrease.circle",
-                title: "Only test files changed",
-                subtitle: "Test files are hidden from this review.",
-                actionTitle: "Show test files",
-                onAction: { viewModel.showAllFiles() }
-            )
-            .padding(.top, 20)
+            VStack(spacing: 8) {
+                Text("Only test files changed")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(palette.foreground.color)
+                    .multilineTextAlignment(.center)
+                Text("Test files are hidden from this review.")
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                GoatPrimaryButton("Show test files") {
+                    viewModel.showAllFiles()
+                }
+                .padding(.top, 12)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 32)
+            .padding(.vertical, 32)
         }
     }
 
@@ -232,17 +252,18 @@ public struct ThreadReviewScreen: View {
     }
 
     private func stateCard(title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(GoatTokens.Typography.sectionTitle)
+                .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(palette.foreground.color)
             Text(detail)
-                .font(GoatTokens.Typography.caption)
+                .font(.system(size: 14, weight: .regular))
                 .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
-        .padding(.vertical, 20)
+        .padding(.vertical, 18)
         .background(palette.card.color)
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -283,15 +304,15 @@ public struct ThreadReviewScreen: View {
             }
         }
 
-        if viewModel.showSectionToolbar {
-            ToolbarItem(placement: trailingToolbarPlacement) {
-                selectDiffMenu
-            }
-        }
+        if viewModel.showSectionToolbar || showsGitControlsMenu {
+            ToolbarItemGroup(placement: trailingToolbarPlacement) {
+                if viewModel.showSectionToolbar {
+                    selectDiffMenu
+                }
 
-        if showsGitControlsMenu {
-            ToolbarItem(placement: trailingToolbarPlacement) {
-                gitControlsMenu
+                if showsGitControlsMenu {
+                    gitControlsMenu
+                }
             }
         }
 
@@ -334,75 +355,91 @@ public struct ThreadReviewScreen: View {
 
     private var gitControlsMenu: some View {
         Menu {
-            Button(action: {}) {
-                Text(viewModel.gitBranchLabel)
-                Text(viewModel.gitStatusSummary)
-            }
-            .disabled(true)
-
-            let quick = viewModel.quickGitAction
-            let canOpenPR = ThreadGitPullRequestRouting.canOpen(
-                route: viewModel.openPullRequestRoute,
-                navigator: navigator
-            )
-            let canOpenConfirm = navigator?.canOpen(.gitConfirm) == true
-            if viewModel.showsQuickGitAction(
-                canOpenPullRequest: canOpenPR,
-                canOpenGitConfirm: canOpenConfirm
-            ) {
-                Button {
-                    Task { await viewModel.runQuickGitAction(navigator: navigator) }
-                } label: {
-                    Text(quick.label)
-                    if let hint = quick.hint, !hint.isEmpty {
-                        Text(hint)
-                    }
-                    Image(systemName: quick.sfSymbol)
+            Section("Git controls") {
+                Button(action: {}) {
+                    Text(viewModel.gitBranchLabel)
+                    Text(viewModel.gitStatusSummary)
+                    Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
                 }
-                .disabled(quick.disabled)
-            }
+                .disabled(true)
 
-            Button {
-                Task { await viewModel.refresh() }
-            } label: {
-                Text("Review changes")
-                Text("Turn diffs and worktree changes")
-                Image(systemName: "text.bubble")
-            }
-            .disabled(!viewModel.isGitRepo)
+                let quick = viewModel.quickGitAction
+                let canOpenPR = ThreadGitPullRequestRouting.canOpen(
+                    route: viewModel.openPullRequestRoute,
+                    navigator: navigator
+                )
+                let canOpenConfirm = navigator?.canOpen(.gitConfirm) == true
+                if viewModel.showsQuickGitAction(
+                    canOpenPullRequest: canOpenPR,
+                    canOpenGitConfirm: canOpenConfirm
+                ) {
+                    Button {
+                        Task {
+                            await viewModel.runQuickGitAction(
+                                navigator: navigator,
+                                openExternalURL: { openExternalPullRequestURL($0) }
+                            )
+                        }
+                    } label: {
+                        Text(quick.label)
+                        if let hint = quick.hint, !hint.isEmpty {
+                            Text(hint)
+                        }
+                        Image(systemName: quick.sfSymbol)
+                    }
+                    .disabled(quick.disabled)
+                }
 
-            if navigator?.canOpen(.gitOverview) == true {
                 Button {
-                    navigator?.navigate(.gitOverview(viewModel.thread))
+                    Task { await viewModel.refresh() }
                 } label: {
-                    Text("More")
-                    Text("Commit, files, branches")
-                    Image(systemName: "ellipsis")
+                    Text("Review changes")
+                    Text("Turn diffs and worktree changes")
+                    Image(systemName: "text.bubble")
+                }
+                .disabled(!viewModel.isGitRepo)
+
+                if navigator?.canOpen(.gitOverview) == true {
+                    Button {
+                        navigator?.navigate(.gitOverview(viewModel.thread))
+                    } label: {
+                        Text("More")
+                        Text("Commit, files, branches")
+                        Image(systemName: "ellipsis")
+                    }
                 }
             }
         } label: {
-            Image(systemName: "arrow.triangle.branch")
+            Image(systemName: "point.topleft.down.curvedto.point.bottomright.up")
                 .foregroundStyle(palette.icon.color)
         }
         .accessibilityLabel("Git controls")
     }
 
+    private func openExternalPullRequestURL(_ url: URL) {
+        openURL(url) { accepted in
+            if !accepted {
+                viewModel.reportOpenPRFailed()
+            }
+        }
+    }
+
     private var selectDiffMenu: some View {
         Menu {
-            Section {
+            Section("Select diff") {
                 sectionMenuButton(viewModel.sectionMenu.branchChanges, title: "Changes")
                 sectionMenuButton(viewModel.sectionMenu.workingTree, title: "Uncommitted")
                 sectionMenuButton(viewModel.sectionMenu.latestTurn, title: "Latest turn")
             }
 
             Section {
-                Button {
-                    viewModel.toggleHideTestFiles()
-                } label: {
-                    Label(
-                        "Hide test files",
-                        systemImage: viewModel.hideTestFiles ? "checkmark" : "line.3.horizontal.decrease"
+                Toggle(
+                    isOn: Binding(
+                        get: { viewModel.hideTestFiles },
+                        set: { _ in viewModel.toggleHideTestFiles() }
                     )
+                ) {
+                    Label("Hide test files", systemImage: "line.3.horizontal.decrease")
                 }
             }
 
@@ -431,14 +468,15 @@ public struct ThreadReviewScreen: View {
     }
 
     private func sectionMenuButton(_ section: ThreadReviewSectionPayload?, title: String) -> some View {
-        Button {
-            if let section { viewModel.selectSection(section.id) }
-        } label: {
-            if let section, section.id == viewModel.selectedSection?.id {
-                Label(title, systemImage: "checkmark")
-            } else {
-                Text(title)
-            }
+        Toggle(
+            isOn: Binding(
+                get: { section != nil && section?.id == viewModel.selectedSection?.id },
+                set: { _ in
+                    if let section { viewModel.selectSection(section.id) }
+                }
+            )
+        ) {
+            Text(title)
         }
         .disabled(section == nil)
     }

@@ -243,9 +243,11 @@ public final class ThreadFeedState {
 
     /// RN `useThreadFeedSettleAnchor` (`thread-feed/useThreadFeedSettleAnchor.ts:30-53`): when the latest run
     /// changes the previous run's opened fold closes; a run that goes from running to interrupted opens.
+    /// Transient `nil` snapshots never clear `lastLatestRun` or wipe reader-opened folds.
     public func observeLatestRun(_ latest: ThreadFeedRun?) {
+        guard let latest else { return }
         defer { lastLatestRun = latest }
-        guard let latest, let previous = lastLatestRun, latest != previous else { return }
+        guard let previous = lastLatestRun, latest != previous else { return }
         if latest.runID != previous.runID {
             disclosure.expandedRunIDs.remove(previous.runID)
         } else if previous.status == .running, latest.status == .interrupted {
@@ -267,7 +269,8 @@ extension ThreadMessageItem {
         return ThreadMessageItem(
             id: id, role: role, authorLabel: authorLabel, body: body, timestampLabel: timestampLabel, isStreaming: isStreaming,
             createdAt: self.createdAt ?? createdAt, updatedAt: self.updatedAt ?? updatedAt, localTime: localTime,
-            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest
+            toolCalls: toolCalls, diffPreview: diffPreview, inlineApproval: inlineApproval, askRequest: askRequest,
+            attachments: attachments, inlineAttachmentIDs: inlineAttachmentIDs
         )
     }
 }

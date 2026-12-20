@@ -210,6 +210,20 @@ function findMachineRow(container: HTMLElement, name: string): HTMLButtonElement
 }
 
 describe("Settings › Machines", () => {
+  it.each([true, false])("opens Labs directly from search even on narrow screens (fleet available: %s)", (available) => {
+    const { container, emitHostStatusPhones, emitSettings } = mountMachines(
+      { machines: available ? [makeMachine("local", "Studio")] : [] },
+      { hash: "#machines-labs" },
+    );
+    emitHostStatusPhones(null, { penImpl: { active: "go", source: "default" } });
+    emitSettings(defaultFakeHostSettings({}));
+    expect(container.querySelector("[data-settings-detail-open=true]")).not.toBeNull();
+    const labs = container.querySelector("#machines-labs");
+    expect(labs?.getAttribute("aria-label")).toBe("Labs");
+    expect(labs?.querySelector('[aria-label="Rust Pen"]')?.getAttribute("aria-checked")).toBe("false");
+    expect(container.querySelectorAll('[data-machine-control="pen-impl"]')).toHaveLength(1);
+  });
+
   it.each([
     [null, "CPU", "CPU22%"],
     [0, "Load", "Load0%per core"],

@@ -680,7 +680,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
         HostFrame::command_ok(
             "r2",
             CommandValue {
-                memory_file: Some(MemoryFileDocument {
+                memory_file: Some(Box::new(MemoryFileDocument {
                     path: "l1/profile.md".into(),
                     kind: MemoryFileKind::L1,
                     content: "# Profile\n".into(),
@@ -691,40 +691,40 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
                     virtual_merged: false,
                     history: None,
                     conflicts: vec![],
-                }),
+                })),
                 ..Default::default()
             },
         ),
         HostFrame::command_ok(
             "r3",
             CommandValue {
-                memory_edit: Some(MemoryEditResult {
+                memory_edit: Some(Box::new(MemoryEditResult {
                     path: "l1/profile.md".into(),
                     revision: "rev-2".into(),
                     previous_revision: Some("rev-1".into()),
                     bytes: 10,
                     created: false,
-                }),
+                })),
                 ..Default::default()
             },
         ),
         HostFrame::command_ok(
             "r4",
             CommandValue {
-                memory_search: Some(MemorySearchResult {
+                memory_search: Some(Box::new(MemorySearchResult {
                     query: "Profile".into(),
                     hits: vec![],
                     incomplete: false,
                     incomplete_reasons: vec![],
                     scanned_files: 1,
-                }),
+                })),
                 ..Default::default()
             },
         ),
         HostFrame::command_ok(
             "r5",
             CommandValue {
-                memory_forget: Some(MemoryForgetResult {
+                memory_forget: Some(Box::new(MemoryForgetResult {
                     external_untouched: Vec::new(),
                     tombstone_id: "tomb-1".into(),
                     removed_files: vec![],
@@ -733,7 +733,7 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
                     purged_ops: 0,
                     removed_conflicts: 0,
                     noop: true,
-                }),
+                })),
                 ..Default::default()
             },
         ),
@@ -747,13 +747,13 @@ fn memory_client_and_host_frames_roundtrip_and_command_values_validate() {
         HostFrame::command_ok(
             "r7",
             CommandValue {
-                memory_compact: Some(MemoryCompactResult {
+                memory_compact: Some(Box::new(MemoryCompactResult {
                     journal_deleted_ops: 0,
                     inbox_pruned_ops: 0,
                     history_trimmed_entries: 0,
                     reclaimed_bytes: 0,
                     budget: sample_budget(),
-                }),
+                })),
                 ..Default::default()
             },
         ),

@@ -314,9 +314,12 @@ final class S8SendSemanticsTests: XCTestCase {
         )
         await askingVM.load()
         askingVM.draftText = "answer first"
-        await askingVM.sendDraft()
-        // A pending question hides the composer, so nothing sends from it (RN composerSlotHidden,
-        // ThreadDetailScreen.tsx:944-947; #6702 fix-check P1-2, coordinator ruling).
+        XCTAssertFalse(askingVM.isComposerSlotHidden)
+        XCTAssertFalse(askingVM.canSendDraft)
+        let didSend = await askingVM.sendDraft()
+        XCTAssertFalse(didSend)
+        XCTAssertEqual(askingVM.draftText, "answer first")
+        XCTAssertTrue(askingVM.outboxEntries.isEmpty)
         XCTAssertEqual(asking.recordedDispatchModes, [])
 
         let idle = PreviewGoatCoreClient().settlingPendingQuestions()

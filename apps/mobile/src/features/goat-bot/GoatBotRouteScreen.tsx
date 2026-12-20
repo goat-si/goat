@@ -15,7 +15,8 @@ import {
   type StaticScreenProps,
 } from "@react-navigation/native";
 import { lazy, Suspense, useEffect, useMemo } from "react";
-import { BackHandler, Keyboard, Platform, Pressable, Text, View } from "react-native";
+import { BackHandler, Platform, Pressable, Text, View } from "react-native";
+import { dismissAndroidKeyboardIfVisible } from "../../lib/android-keyboard-back";
 import { returnToAndroidWorkspaceList } from "../../lib/android-workspace-navigation";
 import { goatBotSettingsOwnedByRoute } from "./goatBotSettingsSession";
 import { useGoatBotPresentedSettingsOwner } from "./useGoatBotSettingsSheet";
@@ -136,9 +137,8 @@ export function GoatBotRouteScreen({
   useEffect(() => {
     if (Platform.OS !== "android" || !focused) return;
     const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (Keyboard.isVisible()) Keyboard.dismiss();
-      else returnToAndroidWorkspaceList(navigation as never);
-      return true;
+      if (dismissAndroidKeyboardIfVisible()) return true;
+      return returnToAndroidWorkspaceList(navigation as never);
     });
     return () => subscription.remove();
   }, [focused, navigation]);

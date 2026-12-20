@@ -25,9 +25,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
 RELEASES_REPO="goat-si/goat-cu"
 # Private source repository: only the identity the provenance must name (never contacted).
 SOURCE_REPO="goat-si/goat-cu-src"
-TAG="cua-driver-rs-v0.76.8-goat.1"
-VERSION="0.76.8-goat.1"
-COMMIT="5bbc61c6373d255807d4086637c631b23989f96b"
+TAG="cua-driver-rs-v0.79.2-goat.1"
+VERSION="0.79.2-goat.1"
+COMMIT="4fc428ad4a3bd1d6533f578ac8470d1c2f68015e"
 # The provenance must name the release tag as the source ref, so a build of the pinned commit from any other
 # ref (a branch, a workflow_dispatch run, another tag) is refused even though its digest matches.
 SOURCE_REF="refs/tags/$TAG"
@@ -69,23 +69,23 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=25a72caa70628cf5762d56633c6a42c0c2b4a49015c7a89c4156cd8cb6be64c9
+    SHA256=c8f2c953c4f1805138c58bde67a07df0aa18d3753f33e20f00a7d75a1488e788
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=6737b5a1b65e63cad9028ac6d9f8438e98130746cc14100ff1ddd2e7af1c2476
+    SHA256=d2b91f309a036b08a41ced9fb1a164284621aa1e38ece12f7182fe2f68d068a4
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=df84afc777657baf855d017b0e76abab35edaef421c1193438b09996e8a0b7c3
+    SHA256=ed2251dd733588995b98e398fd50a6c405e388aaa950db3de7d69c1da2840f8e
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=afc3cfc73801e7e9810e7c24339eb638482f381bef9c48150854792e84d7e4f5
+    SHA256=974730c6febde2e8a0a2be55aa64cdec73a0c2c84a2ad74b965008d46d35729a
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=5e8f6835b53a5e336f6d306b3b4c600d6518950e3ffc615c387aeed53ab1c32d
+    SHA256=4b190428a9cbb3fdb0d8b397cc4a95c5292f835fb7ab40c39ff44a3b57e214f8
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2

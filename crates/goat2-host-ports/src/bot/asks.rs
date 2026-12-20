@@ -32,6 +32,12 @@ pub fn check(a: &RequestAskArgs) -> Result<(), String> {
             return Err(format!("recommended {rec:?} is not one of the option ids"));
         }
     }
+    if a.kind == AskKind::Question && !a.options.is_empty() {
+        return Err(
+            "top-level options are for a decision; put question choices in questions[].options"
+                .into(),
+        );
+    }
     if let Some(at) = &a.expires_at {
         expiry(at)?;
     }
@@ -254,6 +260,28 @@ mod tests {
             non_blocking: None,
             client_request_id: None,
         }
+    }
+
+    #[test]
+    fn question_rejects_top_level_options() {
+        let mut a = ask(Vec::new());
+        a.options = vec![
+            crate::api::DecisionOption {
+                id: "edit".into(),
+                label: "I have edits".into(),
+                consequence: "Wait for edits".into(),
+            },
+            crate::api::DecisionOption {
+                id: "ok".into(),
+                label: "Looks good".into(),
+                consequence: "Proceed as proposed".into(),
+            },
+        ];
+        let err = check(&a).unwrap_err();
+        assert!(
+            err.contains("questions[].options"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

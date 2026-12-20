@@ -68,6 +68,18 @@ public struct ThreadGitProgressPresentation: Equatable, Sendable {
         let terms = terminology(forChangeRequestURL: url)
         store.recordFailure(title: "Unable to open \(terms.shortLabel)", description: nil, for: thread)
     }
+
+    /// RN `openPullRequest ? openPullRequest(url) : tryOpenExternalUrl(url)` (`GitActionProgressOverlay.tsx:43-50`),
+    /// and RN's openPullRequest itself opens the URL when native routing cannot (`useOpenPullRequest.ts:23-36`): Open PR
+    /// opens the URL outside the app without an in-app opener or when the in-app route refuses it (P15C-11).
+    static func opener(inApp: ((String) -> Bool)?, external: @escaping (URL) -> Void) -> (String) -> Bool {
+        return { url in
+            if inApp?(url) == true { return true }
+            guard let target = URL(string: url) else { return false }
+            external(target)
+            return true
+        }
+    }
 }
 
 /// The Git action toast, 8 pt under the thread header and 12 pt in from each side (RN `inset-x-3`, `top: headerHeight + 8`).
@@ -77,6 +89,7 @@ struct ThreadGitProgressOverlay: View {
     /// Opens the created pull request in the app (`ThreadGitChromeActions.openChangeRequest`); nil hides Open PR.
     let openChangeRequest: ((String) -> Bool)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         let progress = store.progress(for: thread)
@@ -88,6 +101,7 @@ struct ThreadGitProgressOverlay: View {
                 toast(progress, now: Date())
             }
         }
+        .allowsHitTesting(progress != .idle)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress == .idle)
         // RN announces the toast when it mounts as well as when its message changes (`Toast.tsx:60-62`).
         .onAppear {
@@ -109,8 +123,10 @@ struct ThreadGitProgressOverlay: View {
         if let presentation = ThreadGitProgressPresentation.resolve(progress, now: now) {
             ThreadGitProgressToast(
                 presentation: presentation,
-                openChangeRequest: openChangeRequest.map { opener in
-                    { url in ThreadGitProgressPresentation.open(url, with: opener, store: store, thread: thread); return true }
+                openChangeRequest: { url in
+                    let opener = ThreadGitProgressPresentation.opener(inApp: openChangeRequest, external: { openURL($0) })
+                    ThreadGitProgressPresentation.open(url, with: opener, store: store, thread: thread)
+                    return true
                 },
                 onDismiss: { store.dismiss(for: thread) }
             )
@@ -131,7 +147,8 @@ private struct ThreadGitProgressToast: View {
     var body: some View {
         HStack(spacing: 12) {
             if presentation.tone == .running {
-                ProgressView().controlSize(.regular)
+                // The line already says the action is running; the spinner is not a separate VoiceOver stop.
+                ProgressView().controlSize(.regular).accessibilityHidden(true)
             } else {
                 Image(systemName: presentation.tone == .failure ? "exclamationmark.triangle" : "checkmark.circle")
                     .font(.system(size: 20))
@@ -148,11 +165,12 @@ private struct ThreadGitProgressToast: View {
                     .fixedSize()
             }
             if presentation.showsDismiss {
+                // RN IconButton is a 48 pt target (`IconButton.tsx:25`); the glyph keeps its size.
                 Button(action: onDismiss) {
                     Image(systemName: "xmark")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 48, height: 48)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

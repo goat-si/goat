@@ -272,15 +272,21 @@ public struct GoatBotRoutine: Identifiable, Sendable, Equatable, Hashable {
         return goatBotRunStatusPresentation(lastRun.status, dispatchFailed: lastRun.dispatchFailed).tone == .error
     }
 
-    /// RN webhook note (MobileBotRoutines.tsx:288-299).
-    public var webhookNote: String? {
+    /// RN webhook note on a host without routine create, edit and delete (MobileBotRoutines.tsx:350-362).
+    public var webhookNote: String? { webhookNote(rotateFromEdit: false) }
+
+    /// RN webhook note (MobileBotRoutines.tsx:350-362): a work trigger's signing secret rotates from Edit when this phone
+    /// can manage routines there, and is managed on web or desktop otherwise.
+    public func webhookNote(rotateFromEdit: Bool) -> String? {
         guard isWebhook else { return nil }
         let first = enabled
             ? (workTrigger
                 ? "Signed deliveries to the webhook URL start work in its project."
                 : "Deliveries to the webhook URL start this routine.")
             : "Resume this trigger to run it on incoming deliveries."
-        return workTrigger ? "\(first) Manage the URL and signing secret on web or desktop." : first
+        guard workTrigger else { return first }
+        let second = rotateFromEdit ? GoatBotRoutineCrudCopy.rotateFromEdit : "Manage the URL and signing secret on web or desktop."
+        return "\(first) \(second)"
     }
 
     /// RN switch accessibility label (MobileBotRoutines.tsx:269-273).

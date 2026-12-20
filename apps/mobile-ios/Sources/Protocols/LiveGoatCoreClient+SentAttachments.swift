@@ -1,0 +1,182 @@
+import Foundation
+
+struct LiveSentMediaTarget: Sendable {
+    let transportEnvironmentID: String
+    let threadEnvironmentID: String
+    let rawThreadID: String
+    let remoteMachine: RemoteMachineWireTarget?
+
+    var remoteMachineWire: [String: Any]? {
+        remoteMachine?.wireObject
+    }
+}
+
+extension LiveGoatCoreClient: SentAttachmentLoading {
+    static let maxSentAttachmentBytes: UInt64 = 50 * 1024 * 1024
+
+    /// Resolves the transport host, thread owner environment, raw thread ID, and optional fleet `machine` ref
+    /// for a thread (directly paired or fleet-relayed).
+    func resolveSentMediaTarget(thread: GoatThreadRef) throws -> LiveSentMediaTarget {
+        let env = thread.environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let scope = HostScopedThreadID.parse(thread.threadId), scope.environmentID != env {
+            throw GoatCoreError.rpcFailure(message: "Thread belongs to a different computer.")
+        }
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: thread.threadId)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !env.isEmpty, !rawThreadID.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Invalid thread reference.")
+        }
+        return resolveSentMediaTarget(environmentID: env, rawThreadID: rawThreadID)
+    }
+
+    func resolveSentMediaTarget(scopedOrRawThreadID: String) throws -> LiveSentMediaTarget {
+        let trimmed = scopedOrRawThreadID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Thread ID cannot be empty.")
+        }
+        if let card = frames.threadList.lifecycleRecord(forScopedID: trimmed) {
+            if let remoteNode = card.remoteMachineNodeID {
+                let name = Self.sanitizedMediaMachineName(card.remoteMachineName ?? remoteNode, fallback: remoteNode)
+                return LiveSentMediaTarget(
+                    transportEnvironmentID: card.transportEnvironmentID,
+                    threadEnvironmentID: remoteNode,
+                    rawThreadID: card.rawThreadID,
+                    remoteMachine: RemoteMachineWireTarget(nodeID: remoteNode, name: name)
+                )
+            }
+            return LiveSentMediaTarget(
+                transportEnvironmentID: card.transportEnvironmentID,
+                threadEnvironmentID: card.transportEnvironmentID,
+                rawThreadID: card.rawThreadID,
+                remoteMachine: nil
+            )
+        }
+        if let parsed = HostScopedThreadID.parse(trimmed) {
+            return resolveSentMediaTarget(environmentID: parsed.environmentID, rawThreadID: parsed.threadID)
+        }
+        let (envID, rawID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: trimmed)
+        return resolveSentMediaTarget(environmentID: envID, rawThreadID: rawID)
+    }
+
+    private func resolveSentMediaTarget(environmentID env: String, rawThreadID: String) -> LiveSentMediaTarget {
+        let scoped = HostScopedThreadID.format(environmentID: env, threadID: rawThreadID)
+        if let card = frames.threadList.lifecycleRecord(forScopedID: scoped),
+           let remoteNode = card.remoteMachineNodeID {
+            let name = Self.sanitizedMediaMachineName(card.remoteMachineName ?? remoteNode, fallback: remoteNode)
+            return LiveSentMediaTarget(
+                transportEnvironmentID: card.transportEnvironmentID,
+                threadEnvironmentID: remoteNode,
+                rawThreadID: card.rawThreadID,
+                remoteMachine: RemoteMachineWireTarget(nodeID: remoteNode, name: name)
+            )
+        }
+        let isDirectlyPaired = lock.withLock { pairedMachines[env] != nil }
+        if !isDirectlyPaired, let peer = frames.catalog.fleetPeer(nodeID: env) {
+            let name = Self.sanitizedMediaMachineName(peer.label, fallback: peer.nodeID)
+            return LiveSentMediaTarget(
+                transportEnvironmentID: peer.transportEnvironmentID,
+                threadEnvironmentID: peer.nodeID,
+                rawThreadID: rawThreadID,
+                remoteMachine: RemoteMachineWireTarget(nodeID: peer.nodeID, name: name)
+            )
+        }
+        return LiveSentMediaTarget(
+            transportEnvironmentID: env,
+            threadEnvironmentID: env,
+            rawThreadID: rawThreadID,
+            remoteMachine: nil
+        )
+    }
+
+    static func sanitizedMediaMachineName(_ raw: String, fallback: String) -> String {
+        let cleaned = raw
+            .unicodeScalars
+            .filter { scalar in
+                !CharacterSet.controlCharacters.contains(scalar)
+                    && scalar.value != 0x2028
+                    && scalar.value != 0x2029
+            }
+            .map(String.init)
+            .joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? fallback : String(cleaned.prefix(256))
+    }
+
+    /// Fetch a sent attachment from its paired host (or fleet-relayed peer via `machine: { nodeId, name }`)
+    /// using a host-minted capability URL.
+    public func loadSentAttachment(thread: GoatThreadRef, attachment: ThreadMessageAttachment) async throws -> Data {
+        try Task.checkCancellation()
+        let target = try resolveSentMediaTarget(thread: thread)
+        let env = target.transportEnvironmentID
+        let rawThreadID = target.rawThreadID
+        guard !env.isEmpty, !rawThreadID.isEmpty, !attachment.id.isEmpty,
+              attachment.sizeBytes >= 0, UInt64(attachment.sizeBytes) <= Self.maxSentAttachmentBytes else {
+            throw GoatCoreError.rpcFailure(message: "Invalid attachment request.")
+        }
+        let (machine, socket) = try lock.withLock { () throws -> (PersistedPairedMachineRecord, String) in
+            guard let machine = pairedMachines[env], let socket = socketIDByEnv[env], !revokedEnvIDs.contains(env) else {
+                throw GoatCoreError.environmentOffline(environmentID: env)
+            }
+            return (machine, socket)
+        }
+        let permission = frames.botSettings.snapshot(for: env)
+        guard permission.canOperate(connected: true) else {
+            throw GoatCoreError.rpcFailure(message: "Attachment access is not permitted.")
+        }
+        var assetParams = GoatMcpAppWire.assetURLParams(threadID: rawThreadID, attachmentID: attachment.id)
+        if let remoteMachine = target.remoteMachineWire {
+            assetParams["machine"] = remoteMachine
+        }
+        let params = LiveGoatCoreClientProjections.encodeJSON(assetParams)
+        let raw = try await performCanonicalRPC(environmentID: env, method: GoatMcpAppWire.assetURLMethod, paramsJSON: params)
+        try Task.checkCancellation()
+        guard let raw, let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let asset = root["assetUrl"] as? [String: Any], let path = asset["relativeUrl"] as? String,
+              Self.isSentAttachmentAssetPath(path) else {
+            throw GoatCoreError.rpcFailure(message: "Host returned an invalid attachment target.")
+        }
+        // Recheck pairing and permission after the await; never substitute another machine.
+        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
+              frames.botSettings.snapshot(for: env).canOperate(connected: true) else {
+            throw GoatCoreError.environmentOffline(environmentID: env)
+        }
+        let identity = try LiveGoatCoreClientPairing.loadPhoneIdentity(for: machine, bridge: bridge, store: machineStore)
+        let fallbackRelays = bridge.compiledRelays()
+        let relays = machine.relays.isEmpty
+            ? (fallbackRelays.isEmpty ? PairingLinkParser.defaultPenRelays : fallbackRelays)
+            : machine.relays
+        let req = PenHttpRequest(
+            requestID: "pen-http-\(UUID().uuidString)",
+            nodeID: machine.nodeID,
+            remoteNoisePubB64: machine.remoteNoisePubB64,
+            localNoiseKeyB64: identity.noiseKeyB64,
+            relays: relays,
+            direct: machine.direct,
+            path: path
+        )
+        let response = try await bridge.penHttpFetchData(request: req, maxBytes: Self.maxSentAttachmentBytes)
+        try Task.checkCancellation()
+        guard lock.withLock({ pairedMachines[env] == machine && socketIDByEnv[env] == socket && !revokedEnvIDs.contains(env) }),
+              frames.botSettings.snapshot(for: env).canOperate(connected: true) else {
+            throw GoatCoreError.environmentOffline(environmentID: env)
+        }
+        guard (200..<300).contains(response.status),
+              !response.data.isEmpty,
+              UInt64(response.data.count) <= Self.maxSentAttachmentBytes else {
+            throw GoatCoreError.rpcFailure(message: "Could not load attachment (HTTP \(response.status)).")
+        }
+        return response.data
+    }
+
+    static func isSentAttachmentAssetPath(_ path: String) -> Bool {
+        guard path.hasPrefix("/api/assets/"), !path.contains("\\"), !path.contains("?"), !path.contains("#"),
+              !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else { return false }
+        let parts = path.dropFirst("/api/assets/".count).split(separator: "/", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty, parts[0].count <= 128, !parts[1].isEmpty else { return false }
+        return parts.allSatisfy { part in
+            guard let decoded = String(part).removingPercentEncoding, decoded != ".", decoded != ".." else { return false }
+            return !decoded.contains("/") && !decoded.contains("\\")
+                && decoded.rangeOfCharacter(from: .controlCharacters) == nil
+        }
+    }
+}

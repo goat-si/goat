@@ -112,7 +112,7 @@ async fn execute_frame(
         let value = WsHost::command(host, frame)
             .await
             .map_err(|e| crate::control::command_error_to_surface(host, e))?;
-        Ok((value.install_state, None))
+        Ok((value.install_state.map(|state| *state), None))
     }
 }
 

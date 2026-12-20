@@ -32,6 +32,15 @@ public struct MediaStudioScreen: View {
         self.onBack = onBack
     }
 
+    /// RN `--color-screen` for Media Studio (`#FBFCFD` Light gallery floor / `#0B0B0D` Dark).
+    private var studioCanvasColor: Color {
+        RNWorkspaceSurfaces.isDark(palette) ? palette.screen.color : GoatHexColor(hex: 0xFBFCFD).color
+    }
+
+    private var studioCardAltColor: Color {
+        RNWorkspaceSurfaces.cardAlt(for: palette)
+    }
+
     public var body: some View {
         Group {
             if viewModel.status == .notAttached {
@@ -41,7 +50,7 @@ public struct MediaStudioScreen: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(studioCanvasColor.ignoresSafeArea())
         .navigationTitle(viewModel.isPickingReference ? "Choose image" : "Media")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
@@ -125,7 +134,7 @@ public struct MediaStudioScreen: View {
     private var disconnectedHostView: some View {
         VStack(spacing: 12) {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.groupedCard.color)
+                .fill(studioCardAltColor)
                 .frame(width: 48, height: 48)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -185,7 +194,7 @@ public struct MediaStudioScreen: View {
                         .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(selected ? palette.groupedCard.color : Color.clear)
+                        .background(selected ? studioCardAltColor : Color.clear)
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
@@ -289,7 +298,7 @@ public struct MediaStudioScreen: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 20)
         .padding(.vertical, 24)
-        .background(palette.groupedCard.color)
+        .background(studioCardAltColor)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
@@ -301,7 +310,7 @@ public struct MediaStudioScreen: View {
     private var emptyStateView: some View {
         VStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .fill(palette.groupedCard.color)
+                .fill(studioCardAltColor)
                 .frame(width: 48, height: 48)
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -323,7 +332,7 @@ public struct MediaStudioScreen: View {
                     ? "Items matching this filter will appear here."
                     : "Describe an image or video below, or start with an idea."
             )
-            .font(.system(size: 12, weight: .regular))
+            .font(.system(size: 13, weight: .regular))
             .foregroundStyle(palette.foregroundMuted.color)
             .multilineTextAlignment(.center)
 
@@ -332,11 +341,11 @@ public struct MediaStudioScreen: View {
                     viewModel.setFilter(.all)
                 } label: {
                     Text("Show all")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(palette.foreground.color)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(palette.groupedCard.color)
+                        .background(studioCardAltColor)
                         .clipShape(Capsule())
                         .overlay(
                             Capsule()
@@ -352,12 +361,12 @@ public struct MediaStudioScreen: View {
                             viewModel.applyStarterPrompt(prompt)
                         } label: {
                             Text(prompt)
-                                .font(.system(size: 12, weight: .regular))
+                                .font(.system(size: 13, weight: .regular))
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
                                 .padding(.horizontal, 14)
                                 .padding(.vertical, 8)
-                                .background(palette.groupedCard.color)
+                                .background(studioCardAltColor)
                                 .clipShape(Capsule())
                                 .overlay(
                                     Capsule()

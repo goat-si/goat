@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// Grouped machine card. RN radius 20 on `card` (`InboxTabScreen.tsx` grouped list).
+/// Grouped machine card. RN radius 20 (`InboxTabScreen.tsx:1237-1248`): raised white header (`bg-grouped-card`)
+/// above soft surface waiting rows (`bg-card`).
 struct InboxMachineCard<Content: View>: View {
     @Environment(\.goatPalette) private var palette
     let label: String
@@ -11,25 +12,25 @@ struct InboxMachineCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.foreground.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text("\(count)")
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.attention.color)
                     .goatTabularDigits()
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(palette.groupedCard.color)
+            .padding(.vertical, 11)
+            .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
             .overlay(alignment: .bottom) {
                 Rectangle().fill(palette.border.color).frame(height: GoatTokens.Layout.borderWidth)
             }
             content()
         }
-        // RN group card is `bg-card` with a border (InboxTabScreen.tsx:1237); card-alt is for the kind cards.
-        .background(palette.card.color)
+        // RN group card is `bg-card` (`#EFF1F5` light / `#24262C` dark) with a border (InboxTabScreen.tsx:1237).
+        .background(RNWorkspaceSurfaces.rnCard(for: palette))
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -48,12 +49,12 @@ struct InboxUndoRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Text(title)
-                    .font(.system(size: 12, weight: .regular))
+                    .font(.system(size: 13, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 Text(undoLabel)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(palette.foreground.color)
             }
             .padding(.horizontal, 16)
@@ -61,7 +62,7 @@ struct InboxUndoRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .background(palette.groupedCard.color)
+        .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
         .accessibilityLabel("Undo \(title)")
     }
 }
@@ -81,13 +82,13 @@ struct InboxRowHeader: View {
                     .fill(palette.attention.color)
                     .frame(width: 8, height: 8)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text(title)
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(palette.foreground.color)
                         .lineLimit(1)
                     Text(subtitle)
-                        .font(.system(size: 12, weight: .regular))
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
                 }
@@ -98,7 +99,7 @@ struct InboxRowHeader: View {
                     .accessibilityHidden(true)
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 12)
+            .padding(.vertical, 13)
             .frame(minHeight: 56)
             .contentShape(Rectangle())
         }

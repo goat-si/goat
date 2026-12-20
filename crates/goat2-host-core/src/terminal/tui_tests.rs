@@ -297,6 +297,7 @@ async fn exercise_handoff(
         .await
         .unwrap()
         .terminal
+        .map(|summary| *summary)
         .unwrap();
     // Clients see the program and the resume arguments only.
     assert_eq!(opened.argv, [bin, resume_flag, &native]);
@@ -327,7 +328,7 @@ async fn exercise_handoff(
     );
     let repeat = open_tui(&host1, &id, "open", 90).await.unwrap();
     assert_eq!(repeat.deduped, Some(true));
-    assert_eq!(repeat.terminal.as_ref(), Some(&opened));
+    assert_eq!(repeat.terminal.as_deref(), Some(&opened));
     assert_eq!(
         open_tui(&host1, &id, "open", 91).await.unwrap_err().reason,
         "idempotency_conflict"

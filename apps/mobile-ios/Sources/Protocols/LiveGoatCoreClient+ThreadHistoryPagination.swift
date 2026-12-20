@@ -1,0 +1,731 @@
+import Foundation
+
+/// Result of loading an earlier page of thread log lines (`HostFrame::Page` via `read_page`).
+public struct ThreadHistoryPageResult: Sendable, Equatable {
+    public let detail: ThreadDetailSnapshot
+    public let loadedLineCount: Int
+    public let hasMoreHistory: Bool
+    public let oldestHistorySeq: UInt64?
+
+    public init(
+        detail: ThreadDetailSnapshot,
+        loadedLineCount: Int,
+        hasMoreHistory: Bool,
+        oldestHistorySeq: UInt64?
+    ) {
+        self.detail = detail
+        self.loadedLineCount = loadedLineCount
+        self.hasMoreHistory = hasMoreHistory
+        self.oldestHistorySeq = oldestHistorySeq
+    }
+}
+
+/// Optional scroll-up history pagination & deferred-turn expansion capability matching RN
+/// `loadEarlierHistory` / `read_page` (`before`, `limit`, `hasMore`), forwarded cleanly through
+/// `CutoverGatedGoatCoreClient` and `DeferredLiveGoatCoreClient` like `ThreadHistorySearchClient`.
+public protocol ThreadHistoryPaginationClient: Sendable {
+    var supportsThreadHistoryPagination: Bool { get }
+
+    func loadOlderThreadHistory(
+        threadID: String,
+        machineID: String?,
+        beforeSeq: UInt64,
+        limit: Int
+    ) async throws -> ThreadHistoryPageResult
+
+    func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult?
+}
+
+public extension ThreadHistoryPaginationClient {
+    func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult? {
+        nil
+    }
+}
+
+public enum ThreadHistoryPaginationClientResolver {
+    public static func resolve(_ client: any GoatCoreClientProtocol) -> (any ThreadHistoryPaginationClient)? {
+        guard let paginator = client as? any ThreadHistoryPaginationClient,
+              paginator.supportsThreadHistoryPagination else {
+            return nil
+        }
+        return paginator
+    }
+}
+
+/// Pure wire helpers for merging `HostFrame::Page` (`lines`, `hasMore`, `seq`) across scroll-up
+/// pagination and live silent refreshes without losing previously loaded older turns.
+public enum ThreadHistoryPageMerger {
+    public static let defaultPageLimit: Int = 100
+    public static let maxCachedLinesPerThread: Int = 2_000
+
+    public struct PageMeta {
+        public let lines: [[String: Any]]
+        public let hasMore: Bool
+        public let oldestSeq: UInt64?
+        public let newestSeq: UInt64?
+        public let foldedTurns: [[String: Any]]?
+    }
+
+    public static func extractPageMeta(from pageJSON: String?) -> PageMeta {
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON) else {
+            return PageMeta(lines: [], hasMore: false, oldestSeq: nil, newestSeq: nil, foldedTurns: nil)
+        }
+        let pageObj = (root["page"] as? [String: Any]) ?? root
+        let lines = (pageObj["lines"] as? [[String: Any]])
+            ?? (pageObj["items"] as? [[String: Any]])
+            ?? []
+        let hasMore = (pageObj["hasMore"] as? Bool)
+            ?? (pageObj["has_more"] as? Bool)
+            ?? (root["hasMore"] as? Bool)
+            ?? (root["has_more"] as? Bool)
+            ?? false
+        let foldedTurns = (pageObj["foldedTurns"] as? [[String: Any]])
+            ?? (root["foldedTurns"] as? [[String: Any]])
+        let seqs = lines.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+        let oldestSeq = seqs.min()
+        let newestSeq = seqs.max()
+        let effectiveHasMore = hasMore && (oldestSeq.map { $0 > 1 } ?? false)
+        return PageMeta(
+            lines: lines,
+            hasMore: effectiveHasMore,
+            oldestSeq: oldestSeq,
+            newestSeq: newestSeq,
+            foldedTurns: foldedTurns
+        )
+    }
+
+    /// Merges older and newer `LogLine` arrays by `seq` (deduplicated, ascending order; newer wins on
+    /// equal `seq` so refreshed lines carry latest fields). Caps at `maxLines`, keeping the newest tail
+    /// if a single thread exceeds the memory budget.
+    public static func mergeLines(
+        older: [[String: Any]],
+        newer: [[String: Any]],
+        maxLines: Int = maxCachedLinesPerThread
+    ) -> [[String: Any]] {
+        var bySeq: [UInt64: [String: Any]] = [:]
+        var unsequenced: [[String: Any]] = []
+        bySeq.reserveCapacity(older.count + newer.count)
+        for line in older {
+            if let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) {
+                bySeq[seq] = line
+            } else {
+                unsequenced.append(line)
+            }
+        }
+        for line in newer {
+            if let seq = LiveGoatCoreClientProjections.uint64Value(line["seq"]) {
+                bySeq[seq] = line
+            } else {
+                unsequenced.append(line)
+            }
+        }
+        let sortedSeqs = bySeq.keys.sorted()
+        var merged = sortedSeqs.compactMap { bySeq[$0] }
+        merged.append(contentsOf: unsequenced)
+        if merged.count > maxLines {
+            merged = Array(merged.suffix(maxLines))
+        }
+        return merged
+    }
+
+    public static func encodeMergedPageJSON(
+        lines: [[String: Any]],
+        hasMore: Bool,
+        threadID: String,
+        foldedTurns: [[String: Any]]? = nil
+    ) -> String? {
+        var payload: [String: Any] = [
+            "type": "page",
+            "threadId": threadID,
+            "lines": lines,
+            "hasMore": hasMore,
+        ]
+        if let foldedTurns, !foldedTurns.isEmpty {
+            payload["foldedTurns"] = foldedTurns
+        }
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
+    }
+}
+
+/// Bounded thread-safe per-client instance cache holding merged `HostFrame::Page` lines so live
+/// `refreshSilently()` updates never wipe out older pages loaded by scrolling up.
+/// Owned per `LiveGoatCoreClient` instance (reclaimed automatically on `deinit`, zero global leaks).
+final class ThreadHistoryPageStore: @unchecked Sendable {
+    private struct Entry {
+        var lines: [[String: Any]]
+        var hasMore: Bool
+        var oldestSeq: UInt64?
+        var newestSeq: UInt64?
+        var foldedTurns: [[String: Any]]?
+    }
+
+    private let lock = NSLock()
+    private let maxThreads: Int
+    private let maxLinesPerThread: Int
+    private var entries: [String: Entry] = [:]
+    private var order: [String] = []
+
+    init(maxThreads: Int = 16, maxLinesPerThread: Int = ThreadHistoryPageMerger.maxCachedLinesPerThread) {
+        self.maxThreads = max(1, maxThreads)
+        self.maxLinesPerThread = max(1, maxLinesPerThread)
+    }
+
+    /// Merges a freshly fetched latest tail page (`loadThreadDetail`) with any previously loaded older
+    /// pages for this thread. If a gap opened between the cached tail and the newly fetched tail
+    /// (`incoming.oldestSeq > existing.newestSeq + 1`), or if a rewind reduced `newestSeq`, the stale
+    /// cache is discarded cleanly so scroll-up never permanently splices over missing middle turns.
+    func mergeLatestPage(
+        scopedThreadID: String,
+        rawThreadID: String,
+        pageJSON: String?
+    ) -> (mergedPageJSON: String?, hasMoreHistory: Bool, oldestSeq: UInt64?) {
+        let incoming = ThreadHistoryPageMerger.extractPageMeta(from: pageJSON)
+        guard !incoming.lines.isEmpty else {
+            return (pageJSON, incoming.hasMore, incoming.oldestSeq)
+        }
+        return lock.withLock {
+            let next: Entry
+            if let existing = entries[scopedThreadID],
+               !existing.lines.isEmpty,
+               Self.canContinuouslyMerge(existing: existing, incoming: incoming)
+            {
+                let merged = ThreadHistoryPageMerger.mergeLines(
+                    older: existing.lines,
+                    newer: incoming.lines,
+                    maxLines: maxLinesPerThread
+                )
+                let seqs = merged.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+                let oldest = seqs.min()
+                let newest = seqs.max()
+                let carriesOlderHistory: Bool = {
+                    guard let oldest, let incomingOldest = incoming.oldestSeq else { return false }
+                    return oldest < incomingOldest
+                }()
+                let rawHasMore = carriesOlderHistory ? existing.hasMore : incoming.hasMore
+                let atCap = merged.count >= maxLinesPerThread
+                let hasMore = rawHasMore && !atCap && (oldest.map { $0 > 1 } ?? false)
+                next = Entry(
+                    lines: merged,
+                    hasMore: hasMore,
+                    oldestSeq: oldest,
+                    newestSeq: newest,
+                    foldedTurns: incoming.foldedTurns ?? existing.foldedTurns
+                )
+            } else {
+                let bounded = incoming.lines.count > maxLinesPerThread
+                    ? Array(incoming.lines.suffix(maxLinesPerThread))
+                    : incoming.lines
+                let seqs = bounded.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+                let oldest = seqs.min()
+                let newest = seqs.max()
+                let atCap = bounded.count >= maxLinesPerThread
+                let hasMore = incoming.hasMore && !atCap && (oldest.map { $0 > 1 } ?? false)
+                next = Entry(
+                    lines: bounded,
+                    hasMore: hasMore,
+                    oldestSeq: oldest,
+                    newestSeq: newest,
+                    foldedTurns: incoming.foldedTurns
+                )
+            }
+            storeLocked(scopedThreadID, entry: next)
+            let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
+                lines: next.lines,
+                hasMore: next.hasMore,
+                threadID: rawThreadID,
+                foldedTurns: next.foldedTurns
+            ) ?? pageJSON
+            return (encoded, next.hasMore, next.oldestSeq)
+        }
+    }
+
+    /// Prepends an older page fetched via `read_page(before: beforeSeq, limit:)`, guarding against
+    /// both non-advancing responses and `maxLinesPerThread` cap truncation so scroll-up can never loop.
+    func prependOlderPage(
+        scopedThreadID: String,
+        rawThreadID: String,
+        requestedBeforeSeq: UInt64,
+        olderPageJSON: String?
+    ) -> (mergedPageJSON: String?, loadedLineCount: Int, hasMoreHistory: Bool, oldestSeq: UInt64?) {
+        let older = ThreadHistoryPageMerger.extractPageMeta(from: olderPageJSON)
+        return lock.withLock {
+            let existing = entries[scopedThreadID]
+            let existingLines = existing?.lines ?? []
+            let previousOldest = existing?.oldestSeq ?? requestedBeforeSeq
+            let merged = ThreadHistoryPageMerger.mergeLines(
+                older: older.lines,
+                newer: existingLines,
+                maxLines: maxLinesPerThread
+            )
+            let seqs = merged.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+            let newOldest = seqs.min()
+            let newNewest = seqs.max()
+            // Verify post-merge `newOldest` actually moved earlier than both `requestedBeforeSeq` and `previousOldest`.
+            let advanced: Bool = {
+                guard let newOldest else { return false }
+                return newOldest < requestedBeforeSeq && (existing?.oldestSeq == nil || newOldest < previousOldest)
+            }()
+            let hitCap = merged.count >= maxLinesPerThread
+            let hasMore = advanced && !hitCap && older.hasMore && (newOldest.map { $0 > 1 } ?? false)
+            let loadedCount = advanced ? max(0, merged.count - existingLines.count) : 0
+            let next = Entry(
+                lines: merged,
+                hasMore: hasMore,
+                oldestSeq: newOldest,
+                newestSeq: newNewest,
+                foldedTurns: existing?.foldedTurns ?? older.foldedTurns
+            )
+            storeLocked(scopedThreadID, entry: next)
+            let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
+                lines: next.lines,
+                hasMore: next.hasMore,
+                threadID: rawThreadID,
+                foldedTurns: next.foldedTurns
+            )
+            return (encoded, loadedCount, next.hasMore, next.oldestSeq)
+        }
+    }
+
+    /// Looks up the stored `(fromSeq, toSeq)` range for a deferred `foldedTurns` digest by `runID`.
+    func deferredTurnRange(scopedThreadID: String, runID: String) -> (fromSeq: UInt64, toSeq: UInt64)? {
+        lock.withLock {
+            guard let digests = entries[scopedThreadID]?.foldedTurns else { return nil }
+            for digest in digests {
+                guard (digest["runId"] as? String)?.feedTrimmedNonEmpty == runID,
+                      let fromSeq = LiveGoatCoreClientProjections.uint64Value(digest["fromSeq"]),
+                      let toSeq = LiveGoatCoreClientProjections.uint64Value(digest["toSeq"]),
+                      toSeq >= fromSeq else { continue }
+                return (fromSeq, toSeq)
+            }
+            return nil
+        }
+    }
+
+    /// Merges lines loaded for a deferred folded turn and removes its digest from `foldedTurns`.
+    func mergeDeferredTurnPage(
+        scopedThreadID: String,
+        rawThreadID: String,
+        runID: String,
+        rangePageJSON: String?
+    ) -> (mergedPageJSON: String?, loadedLineCount: Int, hasMoreHistory: Bool, oldestSeq: UInt64?) {
+        let fetched = ThreadHistoryPageMerger.extractPageMeta(from: rangePageJSON)
+        return lock.withLock {
+            let existing = entries[scopedThreadID]
+            let existingLines = existing?.lines ?? []
+            let merged = ThreadHistoryPageMerger.mergeLines(
+                older: fetched.lines,
+                newer: existingLines,
+                maxLines: maxLinesPerThread
+            )
+            let seqs = merged.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }
+            let remainingFolded = existing?.foldedTurns?.filter {
+                ($0["runId"] as? String)?.feedTrimmedNonEmpty != runID
+            }
+            let oldest = seqs.min()
+            let atCap = merged.count >= maxLinesPerThread
+            let hasMore = (existing?.hasMore ?? false) && !atCap && (oldest.map { $0 > 1 } ?? false)
+            let next = Entry(
+                lines: merged,
+                hasMore: hasMore,
+                oldestSeq: oldest,
+                newestSeq: seqs.max(),
+                foldedTurns: remainingFolded?.isEmpty == true ? nil : remainingFolded
+            )
+            storeLocked(scopedThreadID, entry: next)
+            let encoded = ThreadHistoryPageMerger.encodeMergedPageJSON(
+                lines: next.lines,
+                hasMore: next.hasMore,
+                threadID: rawThreadID,
+                foldedTurns: next.foldedTurns
+            )
+            return (encoded, fetched.lines.count, next.hasMore, next.oldestSeq)
+        }
+    }
+
+    func clearThread(_ scopedThreadID: String) {
+        lock.withLock {
+            entries.removeValue(forKey: scopedThreadID)
+            order.removeAll { $0 == scopedThreadID }
+        }
+    }
+
+    func clearEnvironment(_ environmentID: String) {
+        let prefix = "\(environmentID)::"
+        lock.withLock {
+            entries = entries.filter { !$0.key.hasPrefix(prefix) }
+            order.removeAll { $0.hasPrefix(prefix) }
+        }
+    }
+
+    private static func canContinuouslyMerge(existing: Entry, incoming: ThreadHistoryPageMerger.PageMeta) -> Bool {
+        guard let existingMax = existing.newestSeq,
+              let incomingOldest = incoming.oldestSeq,
+              let incomingNewest = incoming.newestSeq else {
+            return false
+        }
+        // Discard stale cache if a rewind lowered newestSeq or a gap opened between existing tail and incoming tail.
+        if incomingNewest < existingMax { return false }
+        if incomingOldest > existingMax + 1 { return false }
+        return true
+    }
+
+    private func storeLocked(_ key: String, entry: Entry) {
+        entries[key] = entry
+        order.removeAll { $0 == key }
+        order.append(key)
+        if order.count > maxThreads {
+            let evicted = order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+    }
+}
+
+extension LiveGoatCoreClient: ThreadHistoryPaginationClient {
+    public var supportsThreadHistoryPagination: Bool { true }
+
+    struct ReadPageTarget {
+        let transportEnvironmentID: String
+        let wireThreadID: String
+        let cacheScopedID: String
+        let remoteMachineWire: [String: Any]?
+    }
+
+    /// Resolves `read_page` routing for both local threads and fleet-relayed `goat2-remote:<node>:<id>` threads
+    /// matching Rust `ClientFrame::ReadPage` (`crates/goat2-host-ws/src/ws/connection/dispatch.rs:145-152`).
+    func resolveReadPageTarget(threadID: String, machineID: String?) throws -> ReadPageTarget {
+        let envID = try resolveEnvironmentID(explicit: machineID ?? HostScopedThreadID.environmentID(from: threadID))
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: rawThreadID)
+
+        if let rec = frames.threadList.lifecycleRecord(forScopedID: scoped)
+            ?? frames.threadList.lifecycleRecord(forScopedID: threadID),
+           let remoteNode = rec.remoteMachineNodeID
+        {
+            let name = Self.sanitizedReadPageMachineName(rec.remoteMachineName ?? remoteNode, fallback: remoteNode)
+            return ReadPageTarget(
+                transportEnvironmentID: rec.transportEnvironmentID,
+                wireThreadID: rec.rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": remoteNode, "name": name]
+            )
+        }
+
+        if let remote = Self.parseRemoteThreadPrefix(rawThreadID) {
+            let knownName = lock.withLock {
+                pairedMachines.values.first(where: { $0.nodeID == remote.nodeID })?.displayName
+            }
+            let name = Self.sanitizedReadPageMachineName(knownName ?? remote.nodeID, fallback: remote.nodeID)
+            return ReadPageTarget(
+                transportEnvironmentID: envID,
+                wireThreadID: remote.rawThreadID,
+                cacheScopedID: scoped,
+                remoteMachineWire: ["nodeId": remote.nodeID, "name": name]
+            )
+        }
+
+        return ReadPageTarget(
+            transportEnvironmentID: envID,
+            wireThreadID: rawThreadID,
+            cacheScopedID: scoped,
+            remoteMachineWire: nil
+        )
+    }
+
+    func buildReadPageParamsJSON(target: ReadPageTarget, before: UInt64, limit: Int) -> String {
+        var params: [String: Any] = [
+            "threadId": target.wireThreadID,
+            "before": before,
+            "limit": limit,
+        ]
+        if let machine = target.remoteMachineWire {
+            params["machine"] = machine
+        }
+        return LiveGoatCoreClientProjections.encodeJSON(params)
+    }
+
+    private static func parseRemoteThreadPrefix(_ value: String) -> (nodeID: String, rawThreadID: String)? {
+        guard value.hasPrefix("goat2-remote:") else { return nil }
+        let rest = value.dropFirst("goat2-remote:".count)
+        guard let colon = rest.firstIndex(of: ":") else { return nil }
+        let nodeID = String(rest[..<colon])
+        let inner = String(rest[rest.index(after: colon)...])
+        guard !nodeID.isEmpty, !inner.isEmpty else { return nil }
+        return (nodeID, inner)
+    }
+
+    private static func sanitizedReadPageMachineName(_ candidate: String, fallback: String) -> String {
+        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? fallback : trimmed
+    }
+
+    func mergeLatestPageWithHistoryCache(
+        scoped: String,
+        rawThreadID: String,
+        pageJSON: String?
+    ) -> (mergedPageJSON: String?, hasMoreHistory: Bool, oldestSeq: UInt64?) {
+        historyPages.mergeLatestPage(
+            scopedThreadID: scoped,
+            rawThreadID: rawThreadID,
+            pageJSON: pageJSON
+        )
+    }
+
+    public func loadOlderThreadHistory(
+        threadID: String,
+        machineID: String?,
+        beforeSeq: UInt64,
+        limit: Int = ThreadHistoryPageMerger.defaultPageLimit
+    ) async throws -> ThreadHistoryPageResult {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        let isOffline = lock.withLock { socketIDByEnv[target.transportEnvironmentID] == nil }
+        if isOffline {
+            throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
+        }
+        let cappedLimit = max(1, min(limit, 500))
+        let params = buildReadPageParamsJSON(target: target, before: beforeSeq, limit: cappedLimit)
+        let olderPageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: params
+        )
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let merged = historyPages.prependOlderPage(
+            scopedThreadID: target.cacheScopedID,
+            rawThreadID: rawThreadID,
+            requestedBeforeSeq: beforeSeq,
+            olderPageJSON: olderPageJSON
+        )
+        let detail = try await buildThreadDetailSnapshot(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: rawThreadID,
+            scoped: target.cacheScopedID,
+            isOffline: false,
+            mergedPageJSON: merged.mergedPageJSON,
+            hasMoreHistory: merged.hasMoreHistory,
+            oldestHistorySeq: merged.oldestSeq
+        )
+        return ThreadHistoryPageResult(
+            detail: detail,
+            loadedLineCount: merged.loadedLineCount,
+            hasMoreHistory: merged.hasMoreHistory,
+            oldestHistorySeq: merged.oldestSeq
+        )
+    }
+
+    public func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult? {
+        let target = try resolveReadPageTarget(threadID: threadID, machineID: machineID)
+        guard let range = historyPages.deferredTurnRange(scopedThreadID: target.cacheScopedID, runID: runID) else {
+            return nil
+        }
+        let isOffline = lock.withLock { socketIDByEnv[target.transportEnvironmentID] == nil }
+        if isOffline {
+            throw GoatCoreError.environmentOffline(environmentID: target.transportEnvironmentID)
+        }
+        let span = range.toSeq >= range.fromSeq ? Int(min(500, range.toSeq - range.fromSeq + 1)) : ThreadHistoryPageMerger.defaultPageLimit
+        let maxSafe = UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger)
+        let before: UInt64 = range.toSeq < maxSafe ? range.toSeq + 1 : maxSafe
+        let params = buildReadPageParamsJSON(target: target, before: before, limit: max(1, span))
+        let rangePageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: params
+        )
+        let rawThreadID = HostScopedThreadID.rawThreadID(from: threadID)
+        let merged = historyPages.mergeDeferredTurnPage(
+            scopedThreadID: target.cacheScopedID,
+            rawThreadID: rawThreadID,
+            runID: runID,
+            rangePageJSON: rangePageJSON
+        )
+        let detail = try await buildThreadDetailSnapshot(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: rawThreadID,
+            scoped: target.cacheScopedID,
+            isOffline: false,
+            mergedPageJSON: merged.mergedPageJSON,
+            hasMoreHistory: merged.hasMoreHistory,
+            oldestHistorySeq: merged.oldestSeq
+        )
+        return ThreadHistoryPageResult(
+            detail: detail,
+            loadedLineCount: merged.loadedLineCount,
+            hasMoreHistory: merged.hasMoreHistory,
+            oldestHistorySeq: merged.oldestSeq
+        )
+    }
+
+    func buildThreadDetailSnapshot(
+        environmentID envID: String,
+        rawThreadID: String,
+        scoped: String,
+        isOffline: Bool,
+        mergedPageJSON: String?,
+        hasMoreHistory: Bool,
+        oldestHistorySeq: UInt64?
+    ) async throws -> ThreadDetailSnapshot {
+        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: envID, threadID: rawThreadID)
+        let projected = LiveGoatCoreClientProjections.projectThreadPage(
+            json: mergedPageJSON,
+            activeMarkdownOverride: activeMarkdown
+        )
+        for message in projected.messages {
+            if let apprID = message.inlineApproval?.decisionID {
+                frames.recordThreadRequestTarget(requestID: apprID, environmentID: envID, threadID: rawThreadID)
+            }
+            if let askID = message.askRequest?.decisionID {
+                frames.recordThreadRequestTarget(requestID: askID, environmentID: envID, threadID: rawThreadID)
+            }
+        }
+        if projected.maxSeq > 0 {
+            lock.withLock {
+                maxSeqByScopedThread[scoped] = max(maxSeqByScopedThread[scoped] ?? 0, projected.maxSeq)
+            }
+        }
+
+        let outboxRecords = (try? bridge.listOutbox(environmentID: envID, scopeID: rawThreadID)) ?? []
+        let outboxEntries = LiveGoatCoreClientProjections.projectOutboxEntries(outboxRecords)
+        let summary = try await fetchThreadSummary(environmentID: envID, rawThreadID: rawThreadID, fallbackPinned: nil, fallbackArchived: nil)
+        let cardMeta = frames.threadCardMetadata(environmentID: envID, rawThreadID: rawThreadID)
+        let availableModels = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let storedConfig = lock.withLock { composerConfigByScopedThread[scoped] }
+        let storedBaseline = frames.catalog.composerConfigBaseline(forScopedThread: scoped)
+        let config: ComposerConfiguration
+        if let engine = cardMeta?.engine {
+            if let storedConfig, storedBaseline == engine {
+                config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+            } else {
+                if storedConfig != nil || storedBaseline != nil {
+                    lock.withLock { _ = composerConfigByScopedThread.removeValue(forKey: scoped) }
+                    frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+                }
+                config = engine.toComposerConfiguration(availableModels: availableModels)
+            }
+        } else if let storedConfig {
+            config = LiveThreadEngineConfig.enrichLabel(for: storedConfig, availableModels: availableModels)
+        } else {
+            config = ComposerConfiguration()
+        }
+        let isStreaming: Bool
+        if projected.sawRunLifecycle && !projected.hasOpenRun {
+            isStreaming = false
+        } else {
+            isStreaming = projected.hasOpenRun || summary.runState == .running || activeMarkdown != nil
+        }
+        let workspaceRoot = cardMeta?.workspaceRoot ?? summary.projectWorkspaceRoot
+        let feedSource = LiveGoatCoreClientFeedProjection.projectFeedSource(
+            json: mergedPageJSON,
+            messages: projected.messages,
+            isStreamingActive: isStreaming
+        )
+        return ThreadDetailSnapshot(
+            summary: summary,
+            messages: projected.messages,
+            activeModelLabel: config.modelLabel,
+            composerConfig: config,
+            availableModels: availableModels,
+            autocompleteItems: [],
+            outboxEntries: outboxEntries,
+            isStreamingActive: isStreaming,
+            isMachineOffline: isOffline,
+            feed: feedSource,
+            workspaceRoot: workspaceRoot,
+            hasMoreHistory: hasMoreHistory,
+            oldestHistorySeq: oldestHistorySeq
+        )
+    }
+}
+
+extension CutoverGatedGoatCoreClient: ThreadHistoryPaginationClient {
+    public var supportsThreadHistoryPagination: Bool { true }
+
+    public func loadOlderThreadHistory(
+        threadID: String,
+        machineID: String?,
+        beforeSeq: UInt64,
+        limit: Int
+    ) async throws -> ThreadHistoryPageResult {
+        try await gated("loading earlier thread history") { underlying in
+            guard let paginator = underlying as? any ThreadHistoryPaginationClient else {
+                throw GoatCoreError.coreBindingNotAttached(operation: "loadOlderThreadHistory")
+            }
+            return try await paginator.loadOlderThreadHistory(
+                threadID: threadID,
+                machineID: machineID,
+                beforeSeq: beforeSeq,
+                limit: limit
+            )
+        }
+    }
+
+    public func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult? {
+        try await gated("loading earlier turn work") { underlying in
+            guard let paginator = underlying as? any ThreadHistoryPaginationClient else {
+                return nil
+            }
+            return try await paginator.loadDeferredTurnWork(
+                threadID: threadID,
+                machineID: machineID,
+                runID: runID
+            )
+        }
+    }
+}
+
+extension DeferredLiveGoatCoreClient: ThreadHistoryPaginationClient {
+    var supportsThreadHistoryPagination: Bool {
+        guard let ready = resolvedClientIfReady() else { return true }
+        return (ready as? any ThreadHistoryPaginationClient)?.supportsThreadHistoryPagination ?? false
+    }
+
+    func loadOlderThreadHistory(
+        threadID: String,
+        machineID: String?,
+        beforeSeq: UInt64,
+        limit: Int
+    ) async throws -> ThreadHistoryPageResult {
+        guard let paginator = resolveForPenPairing() as? any ThreadHistoryPaginationClient else {
+            throw GoatCoreError.coreBindingNotAttached(operation: "loadOlderThreadHistory")
+        }
+        return try await paginator.loadOlderThreadHistory(
+            threadID: threadID,
+            machineID: machineID,
+            beforeSeq: beforeSeq,
+            limit: limit
+        )
+    }
+
+    func loadDeferredTurnWork(
+        threadID: String,
+        machineID: String?,
+        runID: String
+    ) async throws -> ThreadHistoryPageResult? {
+        guard let paginator = resolveForPenPairing() as? any ThreadHistoryPaginationClient else {
+            return nil
+        }
+        return try await paginator.loadDeferredTurnWork(
+            threadID: threadID,
+            machineID: machineID,
+            runID: runID
+        )
+    }
+}

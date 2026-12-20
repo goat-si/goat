@@ -35,9 +35,14 @@ struct FilesTreeContent: View {
                 emptyState("Try a different search.")
             } else {
                 ScrollView {
-                    LazyVStack {
+                    LazyVStack(spacing: 0) {
                         if viewModel.searchTruncated {
-                            Text("More search results available. Refine your search to see them.").font(.caption).padding()
+                            Text("More search results available. Refine your search to see them.")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
                         }
                         ForEach(viewModel.searchResults) { match in
                             Button {
@@ -45,14 +50,35 @@ struct FilesTreeContent: View {
                                     Task { await viewModel.revealSearchDirectory(match.path) }
                                 } else { onOpenFile(match.path) }
                             } label: {
-                                HStack {
-                                    GoatFileEntryGlyph(path: match.path, kind: match.kind == .directory ? .directory : .file)
-                                    VStack(alignment: .leading) { Text(match.name); Text(match.path).font(.caption) }
-                                    Spacer()
-                                }.padding()
+                                HStack(spacing: 10) {
+                                    GoatFileEntryGlyph(
+                                        path: match.path,
+                                        kind: match.kind == .directory ? .directory : .file,
+                                        size: 17,
+                                        renderingMode: .brand
+                                    )
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(match.name)
+                                            .font(.system(size: 15, weight: .medium))
+                                            .foregroundStyle(palette.foreground.color)
+                                            .lineLimit(1)
+                                        Text(match.path)
+                                            .font(.caption)
+                                            .foregroundStyle(palette.foregroundMuted.color)
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 8)
+                                }
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
+                                .frame(minHeight: 46)
+                                .contentShape(Rectangle())
                             }.buttonStyle(.plain)
                         }
                     }
+                    .padding(.top, 8)
+                    .padding(.bottom, 64)
                 }
             }
         } else {
@@ -60,10 +86,26 @@ struct FilesTreeContent: View {
             case .idle, .loading: ProgressView("Loading files...")
             case .failed(let message):
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Files unavailable").bold()
-                    Text(message).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-                    Button("Try again") { Task { await viewModel.load() } }
-                }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    Text("Files unavailable")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.foreground.color)
+                    Text(message)
+                        .font(.caption)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                    Button {
+                        Task { await viewModel.load() }
+                    } label: {
+                        Text("Try again")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                            .padding(.horizontal, 16)
+                            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                            .background(palette.groupedCard.color, in: Capsule())
+                            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             case .loaded:
                 if viewModel.scopedEntries.isEmpty { emptyState("The workspace is empty.") }
                 else {
@@ -73,13 +115,16 @@ struct FilesTreeContent: View {
                                 FileTreeRowView(
                                     entry: entry,
                                     baseDepth: viewModel.currentDirectoryPath.split(separator: "/").count,
-                                    isSelected: highlightedPath == entry.path
+                                    isSelected: highlightedPath == entry.path,
+                                    isLoading: viewModel.loadingDirectories.contains(entry.path)
                                 ) {
                                     if entry.kind == .directory { Task { await viewModel.toggleDirectory(entry) } }
                                     else { onOpenFile(entry.path) }
                                 }
                             }
                         }
+                        .padding(.top, 8)
+                        .padding(.bottom, 64)
                     }.refreshable { await viewModel.refresh() }
                 }
             }
@@ -88,8 +133,12 @@ struct FilesTreeContent: View {
 
     private func emptyState(_ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("No files found").bold()
-            Text(detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
-        }.padding().frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            Text("No files found")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(palette.foreground.color)
+            Text(detail)
+                .font(.caption)
+                .foregroundStyle(palette.foregroundMuted.color)
+        }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }

@@ -74,17 +74,13 @@ public struct ThreadPullRequestsContentView: View {
                     }
                 }
                 .background(palette.card.color)
-                .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous)
-                        .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .padding(.horizontal, 8)
                 .padding(.bottom, 18)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.screen.color)
+        .background(palette.sheet.color)
     }
 }
 
@@ -350,7 +346,7 @@ public struct ThreadPullRequestsSheetView: View {
     ) {
         self.init(
             thread: thread,
-            client: coordinator.client,
+            client: coordinator.underlyingClient,
             initialLinks: initialLinks,
             onDismiss: onDismiss
         )
@@ -370,7 +366,7 @@ public struct ThreadPullRequestsSheetView: View {
                 onUnlink: { link in Task { await unlink(link) } }
             )
         }
-        .background(palette.screen.color.ignoresSafeArea())
+        .background(palette.sheet.color.ignoresSafeArea())
         .navigationTitle("Linked pull requests")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)

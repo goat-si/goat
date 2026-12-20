@@ -129,7 +129,7 @@ public enum ThreadInlineMarkdownRenderer {
             return last
         }
         if let host = url.host, !host.isEmpty, host != "v1" {
-            return host
+            return host.removingPercentEncoding ?? host
         }
         return nil
     }

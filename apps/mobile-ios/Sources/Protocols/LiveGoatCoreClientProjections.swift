@@ -75,11 +75,14 @@ enum LiveGoatCoreClientProjections {
         }
     }
 
-    /// Projects `list_bots` (`BotProfile` in `crates/goat2-contracts/src/bot.rs:348-371`):
+    /// Projects `BotProfile` payloads (from live `subscribe_cards` `bot_changed` frames or remote
+    /// Pool Hub `list_bots`, `crates/goat2-contracts/src/bot.rs:415-520`):
     /// - Filters out archived bots (`archivedAt != nil`).
-    /// - Reads `botId`/`id`, `name`, `purpose`, `sessionThreadId`, and binds `machineID` (`#6664`).
+    /// - Sorts main bot (`role == "main"` or `"bot-main"`/`"goat"`/`"main"`) FIRST so `BotsState`
+    ///   (`BotRosterEntry.entries`) classifies it as `.main`, then members by name ascending.
+    /// - Reads `botId`/`id`, `name`, `purpose`, `sessionThreadId`, open `chatTabs` (uncapped), and binds `machineID`.
     /// - Derives live `activityState`, `needsYou`, `unreadCount`, `ownedAskCount`, `workingStartedAt`,
-    ///   and `latestAnswerExcerpt` from the bot's session thread card and live Inbox items.
+    ///   and `latestAnswerExcerpt` from the bot's session thread + open chat tabs and live Inbox items.
     static func projectBots(
         json: String?,
         environmentID: String,
@@ -91,7 +94,35 @@ enum LiveGoatCoreClientProjections {
         let items = (root["bots"] as? [[String: Any]])
             ?? (root["items"] as? [[String: Any]])
             ?? []
-        return items.compactMap { dict in
+        return projectBots(
+            profiles: items,
+            environmentID: environmentID,
+            threadsByRawID: threadsByRawID,
+            metadataByRawID: metadataByRawID,
+            inboxItems: inboxItems
+        )
+    }
+
+    static func projectBots(
+        profiles items: [[String: Any]],
+        environmentID: String,
+        threadsByRawID: [String: ThreadSummary] = [:],
+        metadataByRawID: [String: LiveThreadCardMetadata] = [:],
+        inboxItems: [InboxDecisionItem] = []
+    ) -> [BotRosterItem] {
+        let sortedItems = items.sorted { lhs, rhs in
+            let lMain = isMainBotProfile(lhs)
+            let rMain = isMainBotProfile(rhs)
+            if lMain != rMain { return lMain }
+            let lName = ((lhs["name"] as? String) ?? (lhs["botId"] as? String) ?? (lhs["id"] as? String) ?? "")
+            let rName = ((rhs["name"] as? String) ?? (rhs["botId"] as? String) ?? (rhs["id"] as? String) ?? "")
+            let cmp = lName.localizedCaseInsensitiveCompare(rName)
+            if cmp != .orderedSame { return cmp == .orderedAscending }
+            let lID = ((lhs["botId"] as? String) ?? (lhs["id"] as? String) ?? "")
+            let rID = ((rhs["botId"] as? String) ?? (rhs["id"] as? String) ?? "")
+            return lID < rID
+        }
+        return sortedItems.compactMap { dict in
             if let archived = dict["archivedAt"] as? String,
                !archived.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return nil
@@ -114,34 +145,57 @@ enum LiveGoatCoreClientProjections {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let sessionThreadID: String?
             if let raw = sessionThreadRaw, !raw.isEmpty {
-                sessionThreadID = environmentID.isEmpty
+                sessionThreadID = (environmentID.isEmpty || HostScopedThreadID.parse(raw) != nil)
                     ? raw
                     : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
             } else {
                 sessionThreadID = nil
             }
 
+            // Collect all open chat thread IDs (sessionThreadId + all open chatTabs, uncapped).
+            var openRawThreadIDs: [String] = []
+            if let raw = sessionThreadRaw, !raw.isEmpty {
+                openRawThreadIDs.append(raw)
+            }
+            if let chatTabs = dict["chatTabs"] as? [[String: Any]] {
+                for tab in chatTabs {
+                    if let closedAt = tab["closedAt"] as? String,
+                       !closedAt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        continue
+                    }
+                    if let tabThread = (tab["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                       !tabThread.isEmpty,
+                       !openRawThreadIDs.contains(tabThread) {
+                        openRawThreadIDs.append(tabThread)
+                    }
+                }
+            }
+
             let sessionCard = sessionThreadRaw.flatMap { threadsByRawID[$0] }
             let sessionMeta = sessionThreadRaw.flatMap { metadataByRawID[$0] }
+            let openCards = openRawThreadIDs.compactMap { threadsByRawID[$0] }
             let state: BotActivityState
             let needsYou: Bool
             let unreadCount: Int
-            if let card = sessionCard {
-                switch card.status {
-                case .approval, .input, .request, .limited:
+            if !openCards.isEmpty {
+                let anyNeedsAttention = openCards.contains { card in
+                    switch card.status {
+                    case .approval, .input, .request, .limited, .failed: return true
+                    case .working, .waiting, .ready: return false
+                    }
+                }
+                let anyWorking = openCards.contains { $0.status == .working || $0.status == .waiting }
+                if anyNeedsAttention {
                     state = .needsAttention
                     needsYou = true
-                case .working, .waiting:
+                } else if anyWorking {
                     state = .working
                     needsYou = false
-                case .failed:
-                    state = .needsAttention
-                    needsYou = true
-                case .ready:
+                } else {
                     state = .idle
                     needsYou = false
                 }
-                unreadCount = card.unreadCount
+                unreadCount = openCards.reduce(0) { $0 + $1.unreadCount }
             } else {
                 let stateStr = (dict["status"] as? String ?? "idle").lowercased()
                 switch stateStr {
@@ -155,20 +209,33 @@ enum LiveGoatCoreClientProjections {
             }
 
             // RN `countBotOwnedAsks` (`botOwnedAsks.ts:15-24`): excludes parent-routed asks and attributes
-            // both direct session-thread asks and child-thread asks whose lineage parent is the bot's session thread.
+            // direct session/chat-tab asks and child-thread asks whose lineage parent is one of the bot's chats.
+            let openRawSet = Set(openRawThreadIDs)
+            let openScopedSet = Set(openRawThreadIDs.map { raw in
+                (environmentID.isEmpty || HostScopedThreadID.parse(raw) != nil)
+                    ? raw
+                    : HostScopedThreadID.format(environmentID: environmentID, threadID: raw)
+            })
             let ownedAskCount: Int
-            if let raw = sessionThreadRaw, !raw.isEmpty, let scopedID = sessionThreadID {
+            if !openRawSet.isEmpty {
                 ownedAskCount = inboxItems.filter { ask in
                     guard !ask.routedToParent, ask.machineID == environmentID else { return false }
-                    if ask.threadID == scopedID { return true }
+                    if openScopedSet.contains(ask.threadID) { return true }
                     let askRaw = HostScopedThreadID.rawThreadID(from: ask.threadID)
-                    return threadsByRawID[askRaw]?.lineageParentThreadID == raw
+                    if openRawSet.contains(askRaw) { return true }
+                    if let parent = threadsByRawID[askRaw]?.lineageParentThreadID, openRawSet.contains(parent) {
+                        return true
+                    }
+                    return false
                 }.count
             } else {
                 ownedAskCount = 0
             }
             let workingStartedAt: Date? = state == .working
-                ? (sessionMeta?.activeRunStartedAt ?? sessionCard?.updatedAt)
+                ? (sessionMeta?.activeRunStartedAt
+                    ?? openRawThreadIDs.compactMap { metadataByRawID[$0]?.activeRunStartedAt }.min()
+                    ?? sessionCard?.updatedAt
+                    ?? openCards.first(where: { $0.status == .working || $0.status == .waiting })?.updatedAt)
                 : nil
             let latestAnswerExcerpt: String? = sessionMeta?.latestAnswerExcerpt ?? sessionCard.flatMap { card in
                 let trimmed = card.previewText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -190,6 +257,16 @@ enum LiveGoatCoreClientProjections {
                 latestAnswerExcerpt: latestAnswerExcerpt
             )
         }
+    }
+
+    static func isMainBotProfile(_ dict: [String: Any]) -> Bool {
+        if (dict["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "main" {
+            return true
+        }
+        let rawID = ((dict["botId"] as? String) ?? (dict["id"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return rawID == "bot-main" || rawID == "goat" || rawID == "main"
     }
 
     /// Projects only thread message outbox entries (filtering out `offlineApproval` records).
@@ -216,9 +293,59 @@ enum LiveGoatCoreClientProjections {
                 id: rec.entryID,
                 threadID: HostScopedThreadID.format(environmentID: rec.environmentID, threadID: rec.scopeID),
                 text: text,
-                attachments: [],
+                attachments: decodeOutboxAttachments(payload?["attachments"]),
                 createdAt: createdAt,
+                waitReason: rec.waitReason,
                 status: status
+            )
+        }
+    }
+
+    /// Decodes wire `ChatAttachment` JSON entries using `ThreadMessageAttachment`'s `Codable` conformance,
+    /// skipping any single malformed entry without dropping valid sibling attachments.
+    static func decodeMessageAttachments(_ raw: Any?) -> [ThreadMessageAttachment] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        return list.compactMap { entry in
+            guard JSONSerialization.isValidJSONObject(entry),
+                  let data = try? JSONSerialization.data(withJSONObject: entry) else {
+                return nil
+            }
+            return try? decoder.decode(ThreadMessageAttachment.self, from: data)
+        }
+    }
+
+    /// Decodes outbox payload `attachments` into `ComposerAttachmentItem`, accepting both wire
+    /// `ChatAttachment` (`ThreadMessageAttachment`) objects and local composer attachment dictionaries.
+    static func decodeOutboxAttachments(_ raw: Any?) -> [ComposerAttachmentItem] {
+        guard let list = raw as? [[String: Any]], !list.isEmpty else { return [] }
+        let decoder = JSONDecoder()
+        return list.compactMap { entry in
+            if JSONSerialization.isValidJSONObject(entry),
+               let data = try? JSONSerialization.data(withJSONObject: entry),
+               let wire = try? decoder.decode(ThreadMessageAttachment.self, from: data) {
+                let sizeLabel = wire.sizeBytes > 0
+                    ? ByteCountFormatter.string(fromByteCount: Int64(wire.sizeBytes), countStyle: .file)
+                    : ""
+                return ComposerAttachmentItem(
+                    id: wire.id,
+                    fileName: wire.name,
+                    mimeType: wire.mimeType,
+                    sizeLabel: sizeLabel,
+                    localURI: (entry["localURI"] as? String) ?? ""
+                )
+            }
+            guard let id = (entry["id"] as? String), !id.isEmpty,
+                  let fileName = (entry["fileName"] as? String) ?? (entry["name"] as? String),
+                  !fileName.isEmpty else {
+                return nil
+            }
+            return ComposerAttachmentItem(
+                id: id,
+                fileName: fileName,
+                mimeType: (entry["mimeType"] as? String) ?? "application/octet-stream",
+                sizeLabel: (entry["sizeLabel"] as? String) ?? "",
+                localURI: (entry["localURI"] as? String) ?? ""
             )
         }
     }

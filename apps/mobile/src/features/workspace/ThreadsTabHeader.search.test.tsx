@@ -84,6 +84,9 @@ vi.mock("uniwind", () => ({
     return color ? { color: "theme:" + color } : {};
   },
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 47, right: 0, bottom: 34, left: 0 }),
 }));

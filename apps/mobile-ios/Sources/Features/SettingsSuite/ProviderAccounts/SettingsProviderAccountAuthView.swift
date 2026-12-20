@@ -1,0 +1,157 @@
+import SwiftUI
+
+/// Provider sign-in interactions (apps/mobile/src/features/settings/SettingsProviderAccountsRouteScreen.tsx:225-533, origin/goat2).
+struct SettingsProviderAccountAuthView: View {
+    @Environment(\.goatPalette) private var palette
+    @State private var model: SettingsProviderAccountViewModel
+    @State private var revealed = false
+    @State private var authRetryGeneration = 0
+    @State private var showsSignOutDialog = false
+    let environment: SettingsProviderEnvironment
+    let provider: SettingsProviderAccount
+
+    @MainActor
+    init(environment: SettingsProviderEnvironment, provider: SettingsProviderAccount, client: any GoatCoreClientProtocol,
+         onChange: @escaping @MainActor () async -> Void) {
+        self.environment = environment; self.provider = provider
+        _model = State(initialValue: SettingsProviderAccountViewModel(
+            environmentID: environment.id, instanceID: provider.instanceID,
+            auth: SettingsProviderAuthClient(client: client), canManage: { environment.canManageProviders },
+            canRemoveMethod: { environment.canRemoveAuthMethod }, onChange: onChange
+        ))
+    }
+    private var signedIn: Bool { model.signedIn(status: provider.authStatus) }
+    private var signInURL: String? {
+        let url: String?
+        switch model.state?.interaction {
+        case let .browser(_, value, _, _), let .deviceCode(_, value, _): url = value
+        default: url = model.state?.authorizationURL
+        }
+        return url
+    }
+    private var needsExternalSetup: Bool {
+        !model.active && !signedIn && (provider.canAuthenticate == false ||
+            (provider.driver == "acpRegistry" && model.state?.methods?.isEmpty == true))
+    }
+    private var discovering: Bool {
+        provider.driver == "acpRegistry" && !model.active && !signedIn && model.authError == nil && model.state?.methods == nil
+    }
+    private var message: String {
+        if model.active || model.state?.phase == "failed" || model.state?.phase == "cancelled" { return model.state?.message ?? "" }
+        if signedIn { return "Signed in." }
+        if discovering { return "Discovering sign-in methods…" }
+        if needsExternalSetup { return "No in-app sign-in advertised. Follow the provider's docs to finish setup." }
+        return "Connect this provider."
+    }
+    private var disabled: Bool { model.pending || model.authError != nil || discovering }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(provider.displayName ?? provider.driver).font(.headline).foregroundStyle(palette.foreground.color)
+            Text(message).font(.subheadline).foregroundStyle(palette.foregroundMuted.color)
+            if signedIn, !model.active, let email = provider.email, !email.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button(revealed ? email : "••••••@••••••") { revealed.toggle() }
+                    .accessibilityLabel(revealed ? "Hide account email" : "Reveal account email")
+            }
+            interaction
+            if let error = model.errorMessage ?? model.authError { SettingsProviderErrorLine(text: error) }
+            if model.authError != nil { Button("Try again") { authRetryGeneration += 1 } }
+            if model.choosingMethod && !model.active {
+                ForEach(model.state?.methods ?? []) { method in
+                    Button(method.name, systemImage: "person.crop.circle") { Task { await model.start(methodID: method.id) } }.disabled(disabled)
+                }
+                Button("Cancel", systemImage: "xmark") { model.cancelChoosingMethod() }
+            }
+            if let rawURL = signInURL {
+                Button("Open sign-in page", systemImage: "globe") {
+                    Task {
+                        if case let .browser(_, _, consent, _) = model.state?.interaction, consent {
+                            guard await model.respond(.browserAccept) else { return }
+                        }
+                        guard let url = SettingsProviderSignInURL.parse(rawURL) else { model.reportError("Could not open the sign-in page."); return }
+                        if !(await SettingsSystemLinks.open(url)) { model.reportError("Could not open the sign-in page.") }
+                    }
+                }.disabled(disabled)
+            }
+            if needsExternalSetup, let rawURL = provider.documentationURL {
+                Button("Open docs", systemImage: "globe") {
+                    Task {
+                        guard let url = SettingsProviderSignInURL.parse(rawURL) else { model.reportError("Could not open the provider docs."); return }
+                        if !(await SettingsSystemLinks.open(url)) { model.reportError("Could not open the provider docs.") }
+                    }
+                }
+            } else if model.active, model.state?.flowID != nil {
+                Button("Cancel sign-in", systemImage: "xmark") { Task { await model.cancelSignIn() } }.disabled(disabled)
+            } else if !model.active && !needsExternalSetup && provider.canAuthenticate != false {
+                Button(signedIn ? "Change account" : (provider.driver == "antigravity" && ["gemini-api-key", "agent-platform"].contains(provider.authType ?? "") ? "Connect" : "Sign in"), systemImage: "person.crop.circle") {
+                    Task { await model.chooseSignIn() }
+                }.disabled(disabled || !provider.enabled || !provider.installed || model.state == nil)
+            }
+            if !model.active && signedIn && (provider.canLogout ?? provider.canAuthenticate ?? false) {
+                Button("Sign out", systemImage: "person.crop.circle", role: .destructive) {
+                    model.requestSignOut(); showsSignOutDialog = model.signOutConfirmationPresented
+                }
+                    .disabled(disabled || model.state == nil)
+            }
+            if !model.active {
+                ForEach((model.state?.methods ?? []).filter { SettingsProviderAuthPresentation.showsRemoveMethod(active: model.active, removable: $0.canRemove) }) { method in
+                    Button("Remove incomplete connection · \(method.name)", systemImage: "xmark", role: .destructive) {
+                        Task { await model.removeMethod(method.id) }
+                    }.disabled(SettingsProviderAuthPresentation.removeMethodDisabled(disabled: disabled, canRemove: environment.canRemoveAuthMethod))
+                }
+            }
+        }
+        .buttonStyle(.settingsRowAction)
+        .onChange(of: environment) { _, updated in model.updatePermission(updated.canManageProviders, canRemove: updated.canRemoveAuthMethod) }
+        .onChange(of: provider.email) { _, _ in revealed = false }
+        .task(id: authRetryGeneration) { await model.watch() }
+        .alert("Sign out?", isPresented: $showsSignOutDialog) {
+            Button("Sign out", role: .destructive) { Task { await model.confirmSignOut() } }
+            Button("Cancel", role: .cancel) { model.cancelSignOut() }
+        } message: { Text("Running threads sharing this sign-in on \(environment.label) will stop. Thread history is kept.") }
+    }
+    @ViewBuilder private var interaction: some View {
+        switch model.state?.interaction {
+        case let .deviceCode(_, _, code): Text("Enter code \(code) on the sign-in page.").textSelection(.enabled)
+        case let .terminal(_, output):
+            ScrollView(.vertical) {
+                Text(output.replacingOccurrences(of: "\u{1B}\\[[0-?]*[ -/]*[@-~]", with: "", options: .regularExpression))
+                    .font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 256)
+            if model.active {
+                SecureField("Terminal response", text: value("input", limit: 4_095)).providerUncorrectedInput().disabled(disabled)
+                Button("Send response", systemImage: "arrow.up") { Task { _ = await model.respond(.terminal("\(model.values["input"] ?? "")\r")) } }.disabled(disabled)
+            }
+        case let .credentials(_, fields):
+            ForEach(fields) { field in
+                if field.secret { SecureField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
+                else { TextField(field.label, text: value(field.name)).providerUncorrectedInput().disabled(disabled) }
+            }
+            Button("Connect", systemImage: "person.crop.circle") { Task { _ = await model.respond(.credentials(model.values)) } }.disabled(disabled)
+        default: EmptyView()
+        }
+        if signInURL != nil && acceptsCallback {
+            TextField("Final localhost URL", text: value("callback")).providerUncorrectedInput().disabled(disabled)
+            Button("Continue", systemImage: "arrow.right") { Task { await model.complete(callback: model.values["callback"] ?? "") } }
+                .disabled(disabled || (model.values["callback"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+    private var acceptsCallback: Bool {
+        if case let .browser(_, _, _, accepts) = model.state?.interaction { return accepts }
+        return model.state?.interaction == nil
+    }
+    private func value(_ name: String, limit: Int = 16_384) -> Binding<String> {
+        Binding(get: { model.values[name] ?? "" }, set: { model.values[name] = String($0.prefix(limit)) })
+    }
+}
+
+/// RN provider sign-in inputs do not capitalize or autocorrect host-provided values.
+extension View {
+    @ViewBuilder func providerUncorrectedInput() -> some View {
+        #if os(iOS)
+        self.textInputAutocapitalization(.never).autocorrectionDisabled()
+        #else
+        self.autocorrectionDisabled()
+        #endif
+    }
+}

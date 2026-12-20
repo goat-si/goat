@@ -35,7 +35,7 @@ struct SettingsRouteCatalogTests {
         #expect(SettingsRouteName.settingsDecisionInbox.owner == .external)
         #expect(SettingsRouteName.settingsEnvironmentNew.owner == .external)
         #expect(SettingsRouteName.settingsUsage.owner == .usage)
-        for hidden: SettingsRouteName in [.settingsHubNodes, .settingsScheduledTasks, .settingsProviderAccounts, .settingsEnvironmentMaintenance] {
+        for hidden: SettingsRouteName in [.settingsHubNodes, .settingsEnvironmentMaintenance] {
             #expect(hidden.owner == .unreachableOnGoat2)
         }
     }

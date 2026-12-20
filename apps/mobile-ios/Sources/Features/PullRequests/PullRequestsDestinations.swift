@@ -27,9 +27,18 @@ public enum PullRequestsDestinations {
     public static func register(
         into registry: GoatDestinationRegistry,
         workspace: WorkspaceViewModel,
-        preferences: PullRequestPreferencesStore = PullRequestPreferencesStore(settingsPreferences: .app)
+        preferences: PullRequestPreferencesStore = PullRequestPreferencesStore(settingsPreferences: .app),
+        routingDefaults: UserDefaults = .standard
     ) {
-        let coordinator = PullRequestCoordinatorStore(client: workspace.client, preferences: preferences)
+        let routingStore = DevicePullRequestRoutingStore(
+            defaults: routingDefaults,
+            loadedMachines: { [weak workspace] in workspace?.snapshot?.machines }
+        )
+        let coordinator = PullRequestCoordinatorStore(
+            client: workspace.client,
+            routingStore: routingStore,
+            preferences: preferences
+        )
         register(into: registry, coordinator: coordinator)
     }
 
@@ -43,7 +52,7 @@ public enum PullRequestsDestinations {
 
         registry.registerPartial(.threadPullRequests) { route in
             guard case .threadPullRequests(let ref) = route else { return nil }
-            return AnyView(ThreadPullRequestsSheetView(thread: ref, client: coordinator.client))
+            return AnyView(ThreadPullRequestsSheetView(thread: ref, client: coordinator.underlyingClient))
         }
 
         registry.registerPartial(.pullRequest) { route in

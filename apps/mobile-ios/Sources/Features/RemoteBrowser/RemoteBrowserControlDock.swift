@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// The RN control dock (BrowserPreviewRouteScreen.tsx goat2-live-view-controls) as one floating glass panel:
-/// address field, error line, notices, Back / Forward / Reload with Stop browser control and Take or Release
-/// control, then the text row while in control.
+/// The RN control dock (`BrowserPreviewRouteScreen.tsx` `goat2-live-view-controls`): edge-to-edge bottom panel
+/// with address field + Go pill, error/status/stop notices, bordered circular Back/Forward/Reload pills, solid
+/// crimson Stop control pill, Take/Release control pill, and the text row while in control.
 struct RemoteBrowserControlDock: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var viewModel: RemoteBrowserViewModel
@@ -13,8 +13,13 @@ struct RemoteBrowserControlDock: View {
     @FocusState private var addressFocused: Bool
     @FocusState private var textFocused: Bool
 
+    /// RN `--color-composer-stop` crimson fill with white foreground (`BrowserPreviewRouteScreen.tsx:645-657`).
+    private var stopButtonFill: Color {
+        ThreadRNFeedStyle.isDark(palette) ? Color(red: 0.72, green: 0.11, blue: 0.18) : Color(red: 0.57, green: 0.09, blue: 0.16)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if viewModel.showsAddressBar {
                 addressBar
             }
@@ -38,7 +43,7 @@ struct RemoteBrowserControlDock: View {
                     Spacer(minLength: 0)
                     controlButtons
                 }
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     if viewModel.surface == .browser { historyButtons }
                     HStack(spacing: 8) {
                         Spacer(minLength: 0)
@@ -50,8 +55,15 @@ struct RemoteBrowserControlDock: View {
                 textRow
             }
         }
-        .padding(12)
-        .remoteBrowserFloatingChrome(RoundedRectangle(cornerRadius: GoatTokens.Radius.expandedCard, style: .continuous))
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card.color.ignoresSafeArea(edges: .bottom))
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(palette.border.color)
+                .frame(height: GoatTokens.Layout.hairlineWidth)
+        }
         .onChange(of: viewModel.hasControlLease) { _, inControl in
             if !inControl {
                 addressFocused = false
@@ -67,44 +79,95 @@ struct RemoteBrowserControlDock: View {
     }
 
     private var historyButtons: some View {
-        HStack(spacing: 0) {
-            RemoteBrowserIconButton(symbol: "chevron.left", label: "Back", isEnabled: viewModel.hasControlLease) {
+        HStack(spacing: 6) {
+            historyPill(symbol: "chevron.left", label: "Back", isEnabled: viewModel.hasControlLease) {
                 viewModel.goBack()
             }
-            RemoteBrowserIconButton(symbol: "chevron.right", label: "Forward", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "chevron.right", label: "Forward", isEnabled: viewModel.hasControlLease) {
                 viewModel.goForward()
             }
-            RemoteBrowserIconButton(symbol: "arrow.clockwise", label: "Reload page", isEnabled: viewModel.hasControlLease) {
+            historyPill(symbol: "arrow.clockwise", label: "Reload page", isEnabled: viewModel.hasControlLease) {
                 viewModel.reload()
             }
         }
     }
 
+    /// RN `ControlPill` circle (`ControlPill.tsx:55-68`): 44pt bordered circle on `bg-subtle`.
+    private func historyPill(symbol: String, label: String, isEnabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(palette.icon.color)
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                .background(palette.groupedCard.color, in: Circle())
+                .overlay(Circle().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                .contentShape(Circle())
+                .opacity(isEnabled ? 1 : 0.45)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(label)
+    }
+
     private var controlButtons: some View {
         HStack(spacing: 8) {
             if viewModel.showsStop {
-                GoatSecondaryButton(
-                    viewModel.isStopping ? "Stopping..." : viewModel.surface.stopLabel,
-                    systemImage: "stop.fill",
-                    isDestructive: true,
-                    isDisabled: viewModel.isStopping
-                ) {
+                Button {
                     Task { await viewModel.emergencyStop() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if viewModel.isStopping {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white)
+                        } else {
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(viewModel.isStopping ? "Stopping..." : viewModel.surface.stopLabel)
+                            .font(.system(size: 13, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                    .background(stopButtonFill, in: Capsule())
+                    .contentShape(Capsule())
                 }
+                .buttonStyle(.plain)
+                .disabled(viewModel.isStopping)
+                .accessibilityLabel(viewModel.surface.stopLabel)
                 .fixedSize()
             }
             if viewModel.isInControl {
-                GoatSecondaryButton("Release control", isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
+                secondaryControlPill("Release control", isDisabled: viewModel.isControlBusy || viewModel.isStopping) {
                     Task { await viewModel.releaseControl() }
                 }
-                .fixedSize()
             } else if viewModel.showsTakeControl {
-                GoatSecondaryButton("Take control", isDisabled: !viewModel.canTakeControl) {
+                secondaryControlPill("Take control", isDisabled: !viewModel.canTakeControl) {
                     Task { await viewModel.takeControl() }
                 }
-                .fixedSize()
             }
         }
+    }
+
+    private func secondaryControlPill(_ title: String, isDisabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(palette.foreground.color)
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                .background(palette.groupedCard.color, in: Capsule())
+                .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+                .contentShape(Capsule())
+                .opacity(isDisabled ? 0.45 : 1)
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .accessibilityLabel(title)
+        .fixedSize()
     }
 
     // MARK: Address
@@ -216,13 +279,14 @@ struct RemoteBrowserControlDock: View {
 
     // MARK: Pieces
 
-    /// One recessed capsule well (no border) holding a field.
+    /// One bordered capsule input well matching RN `LiveViewAddressBar.tsx` (`border-input-border bg-input`).
     private func well<Content: View>(isEnabled: Bool, @ViewBuilder content: () -> Content) -> some View {
         content()
             .padding(.horizontal, 16)
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .background(palette.groupedCard.color, in: Capsule())
-            .opacity(isEnabled ? 1 : 0.45)
+            .background(palette.recessedTray.color, in: Capsule())
+            .overlay(Capsule().strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth))
+            .opacity(isEnabled ? 1 : 0.65)
     }
 
     /// The field at rest: its value or placeholder; tapping it turns it into the text field.

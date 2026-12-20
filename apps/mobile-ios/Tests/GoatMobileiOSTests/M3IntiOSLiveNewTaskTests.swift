@@ -24,7 +24,7 @@ final class M3IntiOSLiveNewTaskTests: XCTestCase {
                 routeKindRaw: "tailscale"
             ),
         ])
-        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store)
+        let client = LiveGoatCoreClient(bridge: bridge, machineStore: store, enableNetworkMonitor: false)
         _ = try await client.loadWorkspaceSnapshot()
         let socketID = bridge.openedSockets.last?.socketID ?? "pen-\(envID)-1"
         bridge.emitInboundFrame(

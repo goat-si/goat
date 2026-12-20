@@ -45,10 +45,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return (options, seenIDs, activeMachineID)
         }
 
-        let fleetPeers = frames.catalog.liveFleetPeers().compactMap { peer -> NewTaskEnvironmentOption? in
-            guard !pairedIDsAndNodes.contains(peer.nodeID) else { return nil }
-            let transportOnline = lock.withLock { socketIDByEnv[peer.transportEnvironmentID] != nil }
-            let connected = transportOnline && peer.isOnline
+        let connectedTransports = lock.withLock { Set(socketIDByEnv.keys) }
+        let fleetPeers = frames.catalog.liveFleetPeers(connectedTransports: connectedTransports).compactMap { peer -> NewTaskEnvironmentOption? in
+            guard !peer.isHidden, peer.isEnabled, !pairedIDsAndNodes.contains(peer.nodeID) else { return nil }
+            let transportOnline = connectedTransports.contains(peer.transportEnvironmentID)
+            let connected = transportOnline && peer.isEnabled && peer.isOnline
             return NewTaskEnvironmentOption(
                 id: peer.nodeID,
                 label: peer.label,
@@ -89,7 +90,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     public func openScratchLocation(environmentId: String) async throws -> NewTaskStartLocation {
         let envID = try requireExplicitEnvironmentID(environmentId)
-        let known = lock.withLock { pairedMachines[envID] != nil } || frames.catalog.fleetPeer(nodeID: envID) != nil
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        let known = lock.withLock { pairedMachines[envID] != nil }
+            || frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connected) != nil
         guard known else {
             throw GoatCoreError.environmentOffline(environmentID: envID)
         }
@@ -162,7 +165,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     }
 
     public func enqueueNewThread(_ request: NewTaskEnqueueRequest) async throws -> GoatThreadRef {
-        if let existing = lock.withLock({ newThreadEnqueuedByMessageID[request.messageId] }) {
+        if let existing = try await newThreadEnqueueStatus(messageId: request.messageId) {
             return existing
         }
         let envID = try requireExplicitEnvironmentID(request.environmentId)
@@ -199,9 +202,14 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             )
             let resolvedThreadID = Self.extractThreadID(from: rpcJSON) ?? request.threadId
             let ref = GoatThreadRef(environmentId: envID, threadId: resolvedThreadID)
+            let scoped = HostScopedThreadID.format(environmentID: envID, threadID: resolvedThreadID)
+            let models = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+            let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
             lock.withLock {
                 newThreadEnqueuedByMessageID[request.messageId] = ref
+                composerConfigByScopedThread[scoped] = enrichedConfig
             }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return ref
         }
@@ -233,9 +241,15 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             attachmentPaths: []
         )
         let ref = GoatThreadRef(environmentId: envID, threadId: request.threadId)
+        let scoped = HostScopedThreadID.format(environmentID: envID, threadID: request.threadId)
+        let models = frames.catalog.liveModelsByEnvironment()[envID]?.models ?? []
+        let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
         lock.withLock {
             newThreadEnqueuedByMessageID[request.messageId] = ref
+            composerConfigByScopedThread[scoped] = enrichedConfig
         }
+        frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
+        notifyPendingOutboxChanged()
         notifyWorkspaceChanged()
         return ref
     }
@@ -245,13 +259,20 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
             return cached
         }
         let targetEntryID = Self.newThreadOutboxEntryID(messageId: messageId)
+        guard let match = try newThreadOutboxRecord(entryID: targetEntryID) else { return nil }
+        let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
+        lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
+        return ref
+    }
+
+    func newThreadOutboxRecord(entryID: String) throws -> NativeOutboxEntryRecord? {
         let envIDs = lock.withLock { machineOrder }
         for envID in envIDs {
-            let entries = (try? bridge.listOutbox(environmentID: envID, scopeID: "")) ?? []
-            if let match = entries.first(where: { $0.entryID == targetEntryID }) {
-                let ref = GoatThreadRef(environmentId: match.environmentID, threadId: match.scopeID)
-                lock.withLock { newThreadEnqueuedByMessageID[messageId] = ref }
-                return ref
+            let entries = try bridge.listOutbox(environmentID: envID, scopeID: "")
+            if let match = entries.first(where: {
+                $0.environmentID == envID && $0.kind == .threadMessage && $0.entryID == entryID
+            }) {
+                return match
             }
         }
         return nil
@@ -265,7 +286,9 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     public func fleetTarget(environmentId: String) -> NewTaskFleetTarget? {
         let trimmed = environmentId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let peer = frames.catalog.fleetPeer(nodeID: trimmed) else { return nil }
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        guard !trimmed.isEmpty,
+              let peer = frames.catalog.fleetPeer(nodeID: trimmed, connectedTransports: connected) else { return nil }
         return NewTaskFleetTarget(
             environmentId: peer.nodeID,
             machineLabel: peer.label,
@@ -276,7 +299,8 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
     public func startFleetThread(_ request: NewTaskFleetStartRequest) async throws -> GoatThreadRef {
         let transportEnvID = try requireExplicitEnvironmentID(request.transportEnvironmentId)
         let remoteNodeID = try requireExplicitEnvironmentID(request.environmentId)
-        let peerLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID)?.label
+        let connected = lock.withLock { Set(socketIDByEnv.keys) }
+        let peerLabel = frames.catalog.fleetPeer(nodeID: remoteNodeID, connectedTransports: connected)?.label
         let reqLabel = request.machineLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         let remoteLabel = peerLabel ?? (reqLabel.isEmpty ? remoteNodeID : reqLabel)
         let remoteMachine = RemoteMachineWireTarget(nodeID: remoteNodeID, name: remoteLabel)
@@ -299,6 +323,13 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
                 clientRequestID: request.commandId
             )
             let resolvedID = Self.extractThreadID(from: rpcJSON) ?? request.threadId
+            let scoped = HostScopedThreadID.format(environmentID: remoteNodeID, threadID: resolvedID)
+            let models = frames.catalog.liveModelsByEnvironment()[remoteNodeID]?.models ?? []
+            let enrichedConfig = LiveThreadEngineConfig.enrichLabel(for: request.configuration, availableModels: models)
+            lock.withLock {
+                composerConfigByScopedThread[scoped] = enrichedConfig
+            }
+            frames.catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
             notifyWorkspaceChanged()
             return GoatThreadRef(environmentId: remoteNodeID, threadId: resolvedID)
         } catch let error as GoatCoreError {
@@ -330,10 +361,11 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
 
     func resolveNewTaskTransport(for environmentID: String) throws -> (transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?) {
         let envID = try requireExplicitEnvironmentID(environmentID)
-        if lock.withLock({ pairedMachines[envID] != nil }) {
+        let (isPaired, connected) = lock.withLock { (pairedMachines[envID] != nil, Set(socketIDByEnv.keys)) }
+        if isPaired {
             return (envID, nil)
         }
-        if let peer = frames.catalog.fleetPeer(nodeID: envID) {
+        if let peer = frames.catalog.fleetPeer(nodeID: envID, connectedTransports: connected) {
             return (peer.transportEnvironmentID, RemoteMachineWireTarget(nodeID: peer.nodeID, name: peer.label))
         }
         throw GoatCoreError.environmentOffline(environmentID: envID)
@@ -359,6 +391,16 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         if !trimmedText.isEmpty {
             params["text"] = trimmedText
         }
+        let titleAttachments: [LiveThreadTitleSeed.AttachmentInput] = uploadedAttachments.map { att in
+            let meta = cachedUploadedAttachmentMetadata(
+                environmentID: att.transportEnvironmentId.isEmpty ? transportEnvironmentID : att.transportEnvironmentId,
+                uploadedAttachmentID: att.uploadedAttachmentId
+            )
+            let wireType = meta?.type ?? (att.mimeType.lowercased().hasPrefix("image/") ? "image" : "file")
+            let name = meta?.name ?? att.fileName
+            return LiveThreadTitleSeed.AttachmentInput(type: wireType, name: name)
+        }
+        params["title"] = LiveThreadTitleSeed.derive(text: text, attachments: titleAttachments)
         if let remoteMachine {
             params["machine"] = remoteMachine.wireObject
         }
@@ -426,7 +468,7 @@ extension LiveGoatCoreClient: GoatCoreNewTaskFleetClient {
         return params
     }
 
-    private static func newThreadOutboxEntryID(messageId: String) -> String {
+    static func newThreadOutboxEntryID(messageId: String) -> String {
         "new-thread-\(messageId)"
     }
 

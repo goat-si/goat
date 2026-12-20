@@ -28,6 +28,9 @@ public final class ThreadReviewViewModel {
 
     public var selectedFileID: String?
     public var isChangedFilesPresented: Bool = false
+    public var alertTitle: String?
+    public var alertMessage: String?
+    public var isAlertPresented: Bool = false
 
     public init(
         thread: GoatThreadRef,
@@ -134,6 +137,17 @@ public final class ThreadReviewViewModel {
         if case .files(_, _, let additions, let deletions, _) = visibleParsedDiff {
             parts.append("+\(ThreadGitActionsLogic.formatDiffCount(additions))")
             parts.append("-\(ThreadGitActionsLogic.formatDiffCount(deletions))")
+        } else if let sectionFiles = selectedSection?.files {
+            let visibleStats = hideTestFiles
+                ? sectionFiles.filter { !ReviewChangedFileClassifier.isTestFile($0.path) }
+                : sectionFiles
+            let additions = visibleStats.reduce(0) { $0 + $1.additions }
+            let deletions = visibleStats.reduce(0) { $0 + $1.deletions }
+            parts.append("+\(ThreadGitActionsLogic.formatDiffCount(additions))")
+            parts.append("-\(ThreadGitActionsLogic.formatDiffCount(deletions))")
+        } else if selectedSection?.kind == .workingTree, case .empty = visibleParsedDiff {
+            parts.append("+0")
+            parts.append("-0")
         }
         if pendingReviewCommentCount > 0 {
             let suffix = pendingReviewCommentCount == 1 ? "" : "s"
@@ -237,26 +251,29 @@ public final class ThreadReviewViewModel {
         )
     }
 
+    public func openPullRequestDestination(canOpenInApp: Bool) -> ThreadGitPullRequestDestination? {
+        ThreadGitPullRequestRouting.destination(
+            thread: thread, status: gitStatus, projectIdOverride: resolvedProjectId, canOpenInApp: canOpenInApp
+        )
+    }
+
     private var fallbackProjectId: String?
 
     private var resolvedProjectId: String? {
-        for candidate in [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId] {
-            if let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
-                return trimmed
-            }
-        }
-        return nil
+        [gitStatus?.pr?.projectId, gitStatus?.projectId, fallbackProjectId]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty }
     }
 
-    /// Hides the `View PR` quick action until `.pullRequest` is registered (P7T2a-02), and hides
-    /// default-branch confirm actions when `.gitConfirm` is unregistered so no enabled row no-ops (P7T2a-06).
+    /// Keeps `View PR` visible for in-app or allowed external URLs (`P15C-03`, `P10T1-04`), and hides
+    /// default-branch confirm actions when `.gitConfirm` is unregistered (`P7T2a-06`).
     public func showsQuickGitAction(
         canOpenPullRequest: Bool,
         canOpenGitConfirm: Bool = true
     ) -> Bool {
         let quick = quickGitAction
         if quick.kind == .openPR {
-            return canOpenPullRequest && openPullRequestRoute != nil
+            return openPullRequestDestination(canOpenInApp: canOpenPullRequest) != nil
         }
         if !quick.disabled,
            quick.kind == .runAction,
@@ -478,7 +495,19 @@ public final class ThreadReviewViewModel {
 
     // MARK: - Git Quick Action
 
-    public func runQuickGitAction(navigator: GoatNavigator?) async {
+    /// Reports an OS `openURL` refusal or unopenable PR URL using RN's exact alert copy
+    /// (`GitOverviewSheet.tsx:179-181`, `P17B-09`).
+    public func reportOpenPRFailed() {
+        let terminology = ThreadGitActionsLogic.changeRequestTerminology(for: gitStatus)
+        alertTitle = "Unable to open \(terminology.shortLabel)"
+        alertMessage = "The \(terminology.singular) could not be opened."
+        isAlertPresented = true
+    }
+
+    public func runQuickGitAction(
+        navigator: GoatNavigator?,
+        openExternalURL: (@MainActor (URL) -> Void)? = nil
+    ) async {
         let quick = quickGitAction
         guard !quick.disabled else { return }
 
@@ -486,25 +515,27 @@ public final class ThreadReviewViewModel {
         case .showHint:
             return
         case .openPR:
-            if let route = openPullRequestRoute,
-               let navigator,
-               ThreadGitPullRequestRouting.canOpen(route: route, navigator: navigator) {
-                navigator.navigate(route)
+            let canOpenInApp = ThreadGitPullRequestRouting.canOpen(route: openPullRequestRoute, navigator: navigator)
+            switch openPullRequestDestination(canOpenInApp: canOpenInApp) {
+            case .inApp(let route):
+                navigator?.navigate(route)
+            case .externalBrowser(let url):
+                if let openExternalURL { openExternalURL(url) } else { reportOpenPRFailed() }
+            case nil:
+                reportOpenPRFailed()
             }
         case .runPull:
             guard gitStatus?.capabilities.canWriteSourceControl == true else {
                 feedbackStore.recordFailure(
                     title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: ThreadGitActionsLogic.readOnlySourceControlReason,
-                    for: thread
+                    description: ThreadGitActionsLogic.readOnlySourceControlReason, for: thread
                 )
                 return
             }
             guard gitStatus?.capabilities.gitPullSupported == true else {
                 feedbackStore.recordFailure(
                     title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: ThreadGitActionsLogic.pullUnavailableHint,
-                    for: thread
+                    description: ThreadGitActionsLogic.pullUnavailableHint, for: thread
                 )
                 return
             }
@@ -517,19 +548,14 @@ public final class ThreadReviewViewModel {
                 let title = outcome.summary.trimmingCharacters(in: .whitespacesAndNewlines)
                 feedbackStore.recordSuccess(
                     title: title.isEmpty ? "Pulled latest" : title,
-                    description: outcome.description,
-                    prUrl: outcome.prURL,
-                    for: thread,
-                    actionToken: token
+                    description: outcome.description, prUrl: outcome.prURL, for: thread, actionToken: token
                 )
             } catch is CancellationError {
                 feedbackStore.dismissIfCurrent(for: thread, actionToken: token)
             } catch {
                 feedbackStore.recordFailure(
                     title: ThreadGitActionFeedbackStore.defaultFailureTitle,
-                    description: error.localizedDescription,
-                    for: thread,
-                    actionToken: token
+                    description: error.localizedDescription, for: thread, actionToken: token
                 )
             }
         case .runAction:

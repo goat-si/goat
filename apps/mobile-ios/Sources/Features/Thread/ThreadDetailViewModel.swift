@@ -12,6 +12,8 @@ public final class ThreadDetailViewModel {
     public let client: any GoatCoreClientProtocol
     public let renderContract: ThreadFeedRenderContract
     public let biometricAuthorizer: any BiometricApprovalAuthorizer
+    /// Cross-machine resolver for `goat-thread://v1/<id>` links across paired & fleet peer machines.
+    @ObservationIgnored public let resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)?
     public let streamingTail = ThreadStreamingTailStore()
     /// Folds, groups and rows the reader opened; lives as long as this thread screen (RN `ThreadFeed.tsx:226-232`).
     public let feedState = ThreadFeedState()
@@ -38,8 +40,12 @@ public final class ThreadDetailViewModel {
     public internal(set) var isSending: Bool = false
     public internal(set) var isStoppingRun: Bool = false
     public internal(set) var isStagingAttachments: Bool = false
+    public internal(set) var isLoadingOlderHistory: Bool = false
+    public internal(set) var olderHistoryError: String?
     public internal(set) var inFlightOutboxIDs: Set<String> = []
     public internal(set) var inFlightDecisionIDs: Set<String> = []
+    /// Approval requests the host reported as no longer open (settled on another device or closed by the agent).
+    public internal(set) var closedApprovalDecisionIDs: Set<String> = []
     public internal(set) var loadState: ThreadDetailLoadState = .idle
     public internal(set) var composerConfig: ComposerConfiguration = ComposerConfiguration()
     public internal(set) var outboxEntries: [OutboxMessageEntry] = [] {
@@ -52,6 +58,7 @@ public final class ThreadDetailViewModel {
     var locallyQueuedOutboxEntries: [LocallyQueuedOutboxEntry] = []
     /// Counts detail requests (load, refresh, stop, resume) in the order they start.
     var snapshotRequestCounter: UInt64 = 0
+    var feedUpdateGeneration: UInt64 = 0
     /// The request number of the newest snapshot whose outbox was applied; older snapshots do not replace it.
     var lastAppliedOutboxRequest: UInt64 = 0
     private let fixedPreferences: ComposerPreferences?
@@ -108,7 +115,8 @@ public final class ThreadDetailViewModel {
         preferences: ComposerPreferences? = nil,
         settingsPreferences: SettingsPreferences = .app,
         draftStore: ComposerDraftStore? = nil,
-        draftNotificationCenter: NotificationCenter = .default
+        draftNotificationCenter: NotificationCenter = .default,
+        resolveLinkedThread: (@MainActor @Sendable (_ threadID: String, _ currentEnvironmentID: String, _ currentThreadID: String) -> WorkspaceViewModel.LinkedThreadResolution)? = nil
     ) {
         self.fixedPreferences = preferences
         self.settingsPreferences = settingsPreferences
@@ -119,6 +127,7 @@ public final class ThreadDetailViewModel {
         self.client = client
         self.renderContract = renderContract
         self.biometricAuthorizer = biometricAuthorizer
+        self.resolveLinkedThread = resolveLinkedThread
         restoreDraft()
         observeDraftStoreErrors()
     }
@@ -181,9 +190,92 @@ public final class ThreadDetailViewModel {
         return false
     }
 
+    public var hasMoreHistory: Bool {
+        if case .loaded(let detail) = loadState { return detail.hasMoreHistory }
+        return false
+    }
+
+    public var oldestHistorySeq: UInt64? {
+        if case .loaded(let detail) = loadState { return detail.oldestHistorySeq }
+        return nil
+    }
+
+    /// Loads omitted intermediate items for a deferred folded turn (`foldedTurns` `fromSeq..=toSeq`) via `read_page`.
+    @discardableResult
+    public func loadDeferredTurnWork(runID: String) async -> Bool {
+        guard !isLoadingOlderHistory,
+              case .loaded(let current) = loadState,
+              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
+            return false
+        }
+        isLoadingOlderHistory = true
+        olderHistoryError = nil
+        let explicitGen = explicitLoadGeneration
+        let requested = beginSnapshotRequest()
+        defer { isLoadingOlderHistory = false }
+        do {
+            guard let page = try await paginator.loadDeferredTurnWork(
+                threadID: threadID,
+                machineID: machineID ?? current.summary.machineID,
+                runID: runID
+            ) else {
+                return false
+            }
+            guard explicitGen == explicitLoadGeneration else { return false }
+            silentRefreshGeneration &+= 1
+            applyLoadedDetail(page.detail, requestedAt: requested)
+            return page.loadedLineCount > 0
+        } catch {
+            guard explicitGen == explicitLoadGeneration else { return false }
+            if Self.isCancellation(error) { return false }
+            olderHistoryError = error.localizedDescription
+            return false
+        }
+    }
+
+    /// Loads the next older page of log lines (`read_page` with `before: oldestHistorySeq`) and prepends
+    /// them into `loadState` without resetting `feedState.disclosure`. Returns `true` when older lines loaded.
+    @discardableResult
+    public func loadOlderHistory(limit: Int = ThreadHistoryPageMerger.defaultPageLimit) async -> Bool {
+        guard !isLoadingOlderHistory else { return false }
+        guard case .loaded(let current) = loadState,
+              current.hasMoreHistory,
+              let beforeSeq = current.oldestHistorySeq,
+              beforeSeq > 1,
+              let paginator = ThreadHistoryPaginationClientResolver.resolve(client) else {
+            return false
+        }
+        isLoadingOlderHistory = true
+        olderHistoryError = nil
+        let explicitGen = explicitLoadGeneration
+        let requested = beginSnapshotRequest()
+        defer { isLoadingOlderHistory = false }
+        do {
+            let page = try await paginator.loadOlderThreadHistory(
+                threadID: threadID,
+                machineID: machineID ?? current.summary.machineID,
+                beforeSeq: beforeSeq,
+                limit: limit
+            )
+            guard explicitGen == explicitLoadGeneration else { return false }
+            silentRefreshGeneration &+= 1
+            applyLoadedDetail(page.detail, requestedAt: requested)
+            return page.loadedLineCount > 0
+        } catch {
+            guard explicitGen == explicitLoadGeneration else { return false }
+            if Self.isCancellation(error) { return false }
+            olderHistoryError = error.localizedDescription
+            return false
+        }
+    }
+
+    var awaitingQuestionAnswer: Bool {
+        !ThreadPendingRequests.questions(in: messages).isEmpty
+    }
+
     public var canSendDraft: Bool {
         isDetailLoaded
-            && !isComposerSlotHidden
+            && !awaitingQuestionAnswer
             && (!draftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty)
             && !isSending
             && !isStagingAttachments
@@ -214,7 +306,9 @@ public final class ThreadDetailViewModel {
 
     /// Refreshes thread state in place without resetting `loadState` to `.loading` or tearing down the feed
     /// on transient errors (Audit-N2 P0-5, `RENDER-STABILITY-01`).
-    public func refreshSilently() async {
+    /// `afterSave` false is a plain refresh (a host update, a return to the screen): nothing was saved, and RN shows a
+    /// loaded thread whatever its resync reports (`threadContentPresentation.ts:23-25`), so a failure is only logged.
+    public func refreshSilently(afterSave: Bool = true) async {
         silentRefreshGeneration &+= 1
         let explicitGen = explicitLoadGeneration
         let silentGen = silentRefreshGeneration
@@ -228,7 +322,11 @@ public final class ThreadDetailViewModel {
             // A cancelled refresh is replaced by whatever cancelled it; it is never shown (L9 live run).
             if Self.isCancellation(error) { return }
             if case .loaded = loadState {
-                sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                if afterSave {
+                    sendErrorMessage = "Saved, but failed to refresh thread: \(error.localizedDescription)"
+                } else {
+                    GoatCoreLog.info("Thread refresh failed; the loaded thread stays: \(error.localizedDescription)")
+                }
             } else {
                 loadState = .failed(error.localizedDescription)
             }
@@ -249,8 +347,8 @@ public final class ThreadDetailViewModel {
     @discardableResult
     public func sendDraft(action: ComposerSendAction = .primary) async -> Bool {
         guard !isSending, !isStagingAttachments else { return false }
-        // A pending question hides the composer (RN composerSlotHidden); its card takes the answer, nothing sends from here.
-        guard !isComposerSlotHidden else { return false }
+        // A simultaneous approval permits drafting feedback, never bypassing a pending question.
+        guard !awaitingQuestionAnswer else { return false }
         guard case .loaded(let loadedDetail) = loadState else {
             sendErrorMessage = "Cannot send while thread is not loaded."
             return false

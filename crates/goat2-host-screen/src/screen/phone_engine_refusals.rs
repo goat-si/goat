@@ -17,7 +17,7 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "This secret ref is bound to a website sign-in, login or card and cannot be typed on a phone; nothing was sent.",
             "Ask the person for a credential meant for this app with goat_handoff_create.",
         ),
-        "device_locked" => (
+        "device_locked" | "device_lock_state_unknown" => (
             "device_locked",
             "The phone is locked or its lock state is unknown; host secrets are typed only on an unlocked phone. Nothing was sent.",
             "Ask the person to unlock the phone, then call phone.observe() and retry.",
@@ -96,10 +96,10 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "The authentication handoff ended before GOAT could resume it. GOAT sent no input.",
             "Call phone.observe() to check the phone, then call phone.waitAuth() again if it is still locked.",
         ),
-        "incoming_call_active" => (
+        "incoming_call_active" | "active_call_in_progress" => (
             "incoming_call_active",
-            "Incoming call overlay detected; phone action refused.",
-            "Wait until the incoming call ends.",
+            "Incoming or active phone call detected; phone action refused.",
+            "Wait until the call ends, then call phone.observe().",
         ),
         "no_secure_target_detected" => (
             "no_secure_target_detected",
@@ -202,7 +202,7 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("screen_context_mismatch")
                 .unwrap_or("Call phone.observe() again."),
         ),
-        "secure_screen_detected" | "secure_element_blocked" => (
+        "secure_screen_detected" | "secure_screen_active" | "secure_element_blocked" => (
             "secure_screen_detected",
             "Phone Use cannot interact with this protected screen or element.",
             "Ask the person to complete the protected step on the phone, then call phone.observe() on the next screen.",
@@ -212,7 +212,7 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "A secure field requires a secret handle.",
             "Call phone.observe() and use phone.fillSecret with the secure field's ref. Never type the secret as text.",
         ),
-        "foreground_app_unknown" => (
+        "foreground_app_unknown" | "foreground_unknown" => (
             "foreground_app_unknown",
             "The foreground app could not be identified.",
             "Ask the person to bring an allowed app to the foreground, then call phone.observe() to verify it.",
@@ -270,6 +270,78 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             "Phone input queue is momentarily busy; nothing was sent.",
             goat2_phone::recovery_next_step("device_busy")
                 .unwrap_or("Wait briefly and retry; nothing was sent."),
+        ),
+        "input_injector_busy" => (
+            "input_injector_busy",
+            "Phone input injector is currently busy; nothing was sent.",
+            goat2_phone::recovery_next_step("input_injector_busy")
+                .unwrap_or("The device input queue was busy; nothing was sent. Wait briefly and retry the action."),
+        ),
+        "input_injector_unavailable" => (
+            "input_injector_unavailable",
+            "Phone input injector is unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("input_injector_unavailable")
+                .unwrap_or("Verify device pairing/control readiness, then retry."),
+        ),
+        "hid_unavailable" => (
+            "hid_unavailable",
+            "Phone HID input channel is unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("hid_unavailable")
+                .unwrap_or("Verify device pairing/control readiness, then retry."),
+        ),
+        "tunnel_unavailable" => (
+            "tunnel_unavailable",
+            "Phone USB or CoreDevice tunnel is unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("tunnel_unavailable")
+                .unwrap_or("Reconnect the device or reopen it before retrying phone.observe()."),
+        ),
+        "accessibility_unavailable" => (
+            "accessibility_unavailable",
+            "Phone accessibility service is unavailable; nothing was sent.",
+            goat2_phone::recovery_next_step("accessibility_unavailable")
+                .unwrap_or("Verify accessibility permissions/readiness and retry phone.observe()."),
+        ),
+        "screen_capture_unavailable" => (
+            "screen_capture_unavailable",
+            "Screen capture is unavailable on this phone; nothing was sent.",
+            goat2_phone::recovery_next_step("screen_capture_unavailable")
+                .unwrap_or("Verify screen capture readiness and retry phone.observe()."),
+        ),
+        "dex_not_bundled" => (
+            "dex_not_bundled",
+            "Android observation helper is missing from the sidecar installation; nothing was sent.",
+            goat2_phone::recovery_next_step("dex_not_bundled")
+                .unwrap_or("Repair the phone sidecar installation, then retry phone.observe()."),
+        ),
+        "screenshot_consent" => (
+            "screenshot_consent",
+            "Screen capture consent has not been granted on the phone; nothing was sent.",
+            goat2_phone::recovery_next_step("screenshot_consent")
+                .unwrap_or("Ask the person to approve screen capture on the device before retrying phone.observe()."),
+        ),
+        "operator_only" => (
+            "operator_only",
+            "This phone is set to operator-only mode; nothing was sent.",
+            goat2_phone::recovery_next_step("operator_only")
+                .unwrap_or("Ask the person to allow agent control for this device before retrying."),
+        ),
+        "ax_timeout" => (
+            "ax_timeout",
+            "Phone accessibility query timed out; nothing was sent.",
+            goat2_phone::recovery_next_step("ax_timeout")
+                .unwrap_or("Wait briefly and retry phone.observe()."),
+        ),
+        "target_obscured_by_ime" => (
+            "target_obscured_by_ime",
+            "The on-screen keyboard obscures the target element; nothing was sent.",
+            goat2_phone::recovery_next_step("target_obscured_by_ime")
+                .unwrap_or("Dismiss the keyboard or scroll the target into view, then call phone.observe() and retry."),
+        ),
+        "paste_permission_prompt_detected" => (
+            "paste_permission_prompt_detected",
+            "A system paste-permission prompt appeared on the phone; nothing was sent.",
+            goat2_phone::recovery_next_step("paste_permission_prompt_detected")
+                .unwrap_or("Ask the person to allow or dismiss the prompt, then call phone.observe()."),
         ),
         "operation_id_conflict" => (
             "operation_id_conflict",
@@ -330,6 +402,66 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
             goat2_phone::recovery_next_step("scroll_not_found")
                 .unwrap_or("Call phone.observe() to inspect the current screen."),
         ),
+        "scroll_max_swipes_reached" => (
+            "scroll_max_swipes_reached",
+            "Reached the maximum scroll swipe count without finding the target.",
+            goat2_phone::recovery_next_step("scroll_max_swipes_reached")
+                .unwrap_or("Call phone.observe() to inspect the screen or reverse scroll direction."),
+        ),
+        "scroll_at_edge" => (
+            "scroll_at_edge",
+            "Reached the edge of the scrollable view without finding the target.",
+            goat2_phone::recovery_next_step("scroll_at_edge")
+                .unwrap_or("Call phone.observe() to verify screen state or scroll the opposite way."),
+        ),
+        "scroll_keyboard_occludes_surface" => (
+            "scroll_keyboard_occludes_surface",
+            "The on-screen keyboard obscures the scrollable surface; nothing was sent.",
+            goat2_phone::recovery_next_step("scroll_keyboard_occludes_surface")
+                .unwrap_or("Dismiss the keyboard, call phone.observe(), and retry scrolling."),
+        ),
+        "driver_not_sent" => (
+            "driver_not_sent",
+            "The phone driver refused the command before dispatching input; nothing was sent.",
+            goat2_phone::recovery_next_step("driver_not_sent")
+                .unwrap_or("Call phone.observe() to verify screen state before retrying."),
+        ),
+        "input_gesture_cancelled" => (
+            "input_gesture_cancelled",
+            "The phone gesture was cancelled before starting; nothing was sent.",
+            goat2_phone::recovery_next_step("input_gesture_cancelled")
+                .unwrap_or("Call phone.observe() to check screen state and retry."),
+        ),
+        "target_not_visible" => (
+            "target_not_visible",
+            "The target element is not visible on screen; nothing was sent.",
+            goat2_phone::recovery_next_step("target_not_visible")
+                .unwrap_or("Scroll the target into view or call phone.observe() before retrying."),
+        ),
+        "occluded_by_higher_window" => (
+            "occluded_by_higher_window",
+            "A higher-layer window or overlay covers the target element; nothing was sent.",
+            goat2_phone::recovery_next_step("occluded_by_higher_window")
+                .unwrap_or("Call phone.observe(), dismiss the overlay, and retry."),
+        ),
+        "stale_node" => (
+            "stale_node",
+            "The target accessibility node is stale or recycled; nothing was sent.",
+            goat2_phone::recovery_next_step("stale_node")
+                .unwrap_or("Call phone.observe() to refresh element refs before retrying."),
+        ),
+        "target_node_not_found" => (
+            "target_node_not_found",
+            "The target accessibility node was not found; nothing was sent.",
+            goat2_phone::recovery_next_step("target_node_not_found")
+                .unwrap_or("Call phone.observe() to refresh element refs before retrying."),
+        ),
+        "ambiguous_after_ax_reconnect" => (
+            "ambiguous_after_ax_reconnect",
+            "Accessibility reconnected and the target node could not be matched unambiguously; nothing was sent.",
+            goat2_phone::recovery_next_step("ambiguous_after_ax_reconnect")
+                .unwrap_or("Call phone.observe() for fresh element refs."),
+        ),
         "window_offscreen_transition" => (
             "window_offscreen_transition",
             "The foreground window is mid-transition or offscreen; nothing was sent.",
@@ -351,7 +483,7 @@ pub(super) fn static_refusal_info(raw_code: &str) -> (&'static str, &'static str
                 "Verify the Android emulator or device is unlocked and ADB shell accessibility is available, then retry phone.observe().",
             ),
         ),
-        "developer_mode_disabled" => (
+        "developer_mode_disabled" | "developer_mode_required" => (
             "developer_mode_disabled",
             "Developer Mode is off on this iOS device; nothing was sent.",
             goat2_phone::recovery_next_step("developer_mode_disabled")

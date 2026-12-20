@@ -32,6 +32,7 @@ struct LiveThreadCardMetadata: Sendable {
     let sideChatOfThreadID: String?
     let latestAnswerExcerpt: String?
     let activeRunStartedAt: Date?
+    let engine: LiveThreadEngineConfig?
 }
 
 /// Decodes real `goat2-contracts` `HostFrame` subscription frames (`phone_hello`, `projects`,
@@ -45,14 +46,15 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         var items: [[String: Any]]
     }
 
-    private struct CardEntry {
+    struct CardEntry {
         let summary: ThreadSummary
         let updatedMs: Int64
         let metadata: LiveThreadCardMetadata
     }
 
-    private let lock = NSLock()
-    private var cardsByEnv: [String: [String: CardEntry]] = [:]
+    let lock = NSLock()
+    let threadList = LiveThreadListCatalogStore()
+    var cardsByEnv: [String: [String: CardEntry]] = [:]
     private var projectsByEnv: [String: [String: LiveProjectRecord]] = [:]
     private var inboxByEnv: [String: [InboxDecisionItem]] = [:]
     private var inboxMetaByID: [String: InboxResolutionMeta] = [:]
@@ -60,6 +62,9 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
     private var pendingInboxParts: [String: PendingInboxParts] = [:]
     private var hostLabelsByEnv: [String: String] = [:]
     let catalog = LiveHostCatalogStore()
+    let botSettings = LiveGoatCoreClientBotSettingsStore()
+    let memory = LiveMemoryStore()
+    let providerAccountsStore = LiveProviderAccountsStore()
 
     var onPhoneHello: (@Sendable (_ environmentID: String, _ socketID: String) -> Void)?
     var onWorkspaceChanged: (@Sendable () -> Void)?
@@ -150,7 +155,11 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             inboxMetaByID = inboxMetaByID.filter { $0.value.environmentID != environmentID }
             threadRequestTargetsByID = threadRequestTargetsByID.filter { $0.value.environmentID != environmentID }
         }
+        threadList.clearEnvironment(environmentID)
         catalog.clearEnvironment(environmentID)
+        botSettings.clearEnvironment(environmentID)
+        memory.clear(environmentID)
+        providerAccountsStore.clear(environmentID)
     }
 
     func handleInboundFrame(
@@ -163,15 +172,22 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
               let frameType = root["type"] as? String else {
             return
         }
+        memory.handle(frameType, root: root, environmentID: environmentID, socketID: socketID)
+        if botSettings.handleFrame(frameType, root: root, environmentID: environmentID) {
+            onWorkspaceChanged?()
+        }
         switch frameType {
         case "phone_hello":
             let reportedEnv = (root["environmentId"] as? String) ?? ""
             let label = (root["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             GoatCoreLog.info("Received phone_hello env=\(environmentID) reportedEnv=\(reportedEnv) label=\(label)")
-            if !label.isEmpty {
-                lock.withLock { hostLabelsByEnv[environmentID] = label }
+            if !label.isEmpty { lock.withLock { hostLabelsByEnv[environmentID] = label } }
+            if let nodeID = (root["nodeId"] as? String) ?? (reportedEnv.isEmpty ? nil : reportedEnv) {
+                catalog.recordLocalNodeID(nodeID, forTransport: environmentID)
             }
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             onPhoneHello?(environmentID, socketID)
+            memory.notifyAccessChanged(environmentID)
             onWorkspaceChanged?()
 
         case "projects":
@@ -181,10 +197,43 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
 
         case "providers":
             catalog.updateProviders(from: root, environmentID: environmentID)
+            if threadList.updateProviders(from: root, environmentID: environmentID) {
+                backPatchProviderDrivers(for: environmentID)
+            }
+            receiveProviderAccounts(root, environmentID: environmentID, socketID: socketID, label: machineNameLookup(environmentID))
             onWorkspaceChanged?()
 
         case "fleet":
             catalog.updateFleet(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
+
+        case "fleet_summary":
+            catalog.updateFleetSummary(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
+
+        case "fleet_delta":
+            catalog.updateFleetDelta(from: root, transportEnvironmentID: environmentID)
+            onWorkspaceChanged?()
+
+        case "bot_upsert":
+            if botSettings.handleFrame("bot_changed", root: root, environmentID: environmentID) {
+                onWorkspaceChanged?()
+            }
+
+        case "bot_delete":
+            if botSettings.handleFrame("bot_removed", root: root, environmentID: environmentID) {
+                onWorkspaceChanged?()
+            }
+
+        case "bot_profiles":
+            let list = (root["bots"] as? [[String: Any]]) ?? (root["profiles"] as? [[String: Any]]) ?? []
+            for botObj in list { botSettings.upsertBotProfileObject(environmentID: environmentID, botObject: botObj) }
+            if !list.isEmpty { onWorkspaceChanged?() }
+
+        case "host_status":
+            threadList.updateHostStatus(from: root, environmentID: environmentID)
+            catalog.updatePoolOwner(from: root, environmentID: environmentID)
+            catalog.updateBotChatTabsSupport(from: root, environmentID: environmentID)
             onWorkspaceChanged?()
 
         case "cards_reset":
@@ -199,6 +248,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     }
                 }
             }
+            threadList.clearCards(transportEnvironmentID: environmentID, remoteNodeID: remoteNode.nilIfEmpty)
             onWorkspaceChanged?()
 
         case "card_changed":
@@ -216,8 +266,12 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         case "card_removed":
             if let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                !threadID.isEmpty {
-                let scoped = HostScopedThreadID.format(environmentID: environmentID, threadID: threadID)
+                let targetEnv = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? environmentID
+                let scoped = HostScopedThreadID.format(environmentID: targetEnv, threadID: threadID)
                 _ = lock.withLock { cardsByEnv[environmentID]?.removeValue(forKey: scoped) }
+                threadList.removeLifecycle(forScopedID: scoped)
+                catalog.setComposerConfigBaseline(nil, forScopedThread: scoped)
                 onWorkspaceChanged?()
             }
 
@@ -315,7 +369,8 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
                     currentBranch: entry.metadata.currentBranch,
                     sideChatOfThreadID: entry.metadata.sideChatOfThreadID,
                     latestAnswerExcerpt: entry.metadata.latestAnswerExcerpt,
-                    activeRunStartedAt: entry.metadata.activeRunStartedAt
+                    activeRunStartedAt: entry.metadata.activeRunStartedAt,
+                    engine: entry.metadata.engine
                 )
                 envCards[key] = CardEntry(summary: updated, updatedMs: entry.updatedMs, metadata: nextMeta)
             }
@@ -455,22 +510,47 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
         let unreadCount = max(openAsks, unreadFlag ? 1 : 0)
 
         let kindStr = ((obj["kind"] as? String) ?? "").lowercased()
-        let botID = (obj["botId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let botSession: Bool? = (kindStr == "bot" || botID != nil) ? true : nil
+        // Matches `shellProjection.ts:393` & `card.rs:793`: only `kind == "bot"` marks a bot session.
+        let botSession: Bool? = (kindStr == "bot") ? true : nil
         let botWorkKind = (obj["botWorkKind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let parentObj = obj["parent"] as? [String: Any]
+        let forkedFromObj = obj["forkedFrom"] as? [String: Any]
         let launchedByObj = obj["launchedBy"] as? [String: Any]
         let launchedBy = (launchedByObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? (launchedByObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let lineageParent = (parentObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? (forkedFromObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
             ?? (launchedByObj?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let lineageRelationship = (parentObj?["relationship"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (parentObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            ?? (launchedByObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let lineageRelationship: String? = if let explicit = (parentObj?["relationship"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? (parentObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            explicit
+        } else if parentObj != nil {
+            "subagent"
+        } else if forkedFromObj != nil {
+            "fork"
+        } else {
+            (launchedByObj?["kind"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        }
         let sideChatOf = (obj["sideChatOf"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-        let providerID = Self.extractProviderID(from: obj, engineObj: engineObj)
+        let resolvedProvider = threadList.resolveProviderDriver(
+            environmentID: envID,
+            transportEnvironmentID: environmentID,
+            engineObj: engineObj,
+            engineRefObj: obj["engineRef"] as? [String: Any]
+        )
 
         let scopedID = HostScopedThreadID.format(environmentID: envID, threadID: rawID)
+        let lifecycleRecord = LiveThreadListCatalogStore.parseLifecycleRecord(
+            from: obj,
+            transportEnvironmentID: environmentID,
+            rawThreadID: rawID,
+            status: status,
+            branch: currentBranch,
+            providerInstanceID: resolvedProvider.rawInstanceID,
+            updatedAtMs: parsedUpdatedMs ?? 0
+        )
+        threadList.recordLifecycle(lifecycleRecord, forScopedID: scopedID)
+
         let summary = ThreadSummary(
             id: scopedID,
             title: title,
@@ -488,7 +568,7 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             projectTitle: projectTitle,
             projectWorkspaceRoot: projectWorkspaceRoot,
             updatedAt: updatedAt,
-            providerID: providerID,
+            providerID: resolvedProvider.providerID,
             botSession: botSession,
             botWorkKind: botWorkKind,
             launchedBy: launchedBy,
@@ -506,65 +586,10 @@ final class LiveGoatCoreClientFrames: @unchecked Sendable {
             currentBranch: currentBranch,
             sideChatOfThreadID: sideChatOf,
             latestAnswerExcerpt: latestAnswerExcerpt,
-            activeRunStartedAt: activeRunStartedAt
+            activeRunStartedAt: activeRunStartedAt,
+            engine: LiveThreadEngineConfig.parse(from: obj)
         )
         return (scopedID, CardEntry(summary: summary, updatedMs: parsedUpdatedMs ?? 0, metadata: meta))
-    }
-
-    /// Maps `ThreadCard` wire fields onto all 8 `ThreadListStatus` cases (`#6659`, RN `threadListPriority.ts:9-64`).
-    /// Tests `needsYou` by dictionary value (never `!= nil`, because JSON `null` decodes as `NSNull`).
-    static func resolveThreadListStatus(from obj: [String: Any]) -> ThreadListStatus {
-        let rawStatus = ((obj["status"] as? String) ?? "idle").lowercased()
-        let openAsks = (obj["openAsks"] as? Int) ?? 0
-        if let needsYouObj = obj["needsYou"] as? [String: Any] {
-            let kind = ((needsYouObj["kind"] as? String) ?? "").lowercased()
-            switch kind {
-            case "usage_limit": return .limited
-            case "approval": return .approval
-            case "question": return .input
-            case "decision", "handoff", "secret", "signin", "resend": return .request
-            default: return .approval
-            }
-        }
-        if openAsks > 0 || rawStatus == "needs_you" { return .approval }
-        if (obj["providerWait"] as? [String: Any]) != nil
-            || (obj["startHold"] as? [String: Any]) != nil
-            || rawStatus == "queued"
-            || rawStatus == "waiting" {
-            return .waiting
-        }
-        let activeRunID = (obj["activeRunId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !activeRunID.isEmpty || rawStatus == "running" || rawStatus == "working" {
-            return .working
-        }
-        if rawStatus == "failed" || rawStatus == "error" {
-            return .failed
-        }
-        if rawStatus == "limited" || rawStatus == "usage_limit" {
-            return .limited
-        }
-        return .ready
-    }
-
-    private static func extractProviderID(from obj: [String: Any], engineObj: [String: Any]?) -> String? {
-        if let engineRef = obj["engineRef"] as? [String: Any] {
-            if let driverStr = (engineRef["driver"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                return driverStr
-            }
-            if let driverDict = engineRef["driver"] as? [String: Any],
-               let acp = driverDict["acpRegistry"] as? [String: Any],
-               let agentID = (acp["agentId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                return agentID
-            }
-        }
-        if let instanceID = (engineObj?["providerInstanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-            return instanceID
-        }
-        if let modelSel = engineObj?["modelSelection"] as? [String: Any],
-           let instanceID = (modelSel["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-            return instanceID
-        }
-        return nil
     }
 
     /// Rejects raw UUID project IDs (RN `projectFolderLabel` in `contracts-rs/src/folderPlacement.ts:55-77`).

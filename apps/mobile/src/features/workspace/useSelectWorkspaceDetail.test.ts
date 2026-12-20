@@ -92,6 +92,29 @@ describe("delayed tap revalidation", () => {
     expect(isWorkspaceDetailTapStillValid(tap, snapshot)).toBe(false);
   });
 
+  it("allows opening main GOAT Bot while Pool/home is waiting or refused, but still aborts if state drifts or replays into a live target", () => {
+    const mainTap = { name: "GoatBot", params: {} } as const;
+    mocks.poolRoute = null;
+    mocks.poolRouteLive = false;
+    mocks.resolvedTarget = { kind: "blocked" };
+    const waitingSnap = captureWorkspaceDetailTapSnapshot(mainTap);
+    // Unchanged waiting/blocked state opens GoatBotScreen so its recovery/connecting UI can render.
+    expect(isWorkspaceDetailTapStillValid(mainTap, waitingSnap)).toBe(true);
+    // If a live target appears while deferred, do not replay the blocked tap into it.
+    mocks.resolvedTarget = { kind: "resolved", environmentId: "env-a", threadId: "main-1" };
+    expect(isWorkspaceDetailTapStillValid(mainTap, waitingSnap)).toBe(false);
+    // Standalone refused home with unchanged blocked main target still opens GoatBotScreen recovery.
+    mocks.poolRoute = undefined;
+    mocks.poolRouteLive = true;
+    mocks.refusedEnvs.add("env-a");
+    mocks.resolvedTarget = { kind: "blocked" };
+    const refusedSnap = captureWorkspaceDetailTapSnapshot(mainTap);
+    expect(isWorkspaceDetailTapStillValid(mainTap, refusedSnap)).toBe(true);
+    // Home drift while deferred still aborts even for main bot.
+    mocks.homeEnvId = "env-b";
+    expect(isWorkspaceDetailTapStillValid(mainTap, refusedSnap)).toBe(false);
+  });
+
   it("invalidates normal, explicit-roster, and multi-chat taps on home/owner drift, B->C remap, thread remap, or destination refusal", () => {
     const tap = { name: "GoatBot", params: { botId: "scout" } } as never;
     mocks.resolvedTarget = { kind: "resolved", environmentId: "env-b", threadId: "scout-thread-1" };

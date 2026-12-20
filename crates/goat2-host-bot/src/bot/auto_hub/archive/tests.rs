@@ -1073,3 +1073,59 @@ async fn local_only_routines_stay_home_and_follow_a_self_installed_archive() {
     a.shutdown().await;
     b.shutdown().await;
 }
+
+#[tokio::test]
+async fn hub_archive_exports_and_restores_more_than_32_bot_chat_tabs() {
+    let (_src, a) = desk().await;
+    let (_dst, b) = desk().await;
+    let main_id = BotId::new("goat");
+    let mut tab_ids = Vec::new();
+    for i in 0..40 {
+        let id = bot_chat_tab(
+            &a,
+            &main_id,
+            BotChatTabAction::Open {
+                title: Some(format!("Chat {i}")),
+                model_selection: None,
+            },
+        )
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+        tab_ids.push(id);
+    }
+    // Close 15 tabs so the archive exercises both open and closed tabs past the old 32 cap.
+    for id in tab_ids.iter().take(15) {
+        bot_chat_tab(
+            &a,
+            &main_id,
+            BotChatTabAction::Close {
+                thread_id: id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let bytes = export(&a, &roster()).await.unwrap();
+    let map = stage(&b, "move-many-tabs", &bytes).await.unwrap();
+    activate(&b, "move-many-tabs").await.unwrap();
+
+    let restored = b.bot(&BotId::new(&map["A/goat"])).unwrap();
+    assert_eq!(restored.chat_tabs.len(), 40);
+    assert_eq!(restored.open_chats().len(), 26); // session + 25 open tabs
+    assert_eq!(
+        restored
+            .chat_tabs
+            .iter()
+            .filter(|t| t.closed_at.is_some())
+            .count(),
+        15
+    );
+    assert_eq!(
+        restored.last_closed_chat(),
+        Some(&restored.chat_tabs[14].thread_id)
+    );
+    a.shutdown().await;
+    b.shutdown().await;
+}

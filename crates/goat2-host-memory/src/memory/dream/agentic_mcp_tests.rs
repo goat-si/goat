@@ -35,6 +35,13 @@ fn permission_firewall_accepts_only_four_memory_mcp_tools() {
             },
         )
     };
+    for forbidden in ["memory_delete", "memory_patch"] {
+        assert!(!is_allowed_dream_permission_request(
+            &RequestKind::Approval,
+            forbidden,
+            Some(&perm_item(forbidden))
+        ));
+    }
     let cmd_item = test_turn_item(
         "i2",
         TurnItemBody::ApprovalRequest {

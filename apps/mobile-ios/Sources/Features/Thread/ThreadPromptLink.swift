@@ -23,11 +23,14 @@ enum ThreadPromptLink {
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
         let source = text as NSString
         let fences = closedFenceRanges(text)
+        var fenceIndex = 0
         var result = ""
         var cursor = 0
         for match in regex.matches(in: text, range: NSRange(location: 0, length: source.length)) {
             let range = match.range
-            if fences.contains(where: { NSIntersectionRange($0, range).length > 0 }) { continue }
+            // Both lists are ordered. Advance past each closed fence only once.
+            while fenceIndex < fences.count, NSMaxRange(fences[fenceIndex]) <= range.location { fenceIndex += 1 }
+            if fenceIndex < fences.count, NSMaxRange(range) > fences[fenceIndex].location { continue }
             let href = source.substring(with: match.range(at: 3))
             guard let kind = contextKind(href) else { continue }
             result += source.substring(with: NSRange(location: cursor, length: range.location - cursor))
@@ -61,26 +64,28 @@ enum ThreadPromptLink {
     }
 
     /// Closed fenced code blocks, as UTF-16 ranges. RN parses markdown; this reads fence lines, which agrees for
-    /// top-level fences (a fence inside a list item or quote is treated as top level).
+    /// top-level and quoted fences. List nesting is not parsed here.
     private static func closedFenceRanges(_ text: String) -> [NSRange] {
         guard text.contains("```") || text.contains("~~~") else { return [] }
         var ranges: [NSRange] = []
         var offset = 0
-        var open: (char: Character, length: Int, start: Int)?
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let trimmed = line.drop { $0 == " " || $0 == "\t" || $0 == ">" }
-            if let first = trimmed.first, first == "`" || first == "~" {
-                let run = trimmed.prefix { $0 == first }.count
+        var open: (char: Character, length: Int, start: Int, depth: Int)?
+        // Swift treats CRLF as one Character. Keep offsets in the original UTF-16 text.
+        for raw in text.components(separatedBy: "\n") {
+            let line = raw.hasSuffix("\r") ? String(raw.dropLast()) : raw
+            let quoted = FenceOpenerScan.quotedLine(line)
+            if let current = open, current.depth > quoted.depth { open = nil }
+            if let fence = FenceOpenerScan.parse(quoted.content, indent: .threeSpaces) {
                 if let current = open {
-                    if first == current.char, run >= current.length, trimmed.dropFirst(run).allSatisfy({ $0 == " " || $0 == "\t" }) {
+                    if current.depth == quoted.depth, fence.closes(marker: current.char, length: current.length) {
                         ranges.append(NSRange(location: current.start, length: offset + line.utf16.count - current.start))
                         open = nil
                     }
-                } else if run >= 3 {
-                    open = (first, run, offset)
+                } else if !fence.hasInvalidBacktickInfo {
+                    open = (fence.marker, fence.length, offset, quoted.depth)
                 }
             }
-            offset += line.utf16.count + 1
+            offset += raw.utf16.count + 1
         }
         return ranges
     }

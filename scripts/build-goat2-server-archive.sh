@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds the GOAT 2 server core archive for this Linux machine, the same archive the release ships
-# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the Pen 2 node goat2-pen,
-# the engine helper, the pinned Node it runs on and herdr-core hc), writes SHA256SUMS beside it and
-# verifies it. Needs go (pen/go.mod) for goat2-pen.
+# (goat2-host-linux-<arch>.tar.gz: goat2-host, goat2, goat2-acp-mcp-bridge, goat2-screen-cell, the Pen 2 nodes goat2-pen
+# and goat2-pen-rust, the engine helper, the pinned Node it runs on and herdr-core hc), writes SHA256SUMS beside it and
+# verifies it. Needs go (pen/go.mod) for goat2-pen. goat2-pen-rust is built with this machine's glibc (the release builds
+# it against glibc 2.28 with cargo zigbuild), so the archive runs here and on newer systems.
 # For fleet and dev installs: the cc fleet's 0.0.0+03ad00b6949b install was a hand-made tarball of goat2 and goat2-host
 # only, so those hosts had no sidecars, helpers or hc. Install the result with:
 #   scripts/install-goat2-server.sh --archive <out-dir>/goat2-host-linux-<arch>.tar.gz --version <version>
@@ -50,6 +51,9 @@ GOAT2_BUILD_COMMIT="$SHA" cargo build --release --locked -p goat2-host --feature
 
 echo "==> goat2-pen (Pen 2 node, release channel, $VERSION)"
 bash scripts/release/build-pen.sh --goos linux --goarch "$GOARCH" --version "$VERSION" --out target/release/goat2-pen
+
+echo "==> goat2-pen-rust (Rust Pen 2 node, opt-in with GOAT_PEN_IMPL=rust or the Labs switch, $VERSION)"
+bash scripts/release/build-pen-rust.sh --target host --version "$VERSION" --out target/release/goat2-pen-rust
 
 echo "==> helpers (hoisted, link-free)"
 pnpm install --frozen-lockfile

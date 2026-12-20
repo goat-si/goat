@@ -20,7 +20,11 @@ mod cursor_tools;
 mod desktop;
 mod inputs;
 pub mod isolated_session;
+pub mod notifications;
+#[cfg(test)]
+mod notifications_tests;
 mod outputs;
+pub mod rich_paste;
 mod session;
 mod verification;
 mod visual;
@@ -107,6 +111,9 @@ pub use visual::{
     VisualParseWarning, VisualParserMetadata, VisualRegion, VisualRegionBounds, VisualRegionKind,
     VisualScreenshotReference, VISUAL_REGIONS_SCHEMA,
 };
+
+/// Stable refusal code for targets on the computer security/password-manager hard denylist.
+pub const COMPUTER_DENYLIST_REFUSED_CODE: &str = "computer_denylist_refused";
 
 /// Shape version for the MCP `tools/list` result emitted by cua-driver.
 pub const TOOLS_LIST_SCHEMA_VERSION: &str = "1";

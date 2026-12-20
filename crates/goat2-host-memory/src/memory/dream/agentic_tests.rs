@@ -299,7 +299,7 @@ async fn transactional_dream_skips_ready_provider_after_egress_revocation() {
     let auto = MemoryDreamModelConfig::default();
     assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
     svc.sync_dream_authorized_providers(&["!claudeAgent".into()]);
-    assert_eq!(engine.resolve_effective_model(&auto).1, "deterministic");
+    assert_eq!(engine.resolve_effective_model(&auto).1, "agentic");
 
     let outcome = svc
         .run_transactional_dream_now(TransactionalDreamOptions {
@@ -308,8 +308,10 @@ async fn transactional_dream_skips_ready_provider_after_egress_revocation() {
         })
         .await
         .unwrap();
-    assert_eq!(outcome.report.status, MemoryDreamStatus::Completed);
-    assert_eq!(outcome.executed_mode, "deterministic");
+    assert_eq!(outcome.report.status, MemoryDreamStatus::Failed);
+    assert_eq!(outcome.executed_mode, "agentic");
+    assert_eq!(outcome.entries_consumed, 0);
+    assert!(outcome.file_changes.is_empty());
     assert_eq!(
         outcome.report.fallback_reason.as_deref(),
         Some("no_authorized_memory_egress_provider"),
@@ -463,7 +465,7 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
     svc.dream_engine()
         .set_agentic_runner(Arc::new(MultiTurnFakeAgentRunner));
 
-    // Connected providers are authorized by default; revoking drops to deterministic fail-closed.
+    // Connected providers are authorized by default; revoking blocks the agentic run.
     let (_resolution_default, mode_default) = svc
         .dream_engine()
         .resolve_effective_model(&MemoryDreamModelConfig::default());
@@ -475,7 +477,7 @@ async fn sandbox_enforces_claim_gate_self_correction_and_agentic_run_covers_both
     let (resolution, mode) = svc
         .dream_engine()
         .resolve_effective_model(&MemoryDreamModelConfig::default());
-    assert_eq!(mode, "deterministic");
+    assert_eq!(mode, "agentic");
     assert_eq!(
         resolution.fallback_reason.as_deref(),
         Some("no_authorized_memory_egress_provider"),
@@ -604,6 +606,7 @@ async fn legacy_cleanup_migration_repairs_offline_store_idempotently_and_support
 
     // 1. Automatic run (force = false, 0 new sessions!) MUST trigger one-time cleanup migration!
     let opts = TransactionalDreamOptions {
+        model_policy: Some(DreamModelPolicy::DeterministicOnly),
         force: false,
         require_l1_approval: true,
         ..Default::default()

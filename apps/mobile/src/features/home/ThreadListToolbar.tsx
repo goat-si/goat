@@ -11,6 +11,7 @@ import {
 import type { MenuAction } from "@react-native-menu/menu";
 
 import { useSafeGT } from "../../i18n/safeGT";
+import { dismissAndroidKeyboardIfVisible } from "../../lib/android-keyboard-back";
 import { AndroidHeaderIconButton } from "../../components/ui/AndroidScreenHeader";
 import { AndroidAnchoredMenu } from "../../components/ui/AndroidAnchoredMenu";
 import { Menu } from "../../components/ui/Menu";
@@ -74,8 +75,8 @@ export function ThreadListToolbar(props: {
         isTabActive?.("threads") === false
       )
         return false;
-      if (Keyboard.isVisible()) Keyboard.dismiss();
-      else closeSearch();
+      if (dismissAndroidKeyboardIfVisible()) return true;
+      closeSearch();
       return true;
     });
     return () => subscription.remove();

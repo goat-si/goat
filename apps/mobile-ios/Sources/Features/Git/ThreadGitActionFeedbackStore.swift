@@ -311,13 +311,17 @@ public struct ThreadGitActionFailureBanner: View {
                         .foregroundStyle(palette.foregroundMuted.color)
                         .textSelection(.enabled)
                 }
-                Button("Dismiss") {
+                // RN `Button tone="text"` is a 48 pt target (gitSheetComponents.tsx:48, P15C-10).
+                Button {
                     store.dismiss(for: thread)
+                } label: {
+                    Text("Dismiss")
+                        .frame(minHeight: 48)
+                        .contentShape([.interaction, .accessibility], Rectangle())
                 }
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(palette.foreground.color)
                 .buttonStyle(.plain)
-                .frame(minHeight: 32)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)

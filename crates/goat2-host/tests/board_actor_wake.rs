@@ -1,7 +1,7 @@
 //! Board actor wake (P0-01, P0-02, P0-06) on the fake engine: a routine child or launch result goes
 //! to a board_only parent's board without waking the parent (live, through a launch, and in restart
 //! recovery), an explicit legacy wake request still wakes, a board wake never releases a person's
-//! Stop or usage-limit hold (live and after a restart), only typed urgency steers a normal running
+//! Stop or usage-limit hold (live and after a restart), typed urgency and direct owner updates steer a normal
 //! turn (any wake steers into a goal run, at once or at its next item or usage report), routine wakes
 //! wait for a normal turn to end in one queued row per board, a parked board.wait wakes on a
 //! matching post and after a restart, and an upgrade with many historical threads creates no board
@@ -645,7 +645,7 @@ async fn a_board_wake_neither_starts_nor_clears_an_open_usage_limit() {
 }
 
 #[tokio::test]
-async fn only_typed_urgency_steers_a_running_member() {
+async fn progress_cannot_claim_the_emergency_fast_path() {
     let t = setup().await;
     let owner = start_user_thread(&t, "bw-urg-owner", None).await;
     create_board(&t, &owner, Wake::BoardOnly);
@@ -1344,6 +1344,88 @@ fn open_requests(t: &T, member: &ThreadId) -> usize {
     t.host.store().fold(member).unwrap().open_requests.len()
 }
 
+async fn owner_update(
+    t: &T,
+    owner: &ThreadId,
+    to: &BoardMemberId,
+    kind: BoardEventKind,
+    urgent: bool,
+    key: &str,
+) {
+    let caller = AuthenticatedPrincipal::personal_thread(owner.clone());
+    let input = post_input(owner, kind, "untrusted event body", &[to], urgent, key);
+    let service = t.host.board().service();
+    service.post(&caller, input.clone()).await.unwrap();
+    assert!(service.post(&caller, input).await.unwrap().replayed);
+    eventually("owner update confirmed", || {
+        store(t)
+            .owed_wakes(&BoardId::for_owner(owner))
+            .unwrap()
+            .is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn directed_owner_update_starts_an_idle_child_once() {
+    let t = setup().await;
+    let owner = start_user_thread(&t, "idle-owner", None).await;
+    create_board(&t, &owner, Wake::BoardOnly);
+    let child = start_user_thread(&t, "idle-child", None).await;
+    let id = add_member(&t, &owner, &child);
+    owner_update(&t, &owner, &id, BoardEventKind::Instruction, false, "idle").await;
+    eventually("worker started", || running(&t, &child)).await;
+    assert_eq!(turns(&t, &child), 1);
+    assert_eq!(steers(&t, &child), 0);
+    assert!(queued_wakes(&t, &child).is_empty());
+}
+
+#[tokio::test]
+async fn directed_owner_updates_steer_a_busy_child_once_each() {
+    let (t, owner, child, id) = wake_fixture(false, "work").await;
+    for (i, (kind, urgent)) in [
+        (BoardEventKind::Instruction, false),
+        (BoardEventKind::Answer, true),
+        (BoardEventKind::Answer, false),
+        (BoardEventKind::Instruction, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        owner_update(&t, &owner, &id, kind, urgent, &format!("direct-{i}")).await;
+        assert_eq!(steers(&t, &child), i + 1);
+        assert!(queued_wakes(&t, &child).is_empty());
+    }
+    assert_eq!(turns(&t, &child), 1);
+    let rows = accepted(&t, &child, "board-wake:");
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert_eq!(row.from, InputSource::System);
+        assert_eq!(row.mode, InputMode::Steer);
+        assert!(row.text.contains("board.read") && !row.text.contains("untrusted event body"));
+    }
+}
+
+#[tokio::test]
+async fn directed_owner_update_promotes_one_pending_row_or_keeps_it_on_unsupported_engines() {
+    for unsupported in [false, true] {
+        let (t, owner, child, id) = wake_fixture(unsupported, "work").await;
+        post_wake(&t, &owner, &child, &id, "routine", false).await;
+        owner_update(
+            &t,
+            &owner,
+            &id,
+            BoardEventKind::Instruction,
+            false,
+            "direct",
+        )
+        .await;
+        assert_eq!(accepted(&t, &child, "board-wake:").len(), 1);
+        assert_eq!(steers(&t, &child), usize::from(!unsupported));
+        assert_eq!(queued_wakes(&t, &child).len(), usize::from(unsupported));
+    }
+}
+
 #[tokio::test]
 async fn routine_board_wakes_wait_for_a_normal_turn_to_end_in_one_row_per_board() {
     let (t, owner, member, member_id) = wake_fixture(false, "work").await;
@@ -1481,6 +1563,15 @@ async fn a_stop_hold_keeps_board_wakes_held_in_one_row_per_board() {
     for (key, urgent) in [("held-1", false), ("held-2", false), ("held-3", true)] {
         post_wake(&t, &owner, &member, &member_id, key, urgent).await;
     }
+    owner_update(
+        &t,
+        &owner,
+        &member_id,
+        BoardEventKind::Answer,
+        true,
+        "held-answer",
+    )
+    .await;
     post_wake(&t, &other, &member, &other_member, "held-other", false).await;
     let queued = queued_wakes(&t, &member);
     assert_eq!(queued.len(), 2, "{queued:#?}");

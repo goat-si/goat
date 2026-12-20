@@ -20341,6 +20341,21 @@
         }
       ]
     },
+    "PenImplBlocked": {
+      "description": "Why the selected Rust implementation is not running (`host_status.penImpl.blocked`, Phase 4a-2). The host's\ndiagnostics name the precise reason.",
+      "oneOf": [
+        {
+          "const": "binaryMissing",
+          "description": "This machine has no `goat2-pen-rust` (beside the host, on PATH or in `~/.local/bin`): Pen stays off.",
+          "type": "string"
+        },
+        {
+          "const": "notRunning",
+          "description": "No Rust daemon has passed the health check yet: it is starting, it failed, or the host waits because another\nPen node holds this machine (a Go daemon or service, or a stopped node).",
+          "type": "string"
+        }
+      ]
+    },
     "PenImplChoice": {
       "description": "Which Pen 2 implementation a host runs: Go `goat2-pen` (the default) or the opt-in Rust `goat2-pen-rust`.",
       "enum": [
@@ -20374,6 +20389,17 @@
       "properties": {
         "active": {
           "$ref": "#/$defs/PenImplChoice"
+        },
+        "blocked": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PenImplBlocked"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Set only while Rust is selected and not running, so the UI never reports Rust as running when it is not;\nomitted otherwise (Go selected, or a healthy Rust daemon)."
         },
         "source": {
           "$ref": "#/$defs/PenImplSource"

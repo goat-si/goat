@@ -19,6 +19,7 @@ use goat2_host_screen::secrets::{LoginDelivery, SecretRef, SecretRequestError, U
 const PRE_TYPE_REFUSAL_CODES: &[&str] = &[
     "type_secret_host_only",
     "hard_denied_app",
+    "computer_denylist_refused",
     "secure_input_active",
     "type_secret_refused",
     "stale_element_token",
@@ -352,7 +353,7 @@ fn classify_type_secret_reply(envelope: &Value) -> StepOutcome {
                 "The computer use driver refused type_secret host authority verification.",
                 "Restart the computer use driver and try again.",
             ),
-            Some("hard_denied_app" | "app_excluded") => not_sent(
+            Some("hard_denied_app" | "app_excluded" | "computer_denylist_refused") => not_sent(
                 "app_excluded",
                 "This application is excluded from secret fill by privacy policy.",
                 "Ask the user to enter credentials in excluded apps directly.",
@@ -835,5 +836,72 @@ impl CuaAppEngine {
             effect: Effect::Started,
             image: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_type_secret_reply_handles_computer_denylist_refused_and_hard_denied_app() {
+        // Exact #418 envelope: dispatched: false, no `effect` field.
+        let denylist_418 = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "code": "computer_denylist_refused",
+                    "operation": "type_secret",
+                    "matched_rule": "1password",
+                    "effect_started": false,
+                    "dispatched": false
+                }
+            }
+        });
+        match classify_type_secret_reply(&denylist_418) {
+            StepOutcome::RefusedNotSent(err) => {
+                assert_eq!(err.code(), "app_excluded");
+                assert!(err.nothing_sent());
+            }
+            _ => panic!("expected RefusedNotSent(app_excluded) for #418 denylist envelope"),
+        }
+
+        // Pre-type refusal via effect: "refused" without explicit dispatched field.
+        for code in ["computer_denylist_refused", "hard_denied_app"] {
+            let envelope = json!({
+                "status": "settled",
+                "result": {
+                    "isError": true,
+                    "structuredContent": {
+                        "code": code,
+                        "effect": "refused"
+                    }
+                }
+            });
+            match classify_type_secret_reply(&envelope) {
+                StepOutcome::RefusedNotSent(err) => {
+                    assert_eq!(err.code(), "app_excluded", "{code}");
+                    assert!(err.nothing_sent(), "{code}");
+                }
+                _ => panic!("expected RefusedNotSent(app_excluded) for {code}"),
+            }
+        }
+
+        // If dispatched: true is reported, fail closed (spend ref, never refund).
+        let already_dispatched = json!({
+            "status": "settled",
+            "result": {
+                "isError": true,
+                "structuredContent": {
+                    "code": "computer_denylist_refused",
+                    "dispatched": true
+                }
+            }
+        });
+        assert!(matches!(
+            classify_type_secret_reply(&already_dispatched),
+            StepOutcome::Uncertain(_)
+        ));
     }
 }

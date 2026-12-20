@@ -9,6 +9,22 @@ import UIKit
 @MainActor
 final class GoatBotRouteState {
     var isHomePresented = false
+    /// A Settings page asked for from Home, pushed over the chat once the sheet has gone so Back returns to this bot
+    /// (RN settingsOnDismiss, GoatBotScreen.tsx:705-720).
+    var settingsOnDismiss: GoatRoute?
+
+    /// Closes Home and keeps the page for when the sheet has gone.
+    func openSettingsOverChat(_ page: GoatRoute) {
+        settingsOnDismiss = page
+        isHomePresented = false
+    }
+
+    /// RN sheetGone: pushes the page Home asked for, once.
+    func homeDismissed(navigator: GoatNavigator?) {
+        guard let page = settingsOnDismiss else { return }
+        settingsOnDismiss = nil
+        navigator?.navigate(page)
+    }
 }
 
 /// The `GoatBot` route (RN `Stack.tsx` GoatBot, pushed from BotsTabScreen.tsx:495-510): GoatBotChatView on the
@@ -89,7 +105,7 @@ public struct GoatBotRouteScreen: View {
         state: GoatBotRouteState,
         openURL: @escaping @MainActor (URL) -> Void
     ) -> GoatBotFullNavigation {
-        GoatBotFullNavigation(
+        var navigation = GoatBotFullNavigation(
             openArtifact: { [weak workspace] artifact in
                 // RN opens nothing without the chat's machine (environmentId === null).
                 guard let workspace, workspace.navigator.canOpen(.artifactViewer),
@@ -113,8 +129,23 @@ public struct GoatBotRouteScreen: View {
                       let route = GoatRoute.settingsPageRoute(.settingsChannels) else { return }
                 _ = navigator.openSettings(route)
             },
-            channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false }
+            channelsAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsChannels) ?? false },
+            // R16-15: Edit closes Home and pushes Scheduled tasks over the chat (GoatBotScreen.tsx:1042-1049).
+            openScheduledTasks: { [weak workspace, weak state] in
+                guard let workspace, let state, workspace.navigator.canOpen(.settingsScheduledTasks),
+                      let page = GoatRoute.settingsPageRoute(.settingsScheduledTasks) else { return }
+                state.openSettingsOverChat(page)
+            },
+            scheduledTasksAvailable: { [weak workspace] in workspace?.navigator.canOpen(.settingsScheduledTasks) ?? false }
         )
+        navigation.fileOpener = { [weak workspace] ref in
+            guard let navigator = workspace?.navigator, navigator.canOpen(.threadFile) else { return nil }
+            return { [weak navigator] path, line in
+                guard let navigator, navigator.canOpen(.threadFile) else { return }
+                navigator.navigate(.threadFile(GoatFilesContext(ref), path: path, line: line))
+            }
+        }
+        return navigation
     }
 
     /// The machine an artifact opens on: its machine id (its own, or the chat's). A name is never identity: machines can
@@ -158,7 +189,9 @@ public struct GoatBotRouteScreen: View {
             .onChange(of: workspace.snapshot) { _, snapshot in
                 viewModel.triggerSources = Self.triggerSources(snapshot)
             }
-            .sheet(isPresented: $state.isHomePresented) {
+            .sheet(isPresented: $state.isHomePresented, onDismiss: { [weak workspace] in
+                state.homeDismissed(navigator: workspace?.navigator)
+            }) {
                 NavigationStack {
                     GoatBotRoutinesAndApprovalsView(viewModel: viewModel)
                         .navigationTitle(viewModel.bot?.name ?? "")

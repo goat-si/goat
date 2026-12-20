@@ -3,6 +3,7 @@ import Foundation
 extension PreviewGoatCoreClient {
     public func runPullRequestAction(target: GoatPullRequestTarget, action: PullRequestMutationAction) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else {
@@ -49,6 +50,7 @@ extension PreviewGoatCoreClient {
 
     public func updatePullRequest(target: GoatPullRequestTarget, update: PullRequestFieldUpdate) async throws -> PullRequestDetailRecord {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else {
@@ -82,6 +84,7 @@ extension PreviewGoatCoreClient {
 
     public func submitPullRequestReview(target: GoatPullRequestTarget, submission: PRReviewSubmission) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             var activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
@@ -118,6 +121,7 @@ extension PreviewGoatCoreClient {
 
     public func postPullRequestComment(target: GoatPullRequestTarget, body: String) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
@@ -140,6 +144,7 @@ extension PreviewGoatCoreClient {
 
     public func updatePullRequestComment(target: GoatPullRequestTarget, commentID: String, kind: PullRequestCommentKind, body: String) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
@@ -168,6 +173,7 @@ extension PreviewGoatCoreClient {
 
     public func replyToPullRequestThread(target: GoatPullRequestTarget, threadID: String, body: String) async throws -> ReviewThreadComment {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             prV2State.nextIDCounter += 1
@@ -194,6 +200,7 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestThreadResolution(target: GoatPullRequestTarget, threadID: String, resolved: Bool) async throws -> ReviewThread {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return try lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             let activity = prV2State.activitiesByKey[key] ?? PullRequestActivityRecord()
@@ -219,6 +226,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestThreadComments(target: GoatPullRequestTarget, threadID: String, cursor: String) async throws -> PullRequestThreadCommentsPage {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return PullRequestThreadCommentsPage(
             comments: [
                 ReviewThreadComment(id: "extra-1", authorLogin: "alex", body: "Verified with the concurrency stress test.", createdAtMs: 1_766_050_000_000),
@@ -230,6 +238,7 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestReaction(target: GoatPullRequestTarget, subjectID: String?, content: PullRequestReactionKind, reacted: Bool) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             func toggled(_ list: [PullRequestReactionSummary]) -> [PullRequestReactionSummary] {
                 var next = list
@@ -256,6 +265,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestLabelCandidates(target: GoatPullRequestTarget) async throws -> PullRequestLabelCandidatesResult {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             let applied = Set(prV2State.detailsByKey[key]?.entry.labels.map(\.name) ?? [])
@@ -268,6 +278,7 @@ extension PreviewGoatCoreClient {
 
     public func setPullRequestLabels(target: GoatPullRequestTarget, labels: [String], applied: Bool) async throws -> [PullRequestLabelItem] {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else { return [] }
@@ -306,6 +317,7 @@ extension PreviewGoatCoreClient {
 
     public func loadPullRequestReviewerCandidates(target: GoatPullRequestTarget, query: String?) async throws -> PullRequestReviewerCandidatesResult {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         return lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             let needle = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
@@ -319,6 +331,7 @@ extension PreviewGoatCoreClient {
 
     public func requestPullRequestReviewers(target: GoatPullRequestTarget, reviewers: [PullRequestReviewerInput], requested: Bool) async throws {
         try checkForcedError()
+        try verifyPreviewExpectedAccount(for: target)
         lock.withLock {
             let key = prV2State.canonicalKey(for: target)
             guard let detail = prV2State.detailsByKey[key] else { return }
