@@ -269,13 +269,36 @@ extension LiveGoatCoreClient {
 
     public func loadTerminalSnapshot(threadID: String?) async throws -> TerminalSnapshot {
         if let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
-            let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": rawThreadID])
-            let raw = try await performCanonicalRPC(environmentID: envID, method: "terminal_list", paramsJSON: params, clientRequestID: UUID().uuidString)
+            let target = try resolveTerminalRouteTarget(
+                explicitEnvironmentID: nil,
+                scopedOrRawThreadID: threadID
+            )
+            var payload: [String: Any] = ["threadId": target.wireThreadID]
+            if let remoteMachine = target.remoteMachine {
+                payload["machine"] = remoteMachine.wireObject
+            }
+            let params = LiveGoatCoreClientProjections.encodeJSON(payload)
+            let raw = try await performCanonicalRPC(
+                environmentID: target.transportEnvironmentID,
+                method: "terminal_list",
+                paramsJSON: params,
+                clientRequestID: UUID().uuidString
+            )
             let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
             let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
-            let sessions = rawSessions.compactMap { Self.projectTerminalSession($0, envID: envID, threadID: rawThreadID) }
-            reconcileTerminalSessions(environmentID: envID, rawThreadID: rawThreadID, sessions: sessions)
+            let stored = rawSessions.compactMap { projectStoredTerminalSession($0, target: target) }
+            frames.botSettings.terminalSessions.reconcile(
+                transportEnvironmentID: target.transportEnvironmentID,
+                remoteNodeID: target.remoteMachine?.nodeID,
+                wireThreadID: target.wireThreadID,
+                entries: stored
+            )
+            let sessions = stored.map(\.item)
+            reconcileTerminalSessions(
+                environmentID: target.transportEnvironmentID,
+                rawThreadID: target.fullThreadID,
+                sessions: sessions
+            )
             return TerminalSnapshot(
                 revision: LiveGoatCoreClientProjections.uint64Value(root?["revision"]) ?? 1,
                 activeSessionID: sessions.first?.sessionID,
@@ -287,7 +310,9 @@ extension LiveGoatCoreClient {
         // so connecting 19+ machines never floods `rpc_pending_requests` with hundreds of `terminal_list` RPCs.
         let connectedEnvs = connectedEnvironmentIDs()
         guard !connectedEnvs.isEmpty else {
-            let cached = allCachedTerminalSessions()
+            let pairedSet = lock.withLock { Set(pairedMachines.keys) }
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { pairedSet.contains($0.environmentID) }
             return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
         }
 
@@ -303,24 +328,33 @@ extension LiveGoatCoreClient {
         }
         guard shouldScan else {
             let connectedSet = Set(connectedEnvs)
-            let cached = allCachedTerminalSessions().filter { connectedSet.contains($0.environmentID) }
+            let cached = frames.botSettings.terminalSessions.allItems()
+                .filter { connectedSet.contains($0.environmentID) }
+                .sorted { lhs, rhs in
+                    if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
+                    return lhs.sessionID < rhs.sessionID
+                }
             return TerminalSnapshot(revision: 1, activeSessionID: cached.first?.sessionID, sessions: cached)
         }
         defer {
             lock.withLock { terminalRosterScanInFlight = false }
         }
 
-        var targets: [(envID: String, rawThreadID: String)] = []
+        var targets: [LiveTerminalRouteTarget] = []
         var seenTargets = Set<String>()
         let maxTotalTargets = 12
-        let cachedSessions = allCachedTerminalSessions()
-        for session in cachedSessions where connectedEnvs.contains(session.environmentID) {
+        let storedEntries = frames.botSettings.terminalSessions.allEntries()
+        for entry in storedEntries where connectedEnvs.contains(entry.transportEnvironmentID) {
             guard targets.count < maxTotalTargets else { break }
-            let raw = HostScopedThreadID.rawThreadID(from: session.threadID)
-            guard !raw.isEmpty else { continue }
-            let key = "\(session.environmentID)::\(raw)"
+            guard !entry.wireThreadID.isEmpty else { continue }
+            let key = "\(entry.transportEnvironmentID)::\(entry.remoteMachine?.nodeID ?? "")::\(entry.wireThreadID)"
             if seenTargets.insert(key).inserted {
-                targets.append((envID: session.environmentID, rawThreadID: raw))
+                targets.append(LiveTerminalRouteTarget(
+                    transportEnvironmentID: entry.transportEnvironmentID,
+                    wireThreadID: entry.wireThreadID,
+                    fullThreadID: entry.fullThreadID,
+                    remoteMachine: entry.remoteMachine
+                ))
             }
         }
         let activeEnv = lock.withLock { activeMachineID }
@@ -342,55 +376,71 @@ extension LiveGoatCoreClient {
                 }
             for thread in envThreads {
                 guard countForEnv < capForEnv, targets.count < maxTotalTargets else { break }
-                let raw = HostScopedThreadID.rawThreadID(from: thread.id)
-                guard !raw.isEmpty else { continue }
-                let key = "\(envID)::\(raw)"
+                guard let resolved = try? resolveTerminalRouteTarget(
+                    explicitEnvironmentID: envID,
+                    scopedOrRawThreadID: thread.id
+                ), !resolved.wireThreadID.isEmpty else { continue }
+                let key = "\(resolved.transportEnvironmentID)::\(resolved.remoteMachine?.nodeID ?? "")::\(resolved.wireThreadID)"
                 if seenTargets.insert(key).inserted {
-                    targets.append((envID: envID, rawThreadID: raw))
+                    targets.append(resolved)
                     countForEnv += 1
                 }
             }
         }
 
         let maxConcurrentRPCs = 2
-        await withTaskGroup(of: (String, String, [TerminalSessionItem]?).self) { group in
+        await withTaskGroup(of: (LiveTerminalRouteTarget, [LiveStoredTerminalSession]?).self) { group in
             var nextIndex = 0
             func enqueueNext() {
                 guard nextIndex < targets.count else { return }
                 let target = targets[nextIndex]
                 nextIndex += 1
                 group.addTask {
-                    let params = LiveGoatCoreClientProjections.encodeJSON(["threadId": target.rawThreadID])
+                    var payload: [String: Any] = ["threadId": target.wireThreadID]
+                    if let remoteMachine = target.remoteMachine {
+                        payload["machine"] = remoteMachine.wireObject
+                    }
+                    let params = LiveGoatCoreClientProjections.encodeJSON(payload)
                     guard let raw = try? await self.performCanonicalRPC(
-                        environmentID: target.envID,
+                        environmentID: target.transportEnvironmentID,
                         method: "terminal_list",
                         paramsJSON: params,
                         clientRequestID: UUID().uuidString,
                         timeoutMs: 3_000
                     ) else {
-                        return (target.envID, target.rawThreadID, nil)
+                        return (target, nil)
                     }
                     let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
                     let rawSessions = (root?["terminals"] as? [[String: Any]]) ?? (root?["sessions"] as? [[String: Any]]) ?? []
                     let projected = rawSessions.compactMap {
-                        Self.projectTerminalSession($0, envID: target.envID, threadID: target.rawThreadID)
+                        self.projectStoredTerminalSession($0, target: target)
                     }
-                    return (target.envID, target.rawThreadID, projected)
+                    return (target, projected)
                 }
             }
             for _ in 0..<min(maxConcurrentRPCs, targets.count) {
                 enqueueNext()
             }
-            for await (envID, rawThreadID, projected) in group {
+            for await (target, projected) in group {
                 if let projected {
-                    reconcileTerminalSessions(environmentID: envID, rawThreadID: rawThreadID, sessions: projected)
+                    frames.botSettings.terminalSessions.reconcile(
+                        transportEnvironmentID: target.transportEnvironmentID,
+                        remoteNodeID: target.remoteMachine?.nodeID,
+                        wireThreadID: target.wireThreadID,
+                        entries: projected
+                    )
+                    reconcileTerminalSessions(
+                        environmentID: target.transportEnvironmentID,
+                        rawThreadID: target.fullThreadID,
+                        sessions: projected.map(\.item)
+                    )
                 }
                 enqueueNext()
             }
         }
 
         let connectedSet = Set(connectedEnvs)
-        let merged = allCachedTerminalSessions()
+        let merged = frames.botSettings.terminalSessions.allItems()
             .filter { connectedSet.contains($0.environmentID) }
             .sorted { lhs, rhs in
                 if lhs.environmentID != rhs.environmentID { return lhs.environmentID < rhs.environmentID }
@@ -404,68 +454,98 @@ extension LiveGoatCoreClient {
     }
 
     public func selectTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
-        let envID = try resolveEnvironmentID(explicit: cachedTerminalSession(id: sessionID)?.environmentID)
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let envID = target.transportEnvironmentID
         let socketID = try requireAttachedSocket(for: envID)
-        let params = LiveGoatCoreClientProjections.encodeJSON([
-            "terminalId": sessionID,
-            "cols": 80,
-            "rows": 24,
-        ])
+        var paramsObj: [String: Any] = [
+            "terminalId": target.rawTerminalID,
+            "cols": target.existing?.item.dimensions.cols ?? 80,
+            "rows": target.existing?.item.dimensions.rows ?? 24,
+        ]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            paramsObj["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            paramsObj["machine"] = remoteMachine.wireObject
+        }
         try? bridge.subscribeTopic(
             socketID: socketID,
             environmentID: envID,
             topic: "subscribe_terminal",
-            paramsJSON: params,
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(paramsObj),
             cursor: nil
         )
-        let sessions = allCachedTerminalSessions()
-        return TerminalSnapshot(revision: 1, activeSessionID: sessionID, sessions: sessions)
+        let sessions = frames.botSettings.terminalSessions.allItems()
+        return TerminalSnapshot(
+            revision: 1,
+            activeSessionID: target.existing?.item.sessionID ?? sessionID,
+            sessions: sessions.isEmpty ? allCachedTerminalSessions() : sessions
+        )
     }
 
     public func createTerminalSession(threadID: String?, cwd: String?, title: String?) async throws -> TerminalSessionItem {
-        let (envID, rawThreadID) = try resolveEnvironmentAndThread(scopedOrRawThreadID: threadID)
+        let target = try resolveTerminalRouteTarget(
+            explicitEnvironmentID: nil,
+            scopedOrRawThreadID: threadID
+        )
         var payload: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.wireThreadID,
             "cols": 80,
             "rows": 24,
         ]
         if let cwd, !cwd.isEmpty { payload["cwd"] = cwd }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: envID,
+            environmentID: target.transportEnvironmentID,
             method: "terminal_open",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
         let obj = (root["terminal"] as? [String: Any]) ?? root
-        let item = Self.projectTerminalSession(obj, envID: envID, threadID: rawThreadID)
-            ?? TerminalSessionItem(
-                sessionID: (obj["terminalId"] as? String) ?? UUID().uuidString,
-                environmentID: envID,
-                threadID: rawThreadID,
-                cwd: cwd ?? ".",
-                status: .running,
-                metadata: TerminalMetadata(title: title ?? "Terminal", scrollbackLines: 0)
-            )
-        rememberTerminalSessions([item])
+        guard let stored = projectStoredTerminalSession(
+            obj,
+            target: target,
+            fallbackID: UUID().uuidString,
+            fallbackCwd: cwd,
+            fallbackTitle: title ?? "Terminal"
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a terminal summary.")
+        }
+        frames.botSettings.terminalSessions.upsert(stored)
+        rememberTerminalSessions([stored.item])
         notifyTerminalsChanged()
-        return item
+        return stored.item
     }
 
     /// Fire-and-forget per `client_frame_forge_search.rs:701` (`terminal_input` has no `reqId`/response).
+    /// Splits large pastes into bounded `<= 65,536` UTF-16 code unit frames (`limits.rs:251`, P2-8).
     public func sendTerminalInput(sessionID: String, input: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let frame = LiveGoatCoreClientProjections.encodeJSON([
-            "type": "terminal_input",
-            "terminalId": sessionID,
-            "data": input,
-        ])
-        try sendFireAndForgetFrame(environmentID: envID, frameJSON: frame)
-        return existing ?? TerminalSessionItem(
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let chunks = LiveTerminalSessionID.splitInputUTF16(input)
+        for chunk in chunks {
+            var frameObj: [String: Any] = [
+                "type": "terminal_input",
+                "terminalId": target.rawTerminalID,
+                "data": chunk,
+            ]
+            if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+                frameObj["threadId"] = wireThreadID
+            }
+            if let remoteMachine = target.remoteMachine {
+                frameObj["machine"] = remoteMachine.wireObject
+            }
+            try sendFireAndForgetFrame(
+                environmentID: target.transportEnvironmentID,
+                frameJSON: LiveGoatCoreClientProjections.encodeJSON(frameObj)
+            )
+        }
+        return target.existing?.item ?? TerminalSessionItem(
             sessionID: sessionID,
-            environmentID: envID,
-            threadID: "",
+            environmentID: target.transportEnvironmentID,
+            threadID: target.fullThreadID,
             cwd: ".",
             status: .running,
             metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0)
@@ -473,31 +553,128 @@ extension LiveGoatCoreClient {
     }
 
     public func clearTerminalScrollback(sessionID: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_clear", paramsJSON: params, clientRequestID: UUID().uuidString)
-        return existing ?? TerminalSessionItem(sessionID: sessionID, environmentID: envID, threadID: "", cwd: ".", status: .running, metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0))
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        var payload: [String: Any] = ["terminalId": target.rawTerminalID]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_clear",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        return target.existing?.item ?? TerminalSessionItem(
+            sessionID: sessionID,
+            environmentID: target.transportEnvironmentID,
+            threadID: target.fullThreadID,
+            cwd: ".",
+            status: .running,
+            metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0)
+        )
     }
 
     public func reconnectTerminalSession(sessionID: String) async throws -> TerminalSessionItem {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID, "cols": existing?.dimensions.cols ?? 80, "rows": existing?.dimensions.rows ?? 24])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_restart", paramsJSON: params, clientRequestID: UUID().uuidString)
-        updateCachedTerminalStatus(environmentID: envID, sessionID: sessionID, status: .running, exitCode: nil)
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        let existingItem = target.existing?.item
+        var payload: [String: Any] = [
+            "terminalId": target.rawTerminalID,
+            "cols": existingItem?.dimensions.cols ?? 80,
+            "rows": existingItem?.dimensions.rows ?? 24,
+        ]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        let raw = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_restart",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        // P0-14: `herdr-core` never reuses a terminal ID; `terminal_restart` returns a brand new
+        // `CommandValue.terminal` (`client_frame_threads_git.rs:502-506`, `terminalMethods.ts:731-759`).
+        let root = LiveGoatCoreClientProjections.parseJSONObject(raw) ?? [:]
+        let termObj = (root["terminal"] as? [String: Any]) ?? root
+        let routeTarget = LiveTerminalRouteTarget(
+            transportEnvironmentID: target.transportEnvironmentID,
+            wireThreadID: target.wireThreadID ?? "",
+            fullThreadID: target.fullThreadID,
+            remoteMachine: target.remoteMachine
+        )
+        let nextGen = (existingItem?.reconnectGeneration ?? 1) &+ 1
+        guard let restartedStored = projectStoredTerminalSession(
+            termObj,
+            target: routeTarget,
+            fallbackID: nil,
+            fallbackCwd: existingItem?.cwd,
+            fallbackTitle: existingItem?.metadata.title,
+            reconnectGeneration: nextGen
+        ) else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a restarted terminal summary.")
+        }
+
+        // Forget cursors for both the old and newly-created terminal IDs.
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: restartedStored.rawTerminalID
+        )
+
+        if let oldStored = target.existing {
+            frames.botSettings.terminalSessions.replace(
+                oldCompositeKey: oldStored.compositeKey,
+                with: restartedStored
+            )
+            removeCachedTerminalSession(id: oldStored.item.sessionID)
+        } else {
+            frames.botSettings.terminalSessions.upsert(restartedStored)
+            removeCachedTerminalSession(id: sessionID)
+        }
+        rememberTerminalSessions([restartedStored.item])
         notifyTerminalsChanged()
-        return cachedTerminalSession(id: sessionID) ?? existing ?? TerminalSessionItem(sessionID: sessionID, environmentID: envID, threadID: "", cwd: ".", status: .running, metadata: TerminalMetadata(title: "Terminal", scrollbackLines: 0))
+        return restartedStored.item
     }
 
     public func closeTerminalSession(sessionID: String) async throws -> TerminalSnapshot {
-        let existing = cachedTerminalSession(id: sessionID)
-        let envID = try resolveEnvironmentID(explicit: existing?.environmentID)
-        let params = LiveGoatCoreClientProjections.encodeJSON(["terminalId": sessionID])
-        _ = try await performCanonicalRPC(environmentID: envID, method: "terminal_close", paramsJSON: params, clientRequestID: UUID().uuidString)
-        removeCachedTerminalSession(id: sessionID)
+        let target = try resolveStoredTerminalTarget(sessionID: sessionID)
+        var payload: [String: Any] = ["terminalId": target.rawTerminalID]
+        if let wireThreadID = target.wireThreadID, !wireThreadID.isEmpty {
+            payload["threadId"] = wireThreadID
+        }
+        if let remoteMachine = target.remoteMachine {
+            payload["machine"] = remoteMachine.wireObject
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "terminal_close",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: UUID().uuidString
+        )
+        let oldKey = target.existing?.compositeKey ?? LiveTerminalSessionID.compositeKey(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        frames.botSettings.terminalSessions.remove(compositeKey: oldKey)
+        frames.botSettings.terminalOutput.forgetCursor(
+            environmentID: target.transportEnvironmentID,
+            remoteNodeID: target.remoteMachine?.nodeID,
+            rawTerminalID: target.rawTerminalID
+        )
+        removeCachedTerminalSession(id: target.existing?.item.sessionID ?? sessionID)
         notifyTerminalsChanged()
-        let remaining = allCachedTerminalSessions()
+        let remaining = frames.botSettings.terminalSessions.allItems()
         return TerminalSnapshot(revision: 1, activeSessionID: remaining.first?.sessionID, sessions: remaining)
     }
 
@@ -650,49 +827,6 @@ extension LiveGoatCoreClient {
         case .staged: return "staged"
         case .branchBase: return "branch"
         }
-    }
-
-    private static func projectTerminalSession(
-        _ dict: [String: Any],
-        envID: String,
-        threadID: String
-    ) -> TerminalSessionItem? {
-        guard let id = (dict["terminalId"] as? String) ?? (dict["id"] as? String), !id.isEmpty else {
-            return nil
-        }
-        let statusRaw = (dict["status"] as? String)?.lowercased()
-        let status: TerminalStatus
-        if statusRaw == "error" {
-            status = .error
-        } else if let live = dict["live"] as? Bool {
-            if !live {
-                status = .exited
-            } else if let statusRaw, let parsed = TerminalStatus(rawValue: statusRaw) {
-                status = parsed
-            } else {
-                status = .running
-            }
-        } else if let statusRaw, let parsed = TerminalStatus(rawValue: statusRaw) {
-            status = parsed
-        } else {
-            status = .running
-        }
-        return TerminalSessionItem(
-            sessionID: id,
-            environmentID: envID,
-            threadID: (dict["threadId"] as? String) ?? threadID,
-            cwd: (dict["cwd"] as? String) ?? ".",
-            status: status,
-            exitCode: dict["exitCode"] as? Int,
-            dimensions: TerminalDimensions(
-                cols: (dict["cols"] as? Int) ?? 80,
-                rows: (dict["rows"] as? Int) ?? 24
-            ),
-            metadata: TerminalMetadata(
-                title: (dict["title"] as? String) ?? "Terminal",
-                scrollbackLines: (dict["scrollbackLines"] as? Int) ?? 0
-            )
-        )
     }
 
     private static func projectPrSummary(_ dict: [String: Any]) -> PrSummaryItem? {
