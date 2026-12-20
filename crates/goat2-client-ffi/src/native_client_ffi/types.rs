@@ -84,6 +84,11 @@ pub struct FfiNativeClientConfig {
     pub conversation_cache: ConversationCacheConfig,
     pub shell_cache: CacheShellConfig,
     pub pen_transport: PenTransportConfig,
+    /// Optional path to the persistent Pen direct-hint cache file (`goat-pen-direct-addrs.json`).
+    /// When provided (or set on `pen_transport.direct_hints_path`), `NativeClientHandle` opens the
+    /// shared `PenDirectHintCache` and wires it into both Pen transport and HTTP media.
+    #[uniffi(default = None)]
+    pub direct_hints_path: Option<String>,
 }
 
 /// Translate a logical M1-H2 domain RPC method onto the exact `goat2-contracts::ClientFrame` tag.
@@ -102,6 +107,7 @@ pub fn default_native_client_config(conversations_db_path: String) -> FfiNativeC
         conversation_cache: default_conversation_cache_config(),
         shell_cache: default_cache_shell_config(),
         pen_transport: default_pen_transport_config(),
+        direct_hints_path: None,
     }
 }
 
