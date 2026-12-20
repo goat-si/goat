@@ -45,8 +45,14 @@ internal class LiveGoatCoreClientRuntime(
     private val wakePending = AtomicBoolean(false)
     private val socketGenerationCounter = AtomicLong(1L)
 
-    @Volatile
-    var activeEnvironmentId: String? = null
+    private val _activeEnvironmentFlow = MutableStateFlow<String?>(null)
+    val activeEnvironmentFlow: kotlinx.coroutines.flow.StateFlow<String?> = _activeEnvironmentFlow
+
+    var activeEnvironmentId: String?
+        get() = _activeEnvironmentFlow.value
+        set(value) {
+            _activeEnvironmentFlow.value = value
+        }
 
     private val attachedSockets = ConcurrentHashMap<String, AttachedSocket>()
     private val dialLocks = ConcurrentHashMap<String, Any>()
@@ -57,7 +63,12 @@ internal class LiveGoatCoreClientRuntime(
     private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
     private val subscribedThreads = ConcurrentHashMap.newKeySet<String>()
     private val latestSeqByThread = ConcurrentHashMap<String, Long>()
+    private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     private val lastRefusalReasonByEnv = ConcurrentHashMap<String, String>()
+    private val lastInboundFrameMsByEnv = ConcurrentHashMap<String, Long>()
+    private val pageSubCounter = AtomicLong(1L)
+    private val zombieProbeCounter = AtomicLong(1L)
+    @Volatile private var wasBackgrounded = false
 
     internal val reconnect = LiveGoatCoreClientReconnect(
         scope = scope,
@@ -94,6 +105,7 @@ internal class LiveGoatCoreClientRuntime(
         threadFlows = threadFlows,
         streamingDeltaFlows = streamingDeltaFlows,
         latestSeqByThread = latestSeqByThread,
+        oldestLoadedSeqByThread = oldestLoadedSeqByThread,
         frames = frames,
         isConnected = ::isConnected,
         activeEnvironmentIdProvider = { activeEnvironmentId },
@@ -105,6 +117,7 @@ internal class LiveGoatCoreClientRuntime(
     init {
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
+                lastInboundFrameMsByEnv[envId] = clockMs()
                 frames.handleInboundFrame(envId, socketId, rawJson)
                 onAlertFrame?.invoke(envId, rawJson)
             }
@@ -150,15 +163,164 @@ internal class LiveGoatCoreClientRuntime(
     fun latestSeqForThread(scopedThreadId: String): Long =
         latestSeqByThread[scopedThreadId]?.coerceAtLeast(1L) ?: 1L
 
+    fun oldestLoadedSeqForThread(scopedThreadId: String): Long? =
+        oldestLoadedSeqByThread[scopedThreadId]?.takeIf { it > 0L }
+
+    fun recordOldestLoadedSeq(scopedThreadId: String, minSeq: Long) {
+        if (minSeq > 0L) {
+            oldestLoadedSeqByThread.merge(scopedThreadId, minSeq, ::minOf)
+        }
+    }
+
+    fun pairedHostIds(): Set<String> = allHostsProvider().mapTo(HashSet()) { it.environmentId }
+
+    /**
+     * Resolves the connected transport hub environment and optional remote `MachineRef` wire target
+     * for local vs fleet-relayed RPCs (`resolve_request`, `answer_secret_request`, `handoff_take_over`,
+     * `mark_read`, `memory_*`). Local directly-connected requests omit `machine`.
+     */
+    fun resolveTransportAndMachine(
+        targetEnvironmentId: String?,
+        remoteMachineNodeId: String? = null,
+        remoteMachineName: String? = null,
+    ): Pair<String?, JSONObject?> {
+        if (!remoteMachineNodeId.isNullOrBlank()) {
+            val transport = targetEnvironmentId?.takeIf { isConnected(it) }
+                ?: frames.fleetState.allMachines()
+                    .firstOrNull { it.nodeId == remoteMachineNodeId && isConnected(it.hubEnvironmentId) }
+                    ?.hubEnvironmentId
+                ?: activeEnvironmentId
+            val ref = machineRefJson(remoteMachineNodeId).apply {
+                remoteMachineName?.trim()?.takeIf { it.isNotEmpty() }?.let { put("name", it) }
+            }
+            return transport to ref
+        }
+        val target = targetEnvironmentId?.takeIf { it.isNotBlank() } ?: return activeEnvironmentId to null
+        if (isConnected(target)) return target to null
+        val peer = frames.fleetState.allMachines().firstOrNull { !it.isLocalHub && it.nodeId == target }
+        if (peer != null && isConnected(peer.hubEnvironmentId)) {
+            val ref = machineRefJson(peer.nodeId).put("name", peer.name)
+            return peer.hubEnvironmentId to ref
+        }
+        return target to null
+    }
+
+    fun markBackgrounded() {
+        wasBackgrounded = true
+    }
+
+    /**
+     * Probes currently attached sockets on foreground return after backgrounding so half-open/zombie
+     * sockets that died during OS Doze/sleep are closed and immediately redialed instead of hanging.
+     */
+    fun probeConnectedSocketsOnForeground(probeTimeoutMs: Long = DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS) {
+        if (!wasBackgrounded) return
+        wasBackgrounded = false
+        val snapshot = attachedSockets.entries.toList()
+        if (snapshot.isEmpty()) return
+        for ((envId, attached) in snapshot) {
+            val baselineInboundMs = lastInboundFrameMsByEnv[envId] ?: 0L
+            val probeSeq = zombieProbeCounter.getAndIncrement()
+            val probeScope = "probe:fg:${attached.socketId}:$probeSeq"
+            val sent = subscribeOnHost(
+                scopeId = probeScope,
+                environmentId = envId,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS,
+                params = null,
+            )
+            if (!sent) {
+                teardownZombieSocket(envId, attached, "zombie_probe_send_failed")
+                continue
+            }
+            scope.launch {
+                kotlinx.coroutines.delay(probeTimeoutMs)
+                if (attachedSockets[envId] != attached) return@launch
+                val latestInbound = lastInboundFrameMsByEnv[envId] ?: 0L
+                if (latestInbound <= baselineInboundMs) {
+                    GoatCoreLog.w("Foreground zombie socket detected env=$envId socket=${attached.socketId}; recycling")
+                    teardownZombieSocket(envId, attached, "zombie_probe_timeout")
+                } else {
+                    unsubscribeOnHost(envId, "sub-$probeScope")
+                }
+            }
+        }
+    }
+
+    private fun teardownZombieSocket(envId: String, attached: AttachedSocket, reason: String) {
+        synchronized(dialLock(envId)) {
+            if (attachedSockets[envId] != attached) return
+            runCatching { bridge.closePenSocket(attached.socketId, 1006, reason) }
+            handleTerminalSocketClose(
+                envId = envId,
+                socketId = attached.socketId,
+                attachmentEpoch = attached.attachmentEpoch,
+                closeCode = 1006,
+                explicitRefusalReason = null,
+            )
+        }
+        reconnect.retryOfflineHostsImmediately(reason)
+    }
+
+    fun loadNextCardPage(environmentId: String? = null, projectKey: String? = null): Boolean {
+        val nextPage = frames.cardPagesFor(environmentId, projectKey)
+            .firstOrNull { it.remaining > 0 && !it.before.isNullOrBlank() }
+        if (nextPage != null) {
+            val subSeq = pageSubCounter.getAndIncrement()
+            val pageObj = JSONObject()
+                .put("kind", "next")
+                .put("projectId", nextPage.projectId ?: JSONObject.NULL)
+                .put("before", nextPage.before ?: JSONObject.NULL)
+                .apply {
+                    nextPage.nodeId?.takeIf { it.isNotBlank() }?.let { put("nodeId", it) }
+                }
+            val params = JSONObject()
+                .put("includeRemote", true)
+                .put("projectPage", pageObj)
+            return subscribeOnHost(
+                scopeId = "ws:cards:page:$subSeq",
+                environmentId = nextPage.environmentId,
+                topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+                params = params,
+                cursor = null,
+            )
+        }
+        val attached = resolveAttachedSocket(environmentId) ?: return false
+        if (!frames.hostSupportsCapability(attached.environmentId, "fleet_thread_pages/1")) {
+            return false
+        }
+        val subSeq = pageSubCounter.getAndIncrement()
+        val listPage = JSONObject()
+            .put("kind", "list")
+            .put("limit", 50)
+        val params = JSONObject()
+            .put("includeRemote", true)
+            .put("projectPage", listPage)
+        return subscribeOnHost(
+            scopeId = "ws:cards:list:$subSeq",
+            environmentId = attached.environmentId,
+            topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS,
+            params = params,
+            cursor = null,
+        )
+    }
+
     fun ensureThreadSubscribed(scoped: HostScopedThreadId) {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
-        if (!attachedSockets.containsKey(scoped.environmentId)) return
+        val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId)
+        val targetEnv = transportEnv ?: return
+        if (!attachedSockets.containsKey(targetEnv)) return
         if (subscribedThreads.add(scoped.compositeId)) {
+            val savedCursor = frames.threadCursorFor(scoped.compositeId)
+            val params = JSONObject().apply {
+                put("threadId", scoped.threadId)
+                machineRef?.let { put("machine", it) }
+            }
             subscribeOnHost(
                 scopeId = "thread:${scoped.compositeId}",
-                environmentId = scoped.environmentId,
+                environmentId = targetEnv,
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD,
-                params = JSONObject().apply { put("threadId", scoped.threadId) },
+                params = params,
+                cursor = savedCursor,
             )
             scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
         }
@@ -214,6 +376,9 @@ internal class LiveGoatCoreClientRuntime(
                 )
             }
         }
+        val directOnly = host.direct.isNotEmpty() && host.relays.isEmpty()
+        val effectiveRelays = if (directOnly) emptyList() else host.relays.ifEmpty { fallbackRelays }
+        val effectiveFallbackRelays = if (directOnly) emptyList() else fallbackRelays
         try {
             bridge.openManagedSocket(
                 environmentId = host.environmentId,
@@ -224,8 +389,8 @@ internal class LiveGoatCoreClientRuntime(
                     remoteNoisePubB64 = host.remoteNoisePubB64,
                     localNoiseKeyB64 = identity.noiseKeyB64,
                     localSignKeyB64 = "",
-                    relays = host.relays.ifEmpty { fallbackRelays },
-                    fallbackRelays = fallbackRelays,
+                    relays = effectiveRelays,
+                    fallbackRelays = effectiveFallbackRelays,
                     direct = host.direct,
                     service = LiveGoatCoreClientPairing.PEN_SERVICE_NAME,
                     wsPath = LiveGoatCoreClientPairing.PEN_WS_PATH,
@@ -339,6 +504,7 @@ internal class LiveGoatCoreClientRuntime(
 
         val attached = AttachedSocket(envId, socketId, resolvedEpoch)
         attachedSockets[envId] = attached
+        lastInboundFrameMsByEnv[envId] = clockMs()
         if (activeEnvironmentId == null) activeEnvironmentId = envId
         val host = hostLookup(envId)
         val envName = host?.label ?: envId
@@ -386,7 +552,7 @@ internal class LiveGoatCoreClientRuntime(
             }
             return
         }
-        if (matchesActive && active != null) {
+        if (matchesActive) {
             attachedSockets.remove(envId, active)
             frames.botRoster.disconnect(envId, active.socketId)
             connectedSocketIdsByEnv.remove(envId, active.socketId)
@@ -454,18 +620,22 @@ internal class LiveGoatCoreClientRuntime(
         val id = attached.environmentId
         reportPresence(attached)
         frames.botRoster.connect(id, attached.socketId, hostLookup(id)?.label ?: id)
-        if (!subscribeOnHost("ws:cards:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, null)) {
+        val cardsParams = JSONObject().put("includeRemote", true)
+        val savedCardsCursor = frames.cardsCursorFor(id)
+        if (!subscribeOnHost("ws:cards:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_CARDS, cardsParams, cursor = savedCardsCursor)) {
             frames.botRoster.fail(id, attached.socketId)
         } else scope.launch {
             kotlinx.coroutines.delay(45_000)
             frames.botRoster.fail(id, attached.socketId)
         }
-        subscribeOnHost("ws:projects:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
-        subscribeOnHost("ws:providers:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
-        subscribeOnHost("ws:usage:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
-        subscribeOnHost("ws:inbox:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
-        subscribeOnHost("ws:fleet:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
-        subscribeOnHost("ws:status:${attached.environmentId}", attached.environmentId, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
+        subscribeOnHost("ws:projects:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROJECTS, null)
+        subscribeOnHost("ws:providers:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS, null)
+        subscribeOnHost("ws:usage:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_USAGE, null)
+        subscribeOnHost("ws:inbox:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_INBOX, null)
+        subscribeOnHost("ws:fleet:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET, null)
+        subscribeOnHost("ws:fleet_summary:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET_SUMMARY, null)
+        subscribeOnHost("ws:settings:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS, null)
+        subscribeOnHost("ws:status:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
         for (scopedKey in threadFlows.keys) {
             val parsed = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty())
             if (parsed.environmentId == attached.environmentId && parsed.threadId.isNotEmpty()) {
@@ -608,7 +778,13 @@ internal class LiveGoatCoreClientRuntime(
         return JSONObject().put("nodeId", safeNodeId).put("name", safeName)
     }
 
-    fun subscribeOnHost(scopeId: String, environmentId: String?, topic: String, params: JSONObject?): Boolean {
+    fun subscribeOnHost(
+        scopeId: String,
+        environmentId: String?,
+        topic: String,
+        params: JSONObject?,
+        cursor: String? = null,
+    ): Boolean {
         val attached = resolveAttachedSocket(environmentId) ?: return false
         return runCatching {
             bridge.subscribeStream(
@@ -618,7 +794,7 @@ internal class LiveGoatCoreClientRuntime(
                 attachmentEpoch = attached.attachmentEpoch,
                 topic = topic,
                 paramsJson = params?.toString(),
-                cursor = null,
+                cursor = cursor,
                 sendViaPen = true,
             )
             true
@@ -654,5 +830,6 @@ internal class LiveGoatCoreClientRuntime(
     companion object {
         private const val WS_CLOSE_REVOKED: Int = 4401
         private const val MAX_DRAIN_BATCHES_PER_PASS: Int = 64
+        const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
     }
 }

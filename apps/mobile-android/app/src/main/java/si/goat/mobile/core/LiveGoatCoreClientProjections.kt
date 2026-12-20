@@ -10,6 +10,8 @@ import java.util.TimeZone
 internal data class ParsedThreadPage(
     val items: List<ThreadFeedItem>,
     val maxSeq: Long,
+    val minSeq: Long = 0L,
+    val hasMore: Boolean = false,
     val runBoundaries: List<ThreadRunBoundary> = emptyList(),
     val sawRunLifecycle: Boolean = false,
     val hasOpenRun: Boolean = false,
@@ -210,17 +212,25 @@ internal object LiveGoatCoreClientProjections {
             .ifEmpty { itemId }
 
         val questionsArr = pendingObj?.optJSONArray("questions")
+        val parsedQuestions = parseInboxQuestions(questionsArr)
         val firstQuestion = questionsArr?.optJSONObject(0)
-        val firstQuestionId = firstQuestion?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
-        val hasApproval = pendingObj?.optJSONObject("approval") != null
+        val firstQuestionId = parsedQuestions.firstOrNull()?.id ?: firstQuestion?.optString("id", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val approvalObj = pendingObj?.optJSONObject("approval")
+        val hasApproval = approvalObj != null
+        val machineObj = obj.optJSONObject("machine")
+        val remoteMachineNodeId = machineObj?.optString("nodeId", "")?.trim()?.takeIf { it.isNotEmpty() }
+        val remoteMachineName = machineObj?.optString("name", "")?.trim()?.takeIf { it.isNotEmpty() }
 
         val kind = when {
-            rawKind == "approval" || hasApproval -> InboxItemKind.APPROVAL
-            rawKind == "question" || firstQuestion != null -> InboxItemKind.QUESTION
+            rawKind == "handoff" || rawKind == "secret" || rawKind == "signin" || rawKind == "resend" ->
+                InboxItemKind.DECISION
+            rawKind == "approval" || (rawKind.isEmpty() && hasApproval) -> InboxItemKind.APPROVAL
+            rawKind == "question" || (rawKind.isEmpty() && firstQuestion != null) -> InboxItemKind.QUESTION
             source == "decision" || rawKind == "decision" -> InboxItemKind.DECISION
-            else -> InboxItemKind.APPROVAL
+            else -> InboxItemKind.DECISION
         }
 
+        val optionConsequences = LinkedHashMap<String, String>()
         val options = buildList {
             val topOptions = obj.optJSONArray("options")
             if (topOptions != null) {
@@ -228,8 +238,17 @@ internal object LiveGoatCoreClientProjections {
                     val o = topOptions.optJSONObject(i) ?: continue
                     val id = o.optString("id", "").trim()
                     val label = o.optString("label", "").trim().ifEmpty { id }
-                    if (id.isNotEmpty() || label.isNotEmpty()) add(id.ifEmpty { label } to label)
+                    val cons = o.optString("consequence", "").trim()
+                    if (id.isNotEmpty() || label.isNotEmpty()) {
+                        val key = id.ifEmpty { label }
+                        add(key to label)
+                        if (cons.isNotEmpty()) optionConsequences[key] = cons
+                    }
                 }
+            }
+            if (isEmpty() && rawKind == "resend") {
+                add("resend" to "Resend")
+                add("dropped" to "Drop")
             }
             if (isEmpty()) {
                 val qOpts = firstQuestion?.optJSONArray("options")
@@ -244,22 +263,57 @@ internal object LiveGoatCoreClientProjections {
             }
         }
 
+        val approvalRequestKind = when (approvalObj?.optString("kind", "")?.lowercase()) {
+            "command" -> InboxApprovalRequestKind.COMMAND
+            "file-read" -> InboxApprovalRequestKind.FILE_READ
+            "file-change" -> InboxApprovalRequestKind.FILE_CHANGE
+            "mcp-elicitation" -> InboxApprovalRequestKind.MCP_ELICITATION
+            "permission" -> InboxApprovalRequestKind.PERMISSION
+            else -> null
+        }
+        val escalationObj = obj.optJSONObject("escalation")
+        val routing = InboxRouting(
+            parent = fromObj?.optString("parentThreadTitle", "")?.trim()?.takeIf { it.isNotEmpty() },
+            escalationBy = escalationObj?.optString("by", "")?.trim()?.takeIf { it.isNotEmpty() },
+            reason = escalationObj?.optString("reason", "")?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        val handoffObj = obj.optJSONObject("handoff") ?: pendingObj?.optJSONObject("handoff")
+        val handoffTargetKind = handoffObj?.optJSONObject("target")?.optString("kind", "")?.lowercase().orEmpty()
+        val handoffKind = when {
+            rawKind == "signin" -> InboxHandoffKind.PROVIDER
+            handoffTargetKind == "browser" -> InboxHandoffKind.BROWSER
+            handoffTargetKind == "desktop" -> InboxHandoffKind.COMPUTER_APPS
+            else -> InboxHandoffKind.STEP
+        }
+        val secretObj = obj.optJSONObject("secret") ?: pendingObj?.optJSONObject("secret")
+        val secretKind = when (secretObj?.optString("kind", "")?.lowercase()) {
+            "login" -> InboxSecretKind.LOGIN
+            "card" -> InboxSecretKind.CARD
+            else -> InboxSecretKind.SECRET
+        }
+        val responseCapability = if (obj.optBoolean("truncated", false)) {
+            InboxResponseCapability.OTHER
+        } else {
+            InboxResponseCapability.LIVE
+        }
+
         val title = obj.optString("title", "").trim().ifEmpty {
             fromObj?.optString("threadTitle", "").orEmpty().trim().ifEmpty { "Attention needed" }
         }
         val summary = obj.optString("context", "").trim().ifEmpty {
-            pendingObj?.optJSONObject("approval")?.optString("prompt", "").orEmpty().trim()
+            approvalObj?.optString("prompt", "").orEmpty().trim()
         }.ifEmpty {
             firstQuestion?.optString("question", "").orEmpty().trim()
         }.ifEmpty {
-            "Action required on $envName"
+            "Action required on ${remoteMachineName ?: envName}"
         }
         val updatedRaw = obj.optString("updatedAt", "").ifBlank { obj.optString("createdAt", "") }
         val tsMs = parseRfc3339Ms(updatedRaw) ?: nowMs
+        val targetEnvId = remoteMachineNodeId ?: environmentId
         val scopedThreadId = if (rawThreadId.isNotEmpty()) {
-            HostScopedThreadId.format(environmentId, rawThreadId)
+            HostScopedThreadId.format(targetEnvId, rawThreadId)
         } else {
-            HostScopedThreadId.format(environmentId, itemId)
+            HostScopedThreadId.format(targetEnvId, itemId)
         }
 
         val inboxItem = InboxItem(
@@ -267,7 +321,7 @@ internal object LiveGoatCoreClientProjections {
             threadId = scopedThreadId,
             title = title,
             summary = summary,
-            environmentName = envName,
+            environmentName = remoteMachineName ?: envName,
             kind = kind,
             createdRelativeLabel = formatRelativeTime(tsMs, nowMs),
             requiresAction = true,
@@ -280,10 +334,62 @@ internal object LiveGoatCoreClientProjections {
             threadId = rawThreadId,
             requestId = requestId,
             source = source,
+            rawKind = rawKind,
             firstQuestionId = firstQuestionId,
             options = options,
+            optionConsequences = optionConsequences,
+            recommended = obj.optString("recommended", "").trim().ifEmpty { null },
+            questions = parsedQuestions,
+            responseCapability = responseCapability,
+            approvalRequestKind = approvalRequestKind,
+            approvalReason = approvalObj?.optString("prompt", "")?.trim()?.ifEmpty { null },
+            routing = routing,
+            routedToAgent = obj.optString("routedTo", "").equals("parent", ignoreCase = true),
+            handoffKind = handoffKind,
+            handoffLocation = handoffObj?.optString("location", "")?.trim()?.ifEmpty { null },
+            secretKind = secretKind,
+            secretPlaceholder = secretObj?.optString("placeholder", "")?.trim()?.ifEmpty { null },
+            secretPendingHandoff = false,
+            remoteMachineNodeId = remoteMachineNodeId,
+            remoteMachineName = remoteMachineName,
         )
         return inboxItem to meta
+    }
+
+    private fun parseInboxQuestions(arr: JSONArray?): List<InboxQuestion> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val q = arr.optJSONObject(i) ?: continue
+                val id = q.optString("id", "").trim().ifEmpty { "q-$i" }
+                val text = q.optString("question", "").trim().ifEmpty { q.optString("header", "").trim() }
+                if (text.isEmpty()) continue
+                val optsArr = q.optJSONArray("options")
+                val opts = if (optsArr == null) emptyList() else buildList(optsArr.length()) {
+                    for (j in 0 until optsArr.length()) {
+                        val o = optsArr.optJSONObject(j) ?: continue
+                        val label = o.optString("label", "").trim()
+                        val value = o.optString("value", "").trim().ifEmpty { null }
+                        val desc = o.optString("description", "").trim().ifEmpty { null }
+                        if (label.isNotEmpty() || value != null) {
+                            add(InboxQuestionOption(label = label.ifEmpty { value.orEmpty() }, value = value, description = desc))
+                        }
+                    }
+                }
+                val required = if (q.has("required") && !q.isNull("required")) q.optBoolean("required", true) else true
+                add(
+                    InboxQuestion(
+                        id = id,
+                        text = text,
+                        options = opts,
+                        multiSelect = q.optBoolean("multiSelect", false),
+                        allowCustomAnswer = q.optBoolean("allowCustomAnswer", true),
+                        optional = !required,
+                        initialAnswer = q.optString("initialAnswer", "").ifBlank { null },
+                    ),
+                )
+            }
+        }
     }
 
     fun formatRelativeTime(epochMs: Long, nowMs: Long = System.currentTimeMillis()): String {

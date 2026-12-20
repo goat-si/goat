@@ -41,12 +41,14 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         val environmentId: String,
         val topic: String,
         val paramsJson: String?,
+        val cursor: String? = null,
     )
 
     val sentRpcs = CopyOnWriteArrayList<SentRpc>()
     val sentSubscriptions = CopyOnWriteArrayList<SentSubscription>()
     val sentRawTextFrames = CopyOnWriteArrayList<Pair<String, String>>()
     val openedManagedSockets = CopyOnWriteArrayList<Pair<String, PenOpenSocketRequest>>()
+    val closedSocketIds = CopyOnWriteArrayList<Triple<String, Int, String>>()
     val closedPairingIds = CopyOnWriteArrayList<String>()
     val outboxReconnectGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
     val outboxTakeReadyGenerations = CopyOnWriteArrayList<Pair<String, Long>>()
@@ -141,7 +143,9 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         nowMs: Long,
     ) = Unit
 
-    override fun closePenSocket(socketId: String, code: Int, reason: String) = Unit
+    override fun closePenSocket(socketId: String, code: Int, reason: String) {
+        closedSocketIds.add(Triple(socketId, code, reason))
+    }
 
     override fun sendRpcRequest(
         environmentId: String,
@@ -193,7 +197,7 @@ internal class FakeNativeClientBridge : NativeClientBridge {
         cursor: String?,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame {
-        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson))
+        sentSubscriptions.add(SentSubscription(scopeId, environmentId, topic, paramsJson, cursor))
         return NativeRpcOutboundFrame(
             environmentId = environmentId,
             socketId = socketId,

@@ -83,10 +83,12 @@ internal object LiveGoatCoreClientFeedParser {
 
         val result = ArrayList<ThreadFeedItem>(array.length())
         var maxSeq = 0L
+        var minSeq = Long.MAX_VALUE
         for (i in 0 until array.length()) {
             val obj = array.optJSONObject(i) ?: continue
             val seq = obj.optLong("seq", 0L)
             if (seq > maxSeq) maxSeq = seq
+            if (seq in 1L until minSeq) minSeq = seq
             val tag = obj.optNonNullString("type").lowercase()
             if (tag == "input.accepted") {
                 val inputId = obj.optNonNullString("inputId").trim()
@@ -112,10 +114,13 @@ internal object LiveGoatCoreClientFeedParser {
                 finishedAtEpochMs = runFinishMsById[rid],
             )
         }
+        val hasMore = root.optBoolean("hasMore", root.optJSONObject("page")?.optBoolean("hasMore", false) ?: false)
         // Reverse chronological page into newest-first order for Compose LazyColumn(reverseLayout = true).
         return ParsedThreadPage(
             items = result.asReversed(),
             maxSeq = maxSeq,
+            minSeq = if (minSeq < Long.MAX_VALUE) minSeq else 0L,
+            hasMore = hasMore,
             runBoundaries = boundaries,
             sawRunLifecycle = sawRunLifecycle,
             hasOpenRun = openRunIds.isNotEmpty(),

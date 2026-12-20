@@ -15,6 +15,7 @@ internal class LiveGoatCoreClientOutboxSync(
     private val threadFlows: ConcurrentHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>,
     private val streamingDeltaFlows: ConcurrentHashMap<String, MutableStateFlow<String>>,
     private val latestSeqByThread: ConcurrentHashMap<String, Long>,
+    private val oldestLoadedSeqByThread: ConcurrentHashMap<String, Long>,
     private val frames: LiveGoatCoreClientFrames,
     private val isConnected: (String) -> Boolean,
     private val activeEnvironmentIdProvider: () -> String?,
@@ -100,6 +101,9 @@ internal class LiveGoatCoreClientOutboxSync(
                 }
             }
             if (page.maxSeq > 0L) latestSeqByThread.merge(scoped.compositeId, page.maxSeq, ::maxOf)
+            val prevOldest = oldestLoadedSeqByThread[scoped.compositeId]
+            val hadOlderPages = prevOldest != null && page.minSeq > 0L && prevOldest < page.minSeq
+            if (page.minSeq > 0L) oldestLoadedSeqByThread.merge(scoped.compositeId, page.minSeq, ::minOf)
             val outbox = LiveGoatCoreClientProjections.projectOutboxItems(
                 bridge.listOutboxEntries(scoped.environmentId.ifBlank { null }),
                 scoped.environmentId,
@@ -120,13 +124,23 @@ internal class LiveGoatCoreClientOutboxSync(
                 MutableStateFlow(defaultThreadSnapshot(scoped.compositeId))
             }.update { current ->
                 val base = current ?: defaultThreadSnapshot(scoped.compositeId)
+                // Preserve any older history pages already loaded on refresh/resync instead of wiping them.
+                val freshIds = page.items.mapTo(HashSet()) { it.id }
+                val preservedOlder = if (hadOlderPages) {
+                    base.items.filterNot { it.id in freshIds }
+                } else {
+                    emptyList()
+                }
+                val mergedItems = if (preservedOlder.isNotEmpty()) page.items + preservedOlder else page.items
+                val nextHasMore = if (hadOlderPages) base.hasMoreHistory else page.hasMore
                 base.copy(
-                    items = page.items,
+                    items = mergedItems,
                     outbox = outbox,
                     runBoundaries = page.runBoundaries,
                     isStreaming = nextIsStreaming,
                     availableModels = models.ifEmpty { base.availableModels },
                     isOffline = !isConnected(scoped.environmentId),
+                    hasMoreHistory = nextHasMore,
                 )
             }
         }

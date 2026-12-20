@@ -17,8 +17,24 @@ internal data class InboxResolutionMeta(
     val threadId: String,
     val requestId: String,
     val source: String,
+    val rawKind: String = "",
     val firstQuestionId: String?,
     val options: List<Pair<String, String>>,
+    val optionConsequences: Map<String, String> = emptyMap(),
+    val recommended: String? = null,
+    val questions: List<InboxQuestion> = emptyList(),
+    val responseCapability: InboxResponseCapability = InboxResponseCapability.LIVE,
+    val approvalRequestKind: InboxApprovalRequestKind? = null,
+    val approvalReason: String? = null,
+    val routing: InboxRouting = InboxRouting(),
+    val routedToAgent: Boolean = false,
+    val handoffKind: InboxHandoffKind = InboxHandoffKind.STEP,
+    val handoffLocation: String? = null,
+    val secretKind: InboxSecretKind = InboxSecretKind.SECRET,
+    val secretPlaceholder: String? = null,
+    val secretPendingHandoff: Boolean = false,
+    val remoteMachineNodeId: String? = null,
+    val remoteMachineName: String? = null,
 )
 
 /**
@@ -49,11 +65,68 @@ internal class LiveGoatCoreClientFrames(
 ) {
     private val cardsLock = Any()
     private val cardsByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadSummary>>()
+    private val metadataByEnv = LinkedHashMap<String, LinkedHashMap<String, ThreadListItemMetadata>>()
+    private val cardPagesByEnv = LinkedHashMap<String, MutableList<ProjectCardPageRecord>>()
     private val projectNamesByEnv = LinkedHashMap<String, Map<String, String>>()
+    private val projectRootsByEnv = LinkedHashMap<String, Map<String, String>>()
     private val projectsByEnv = LinkedHashMap<String, List<LiveProjectRecord>>()
     private val cardProjectIdByScopedId = LinkedHashMap<String, String>()
     private val _projectsVersion = MutableStateFlow(0L)
     val projectsVersion: kotlinx.coroutines.flow.StateFlow<Long> = _projectsVersion
+    private val _fleetVersion = MutableStateFlow(0L)
+    val fleetVersion: kotlinx.coroutines.flow.StateFlow<Long> = _fleetVersion
+    private val _threadsListMetadata = MutableStateFlow<Map<String, ThreadListItemMetadata>>(emptyMap())
+    val threadsListMetadata: kotlinx.coroutines.flow.StateFlow<Map<String, ThreadListItemMetadata>> = _threadsListMetadata
+    private val _phoneCapabilities = MutableStateFlow<Map<String, LibraryPhoneCapabilities>>(emptyMap())
+    val phoneCapabilities: kotlinx.coroutines.flow.StateFlow<Map<String, LibraryPhoneCapabilities>> = _phoneCapabilities
+
+    private val cardsCursorByEnv = ConcurrentHashMap<String, String>()
+    private val threadCursorByScopedId = ConcurrentHashMap<String, String>()
+    private val memoryStatusByEnv = ConcurrentHashMap<String, MemoryStatus>()
+    private val hostSettingsByEnv = ConcurrentHashMap<String, JSONObject>()
+    private val hostCapabilitiesByEnv = ConcurrentHashMap<String, Set<String>>()
+    private val hostArtifactsEnabledByEnv = ConcurrentHashMap<String, Boolean>()
+
+    fun cardsCursorFor(environmentId: String): String? = cardsCursorByEnv[environmentId]
+
+    fun threadCursorFor(scopedThreadId: String): String? = threadCursorByScopedId[scopedThreadId]
+
+    fun memoryStatusFor(environmentId: String): MemoryStatus? = memoryStatusByEnv[environmentId]
+
+    fun hostSettingsFor(environmentId: String): JSONObject? = hostSettingsByEnv[environmentId]
+
+    fun hostSupportsCapability(environmentId: String, capability: String): Boolean =
+        hostCapabilitiesByEnv[environmentId]?.contains(capability) == true
+
+    fun cardPagesFor(environmentId: String? = null, projectKey: String? = null): List<ProjectCardPageRecord> =
+        synchronized(cardsLock) {
+            cardPagesByEnv.values.flatten().filter { page ->
+                val envMatch = environmentId == null || page.environmentId == environmentId || page.nodeId == environmentId
+                val projTitle = page.projectId?.let { projectNamesByEnv[page.environmentId]?.get(it) }
+                val projMatch = projectKey == null || page.projectId == projectKey ||
+                    (projTitle != null && projTitle.equals(projectKey, ignoreCase = true))
+                envMatch && projMatch
+            }
+        }
+
+    fun markThreadVisitedLocally(scopedId: String, visitedAtEpochMs: Long) {
+        synchronized(cardsLock) {
+            for ((_, map) in metadataByEnv) {
+                val existing = map[scopedId] ?: continue
+                map[scopedId] = existing.copy(
+                    hasUnseenCompletion = false,
+                    wokeAtEpochMs = null,
+                    lastVisitedAtEpochMs = visitedAtEpochMs,
+                    canMarkUnread = true,
+                )
+            }
+            for ((_, map) in cardsByEnv) {
+                val existing = map[scopedId] ?: continue
+                map[scopedId] = existing.copy(unreadCount = 0)
+            }
+        }
+        publishCards()
+    }
 
     fun projectsForEnvironment(environmentId: String): List<LiveProjectRecord> =
         synchronized(cardsLock) { projectsByEnv[environmentId].orEmpty() }
@@ -104,10 +177,23 @@ internal class LiveGoatCoreClientFrames(
     fun clearEnvironment(environmentId: String) {
         synchronized(cardsLock) {
             cardsByEnv.remove(environmentId)?.keys?.forEach(cardProjectIdByScopedId::remove)
+            metadataByEnv.remove(environmentId)
+            cardPagesByEnv.remove(environmentId)
             projectNamesByEnv.remove(environmentId)
+            projectRootsByEnv.remove(environmentId)
             projectsByEnv.remove(environmentId)
         }
+        cardsCursorByEnv.remove(environmentId)
+        threadCursorByScopedId.keys.removeAll { key ->
+            HostScopedThreadId.parse(key, environmentId).environmentId == environmentId
+        }
+        memoryStatusByEnv.remove(environmentId)
+        hostSettingsByEnv.remove(environmentId)
+        hostCapabilitiesByEnv.remove(environmentId)
+        hostArtifactsEnabledByEnv.remove(environmentId)
+        _phoneCapabilities.update { it - environmentId }
         _projectsVersion.value += 1L
+        _fleetVersion.value += 1L
         synchronized(inboxLock) {
             inboxByEnv.remove(environmentId)
             pendingInboxParts.remove(environmentId)
@@ -136,10 +222,27 @@ internal class LiveGoatCoreClientFrames(
                 threadModels.providers(root.optJSONObject("machine")?.string("nodeId") ?: environmentId)
             }
             "usage" -> usageAndCatalog.handleUsageFrame(environmentId, root)
-            "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) onFleetUpdated()
-            "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) onFleetUpdated()
-            "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) onFleetUpdated()
-            "host_status" -> if (fleetState.handleHostStatusFrame(environmentId, root)) onFleetUpdated()
+            "settings" -> handleSettingsFrame(environmentId, root)
+            "memory_status" -> handleMemoryStatusFrame(environmentId, root)
+            "fleet" -> if (fleetState.handleFleetFrame(environmentId, root)) {
+                _fleetVersion.value += 1L
+                onFleetUpdated()
+            }
+            "fleet_summary" -> if (fleetState.handleFleetSummaryFrame(environmentId, root)) {
+                _fleetVersion.value += 1L
+                onFleetUpdated()
+            }
+            "fleet_delta" -> if (fleetState.handleFleetDeltaFrame(environmentId, root)) {
+                _fleetVersion.value += 1L
+                onFleetUpdated()
+            }
+            "host_status" -> {
+                if (root.has("artifacts") && !root.isNull("artifacts")) {
+                    hostArtifactsEnabledByEnv[environmentId] = root.optBoolean("artifacts", false)
+                    publishPhoneCapabilities(environmentId)
+                }
+                if (fleetState.handleHostStatusFrame(environmentId, root)) onFleetUpdated()
+            }
             "cards_reset" -> handleCardsReset(environmentId, root)
             "card_changed" -> root.optJSONObject("card")?.let { card ->
                 upsertCards(environmentId, listOf(card))
@@ -150,17 +253,30 @@ internal class LiveGoatCoreClientFrames(
                 for (i in 0 until arr.length()) arr.optJSONObject(i)?.let(list::add)
                 if (list.isNotEmpty()) upsertCards(environmentId, list)
             }
+            "card_page" -> handleCardPageFrame(environmentId, root)
             "card_removed" -> {
                 val threadId = root.optString("threadId", "").trim()
                 if (threadId.isNotEmpty()) removeCard(environmentId, threadId)
             }
             "cards_caught_up" -> {
+                root.optJSONObject("cursor")?.let { cursorObj ->
+                    cardsCursorByEnv[environmentId] = cursorObj.toString()
+                }
                 val count = synchronized(cardsLock) { cardsByEnv[environmentId]?.size ?: 0 }
                 GoatCoreLog.i("Cards caught up env=$environmentId count=$count")
                 publishCards()
             }
             "inbox" -> handleInboxFrame(environmentId, root)
             "thread_reset" -> handleThreadReset(environmentId, root)
+            "thread_caught_up" -> {
+                val rawThreadId = root.optString("threadId", "").trim()
+                val cursorObj = root.optJSONObject("cursor")
+                if (rawThreadId.isNotEmpty() && cursorObj != null) {
+                    val remoteNodeId = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
+                    val scopedEnv = remoteNodeId.ifEmpty { environmentId }
+                    threadCursorByScopedId[HostScopedThreadId.format(scopedEnv, rawThreadId)] = cursorObj.toString()
+                }
+            }
             "thread_event" -> {
                 val rawThreadId = root.optString("threadId", "").trim()
                 val line = root.optJSONObject("line") ?: return
@@ -190,6 +306,19 @@ internal class LiveGoatCoreClientFrames(
         GoatCoreLog.i("Received phone_hello env=$environmentId reportedEnv=$reportedEnv label=$label")
         onPhoneHelloConnected(environmentId, socketId)
         botRoster.accept(environmentId, socketId, root)
+        val capsArr = root.optJSONObject("hello")?.optJSONArray("capabilities")
+            ?: root.optJSONArray("capabilities")
+        val caps = if (capsArr != null) {
+            buildSet(capsArr.length()) {
+                for (i in 0 until capsArr.length()) {
+                    capsArr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
+        } else {
+            emptySet()
+        }
+        hostCapabilitiesByEnv[environmentId] = caps
+        publishPhoneCapabilities(environmentId, hasExplicitCaps = capsArr != null)
         if (label.isNotEmpty()) {
             workspaceFlow.update { current ->
                 val conn = current.connectionState
@@ -206,9 +335,74 @@ internal class LiveGoatCoreClientFrames(
         }
     }
 
+    private fun publishPhoneCapabilities(environmentId: String, hasExplicitCaps: Boolean = hostCapabilitiesByEnv.containsKey(environmentId)) {
+        val caps = hostCapabilitiesByEnv[environmentId].orEmpty()
+        val artifactsEnabled = hostArtifactsEnabledByEnv[environmentId] == true
+        val supportsHostMemory = if (hasExplicitCaps && caps.isNotEmpty()) {
+            "host_memory" in caps
+        } else {
+            true
+        }
+        val supportsBotLibrary = artifactsEnabled || "artifacts" in caps || "goat_bot_library" in caps || "bot_library" in caps
+        _phoneCapabilities.update { current ->
+            current + (
+                environmentId to LibraryPhoneCapabilities(
+                    supportsBotLibrary = supportsBotLibrary,
+                    supportsBotNotes = true,
+                    supportsHostMemory = supportsHostMemory,
+                )
+                )
+        }
+    }
+
+    private fun handleSettingsFrame(environmentId: String, root: JSONObject) {
+        val targetEnv = root.optJSONObject("machine")?.optNonNullString("nodeId").orEmpty().trim()
+            .ifEmpty { environmentId }
+        val settingsObj = root.optJSONObject("settings") ?: return
+        hostSettingsByEnv[targetEnv] = settingsObj
+    }
+
+    private fun handleMemoryStatusFrame(environmentId: String, root: JSONObject) {
+        val statusObj = root.optJSONObject("status") ?: root
+        memoryStatusByEnv[environmentId] = MemoryStatus(
+            fileCount = statusObj.optInt("fileCount", 0).coerceAtLeast(0),
+            conflictCount = statusObj.optInt("conflictCount", 0).coerceAtLeast(0),
+            syncEnabled = statusObj.optBoolean("syncEnabled", false),
+        )
+    }
+
+    private fun handleCardPageFrame(environmentId: String, root: JSONObject) {
+        val pages = LiveGoatCoreClientCardMetadata.parseCardPages(environmentId, root)
+        synchronized(cardsLock) {
+            val existing = cardPagesByEnv.getOrPut(environmentId) { mutableListOf() }
+            for (page in pages) {
+                val idx = existing.indexOfFirst {
+                    it.projectId == page.projectId && it.nodeId == page.nodeId && it.parentThreadId == page.parentThreadId
+                }
+                if (idx >= 0) existing[idx] = page else existing.add(page)
+            }
+        }
+        publishPagination()
+    }
+
+    private fun publishPagination() {
+        val nextPage = synchronized(cardsLock) {
+            cardPagesByEnv.values.flatten().firstOrNull { it.remaining > 0 && !it.before.isNullOrBlank() }
+        }
+        workspaceFlow.update { current ->
+            current.copy(
+                threadPagination = ThreadPageCursor(
+                    nextCursor = nextPage?.before,
+                    hasMore = nextPage != null,
+                ),
+            )
+        }
+    }
+
     private fun handleProjectsFrame(environmentId: String, root: JSONObject) {
         val arr = root.optJSONArray("projects") ?: return
         val map = LinkedHashMap<String, String>(arr.length())
+        val roots = LinkedHashMap<String, String>(arr.length())
         val records = ArrayList<LiveProjectRecord>(arr.length())
         for (i in 0 until arr.length()) {
             val proj = arr.optJSONObject(i) ?: continue
@@ -219,6 +413,7 @@ internal class LiveGoatCoreClientFrames(
                 .ifEmpty { proj.optNonNullString("name").trim() }
                 .ifEmpty { LiveGoatCoreClientProjections.lastPathSegment(workspaceRoot).orEmpty() }
             if (title.isNotEmpty()) map[id] = title
+            if (workspaceRoot.isNotEmpty()) roots[id] = workspaceRoot
             records.add(
                 LiveProjectRecord(
                     id = id,
@@ -232,6 +427,7 @@ internal class LiveGoatCoreClientFrames(
         val updatedProjectsByScopedId = LinkedHashMap<String, String>()
         synchronized(cardsLock) {
             projectNamesByEnv[environmentId] = map
+            projectRootsByEnv[environmentId] = roots
             projectsByEnv[environmentId] = records
             val envCards = cardsByEnv[environmentId]
             if (envCards != null) {
@@ -257,13 +453,28 @@ internal class LiveGoatCoreClientFrames(
         synchronized(cardsLock) {
             if (remoteNodeId.isEmpty()) {
                 cardsByEnv.remove(environmentId)
+                metadataByEnv.remove(environmentId)
+                cardPagesByEnv.remove(environmentId)
             } else {
                 cardsByEnv[environmentId]?.entries?.removeAll { (_, card) ->
                     card.environmentId == remoteNodeId
                 }
+                metadataByEnv[environmentId]?.entries?.removeAll { (_, meta) ->
+                    meta.environmentId == remoteNodeId
+                }
+                cardPagesByEnv[environmentId]?.removeAll { it.nodeId == remoteNodeId }
+            }
+        }
+        if (remoteNodeId.isEmpty()) {
+            cardsCursorByEnv.remove(environmentId)
+        } else {
+            cardsCursorByEnv[environmentId]?.let { existing ->
+                cardsCursorByEnv[environmentId] =
+                    LiveGoatCoreClientCardMetadata.dropRemoteFromCardCursor(existing, remoteNodeId)
             }
         }
         publishCards()
+        publishPagination()
     }
 
     private fun upsertCards(environmentId: String, cards: List<JSONObject>) {
@@ -275,10 +486,21 @@ internal class LiveGoatCoreClientFrames(
         val settledThreadIds = ArrayList<String>()
         synchronized(cardsLock) {
             val envCards = cardsByEnv.getOrPut(environmentId) { LinkedHashMap() }
+            val envMeta = metadataByEnv.getOrPut(environmentId) { LinkedHashMap() }
             val projectNames = projectNamesByEnv[environmentId].orEmpty()
+            val projectRoots = projectRootsByEnv[environmentId].orEmpty()
             for (card in cards) {
                 val parsed = parseThreadCard(environmentId, defaultEnvName, projectNames, card, nowMs) ?: continue
                 envCards[parsed.first.id] = parsed.first
+                envMeta[parsed.first.id] = LiveGoatCoreClientCardMetadata.parseCardMetadata(
+                    transportEnvironmentId = environmentId,
+                    scopedId = parsed.first.id,
+                    cardEnvId = parsed.first.environmentId,
+                    projectNames = projectNames,
+                    projectRootsById = projectRoots,
+                    obj = card,
+                    nowMs = nowMs,
+                )
                 threadModels.card(parsed.first.id, card)
                 parsed.second?.let { cardProjectIdByScopedId[parsed.first.id] = it }
                 if (!parsed.first.isRunning) settledThreadIds.add(parsed.first.id)
@@ -297,23 +519,29 @@ internal class LiveGoatCoreClientFrames(
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         synchronized(cardsLock) {
             cardsByEnv[environmentId]?.remove(scopedId)
+            metadataByEnv[environmentId]?.remove(scopedId)
             threadModels.remove(scopedId)
         }
         publishCards()
     }
 
     private fun publishCards() {
-        val all = synchronized(cardsLock) {
-            cardsByEnv.values.flatMap { it.values }
-        }.sortedWith(
+        val (all, allMeta) = synchronized(cardsLock) {
+            val cards = cardsByEnv.values.flatMap { it.values }
+            val meta = LinkedHashMap<String, ThreadListItemMetadata>()
+            for (envMap in metadataByEnv.values) meta.putAll(envMap)
+            cards to meta
+        }
+        val sorted = all.sortedWith(
             compareByDescending<ThreadSummary> { it.isPinned }
                 .thenByDescending { it.updatedEpochMs },
         )
+        _threadsListMetadata.value = allMeta
         workspaceFlow.update { current ->
             current.copy(
-                threads = all,
+                threads = sorted,
                 cacheSummary = current.cacheSummary.copy(
-                    cachedThreadsCount = all.size,
+                    cachedThreadsCount = sorted.size,
                     durableMetadataPreserved = true,
                 ),
             )
@@ -399,6 +627,7 @@ internal class LiveGoatCoreClientFrames(
         if (rawThreadId.isEmpty()) return
         val scopedId = HostScopedThreadId.format(environmentId, rawThreadId)
         latestSeqByThread.remove(scopedId)
+        threadCursorByScopedId.remove(scopedId)
         threadModels.remove(scopedId)
         threadFlows[scopedId]?.update { current ->
             (current ?: defaultThreadSnapshot(scopedId)).copy(items = emptyList(), runBoundaries = emptyList())

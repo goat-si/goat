@@ -30,10 +30,16 @@ internal class LiveGoatCoreClientActions(
         val rawThreadId = meta?.threadId?.takeIf { it.isNotEmpty() } ?: threadTarget?.second?.takeIf { it.isNotEmpty() } ?: fallbackScoped?.threadId?.takeIf { it.isNotEmpty() }
             ?: return CoreActionResult.Rejected("Cannot resolve approval: thread context is unavailable.")
         val requestId = meta?.requestId?.takeIf { it.isNotEmpty() } ?: itemId
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
+            targetEnvironmentId = envId,
+            remoteMachineNodeId = meta?.remoteMachineNodeId,
+            remoteMachineName = meta?.remoteMachineName,
+        )
         val params = JSONObject().apply {
             put("threadId", rawThreadId); put("requestId", requestId); put("outcome", if (approve) "accept" else "decline")
+            machineRef?.let { put("machine", it) }
         }
-        return resolveRequestOrQueue(envId, rawThreadId, params)
+        return resolveRequestOrQueue(transportEnv, rawThreadId, params)
     }
 
     suspend fun answerInboxQuestion(itemId: String, answer: String): CoreActionResult {
@@ -49,9 +55,15 @@ internal class LiveGoatCoreClientActions(
         val matchedOptionId = meta?.options?.firstOrNull { (id, label) ->
             id.equals(trimmed, ignoreCase = true) || label.equals(trimmed, ignoreCase = true)
         }?.first
+        val (transportEnv, machineRef) = runtime.resolveTransportAndMachine(
+            targetEnvironmentId = envId,
+            remoteMachineNodeId = meta?.remoteMachineNodeId,
+            remoteMachineName = meta?.remoteMachineName,
+        )
         val params = JSONObject().apply {
             put("threadId", rawThreadId)
             put("requestId", requestId)
+            machineRef?.let { put("machine", it) }
             if (meta?.source == "decision" && matchedOptionId != null) {
                 put("outcome", "decided")
                 put("optionId", matchedOptionId)
@@ -64,7 +76,7 @@ internal class LiveGoatCoreClientActions(
                 }
             }
         }
-        return resolveRequestOrQueue(envId, rawThreadId, params)
+        return resolveRequestOrQueue(transportEnv, rawThreadId, params)
     }
 
     suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean): CoreActionResult {
@@ -145,15 +157,25 @@ internal class LiveGoatCoreClientActions(
         }
 
     suspend fun resolveRequestOrQueue(environmentId: String?, rawThreadId: String, params: JSONObject): CoreActionResult {
-        val envId = environmentId ?: runtime.activeEnvironmentId.orEmpty()
+        val (resolvedTransport, inferredMachine) = if (params.has("machine")) {
+            environmentId to null
+        } else {
+            runtime.resolveTransportAndMachine(environmentId)
+        }
+        val wireParams = if (inferredMachine != null && !params.has("machine")) {
+            JSONObject(params.toString()).put("machine", inferredMachine)
+        } else {
+            params
+        }
+        val envId = resolvedTransport ?: runtime.activeEnvironmentId.orEmpty()
         val cid = "crq-${UUID.randomUUID()}"
         if (envId.isNotEmpty() && !runtime.isConnected(envId)) {
             val outboxId = "approval-${UUID.randomUUID()}"
-            val payload = JSONObject().apply { put("rpcMethod", LiveGoatCoreClient.METHOD_RESOLVE_REQUEST); put("params", params) }.toString()
+            val payload = JSONObject().apply { put("rpcMethod", LiveGoatCoreClient.METHOD_RESOLVE_REQUEST); put("params", wireParams) }.toString()
             bridge.enqueueOutboxMessage(outboxId, cid, envId, rawThreadId, payload, clockMs(), NativeOutboxKind.OFFLINE_APPROVAL)
             return CoreActionResult.QueuedOffline(outboxId, "Queued offline approval; will deliver on reconnect.")
         }
-        return rpcToAction(environmentId, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, params)
+        return rpcToAction(resolvedTransport, LiveGoatCoreClient.METHOD_RESOLVE_REQUEST, wireParams)
     }
 
     suspend fun sendMessageWithOptions(

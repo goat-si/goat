@@ -115,7 +115,8 @@ internal class LiveSettingsSuiteService(
         if (envId != null && runtime.isConnected(envId)) {
             val res = runtime.performCanonicalRpc(envId, "list_scheduled_tasks", JSONObject(), freshCid())
             if (res is CoreValueResult.Success) {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("tasks") }.getOrNull()
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val arr = root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val t = arr.optJSONObject(i) ?: continue
@@ -312,7 +313,10 @@ internal class LiveSettingsSuiteService(
     ): M4CResult<Pair<SettingsSuiteSnapshot, MemoryRemovedBackup>> {
         val readRes = runtime.performCanonicalRpc(environmentId, "memory_read_file", JSONObject().put("path", memoryId), freshCid())
         val content = (readRes as? CoreValueResult.Success)?.let {
-            runCatching { JSONObject(it.value).optString("content") }.getOrDefault("")
+            runCatching {
+                val root = JSONObject(it.value)
+                (root.optJSONObject("memoryFile") ?: root).optString("content")
+            }.getOrDefault("")
         }.orEmpty()
         return when (val rmRes = runtime.performCanonicalRpc(environmentId, "memory_remove_file", JSONObject().put("path", memoryId), freshCid())) {
             is CoreValueResult.Failure -> rmRes.toM4c()
@@ -449,7 +453,11 @@ internal class LiveSettingsSuiteService(
         when (val res = runtime.performCanonicalRpc(environmentId, "fleet_update_check", JSONObject().put("force", true), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                val ver = runCatching { JSONObject(res.value).optString("targetVersion").ifBlank { null } }.getOrNull()
+                val ver = runCatching {
+                    val root = JSONObject(res.value)
+                    val payload = root.optJSONObject("fleetUpdateCheck") ?: root
+                    payload.optString("targetVersion").ifBlank { null }
+                }.getOrNull()
                 M4CResult.Success(ver)
             }
         }
@@ -523,7 +531,8 @@ internal class LiveSettingsSuiteService(
         for (env in envs) {
             val res = runtime.performCanonicalRpc(env.environmentId, "list_scheduled_tasks", JSONObject(), freshCid())
             if (res is CoreValueResult.Success) {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("tasks") }.getOrNull() ?: continue
+                val root = runCatching { JSONObject(res.value) }.getOrNull()
+                val arr = root?.optJSONArray("scheduledTasks") ?: root?.optJSONArray("tasks") ?: continue
                 for (i in 0 until arr.length()) {
                     arr.optJSONObject(i)?.let { tasks.add(parseScheduledTaskRecord(env.environmentId, it)) }
                 }
@@ -543,7 +552,9 @@ internal class LiveSettingsSuiteService(
         return when (val res = runtime.performCanonicalRpc(environmentId, LiveGitHostCalls.METHOD_LIST_REFS, params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                val arr = runCatching { JSONObject(res.value).optJSONArray("refs") }.getOrNull() ?: JSONArray()
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val payload = root.optJSONObject("listRefs") ?: root
+                val arr = payload.optJSONArray("refs") ?: JSONArray()
                 val list = buildList(arr.length()) {
                     for (i in 0 until arr.length()) {
                         val r = arr.optJSONObject(i) ?: continue
@@ -575,7 +586,8 @@ internal class LiveSettingsSuiteService(
         return when (val res = runtime.performCanonicalRpc(environmentId, method, params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                val obj = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val obj = root.optJSONObject("scheduledTask") ?: root
                 M4CResult.Success(parseScheduledTaskRecord(environmentId, obj, fallback = input))
             }
         }
@@ -613,7 +625,10 @@ internal class LiveSettingsSuiteService(
         }
         return when (val res = runtime.performCanonicalRpc(environmentId, "update_scheduled_task", params, freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> M4CResult.Success(parseScheduledTaskRecord(environmentId, runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                M4CResult.Success(parseScheduledTaskRecord(environmentId, root.optJSONObject("scheduledTask") ?: root))
+            }
         }
     }
 
@@ -623,7 +638,10 @@ internal class LiveSettingsSuiteService(
     ): M4CResult<ScheduledTaskRecord> =
         when (val res = runtime.performCanonicalRpc(environmentId, "rotate_webhook_token", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
-            is CoreValueResult.Success -> M4CResult.Success(parseScheduledTaskRecord(environmentId, runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()))
+            is CoreValueResult.Success -> {
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                M4CResult.Success(parseScheduledTaskRecord(environmentId, root.optJSONObject("scheduledTask") ?: root))
+            }
         }
 
     override suspend fun rotateScheduledTaskWebhookSecret(
@@ -633,7 +651,8 @@ internal class LiveSettingsSuiteService(
         when (val res = runtime.performCanonicalRpc(environmentId, "rotate_webhook_token", JSONObject().put("scheduledTaskId", taskId), freshCid())) {
             is CoreValueResult.Failure -> res.toM4c()
             is CoreValueResult.Success -> {
-                val obj = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
+                val obj = root.optJSONObject("scheduledTask") ?: root
                 M4CResult.Success(
                     ScheduledTaskWebhookSecretRotation(
                         webhookSecretOnce = obj.optString("webhookSecretOnce").ifBlank { null },
