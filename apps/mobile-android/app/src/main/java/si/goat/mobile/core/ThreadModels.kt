@@ -51,6 +51,9 @@ data class InlineApprovalPayload(
     val riskLabel: String,
     val decisionState: InlineDecisionState = InlineDecisionState.PENDING,
     val request: PendingApproval? = null,
+    val requestKind: String = "permission",
+    val reason: String? = null,
+    val allowsSessionApproval: Boolean = true,
 )
 
 data class InlineAskPayload(
@@ -63,6 +66,9 @@ data class InlineAskPayload(
     val dismissible: Boolean = false,
     val questions: List<UserInputQuestion> = emptyList(),
     val capability: RequestResponseCapability = RequestResponseCapability.LIVE,
+    val header: String? = null,
+    val optionDescriptions: Map<String, String> = emptyMap(),
+    val multiSelect: Boolean = false,
 )
 
 enum class AttachmentKind(val label: String) {
@@ -89,6 +95,13 @@ data class ComposerModelOption(
     val efforts: List<String>,
     val modes: List<String>,
     val providerInstanceId: String? = null,
+    val isDefault: Boolean = false,
+    val isLegacy: Boolean = false,
+    val isHidden: Boolean = false,
+    val canHide: Boolean = true,
+    val isUnavailable: Boolean = false,
+    val subtitle: String? = null,
+    val defaultEffort: String? = null,
 )
 
 data class ComposerSelection(
@@ -97,6 +110,7 @@ data class ComposerSelection(
     val effort: String = "",
     val mode: String = "",
     val providerInstanceId: String? = null,
+    val runtimeMode: String = "Full access",
 )
 
 enum class SuggestionTrigger(val prefix: Char) {

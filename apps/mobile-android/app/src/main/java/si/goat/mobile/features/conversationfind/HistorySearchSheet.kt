@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -157,6 +156,8 @@ fun HistorySearchSheet(
         modifier = modifier,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = colors.screen,
+        shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
+        dragHandle = null,
         sheetMaxWidth = 880.dp,
     ) {
         HistorySearchSheetContent(
@@ -234,61 +235,48 @@ internal fun HistorySearchSheetContent(
 
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(10.dp),
             color = colors.card,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         ) {
-            Row(
+            BasicTextField(
+                value = state.query,
+                onValueChange = { next -> onQueryChange(next.take(HISTORY_SEARCH_QUERY_MAX_LENGTH)) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = colors.foregroundMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-                BasicTextField(
-                    value = state.query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = GoatTokens.MinTouchTarget)
-                        .focusRequester(focusRequester)
-                        .semantics { contentDescription = placeholder },
-                    singleLine = true,
-                    textStyle = HistoryInputStyle.copy(color = colors.foreground),
-                    cursorBrush = SolidColor(colors.foreground),
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.None,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Search,
-                    ),
-                    keyboardActions = KeyboardActions(onSearch = { onRetry() }),
-                    decorationBox = { innerTextField ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = GoatTokens.MinTouchTarget),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (state.query.isEmpty()) {
-                                Text(
-                                    text = placeholder,
-                                    style = HistoryInputStyle,
-                                    color = colors.foregroundTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            innerTextField()
+                    .heightIn(min = GoatTokens.MinTouchTarget)
+                    .padding(horizontal = 12.dp)
+                    .focusRequester(focusRequester)
+                    .semantics { contentDescription = placeholder },
+                singleLine = true,
+                textStyle = HistoryInputStyle.copy(color = colors.foreground),
+                cursorBrush = SolidColor(colors.foreground),
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.None,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Search,
+                ),
+                keyboardActions = KeyboardActions(onSearch = { onRetry() }),
+                decorationBox = { innerTextField ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = GoatTokens.MinTouchTarget),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (state.query.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = HistoryInputStyle,
+                                color = colors.foregroundTertiary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    },
-                )
-            }
+                        innerTextField()
+                    }
+                },
+            )
         }
 
         Row(
@@ -302,10 +290,7 @@ internal fun HistorySearchSheetContent(
             for (scopeValue in HISTORY_SEARCH_SCOPES) {
                 val selected = state.scope == scopeValue
                 val chipLabel = historyScopeLabel(scopeValue, thisLabelText).resolve()
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (selected) colors.primary else colors.card,
-                    border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
+                Box(
                     modifier = Modifier
                         .heightIn(min = GoatTokens.MinTouchTarget)
                         .selectable(
@@ -313,20 +298,27 @@ internal fun HistorySearchSheetContent(
                             role = Role.Tab,
                             onClick = { onSelectScope(scopeValue) },
                         ),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = GoatTokens.MinTouchTarget)
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (selected) colors.primary else colors.card,
+                        border = if (selected) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
                     ) {
-                        Text(
-                            text = chipLabel,
-                            style = HistoryChipStyle,
-                            color = if (selected) colors.onPrimary else colors.foreground,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .padding(horizontal = 14.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = chipLabel,
+                                style = HistoryChipStyle,
+                                color = if (selected) colors.onPrimary else colors.foreground,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
                     }
                 }
             }

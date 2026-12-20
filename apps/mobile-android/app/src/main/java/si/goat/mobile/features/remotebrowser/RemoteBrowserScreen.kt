@@ -84,7 +84,6 @@ fun RemoteBrowserScreen(
         RemoteBrowserControlDock(
             state = state,
             viewModel = viewModel,
-            modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
         )
     }
 }
@@ -321,7 +320,12 @@ private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Icon(unavailableIcon(state.unavailableReason), null, tint = colors.foregroundMuted, modifier = Modifier.size(26.dp))
+        Icon(
+            imageVector = unavailableIcon(state.unavailableReason),
+            contentDescription = null,
+            tint = unavailableIconTint(state.unavailableReason, colors),
+            modifier = Modifier.size(26.dp),
+        )
         Text(message.resolve(), fontSize = 15.sp, lineHeight = 20.sp, color = colors.foregroundMuted, textAlign = TextAlign.Center)
         if (state.desktopStopped) {
             Text(
@@ -330,6 +334,14 @@ private fun RemoteBrowserCurtain(state: RemoteBrowserUiState) {
             )
         }
     }
+}
+
+private fun unavailableIconTint(
+    reason: String?,
+    colors: si.goat.mobile.ui.theme.GoatColorTokens,
+): androidx.compose.ui.graphics.Color = when (reason) {
+    "windowGone", "windowUnknown" -> colors.focus
+    else -> colors.foregroundMuted
 }
 
 private fun unavailableIcon(reason: String?): ImageVector = when (reason) {
@@ -351,14 +363,18 @@ private fun RemoteBrowserControlDock(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    Surface(
-        shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
-        color = colors.card,
-        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
-        shadowElevation = 2.dp,
-        modifier = modifier.fillMaxWidth(),
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(colors.card),
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.border)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             if (state.showsAddressBar) AddressBar(state, viewModel)
             state.errorMessage?.let { Text(it.resolve(), fontSize = 13.sp, lineHeight = 18.sp, color = colors.danger) }
             val notices = buildList {
@@ -480,7 +496,10 @@ private fun AdaptiveControlRow(leading: @Composable () -> Unit, trailing: @Compo
 
 @Composable
 private fun HistoryButtons(enabled: Boolean, viewModel: RemoteBrowserViewModel) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         HistoryButton(Icons.Rounded.ChevronLeft, stringResource(R.string.w11f_remote_back), enabled, viewModel::goBack)
         HistoryButton(Icons.Rounded.ChevronRight, stringResource(R.string.w11f_remote_forward), enabled, viewModel::goForward)
         HistoryButton(Icons.Rounded.Refresh, stringResource(R.string.w11f_remote_reload_page), enabled, viewModel::reload)
@@ -490,12 +509,22 @@ private fun HistoryButtons(enabled: Boolean, viewModel: RemoteBrowserViewModel) 
 @Composable
 private fun HistoryButton(icon: ImageVector, description: String, enabled: Boolean, onClick: () -> Unit) {
     val colors = GoatTheme.colors
-    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(GoatTokens.MinTouchTarget)) {
-        Icon(
-            imageVector = icon, contentDescription = description,
-            tint = if (enabled) colors.foreground else colors.foregroundMuted.copy(alpha = 0.45f),
-            modifier = Modifier.size(20.dp),
-        )
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = if (enabled) colors.groupedCard else colors.screen,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        modifier = Modifier.size(GoatTokens.MinTouchTarget),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = description,
+                tint = if (enabled) colors.foreground else colors.foregroundMuted.copy(alpha = 0.55f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
     }
 }
 
@@ -535,13 +564,13 @@ private fun RecessedCapsuleField(
     val container = if (enabled) colors.groupedCard else colors.screen
     val textColor = if (enabled) colors.foreground else colors.foregroundMuted
     val placeholderColor = if (enabled) colors.foregroundMuted else colors.foregroundTertiary
-    val borderMod = if (isError) Modifier.border(GoatTokens.BorderWidth, colors.danger, CircleShape) else Modifier
+    val borderColor = if (isError) colors.danger else colors.border
     Box(
         modifier = modifier
             .heightIn(min = GoatTokens.MinTouchTarget)
             .clip(CircleShape)
             .background(container)
-            .then(borderMod)
+            .border(GoatTokens.BorderWidth, borderColor, CircleShape)
             .padding(horizontal = 16.dp),
         contentAlignment = Alignment.CenterStart,
     ) {
@@ -561,6 +590,9 @@ private fun RecessedCapsuleField(
     }
 }
 
+internal fun remoteBrowserStopFillColor(isDark: Boolean): androidx.compose.ui.graphics.Color =
+    if (isDark) androidx.compose.ui.graphics.Color(0xFFDC2626) else androidx.compose.ui.graphics.Color(0xFF9E1C22)
+
 @Composable
 private fun DockSecondaryCapsuleButton(
     label: String,
@@ -571,26 +603,39 @@ private fun DockSecondaryCapsuleButton(
     isDestructive: Boolean = false,
 ) {
     val colors = GoatTheme.colors
-    val container = if (enabled) colors.groupedCard else colors.screen
+    val stopFill = remoteBrowserStopFillColor(colors.isDark)
+    val container = when {
+        isDestructive -> if (enabled) stopFill else stopFill.copy(alpha = 0.65f)
+        enabled -> colors.groupedCard
+        else -> colors.screen
+    }
     val contentColor = when {
+        isDestructive -> androidx.compose.ui.graphics.Color.White
         !enabled -> colors.foregroundMuted
-        isDestructive -> colors.danger
         else -> colors.foreground
     }
     Surface(
-        onClick = onClick, enabled = enabled, shape = CircleShape,
-        color = container, border = BorderStroke(GoatTokens.BorderWidth, colors.border),
+        onClick = onClick,
+        enabled = enabled,
+        shape = CircleShape,
+        color = container,
+        border = if (isDestructive) null else BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier.defaultMinSize(minWidth = GoatTokens.MinTouchTarget, minHeight = GoatTokens.MinTouchTarget),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) Icon(icon, null, tint = contentColor, modifier = Modifier.size(14.dp))
             Text(
-                text = label, fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium,
-                color = contentColor, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                text = label,
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                fontWeight = if (isDestructive) FontWeight.SemiBold else FontWeight.Medium,
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
