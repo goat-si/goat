@@ -265,3 +265,52 @@ public struct NewTaskEnqueueRequest: Sendable, Equatable {
         self.attachments = attachments
     }
 }
+
+/// A pending new-thread creation sitting in the durable outbox (RN `QueuedThreadMessage` with `creation`,
+/// `pending-new-tasks-model.ts:17-30`).
+public struct NewTaskPendingCreation: Identifiable, Sendable, Equatable, Hashable {
+    public var id: String { outboxEntryID }
+    public var messageId: String
+    public var outboxEntryID: String
+    public var threadRef: GoatThreadRef
+    public var environmentId: String
+    public var projectId: String
+    public var projectTitle: String?
+    public var cwd: String?
+    public var branch: String?
+    public var text: String
+    public var attachmentCount: Int
+    public var createdAt: Date
+    public var status: OutboxEntryStatus
+    public var waitReason: OutboxMessageWaitReason?
+
+    public init(
+        messageId: String,
+        outboxEntryID: String,
+        threadRef: GoatThreadRef,
+        environmentId: String,
+        projectId: String,
+        projectTitle: String? = nil,
+        cwd: String? = nil,
+        branch: String? = nil,
+        text: String,
+        attachmentCount: Int = 0,
+        createdAt: Date,
+        status: OutboxEntryStatus = .queued,
+        waitReason: OutboxMessageWaitReason? = nil
+    ) {
+        self.messageId = messageId
+        self.outboxEntryID = outboxEntryID
+        self.threadRef = threadRef
+        self.environmentId = environmentId
+        self.projectId = projectId
+        self.projectTitle = projectTitle
+        self.cwd = cwd
+        self.branch = branch
+        self.text = text
+        self.attachmentCount = attachmentCount
+        self.createdAt = createdAt
+        self.status = status
+        self.waitReason = waitReason
+    }
+}

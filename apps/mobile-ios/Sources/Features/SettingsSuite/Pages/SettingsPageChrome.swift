@@ -53,13 +53,13 @@ struct SettingsMarkedChoiceRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(choice.isSelected ? [.isButton, .isSelected] : .isButton)
-        .listRowBackground(palette.groupedCard.color)
+        .listRowBackground(palette.card.color)
     }
 }
 
 struct SettingsSymbolToggle: View {
     @Environment(\.goatPalette) private var palette
-    let symbol: String
+    let symbol: String?
     let label: String
     var subtitle: String? = nil
     @Binding var isOn: Bool
@@ -67,11 +67,13 @@ struct SettingsSymbolToggle: View {
     var body: some View {
         Toggle(isOn: $isOn) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                Image(systemName: symbol)
-                    .font(.body)
-                    .foregroundStyle(palette.icon.color)
-                    .frame(width: 24)
-                    .accessibilityHidden(true)
+                if let symbol {
+                    Image(systemName: symbol)
+                        .font(.body)
+                        .foregroundStyle(palette.icon.color)
+                        .frame(width: 24)
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(label)
                         .font(.body)
@@ -87,11 +89,12 @@ struct SettingsSymbolToggle: View {
         }
         // RN ThemedSwitch: the active track is the neutral primary ink (mobileTheme.ts:447).
         .tint(palette.primary.color)
-        .listRowBackground(palette.groupedCard.color)
+        .listRowBackground(palette.card.color)
     }
 }
 
 struct SettingsChoicePage: View {
+    @Environment(\.goatPalette) private var palette
     let title: String
     var sectionTitle: String? = nil
     var footer: String? = nil
@@ -105,9 +108,18 @@ struct SettingsChoicePage: View {
                     SettingsMarkedChoiceRow(choice: choice) { select(choice.id) }
                 }
             } header: {
-                if let sectionTitle { Text(sectionTitle) }
+                if let sectionTitle {
+                    Text(sectionTitle)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .textCase(nil)
+                }
             } footer: {
-                if let footer { Text(footer) }
+                if let footer {
+                    Text(footer)
+                        .font(.footnote)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
             }
         }
     }

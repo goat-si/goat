@@ -9,6 +9,7 @@ import { SymbolView, type AppSymbolName } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput as TextInput } from "../../components/ui/AppText";
 import { Chip } from "../../components/ui/Chip";
 import { useSafeGT } from "../../i18n/safeGT";
+import { dismissAndroidKeyboard, isAndroidKeyboardVisible } from "../../lib/android-keyboard-back";
 import { useHardwareBack } from "../../lib/backHandler";
 import { useEnvironments } from "../../state/environments";
 import {
@@ -233,10 +234,10 @@ export function LibraryTabScreen(props: { readonly onOpenAccountMenu: () => void
     const action = androidInlineSearchBackAction({
       platform: Platform.OS,
       searchOpen,
-      keyboardVisible: Keyboard.isVisible(),
+      keyboardVisible: isAndroidKeyboardVisible(),
     });
     if (action === "ignore") return false;
-    if (action === "dismiss-keyboard") Keyboard.dismiss();
+    if (action === "dismiss-keyboard") dismissAndroidKeyboard();
     else {
       setSearchOpen(false);
       setSearchQuery("");

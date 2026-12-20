@@ -220,11 +220,41 @@ pub(super) fn policy_code(code: &str) -> &str {
         | "device_busy"
         | "driver_busy"
         | "input_busy"
+        | "input_injector_busy"
+        | "input_injector_unavailable"
+        | "operator_only"
+        | "ax_timeout"
+        | "developer_mode_disabled"
+        | "developer_mode_required"
+        | "hid_unavailable"
+        | "tunnel_unavailable"
+        | "accessibility_unavailable"
+        | "screen_capture_unavailable"
+        | "dex_not_bundled"
+        | "screenshot_consent"
+        | "surface_metadata_invalid"
+        | "coord_space_uncalibrated"
+        | "scroll_not_found"
+        | "scroll_max_swipes_reached"
+        | "scroll_at_edge"
+        | "scroll_keyboard_occludes_surface"
+        | "device_locked"
+        | "secure_screen_active"
+        | "device_lock_state_unknown"
+        | "foreground_unknown"
+        | "active_call_in_progress"
+        | "target_obscured_by_ime"
+        | "driver_not_sent"
+        | "input_gesture_cancelled"
+        | "target_not_visible"
+        | "occluded_by_higher_window"
+        | "stale_node"
+        | "target_node_not_found"
+        | "ambiguous_after_ax_reconnect"
         | "window_offscreen_transition"
         | "window_not_ready"
         | "uiautomation_connect_failed"
-        | "deadline_exceeded"
-        | "developer_mode_disabled" => code,
+        | "deadline_exceeded" => code,
         _ => "policy_denied",
     }
 }
@@ -361,6 +391,10 @@ pub(super) fn map_receipt(
                         .or_else(|| goat2_phone::extract_embedded_policy_subcode(&receipt.detail))
                         .unwrap_or_default(),
                 ),
+                Some("driver_not_sent") if receipt.verdict == CommandVerdict::Refused => {
+                    goat2_phone::extract_driver_not_sent_code(&receipt.detail)
+                        .unwrap_or("driver_not_sent")
+                }
                 Some(code) => code,
                 None => "phone_refused",
             };

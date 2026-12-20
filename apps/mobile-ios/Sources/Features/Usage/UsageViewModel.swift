@@ -158,7 +158,11 @@ public final class UsageViewModel {
             if !(snapshot.peerLimits[selectedPeer.id] ?? []).isEmpty { return nil }
             return selectedPeer.online ? "No reading" : "Offline"
         }
-        return makeLimitsMessage(selected: selectedEnvironments)
+        if !limitAccounts.isEmpty { return nil }
+        if selectedEnvironments.isEmpty {
+            return "Select an environment to see limits."
+        }
+        return "No provider on the selected environments reports subscription limits."
     }
 
     public var showsEnvironmentFilter: Bool {
@@ -172,7 +176,7 @@ public final class UsageViewModel {
     }
 
     public var allEnvironmentsSelected: Bool {
-        selectedEnvironmentIDs == nil && !scopeIsFleet && selectedPeer == nil
+        selectedEnvironmentIDs == nil && selectedPeer == nil && (!scopeIsFleet || tab == .limits)
     }
 
     public var allMachinesSelected: Bool { scopeIsFleet }

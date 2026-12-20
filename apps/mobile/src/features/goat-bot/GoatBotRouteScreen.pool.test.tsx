@@ -26,6 +26,9 @@ vi.mock("react-native", () => ({
   Pressable: (p: { children: ReactNode; onPress: () => void; accessibilityLabel: string }) =>
     <button aria-label={p.accessibilityLabel} onClick={p.onPress}>{p.children}</button>,
 }));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: { isVisible: () => false, dismiss: vi.fn() },
+}));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("../workspace/useSelectWorkspaceDetail", () => ({ useSelectWorkspaceDetail: () => select }));
 vi.mock("../workspace/WorkspaceTabHeader", () => ({

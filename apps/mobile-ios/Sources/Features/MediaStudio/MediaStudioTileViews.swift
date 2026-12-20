@@ -20,8 +20,9 @@ public struct MediaStudioShimmerOverlay: View {
     }
 
     public var body: some View {
+        let shimmerFill = RNWorkspaceSurfaces.isDark(palette) ? palette.card.color : palette.groupedCard.color
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(palette.card.color)
+            .fill(shimmerFill)
             .opacity(isActive && !reduceMotion ? (isHighOpacity ? 0.72 : 0.34) : 0.34)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
@@ -68,7 +69,7 @@ public struct MediaStudioSkeletonGrid: View {
 
     private func skeletonTile(height: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: 12, style: .continuous)
-            .fill(palette.groupedCard.color)
+            .fill(RNWorkspaceSurfaces.cardAlt(for: palette))
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .overlay {
@@ -326,7 +327,7 @@ public struct MediaStudioPendingTile: View {
             .padding(12)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .background(palette.groupedCard.color)
+        .background(RNWorkspaceSurfaces.cardAlt(for: palette))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)

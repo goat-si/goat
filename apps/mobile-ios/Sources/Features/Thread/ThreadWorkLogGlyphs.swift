@@ -114,6 +114,8 @@ public enum ThreadWorkLogMetrics {
     public static let rowGap: CGFloat = 1
     public static let blockBottomMargin: CGFloat = 4
     public static let groupMaxHeight: CGFloat = 256
+    /// RN `ThreadWorkLog` reasoning-only group detail (`max-h-96`, `thread-work-log.tsx:587`).
+    public static let reasoningGroupMaxHeight: CGFloat = 384
     public static let groupEdgeFadeHeight: CGFloat = 12
     public static let detailMaxHeight: CGFloat = 240
     public static let detailIndent: CGFloat = 28

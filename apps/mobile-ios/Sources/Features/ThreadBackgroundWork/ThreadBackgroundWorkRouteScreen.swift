@@ -51,12 +51,25 @@ public struct ThreadBackgroundWorkRouteScreen: View {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(model.work.flatMap(presentThreadBackgroundWork)?.rows ?? []) { row in
+                        // Checked by name: drawing a thread route here would build a thread screen per row on
+                        // every render (P12I-04).
                         let route = backgroundWorkChildRoute(environmentID: model.environmentID, childThreadID: row.childThreadID,
-                                                             canDraw: navigator.registry.canDraw)
+                                                             canDraw: { _ in navigator.canOpen(.thread) })
                         if let route {
-                            Button { navigator.goBack(); navigator.navigate(route) } label: { rowContent(row, opens: true) }
+                            Button {
+                                // The exact route is checked only on tap (P14C-03); render checks the name.
+                                guard navigator.registry.canDraw(route) else { return }
+                                // RN plays a selection haptic and replaces the leaf sheet with the thread
+                                // (ThreadBackgroundWorkSheet.tsx:65-71).
+                                GoatHaptics.shared.trigger(.selectionTick)
+                                navigator.goBack()
+                                navigator.navigate(route)
+                            } label: { rowContent(row, opens: true) }
                                 .buttonStyle(.plain).accessibilityLabel("Open subagent \(row.item.label)")
-                        } else { rowContent(row, opens: false) }
+                        } else {
+                            // RN `<View accessible>`: one VoiceOver stop for the row's label and kind (:194-195).
+                            rowContent(row, opens: false).accessibilityElement(children: .combine)
+                        }
                         Rectangle().fill(palette.hairlineColor).frame(height: 0.5)
                     }
                 }.padding(.horizontal, 20)

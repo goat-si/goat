@@ -2176,3 +2176,94 @@ fn permission_status_guidance_tracks_macos_27_0_and_27_3_panes() {
     assert!(steps_273[0].contains("+ button"));
     assert!(steps_273[1].contains("Screen & System Audio Recording"));
 }
+
+#[cfg(unix)]
+#[test]
+fn umbriel_socket_and_hyprland_plugin_abi_preflight_wiring() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let runtime = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let runtime_dir = runtime.path().to_string_lossy().into_owned();
+
+    let env = vec![
+        ("XDG_SESSION_TYPE".into(), "tty".into()),
+        (
+            "DBUS_SESSION_BUS_ADDRESS".into(),
+            "unix:path=/run/user/1000/bus".into(),
+        ),
+        ("XDG_RUNTIME_DIR".into(), runtime_dir),
+        (
+            "UMBRIEL_SOCKET".into(),
+            "/run/user/1000/umbriel.sock".into(),
+        ),
+    ];
+    assert_eq!(linux_session_gate(&env), None);
+
+    let diag = probe_linux_preflight_from_env(&env, None, None, None, None, None, None, None);
+    assert!(
+        !diag.has_blocking(),
+        "UMBRIEL_SOCKET should pass preflight: {diag:?}"
+    );
+    assert_eq!(
+        diag.linux_session.as_ref().map(|s| &s.display_server),
+        Some(&goat2_contracts::ComputerUseDisplayServer::Wayland)
+    );
+    assert_eq!(
+        diag.linux_session.as_ref().map(|s| &s.session),
+        Some(&goat2_contracts::ComputerUseProbeStatus::Ready)
+    );
+
+    // Hyprland >= 0.57 plugin ABI mismatch in driver_source surfaces a non-blocking advisory.
+    for source in [
+        serde_json::json!({
+            "hyprland_plugin_abi_note": "linux-hyprland-plugin-abi: CWindow::getPID symbol missing on Hyprland 0.57"
+        }),
+        serde_json::json!({
+            "compositor_note": "Hyprland plugin failed: undefined symbol CWindow::getPID (linux-hyprland-plugin-abi)"
+        }),
+    ] {
+        let abi_diag =
+            probe_linux_preflight_from_env(&env, None, Some(&source), None, None, None, None, None);
+        assert!(
+            !abi_diag.has_blocking(),
+            "Hyprland plugin ABI note must be non-blocking: {abi_diag:?}"
+        );
+        let note = abi_diag.diagnostic_note().expect("expected advisory note");
+        assert!(note.contains("linux-hyprland-plugin-abi"), "{note}");
+        assert!(note.contains("window->backend().pid()"), "{note}");
+    }
+
+    // Unrelated compositor_note must not trigger the Hyprland plugin ABI advisory.
+    let unrelated = probe_linux_preflight_from_env(
+        &env,
+        None,
+        Some(&serde_json::json!({"compositor_note": "compositor healthy"})),
+        None,
+        None,
+        None,
+        None,
+        None,
+    );
+    assert!(
+        unrelated.diagnostic_note().is_none(),
+        "unrelated compositor_note must not emit Hyprland ABI advisory: {unrelated:?}"
+    );
+
+    // Direct LinuxPreflightSnapshot check for umbriel_socket + hyprland_plugin_abi_note.
+    let direct = evaluate_linux_preflight(&LinuxPreflightSnapshot {
+        xdg_session_type: Some("tty".into()),
+        umbriel_socket: Some("/run/user/1000/umbriel.sock".into()),
+        xdg_runtime_dir: Some(runtime.path().to_path_buf()),
+        hyprland_plugin_abi_note: Some("CWindow::getPID symbol missing".into()),
+        ..Default::default()
+    });
+    assert!(!direct.has_blocking());
+    assert_eq!(
+        direct.linux_session.as_ref().map(|s| &s.display_server),
+        Some(&goat2_contracts::ComputerUseDisplayServer::Wayland)
+    );
+    let direct_note = direct.diagnostic_note().expect("direct advisory note");
+    assert!(direct_note.contains("linux-hyprland-plugin-abi"));
+    assert!(direct_note.contains("window->backend().pid()"));
+}

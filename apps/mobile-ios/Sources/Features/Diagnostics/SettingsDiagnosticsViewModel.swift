@@ -74,13 +74,22 @@ public final class SettingsDiagnosticsViewModel {
     public func load() async {
         guard let crashes else { return }
         let snapshot = await crashes.load()
-        records = snapshot.records
-        if snapshot.records.isEmpty && !snapshot.recordedLog {
+        // RN SettingsDiagnosticsRouteScreen.tsx:73 redacts displayed & copied crash records.
+        let redacted = snapshot.records.map { record in
+            StartupCrashRecord(
+                timestamp: record.timestamp,
+                description: DiagnosticsRedactor.redact(record.description),
+                frames: record.frames.map { DiagnosticsRedactor.redact($0) },
+                detail: DiagnosticsRedactor.redact(record.detail)
+            )
+        }
+        records = redacted
+        if redacted.isEmpty && !snapshot.recordedLog {
             crashSection = .unavailable(title: CrashLogCopy.unavailableTitle, detail: CrashLogCopy.unavailableDetail)
-        } else if snapshot.records.isEmpty {
+        } else if redacted.isEmpty {
             crashSection = .empty(title: CrashLogCopy.emptyTitle, detail: CrashLogCopy.emptyDetail(snapshot.startupLog))
         } else {
-            crashSection = .records(snapshot.records.map { record in
+            crashSection = .records(redacted.map { record in
                 SettingsCrashRow(
                     id: CrashReportText.iso8601(record.timestamp) + record.description,
                     timestamp: record.timestamp,

@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">확인 요청은 방해 금지 예외</string>
     <string name="notifications_delivery_quiet_hours">전달 및 방해 금지 시간</string>
     <string name="notifications_empty">알림이 없어요</string>
+    <string name="notifications_lock_screen_hide_title">잠금 화면에서 메시지 내용 숨기기</string>
+    <string name="notifications_lock_screen_hide_detail">이 기기의 알림에는 GOAT와 알림 종류만 표시됩니다. 끄면 스레드 이름과 메시지 미리보기가 표시됩니다.</string>
+    <string name="notifications_agent_alerts_title">에이전트 알림</string>
+    <string name="notifications_agent_scope_all">모든 에이전트</string>
+    <string name="notifications_agent_scope_all_detail">내 스레드, 내 봇, 다른 사람이 공유한 에이전트.</string>
+    <string name="notifications_agent_scope_owned">내 에이전트만</string>
+    <string name="notifications_agent_scope_owned_detail">내 스레드와 내 봇만.</string>
+    <string name="notifications_agent_scope_update_host">어떤 에이전트가 알릴지 고르려면 이 컴퓨터를 업데이트하세요.</string>
+    <string name="notifications_generic_bot_reply">봇의 새 답장</string>
+    <string name="notifications_generic_needs_attention">확인이 필요합니다</string>
+    <string name="notifications_generic_turn_finished">작업이 끝났습니다</string>
+    <string name="notifications_generic_turn_failed">작업이 실패했습니다</string>
+    <string name="settings_host_setting_not_saved">컴퓨터에 설정을 저장하지 못했어요.</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">진단</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">웹훅 서명 비밀값</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">이 비밀값은 다시 표시되지 않아요. 지금 복사하세요.</string>
+    <string name="scheduled_tasks_copy_secret">비밀값 복사</string>
+    <string name="scheduled_tasks_rotate_signing_secret">서명 비밀값 교체</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">서명 비밀값을 교체할까요?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">현재 비밀값을 쓰는 발신자는 바로 거부돼요.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">서명 비밀값을 교체하지 못했어요</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">이미 교체가 완료되었어요. 새 비밀값을 받으려면 다시 교체하세요.</string>
+    <string name="scheduled_tasks_fixed_context_note">연결된 스레드의 모델과 폴더로, 또는 이 컴퓨터의 기본 모델로 프로젝트 폴더에서 실행돼요.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">이 호스트에서는 웹훅 URL을 교체할 수 있지만 일정은 편집할 수 없어요.</string>
+    <string name="goat_bot_routine_delete_title">루틴을 삭제할까요?</string>
+    <string name="goat_bot_routine_delete_failed">루틴을 삭제할 수 없어요: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">편집에서 서명 비밀값을 교체할 수 있어요.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">준비 중</string>
+    <string name="genui_dismissed">닫힘</string>
+    <string name="genui_restore">복원</string>
+    <string name="genui_dismiss">닫기</string>
+    <string name="genui_copied">복사됨</string>
+    <string name="genui_copy">복사</string>
+    <string name="genui_reset">초기화</string>
+    <string name="genui_show">보기</string>
+    <string name="genui_hide">숨기기</string>
 </resources>

@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 /// What a finished walk found.
@@ -209,37 +209,164 @@ fn private_size(_path: &Path) -> Option<u64> {
 const CACHE_FOR: Duration = Duration::from_secs(10 * 60);
 const CACHE_MAX: usize = 4096;
 
-static CACHE: std::sync::LazyLock<Mutex<HashMap<PathBuf, (Instant, Usage)>>> =
-    std::sync::LazyLock::new(Default::default);
+#[derive(Debug, Clone, Copy)]
+enum CachedResult {
+    Complete(Usage),
+    Incomplete {
+        reason: Incomplete,
+        max_entries: u64,
+        budget: Option<Duration>,
+    },
+}
+
+#[derive(Default)]
+struct CacheState {
+    entries: HashMap<PathBuf, (Instant, CachedResult)>,
+    in_flight: HashSet<PathBuf>,
+    invalidated: HashSet<PathBuf>,
+}
+
+static CACHE: std::sync::LazyLock<(Mutex<CacheState>, Condvar)> =
+    std::sync::LazyLock::new(|| (Mutex::new(CacheState::default()), Condvar::new()));
+
+fn cache_state() -> std::sync::MutexGuard<'static, CacheState> {
+    CACHE
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn incomplete_is_sufficient(
+    cached: CachedResult,
+    limits: &Limits,
+    now: Instant,
+) -> Option<Incomplete> {
+    let CachedResult::Incomplete {
+        reason,
+        max_entries,
+        budget,
+    } = cached
+    else {
+        return None;
+    };
+    match reason {
+        Incomplete::TooManyEntries if limits.max_entries <= max_entries => Some(reason),
+        Incomplete::OutOfTime
+            if budget.is_some_and(|budget| {
+                limits
+                    .deadline
+                    .is_some_and(|deadline| deadline.saturating_duration_since(now) <= budget)
+            }) =>
+        {
+            Some(reason)
+        }
+        _ => None,
+    }
+}
 
 /// A size measured in the last ten minutes, if any.
 pub fn cached(root: &Path) -> Option<Usage> {
-    let cache = CACHE.lock().ok()?;
+    let cache = cache_state();
     cache
+        .entries
         .get(root)
         .filter(|(at, _)| at.elapsed() < CACHE_FOR)
-        .map(|(_, usage)| *usage)
+        .and_then(|(_, result)| match result {
+            CachedResult::Complete(usage) => Some(*usage),
+            CachedResult::Incomplete { .. } => None,
+        })
 }
 
 /// [measure], remembering a finished answer for [cached].
 pub fn measure_and_remember(root: &Path, limits: &Limits) -> Result<Usage, Incomplete> {
-    let usage = measure(root, limits)?;
-    if let Ok(mut cache) = CACHE.lock() {
-        if cache.len() >= CACHE_MAX {
-            cache.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
-            if cache.len() >= CACHE_MAX {
-                cache.clear();
+    let mut waited_for_another_walk = false;
+    loop {
+        let mut cache = cache_state();
+        cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
+        if let Some((at, result)) = cache.entries.get(root).copied()
+            && at.elapsed() < CACHE_FOR
+        {
+            if waited_for_another_walk && let CachedResult::Complete(usage) = result {
+                return if usage.files <= limits.max_entries {
+                    Ok(usage)
+                } else {
+                    Err(Incomplete::TooManyEntries)
+                };
+            }
+            if at.elapsed() < CACHE_FOR
+                && let Some(reason) = incomplete_is_sufficient(result, limits, Instant::now())
+            {
+                return Err(reason);
             }
         }
-        cache.insert(root.to_path_buf(), (Instant::now(), usage));
+        if cache.in_flight.insert(root.to_path_buf()) {
+            cache.invalidated.remove(root);
+            break;
+        }
+
+        if let Some(deadline) = limits.deadline {
+            let (next_cache, timed_out) = CACHE
+                .1
+                .wait_timeout(cache, deadline.saturating_duration_since(Instant::now()))
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache = next_cache;
+            drop(cache);
+            if timed_out.timed_out() {
+                return Err(Incomplete::OutOfTime);
+            }
+        } else {
+            cache = CACHE
+                .1
+                .wait(cache)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            drop(cache);
+        }
+        waited_for_another_walk = true;
     }
-    Ok(usage)
+
+    let walk_started = Instant::now();
+    let result = measure(root, limits);
+    let cached_result = match result {
+        Ok(usage) => Some(CachedResult::Complete(usage)),
+        Err(Incomplete::TooManyEntries) => Some(CachedResult::Incomplete {
+            reason: Incomplete::TooManyEntries,
+            max_entries: limits.max_entries,
+            budget: None,
+        }),
+        Err(Incomplete::OutOfTime) => Some(CachedResult::Incomplete {
+            reason: Incomplete::OutOfTime,
+            max_entries: limits.max_entries,
+            budget: limits
+                .deadline
+                .map(|deadline| deadline.saturating_duration_since(walk_started)),
+        }),
+        Err(Incomplete::NotAFolder | Incomplete::Unreadable) => None,
+    };
+    let mut cache = cache_state();
+    cache.in_flight.remove(root);
+    if !cache.invalidated.remove(root)
+        && let Some(cached_result) = cached_result
+    {
+        if cache.entries.len() >= CACHE_MAX {
+            cache.entries.retain(|_, (at, _)| at.elapsed() < CACHE_FOR);
+            if cache.entries.len() >= CACHE_MAX {
+                cache.entries.clear();
+            }
+        }
+        cache
+            .entries
+            .insert(root.to_path_buf(), (Instant::now(), cached_result));
+    }
+    CACHE.1.notify_all();
+    result
 }
 
 /// Forgets `root` (it was removed).
 pub fn forget(root: &Path) {
-    if let Ok(mut cache) = CACHE.lock() {
-        cache.remove(root);
+    let mut cache = cache_state();
+    cache.entries.remove(root);
+    if cache.in_flight.contains(root) {
+        cache.invalidated.insert(root.to_path_buf());
     }
 }
 
@@ -381,5 +508,115 @@ mod tests {
         assert_eq!(cached(&root), Some(usage));
         forget(&root);
         assert_eq!(cached(&root), None);
+    }
+
+    #[test]
+    fn an_out_of_time_measurement_is_not_rewalked_during_the_cooldown() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..600 {
+            std::fs::write(root.join(format!("f{index}")), b"x").unwrap();
+        }
+
+        let limits = Limits {
+            max_entries: 1_000_000,
+            deadline: Some(Instant::now()),
+        };
+        assert_eq!(
+            measure_and_remember(&root, &limits),
+            Err(Incomplete::OutOfTime)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            measure_and_remember(&root, &limits),
+            Err(Incomplete::OutOfTime),
+            "the cached bound result avoids a second walk"
+        );
+
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("small"), b"x").unwrap();
+        assert!(
+            measure_and_remember(&root, &big()).is_ok(),
+            "a larger report budget may upgrade the short inventory result"
+        );
+    }
+
+    #[test]
+    fn a_too_many_entries_measurement_is_reused_until_a_larger_limit_is_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..20 {
+            std::fs::write(root.join(format!("f{index}")), b"x").unwrap();
+        }
+
+        let small = Limits {
+            max_entries: 5,
+            deadline: None,
+        };
+        assert_eq!(
+            measure_and_remember(&root, &small),
+            Err(Incomplete::TooManyEntries)
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            measure_and_remember(&root, &small),
+            Err(Incomplete::TooManyEntries),
+            "the cached entry bound avoids a second walk"
+        );
+
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("small"), b"x").unwrap();
+        assert!(measure_and_remember(&root, &big()).is_ok());
+    }
+
+    #[test]
+    fn disk_usage_cpu_spin_harness_reports_repeat_calls_and_thread_cpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("wt");
+        std::fs::create_dir_all(&root).unwrap();
+        for index in 0..600 {
+            std::fs::write(root.join(format!("f{index}")), b"x").unwrap();
+        }
+        let limits = Limits {
+            max_entries: 1_000_000,
+            deadline: Some(Instant::now()),
+        };
+        assert_eq!(
+            measure_and_remember(&root, &limits),
+            Err(Incomplete::OutOfTime)
+        );
+
+        let started = {
+            let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+            // SAFETY: clock_gettime initializes the supplied timespec on success.
+            let result =
+                unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
+            assert_eq!(result, 0);
+            let time = unsafe { time.assume_init() };
+            Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        };
+        let mut calls = 0;
+        for _ in 0..100 {
+            assert_eq!(
+                measure_and_remember(&root, &limits),
+                Err(Incomplete::OutOfTime)
+            );
+            calls += 1;
+        }
+        let ended = {
+            let mut time = std::mem::MaybeUninit::<libc::timespec>::uninit();
+            // SAFETY: clock_gettime initializes the supplied timespec on success.
+            let result =
+                unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, time.as_mut_ptr()) };
+            assert_eq!(result, 0);
+            let time = unsafe { time.assume_init() };
+            Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+        };
+        println!(
+            "disk_usage_harness repeat_calls={calls} thread_cpu_us={}",
+            (ended - started).as_micros()
+        );
     }
 }

@@ -69,69 +69,72 @@ public struct InboxTabView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         countAndMode(countLabel: countLabel, queueCount: items.count)
+                            .padding(.horizontal, 16)
                         if inboxFilterStripVisible(queueCount: items.count, machineCount: machines.count) {
                             filterStrip(items: items, machines: machines, machineFilter: machineFilter)
                         }
-                        if loading && items.isEmpty {
-                            InboxLoadingSkeleton()
-                        } else if loading {
-                            Text("Checking more requests…")
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.foregroundMuted.color)
-                                .padding(.horizontal, 12)
-                                .frame(minHeight: 32)
-                                .background(palette.groupedCard.color)
-                                .clipShape(Capsule())
-                                .overlay {
-                                    Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
-                                }
-                        }
-                        if filtered.isEmpty && !items.isEmpty {
-                            // RN no-match card (InboxTabScreen.tsx:1061-1070).
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("No matching requests")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundStyle(palette.foreground.color)
-                                Text("Clear the machine or type filter to see all pending requests.")
-                                    .font(.system(size: 14))
+                        VStack(alignment: .leading, spacing: 14) {
+                            if loading && items.isEmpty {
+                                InboxLoadingSkeleton()
+                            } else if loading {
+                                Text("Checking more requests…")
+                                    .font(.system(size: 12))
                                     .foregroundStyle(palette.foregroundMuted.color)
+                                    .padding(.horizontal, 12)
+                                    .frame(minHeight: 32)
+                                    .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
+                                    .clipShape(Capsule())
+                                    .overlay {
+                                        Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                    }
                             }
-                            .padding(20)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(palette.card.color)
-                            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                            .overlay {
-                                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                    .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                            if filtered.isEmpty && !items.isEmpty {
+                                // RN no-match card (InboxTabScreen.tsx:1061-1070).
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("No matching requests")
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundStyle(palette.foreground.color)
+                                    Text("Clear the machine or type filter to see all pending requests.")
+                                        .font(.system(size: 14))
+                                        .foregroundStyle(palette.foregroundMuted.color)
+                                }
+                                .padding(20)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
+                                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                        .stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
+                                }
+                            } else if viewModel.viewMode == .focus {
+                                let shown = Set(filtered.map(\.id))
+                                if let focus = viewModel.focusedItem(in: items, matching: { shown.contains($0.id) }) {
+                                    InboxFocusView(
+                                        viewModel: viewModel,
+                                        item: focus.item,
+                                        position: focus.position,
+                                        total: focus.total,
+                                        threadLabel: inboxThreadLabel(for: focus.item, threads: workspace.snapshot?.threads ?? []),
+                                        machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
+                                        queue: items,
+                                        shownIDs: shown,
+                                        routes: routes,
+                                        client: workspace.client,
+                                        onRefresh: { await workspace.refresh() },
+                                        onOpenThread: { openThread(focus.item) }
+                                    )
+                                }
+                            } else {
+                                groupedList(filtered: filtered, machines: machines)
                             }
-                        } else if viewModel.viewMode == .focus {
-                            let shown = Set(filtered.map(\.id))
-                            if let focus = viewModel.focusedItem(in: items, matching: { shown.contains($0.id) }) {
-                            InboxFocusView(
-                                viewModel: viewModel,
-                                item: focus.item,
-                                position: focus.position,
-                                total: focus.total,
-                                threadLabel: inboxThreadLabel(for: focus.item, threads: workspace.snapshot?.threads ?? []),
-                                machineLabel: inboxMachineKey(for: focus.item, machines: machines).label,
-                                queue: items,
-                                shownIDs: shown,
-                                routes: routes,
-                                client: workspace.client,
-                                onRefresh: { await workspace.refresh() },
-                                onOpenThread: { openThread(focus.item) }
-                            )
+                            if let error = viewModel.actionErrorMessage {
+                                Text(error)
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(palette.danger.color)
                             }
-                        } else {
-                            groupedList(filtered: filtered, machines: machines)
                         }
-                        if let error = viewModel.actionErrorMessage {
-                            Text(error)
-                                .font(.system(size: 12))
-                                .foregroundStyle(palette.danger.color)
-                        }
+                        .padding(.horizontal, 16)
                     }
-                    .padding(.horizontal, 16)
                     .padding(.top, 6)
                     .padding(.bottom, 24)
                 }
@@ -140,7 +143,7 @@ public struct InboxTabView: View {
                 #endif
             }
         }
-        .background(palette.screen.color)
+        .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         // RN renders the inbox body only while it is visible (`inboxVisible = focused && tabActive`,
         // InboxTabScreen.tsx:337,392-404), so a tab switch or a screen pushed on top unmounts it and flushes
         // every staged decision (:507-525). Tabs stay mounted here, so the flush follows visibility.
@@ -166,7 +169,7 @@ public struct InboxTabView: View {
         HStack {
             if let countLabel {
                 Text(countLabel)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(palette.foregroundMuted.color)
                     .goatTabularDigits()
             }
@@ -179,11 +182,11 @@ public struct InboxTabView: View {
                             viewModel.viewMode = mode
                         } label: {
                             Text(mode.rawValue)
-                                .font(.system(size: 12, weight: active ? .semibold : .medium))
+                                .font(.system(size: 13, weight: active ? .semibold : .medium))
                                 .foregroundStyle(active ? palette.foreground.color : palette.foregroundMuted.color)
-                                .padding(.horizontal, 12)
+                                .padding(.horizontal, 14)
                                 .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                                .background(active ? palette.card.color : Color.clear)
+                                .background(active ? RNWorkspaceSurfaces.rnCard(for: palette) : Color.clear)
                                 .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -196,7 +199,7 @@ public struct InboxTabView: View {
                 }
                 .accessibilityElement(children: .contain)
                 .padding(2)
-                .background(palette.groupedCard.color)
+                .background(RNWorkspaceSurfaces.rnGroupedCard(for: palette))
                 .clipShape(Capsule())
                 .overlay {
                     Capsule().stroke(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
@@ -242,16 +245,16 @@ public struct InboxTabView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Text(filter.rawValue)
-                                    .font(.system(size: 12, weight: .medium))
+                                    .font(.system(size: 13, weight: .medium))
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foreground.color)
                                 Text("\(count)")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 13))
                                     .foregroundStyle(active ? palette.primaryForeground.color : palette.foregroundMuted.color)
                                     .goatTabularDigits()
                             }
-                            .padding(.horizontal, 12)
+                            .padding(.horizontal, 14)
                             .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-                            .background(active ? palette.primary.color : palette.groupedCard.color)
+                            .background(active ? palette.primary.color : RNWorkspaceSurfaces.rnGroupedCard(for: palette))
                             .clipShape(Capsule())
                             .overlay {
                                 if !active {
@@ -264,7 +267,10 @@ public struct InboxTabView: View {
                     }
                 }
             }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 2)
         }
+        .scrollClipDisabled()
     }
 
     private func groupedList(filtered: [InboxDecisionItem], machines: [MachineSummary]) -> some View {

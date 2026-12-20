@@ -11,6 +11,7 @@
 use std::sync::atomic::AtomicU32;
 
 use goat2_contracts::limits::MEMORY_PAGE_MAX_BYTES;
+use goat2_memory::parts::{FamilyMember, list_family_members, parse_member_path};
 use goat2_memory::search::HybridSearchV2Request;
 use serde_json::{Value, json};
 
@@ -435,6 +436,15 @@ pub(super) fn build_agentic_episodic_digests(
     out
 }
 
+pub(super) fn project_target(key: &str, path: &str) -> bool {
+    path.strip_prefix("projects/")
+        .and_then(|s| s.strip_suffix(".md"))
+        == Some(key)
+        || parse_member_path(path).is_some_and(|p| {
+            p.dir == "projects" && p.stem == key && matches!(p.member, FamilyMember::Part(_))
+        })
+}
+
 /// In-memory staged memory sandbox exposed exclusively through the 4 Agentic Dreaming MCP tools
 /// (`memory_list`, `memory_read`, `memory_search`, `memory_edit`).
 ///
@@ -449,7 +459,7 @@ pub struct DreamMemorySandbox {
     tool_calls: AtomicU32,
     max_tool_calls: u32,
     cleanup_migration_mode: bool,
-    global_only: bool,
+    project: Option<String>,
 }
 
 impl DreamMemorySandbox {
@@ -458,10 +468,7 @@ impl DreamMemorySandbox {
         tombstones: Vec<ForgetTombstone>,
         bounds: &AgenticDreamBounds,
     ) -> Self {
-        Self {
-            global_only: false,
-            ..Self::new_with_cleanup(service, tombstones, bounds, false)
-        }
+        Self::new_with_cleanup(service, tombstones, bounds, false)
     }
 
     pub fn new_with_cleanup(
@@ -478,8 +485,64 @@ impl DreamMemorySandbox {
             tool_calls: AtomicU32::new(0),
             max_tool_calls: bounds.max_tool_calls,
             cleanup_migration_mode,
-            global_only: true,
+            project: None,
         }
+    }
+
+    pub(super) fn for_project(
+        service: Arc<MemoryService>,
+        tombstones: Vec<ForgetTombstone>,
+        bounds: &AgenticDreamBounds,
+        key: &str,
+    ) -> Result<Self, MemoryError> {
+        goat2_memory::paths::validate_slug(key, key)?;
+        if sanitize_slug(key) != key {
+            return Err(MemoryError::InvalidRequest(
+                "invalid project binding".into(),
+            ));
+        }
+        Ok(Self {
+            project: Some(key.to_owned()),
+            ..Self::new(service, tombstones, bounds)
+        })
+    }
+
+    pub(super) fn project_key(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+
+    // Do not enumerate the whole store or search the global index in a project session.
+    async fn project_pages(
+        &self,
+        key: &str,
+        prefix: &str,
+    ) -> Result<Vec<(String, String, bool)>, String> {
+        let main = format!("projects/{key}.md");
+        let mut paths = BTreeSet::from([main.clone()]);
+        for (member, path) in list_family_members(self.service.memory_root(), &main)
+            .map_err(|_| "unable to list project pages")?
+        {
+            if matches!(member, FamilyMember::Part(_)) {
+                paths.insert(path);
+            }
+        }
+        paths.extend(self.overlay.staged_byte_sizes().into_keys());
+        let mut pages = Vec::new();
+        for path in paths {
+            if !path.starts_with(prefix) || !self.is_visible_to_dream_agent(&path) {
+                continue;
+            }
+            if let Some(content) = self.overlay.read_staged(&path) {
+                pages.push((path, content, true));
+            } else {
+                match self.service.read_file(path.clone(), false).await {
+                    Ok(doc) => pages.push((path, doc.content, false)),
+                    Err(MemoryError::NotFound { .. }) => (),
+                    Err(_) => return Err("unable to read project page".into()),
+                }
+            }
+        }
+        Ok(pages)
     }
 
     /// Validates a path allowing reads/cleanup of already-existing legacy junk-slug pages ONLY
@@ -538,9 +601,16 @@ impl DreamMemorySandbox {
     }
 
     fn is_visible_to_dream_agent(&self, path: &str) -> bool {
+        if let Some(key) = self.project_key() {
+            // On a case-insensitive volume the exact string check alone could
+            // open another project's differently cased file or part directory.
+            return project_target(key, path)
+                && goat2_memory::paths::check_path_collision(self.service.memory_root(), path)
+                    .is_ok();
+        }
         if path.starts_with('.')
             || path == "forgotten.jsonl"
-            || (self.global_only && path.starts_with("projects/"))
+            || path.starts_with("projects/")
             || path.starts_with("episodic/")
             || path.starts_with("bots/")
             || path.starts_with("threads/")
@@ -560,6 +630,28 @@ impl DreamMemorySandbox {
 
     async fn list_files_inner(&self, prefix: Option<String>) -> Result<Value, String> {
         self.consume_tool_call()?;
+        if let Some(key) = self.project_key() {
+            let prefix = prefix.as_deref().unwrap_or_default();
+            if !matches!(prefix, "" | "projects" | "projects/")
+                && !project_target(key, prefix)
+                && prefix != format!("projects/{key}/")
+            {
+                return Err("Page outside dream scope".into());
+            }
+            let rows: Vec<_> = self
+                .project_pages(key, prefix)
+                .await?
+                .into_iter()
+                .take(200)
+                .map(|(path, content, staged)| {
+                    json!({
+                        "path": path, "kind": "project", "title": null,
+                        "bytes": content.len(), "staged": staged,
+                    })
+                })
+                .collect();
+            return Ok(json!({"files":rows,"total":rows.len()}));
+        }
         let entries = self
             .service
             .list_files(prefix.clone(), false)
@@ -617,7 +709,8 @@ impl DreamMemorySandbox {
         if !self.is_visible_to_dream_agent(trimmed) {
             return Err("Page outside dream scope".into());
         }
-        if trimmed != "TAXONOMY.md"
+        if self.project.is_none()
+            && trimmed != "TAXONOMY.md"
             && let Err(err) = validate_dream_target_path(trimmed)
         {
             let legacy_ok = self.cleanup_migration_mode
@@ -669,6 +762,26 @@ impl DreamMemorySandbox {
             return Err("query must be non-empty".to_owned());
         }
         let capped = limit.unwrap_or(8).clamp(1, 12);
+        if let Some(key) = self.project_key() {
+            let needle = q.to_lowercase();
+            let mut hits = Vec::new();
+            for (path, content, _) in self.project_pages(key, "").await? {
+                for (index, line) in scrub_secret_lines(&content).lines().enumerate() {
+                    if line.to_lowercase().contains(&needle) {
+                        if hits.len() == capped {
+                            return Ok(json!({"query":q,"hits":hits,"incomplete":true}));
+                        }
+                        hits.push(json!({
+                            "path": path,
+                            "line": index + 1,
+                            "excerpt": line.chars().take(512).collect::<String>(),
+                            "score": 1.0,
+                        }));
+                    }
+                }
+            }
+            return Ok(json!({"query":q,"hits":hits,"incomplete":false}));
+        }
         let req = HybridSearchV2Request {
             query: q.to_owned(),
             scope: None,
@@ -736,7 +849,9 @@ impl DreamMemorySandbox {
         if !self.is_visible_to_dream_agent(&trimmed) {
             return Err("Page outside dream scope".into());
         }
-        if let Err(err) = validate_dream_target_path(&trimmed) {
+        if self.project.is_none()
+            && let Err(err) = validate_dream_target_path(&trimmed)
+        {
             let legacy_existing = self.cleanup_migration_mode
                 && Self::is_safe_existing_legacy_path(&trimmed)
                 && self.service.read_file(trimmed.clone(), false).await.is_ok();
@@ -802,7 +917,9 @@ impl DreamMemorySandbox {
         if !self.is_visible_to_dream_agent(&trimmed) {
             return Err("Page outside dream scope".into());
         }
-        if let Err(err) = validate_dream_target_path(&trimmed) {
+        if self.project.is_none()
+            && let Err(err) = validate_dream_target_path(&trimmed)
+        {
             let legacy_existing = self.cleanup_migration_mode
                 && Self::is_safe_existing_legacy_path(&trimmed)
                 && self.service.read_file(trimmed.clone(), false).await.is_ok();

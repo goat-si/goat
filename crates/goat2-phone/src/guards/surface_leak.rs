@@ -356,6 +356,12 @@ fn has_malformed_surface_field(obj: &serde_json::Map<String, Value>) -> bool {
             return true;
         }
     }
+    if let (Some(Value::Bool(camel)), Some(Value::Bool(snake))) =
+        (obj.get("surfaceAttested"), obj.get("surface_attested"))
+        && camel != snake
+    {
+        return true;
+    }
     false
 }
 
@@ -424,9 +430,11 @@ pub fn detect_sensitive_surface_leak(
 }
 
 /// Same fail-closed checks as [`detect_sensitive_surface_leak`] (including malformed surface
-/// fields, secure overlays, Recents previews, split-screen sensitive windows, and notification
-/// shade leaks), omitting only the `surfaceAttested: false` rejection so wait/observe retry paths
-/// can distinguish a proven Android mid-transition scan from a real leak or malformed payload.
+/// fields, conflicting `surfaceAttested` / `surface_attested` aliases, secure overlays, Recents
+/// previews, split-screen sensitive windows, and notification shade leaks), omitting only the
+/// plain `surfaceAttested: false` rejection so wait/observe retry paths and lightweight
+/// `probe_foreground` calls (before falling back to full attested `observe_background`) can
+/// distinguish an unattested probe or mid-transition scan from a real leak or malformed payload.
 pub(crate) fn detect_sensitive_surface_leak_excluding_unattested(
     guard: &DenylistPolicyGuard,
     detail: &Value,

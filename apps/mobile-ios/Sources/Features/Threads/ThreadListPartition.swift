@@ -141,13 +141,19 @@ public enum ThreadListPartition {
         let live = input.threads.filter { !$0.isArchived && !(hidesBots && ThreadGoatBotVisibility.isGoatBotThread(id: $0.id)) }
         let scoped = live.filter { thread in
             if let machineID = input.machineID, thread.machineID != machineID { return false }
-            if let project = input.projectName, thread.projectKey != project {
-                // RN keeps active work and queued sends from other projects listed while not searching
-                // (`threadListV2.ts:488-495`, `isActiveThreadWork` in `threadInbox.ts:70-75`).
-                let life = lifecycle.lifecycle(for: thread.id)
-                let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
-                    || life.needsInput || life.hasChildAttention || life.hasQueuedSend
-                return query.isEmpty && activeWork
+            if let project = input.projectName {
+                let matchesProject = project == ThreadProjectOption.noProjectKey
+                    ? thread.isScratchProject
+                    : thread.projectKey == project
+                if !matchesProject {
+                    // RN keeps active work and queued sends from other projects listed while not searching
+                    // (`threadListV2.ts:488-495`, `isActiveThreadWork` in `threadInbox.ts:70-75`).
+                    let life = lifecycle.lifecycle(for: thread.id)
+                    let activeWork = [.approval, .input, .working, .waiting].contains(thread.status)
+                        || (life.isWaiting && thread.status == .ready)
+                        || life.needsInput || life.hasChildAttention || life.hasQueuedSend
+                    return query.isEmpty && activeWork
+                }
             }
             return true
         }

@@ -81,6 +81,73 @@ final class S1ShellAccessibilityTests: XCTestCase {
 
     #if canImport(UIKit)
     private var windows: [UIWindow] = []
+    #endif
+
+    /// Keeper walk of #6721: each dock tab was announced more than once (its icon and its text as tabs of their own),
+    /// icon names leaked as labels ("Align Left", "Grid View") and Bots was listed twice. RN has one `tab` per slot with
+    /// its name as the label and the selected state on it (`WorkspaceMuseDock.tsx:224-262`).
+    func testEachDockTabIsOneElementWithRNsLabel() async throws {
+        #if canImport(UIKit)
+        let model = await workspace()
+        let host = try host(WorkspaceShellView(viewModel: model))
+        for tab in WorkspaceTab.allCases {
+            model.selectedTab = tab
+            _ = reachableLabels(host)
+            let elements = try XCTUnwrap(tabBarElements(host.view as Any), "\(tab.title): no tab bar")
+            let labels = elements.map(\.label)
+            XCTAssertEqual(elements.count, 4, "\(tab.title): one element per tab. Elements: \(labels)")
+            XCTAssertEqual(labels.map { $0.components(separatedBy: ",")[0] }, ["Bots", "Threads", "Inbox", "Library"],
+                           "\(tab.title): RN's tab names only. Elements: \(labels)")
+            let selected = elements.filter { $0.traits.contains(.selected) }.map(\.label)
+            XCTAssertEqual(selected.count, 1, "\(tab.title): exactly one selected tab. Selected: \(selected)")
+            XCTAssertTrue(selected.first?.hasPrefix(tab.title) ?? false, "\(tab.title): the selected tab is \(selected)")
+            XCTAssertFalse(elements.contains { $0.traits.contains(.image) }, "\(tab.title): no image in the tab bar")
+        }
+        #else
+        throw XCTSkip("Needs UIKit accessibility (iOS Simulator)")
+        #endif
+    }
+
+    #if canImport(UIKit)
+
+    private struct TabElement {
+        let label: String
+        let traits: UIAccessibilityTraits
+    }
+
+    /// Every accessibility element inside the first tab-bar container, labelled or not, and the elements nested in
+    /// them: an accessibility snapshot (Phone Use, XCTest) lists an element's children too, which is how the keeper saw
+    /// each tab's icon and text as tabs of their own.
+    private func tabBarElements(_ node: Any, depth: Int = 0) -> [TabElement]? {
+        guard depth < 80, let object = node as? NSObject else { return nil }
+        if object.accessibilityElementsHidden { return nil }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return nil }
+        if !object.isAccessibilityElement, object.accessibilityTraits.contains(.tabBar) {
+            var elements: [TabElement] = []
+            collectElements(object, into: &elements, depth: depth)
+            return elements
+        }
+        if object.isAccessibilityElement { return nil }
+        for child in accessibilityChildren(of: object) {
+            if let found = tabBarElements(child, depth: depth + 1) { return found }
+        }
+        return nil
+    }
+
+    private func collectElements(_ node: Any, into elements: inout [TabElement], depth: Int) {
+        guard depth < 80, let object = node as? NSObject else { return }
+        if object.accessibilityElementsHidden { return }
+        if let view = object as? UIView, view.isHidden || view.alpha < 0.01 { return }
+        if object.isAccessibilityElement {
+            elements.append(TabElement(label: object.accessibilityLabel ?? "", traits: object.accessibilityTraits))
+        }
+        // UIKit's automation tree (`automationElements`) is what UI tests and Phone Use read; it also lists the text and
+        // image nodes inside an element.
+        let children = object.automationElements.flatMap { $0.isEmpty ? nil : $0 } ?? accessibilityChildren(of: object)
+        for child in children {
+            collectElements(child, into: &elements, depth: depth + 1)
+        }
+    }
 
     /// SwiftUI builds its accessibility tree only while an assistive technology is on. Turn application
     /// accessibility on for the test process, as accessibility snapshot tools do.

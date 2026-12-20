@@ -9,8 +9,9 @@ use goat2_client_core::outbox_delivery::RetryPolicy;
 use crate::composer_outbox_ffi::outbox_types::{
     FfiComposerOutboxHandleStats, FfiOutboxChangeBatch, FfiOutboxEnqueueOutcome,
     FfiOutboxEnqueueRequest, FfiOutboxEntry, FfiOutboxEntryKind, FfiOutboxError,
-    FfiOutboxRetryPolicy, FfiSubmitDraftOutcome,
+    FfiOutboxRetryPolicy, FfiOutboxUploadedAttachment, FfiOutboxWaitReason, FfiSubmitDraftOutcome,
 };
+use crate::composer_outbox_ffi::persistence::OutboxFileStore;
 use crate::composer_outbox_ffi::state::{ComposerOutboxState, clamp_drain_budget};
 use crate::composer_outbox_ffi::types::{
     ComposerOutboxWakeListener, FfiComposerAttachment, FfiComposerChangeBatch, FfiComposerDraftKey,
@@ -53,6 +54,47 @@ impl ComposerOutboxHandle {
             next_listener_id: AtomicU64::new(1),
             listener_failures: AtomicU64::new(0),
         }))
+    }
+
+    /// Construct a file-backed persistent `ComposerOutboxHandle` using atomic temp-file + rename
+    /// writes, reloading any surviving outbox entries and reconciling crash-interrupted `InFlight`
+    /// items immediately.
+    #[uniffi::constructor]
+    pub fn open_persistent(store_path: String) -> Result<Arc<Self>, FfiOutboxError> {
+        let store = OutboxFileStore::new(&store_path)?;
+        let state = ComposerOutboxState::open_persistent(store, RetryPolicy::default(), false)?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(state),
+            listener: Mutex::new(None),
+            next_listener_id: AtomicU64::new(1),
+            listener_failures: AtomicU64::new(0),
+        }))
+    }
+
+    /// Construct a file-backed persistent `ComposerOutboxHandle` with a custom retry policy.
+    #[uniffi::constructor]
+    pub fn open_persistent_with_retry_policy(
+        store_path: String,
+        policy: FfiOutboxRetryPolicy,
+    ) -> Result<Arc<Self>, FfiOutboxError> {
+        let core_policy: RetryPolicy = policy.into();
+        let store = OutboxFileStore::new(&store_path)?;
+        let state = ComposerOutboxState::open_persistent(store, core_policy, false)?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(state),
+            listener: Mutex::new(None),
+            next_listener_id: AtomicU64::new(1),
+            listener_failures: AtomicU64::new(0),
+        }))
+    }
+
+    /// Return the configured persistent outbox file path, or `None` for in-memory handles.
+    pub fn persistence_path(&self) -> Result<Option<String>, FfiOutboxError> {
+        let guard = self.lock_state_outbox()?;
+        Ok(guard
+            .store
+            .as_ref()
+            .map(|store| store.path().to_string_lossy().into_owned()))
     }
 
     pub fn subscribe_wake(
@@ -327,7 +369,14 @@ impl ComposerOutboxHandle {
 
     pub fn set_migration_cleanup_complete(&self, complete: bool) -> Result<(), FfiOutboxError> {
         let mut guard = self.lock_state_outbox()?;
+        if guard.outbox.is_migration_cleanup_complete() == complete {
+            return Ok(());
+        }
+        let prev = guard.store.as_ref().map(|_| guard.outbox.clone());
         guard.outbox.set_migration_cleanup_complete(complete);
+        if let Some(previous) = prev {
+            guard.persist_outbox_with_rollback(previous)?;
+        }
         Ok(())
     }
 
@@ -339,7 +388,7 @@ impl ComposerOutboxHandle {
     ) -> Result<u32, FfiOutboxError> {
         let (count, wake) = {
             let mut guard = self.lock_state_outbox()?;
-            let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms);
+            let count = guard.set_tombstone_floor_atomic(environment_id, floor_epoch, now_ms)?;
             let wake = guard.take_wake();
             (count, wake)
         };
@@ -424,6 +473,28 @@ impl ComposerOutboxHandle {
         })
     }
 
+    pub fn record_transient_failure_with_reason(
+        &self,
+        client_request_id: String,
+        socket_generation: u64,
+        error: String,
+        wait_reason: Option<FfiOutboxWaitReason>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_transient_failure_with_reason(
+                    &client_request_id,
+                    socket_generation,
+                    error,
+                    wait_reason.map(Into::into),
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
     pub fn record_permanent_failure(
         &self,
         client_request_id: String,
@@ -435,6 +506,104 @@ impl ComposerOutboxHandle {
             outbox
                 .record_permanent_failure(&client_request_id, socket_generation, error, now_ms)
                 .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    pub fn record_permanent_failure_with_reason(
+        &self,
+        client_request_id: String,
+        socket_generation: u64,
+        error: String,
+        wait_reason: Option<FfiOutboxWaitReason>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_permanent_failure_with_reason(
+                    &client_request_id,
+                    socket_generation,
+                    error,
+                    wait_reason.map(Into::into),
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Record a failed attachment upload attempt with typed `UploadRetryScheduled` /
+    /// `UploadRetryExhausted` wait reason and partial upload receipts for safe post-restart replay.
+    #[allow(clippy::too_many_arguments)] // reason: atomic UniFFI upload-failure transition
+    pub fn record_attachment_upload_failure(
+        &self,
+        client_request_id: String,
+        socket_generation: Option<u64>,
+        failed_attachment_paths: Vec<String>,
+        uploaded_attachments: Vec<FfiOutboxUploadedAttachment>,
+        error: String,
+        permanent: bool,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_attachment_upload_failure(
+                    &client_request_id,
+                    socket_generation,
+                    failed_attachment_paths,
+                    uploaded_attachments.into_iter().map(Into::into).collect(),
+                    error,
+                    permanent,
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Record durable upload receipts for one or more attachments on `entry_id`.
+    pub fn record_attachment_upload_succeeded(
+        &self,
+        entry_id: String,
+        uploaded_attachments: Vec<FfiOutboxUploadedAttachment>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .record_attachment_upload_succeeded(
+                    &entry_id,
+                    uploaded_attachments.into_iter().map(Into::into).collect(),
+                    now_ms,
+                )
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Explicitly set or clear the typed wait reason on an active outbox entry.
+    pub fn set_outbox_wait_reason(
+        &self,
+        entry_id: String,
+        wait_reason: Option<FfiOutboxWaitReason>,
+        now_ms: u64,
+    ) -> Result<FfiOutboxEntry, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .set_wait_reason(&entry_id, wait_reason.map(Into::into), now_ms)
+                .map(Into::into)
+                .map_err(Into::into)
+        })
+    }
+
+    /// Rebase iOS container-UUID attachment paths across persisted active outbox entries.
+    pub fn rebase_outbox_attachments(
+        &self,
+        current_documents_uri: String,
+        now_ms: u64,
+    ) -> Result<u32, FfiOutboxError> {
+        self.mutate_outbox(|outbox| {
+            outbox
+                .rebase_attachment_paths(&current_documents_uri, now_ms)
                 .map_err(Into::into)
         })
     }
@@ -565,5 +734,25 @@ impl ComposerOutboxHandle {
             composer_pending_changes: guard.composer.pending_changes(),
             outbox_pending_changes: guard.outbox.pending_changes(),
         })
+    }
+}
+
+impl ComposerOutboxHandle {
+    /// Construct a sibling persistent `ComposerOutboxHandle` beside `conversations_path` for
+    /// [`crate::native_client_ffi::NativeClientHandle`].
+    ///
+    /// Quarantines corrupt or incompatible-schema snapshots to `composer-outbox.json.corrupt`
+    /// instead of bricking app startup, while still failing closed on invalid paths or symlinks.
+    pub(crate) fn from_conversations_path(
+        conversations_path: &str,
+    ) -> Result<Arc<Self>, FfiOutboxError> {
+        let store = OutboxFileStore::from_conversations_path(conversations_path)?;
+        let state = ComposerOutboxState::open_persistent(store, RetryPolicy::default(), true)?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(state),
+            listener: Mutex::new(None),
+            next_listener_id: AtomicU64::new(1),
+            listener_failures: AtomicU64::new(0),
+        }))
     }
 }

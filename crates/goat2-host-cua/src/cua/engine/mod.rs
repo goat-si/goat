@@ -172,6 +172,8 @@ use self::guards::{
     CallSpan, CaptureOverlayGuard, InFlightGuard, OverlayActingGuard, OverlayToolGuard,
     SecureWatch, ShownGuide,
 };
+#[cfg(test)]
+pub(crate) use self::input_reply::can_pass_through_refusal as test_can_pass_through_refusal;
 use self::input_reply::{
     DriverEvidenceVia, InputDispatch, can_pass_through_refusal, cua_action_points,
     driver_cursor_config, input_reply, input_reply_from_result, refused_app_reply,

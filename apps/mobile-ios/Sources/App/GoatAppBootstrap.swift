@@ -48,12 +48,45 @@ public enum CutoverMigrationState: Sendable, Equatable {
 /// Shared, serialized startup & retry cutover gate owned by `GoatAppBootstrap` and consumed by
 /// `GoatAppRootView` and `WorkspaceViewModel` so startup never bypasses cutover or forks state.
 public actor BootstrapCutoverGate {
+    private final class GateStateBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var state: CutoverMigrationState = .pending
+
+        var current: CutoverMigrationState {
+            lock.withLock { state }
+        }
+
+        func set(_ next: CutoverMigrationState) {
+            lock.withLock { state = next }
+        }
+    }
+
     public nonisolated let migrator: LegacyExpoSecureStoreMigrator
+    private nonisolated let stateBox = GateStateBox()
     private var state: CutoverMigrationState = .pending
     private var uiState: KeychainCutoverMigrationState = .idle
+    private var inFlightMigration: Task<(CutoverMigrationState, KeychainCutoverMigrationState), Never>?
+    /// Runs after each `.completed` commit (the RN preferences cutover); it never changes the gate state.
+    private let onCompleted: (@Sendable (CutoverMigrationState) async -> Void)?
 
-    public init(migrator: LegacyExpoSecureStoreMigrator) {
+    public init(
+        migrator: LegacyExpoSecureStoreMigrator,
+        onCompleted: (@Sendable (CutoverMigrationState) async -> Void)? = nil
+    ) {
         self.migrator = migrator
+        self.onCompleted = onCompleted
+    }
+
+    /// Lock-backed synchronous snapshot of the cutover gate state for synchronous capability getters
+    /// (`CutoverGatedGoatCoreClient`, `DeferredLiveGoatCoreClient`, `GoatAppBootstrap`) so pre-cutover
+    /// reads fail closed without touching SQLite, Keychain, or `LiveGoatCoreClient`.
+    public nonisolated var currentStateSync: CutoverMigrationState {
+        stateBox.current
+    }
+
+    /// Whether the cutover gate has reached a completed terminal state (`.completed` or `.noLegacyData`).
+    public nonisolated var allowsClientStartupSync: Bool {
+        stateBox.current.allowsClientStartup
     }
 
     public func currentState() -> CutoverMigrationState {
@@ -64,18 +97,97 @@ public actor BootstrapCutoverGate {
         uiState
     }
 
+    private func commitMigrationResult(
+        mapped: CutoverMigrationState,
+        outcome: KeychainCutoverMigrationState
+    ) {
+        inFlightMigration = nil
+        state = mapped
+        uiState = outcome
+        stateBox.set(mapped)
+        Self.logOutcome(mapped: mapped, uiState: outcome)
+        if case .completed = mapped, let onCompleted {
+            Task { await onCompleted(mapped) }
+        }
+    }
+
     public func awaitMigration(waitForUnlock: Bool) async -> (bootstrapState: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
-        switch state {
-        case .noLegacyData, .completed:
-            return (state, uiState)
-        case .pending, .running, .incomplete, .failed:
+        while true {
+            if state.allowsClientStartup {
+                return (state, uiState)
+            }
+            if let existing = inFlightMigration {
+                let result = await existing.value
+                if waitForUnlock,
+                   !Task.isCancelled,
+                   case .incomplete(let report) = result.0,
+                   !report.protectedDataReady,
+                   !migrator.isProtectedDataAvailableNow {
+                    continue
+                }
+                return result
+            }
+            if !migrator.isProtectedDataAvailableNow {
+                let waitingOutcome = KeychainCutoverMigrationState.waitingForDeviceUnlock
+                let waitingMapped = CutoverMigrationState(from: waitingOutcome)
+                state = waitingMapped
+                uiState = waitingOutcome
+                stateBox.set(waitingMapped)
+                if !waitForUnlock {
+                    Self.logOutcome(mapped: waitingMapped, uiState: waitingOutcome)
+                    return (waitingMapped, waitingOutcome)
+                }
+                do {
+                    try await migrator.protectedDataGate.waitUntilAvailable()
+                } catch {
+                    return (state, uiState)
+                }
+                guard !Task.isCancelled, migrator.isProtectedDataAvailableNow else {
+                    return (state, uiState)
+                }
+                continue
+            }
             state = .running
             uiState = .migrating
-            let outcome = await migrator.runMigration(waitForUnlock: waitForUnlock)
-            let mapped = CutoverMigrationState(from: outcome)
-            state = mapped
-            uiState = outcome
-            return (mapped, outcome)
+            stateBox.set(.running)
+            GoatCoreLog.info("Keychain cutover starting (waitForUnlock=\(waitForUnlock), protectedDataAvailable=\(migrator.isProtectedDataAvailableNow))")
+            let migrator = self.migrator
+            let task = Task<(CutoverMigrationState, KeychainCutoverMigrationState), Never> {
+                let outcome = await migrator.runMigration(waitForUnlock: false)
+                let mapped = CutoverMigrationState(from: outcome)
+                self.commitMigrationResult(mapped: mapped, outcome: outcome)
+                return (mapped, outcome)
+            }
+            inFlightMigration = task
+            let result = await task.value
+            if waitForUnlock,
+               !Task.isCancelled,
+               case .incomplete(let report) = result.0,
+               !report.protectedDataReady,
+               !migrator.isProtectedDataAvailableNow {
+                continue
+            }
+            return result
+        }
+    }
+
+    private static func logOutcome(mapped: CutoverMigrationState, uiState: KeychainCutoverMigrationState) {
+        switch uiState {
+        case .completed(let report):
+            let label = mapped == .noLegacyData ? "no_legacy_data" : "completed"
+            GoatCoreLog.info(
+                "Keychain cutover outcome=\(label) migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) skipped=\(report.skippedNotPresentCount) postponed=\(report.postponedKeys.count)"
+            )
+        case .postponed(let report):
+            GoatCoreLog.warning(
+                "Keychain cutover outcome=postponed migrated=\(report.migratedKeys.count) preserved=\(report.preservedExistingNativeKeys.count) postponed=\(report.postponedKeys.count) protectedDataReady=\(report.protectedDataReady)"
+            )
+        case .waitingForDeviceUnlock:
+            GoatCoreLog.warning("Keychain cutover outcome=waiting_for_device_unlock")
+        case .failed(let message):
+            GoatCoreLog.error("Keychain cutover outcome=failed reason=\(message)")
+        case .idle, .migrating:
+            break
         }
     }
 }
@@ -99,9 +211,15 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     public let suspensionDriver: GoatSuspensionDriver
 
     private let keychainBackend: any KeychainStorageBackend
+    private let localCatalogMetadataProvider: any LocalCatalogMetadataProvider
     private let cacheDirectoryOverride: URL?
     private let bridgeFactory: NativeBridgeFactory?
+    /// Guards fast pointer/string reads (`memoizedCoreClient`, `resolvedPostCutoverClient`,
+    /// `startupStatusLine`). Never held across SQLite/FFI startup so `@MainActor` callers
+    /// such as `cancelActivePenPairing()` never block on cold-start initialization.
     private let clientLock = NSLock()
+    /// Serializes one-time post-cutover SQLite/FFI initialization off the fast state lock.
+    private let initLock = NSLock()
     private var memoizedCoreClient: (any GoatCoreClientProtocol)?
     private var resolvedPostCutoverClient: (any GoatCoreClientProtocol)?
     private var startupStatusLine: String = "pending"
@@ -119,11 +237,14 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         localCatalogMetadataProvider: (any LocalCatalogMetadataProvider)? = nil,
         suspensionCoordinator: SerialSuspensionCoordinator = SerialSuspensionCoordinator(),
         cacheDirectoryOverride: URL? = nil,
-        bridgeFactory: NativeBridgeFactory? = nil
+        bridgeFactory: NativeBridgeFactory? = nil,
+        postCutoverHook: PostCutoverHook? = nil
     ) {
         self.identity = identity
         self.protectedDataGate = protectedDataGate
         self.keychainBackend = keychainBackend
+        let catalogProvider = localCatalogMetadataProvider ?? SQLiteHotShellCatalogMetadataProvider()
+        self.localCatalogMetadataProvider = catalogProvider
         self.cacheDirectoryOverride = cacheDirectoryOverride
         self.bridgeFactory = bridgeFactory
         let reader = LegacyExpoSecureStoreReader(
@@ -135,16 +256,28 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         let migrator = LegacyExpoSecureStoreMigrator(
             reader: reader,
             protectedDataGate: protectedDataGate,
-            localCatalogMetadataProvider: localCatalogMetadataProvider
-                ?? SQLiteHotShellCatalogMetadataProvider()
+            localCatalogMetadataProvider: catalogProvider
         )
         self.legacySecureStoreMigrator = migrator
-        self.cutoverGate = BootstrapCutoverGate(migrator: migrator)
+        var onCompleted: (@Sendable (CutoverMigrationState) async -> Void)?
+        if let postCutoverHook {
+            onCompleted = { state in await postCutoverHook(state, reader) }
+        }
+        self.cutoverGate = BootstrapCutoverGate(migrator: migrator, onCompleted: onCompleted)
         self.suspensionCoordinator = suspensionCoordinator
         self.suspensionDriver = GoatSuspensionDriver(
             target: suspensionCoordinator,
             taskRunner: taskRunner
         )
+    }
+
+    /// Work that follows a `.completed` secure-store cutover and never gates startup.
+    public typealias PostCutoverHook = @Sendable (CutoverMigrationState, LegacyExpoSecureStoreReader) async -> Void
+
+    /// The app's hook: copies RN's goat.preferences into the native document (LegacyPreferencesCutover).
+    public static let rnPreferencesCutover: PostCutoverHook = { state, reader in
+        let preferences = await MainActor.run { SettingsPreferences.app }
+        await LegacyPreferencesCutover.production(reader: reader).run(gateState: state, preferences: preferences)
     }
 
     /// Memoized cutover-gated core client. Never opens SQLite before Keychain cutover completes;
@@ -164,10 +297,11 @@ public final class GoatAppBootstrap: @unchecked Sendable {
         }
     }
 
-    /// Returns the concrete post-cutover client ONLY if it has already been resolved, without
-    /// opening SQLite or reading Keychain. Safe for synchronous pre-cutover queries.
+    /// Returns the concrete post-cutover client ONLY if cutover has completed AND the client has
+    /// already been resolved, without opening SQLite or reading Keychain.
     func resolvedLiveClientIfReady() -> (any GoatCoreClientProtocol)? {
-        existingLiveClientIfInitialized()
+        guard cutoverGate.allowsClientStartupSync else { return nil }
+        return existingLiveClientIfInitialized()
     }
 
     /// Returns the already-initialized post-cutover client without triggering lazy SQLite startup.
@@ -179,16 +313,29 @@ public final class GoatAppBootstrap: @unchecked Sendable {
     /// `Application Support/goat-conversation-cache` with backup exclusion & iOS file protection,
     /// and registering the dual-SQLite `0xdead10cc` suspension participant.
     func resolveLiveClientPostCutover() -> any GoatCoreClientProtocol {
-        clientLock.withLock {
-            if let existing = resolvedPostCutoverClient {
+        let gateState = cutoverGate.currentStateSync
+        guard gateState.allowsClientStartup else {
+            return UnconfiguredGoatCoreClient()
+        }
+        if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
+            return existing
+        }
+        return initLock.withLock {
+            let lockedGateState = cutoverGate.currentStateSync
+            guard lockedGateState.allowsClientStartup else {
+                return UnconfiguredGoatCoreClient()
+            }
+            if let existing = clientLock.withLock({ resolvedPostCutoverClient }) {
                 return existing
             }
             guard bridgeFactory != nil || UniFFINativeClientBridge.isAvailable else {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=GoatClientCore UniFFI module not linked)"
-                startupStatusLine = status
                 GoatCoreLog.warning(status)
                 let unconfigured = UnconfiguredGoatCoreClient()
-                resolvedPostCutoverClient = unconfigured
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
                 return unconfigured
             }
             do {
@@ -209,19 +356,31 @@ public final class GoatAppBootstrap: @unchecked Sendable {
                     backend: keychainBackend,
                     accessGroup: identity.keychainAccessGroup
                 )
-                let live = LiveGoatCoreClient(bridge: bridge, identity: identity, machineStore: store)
+                let live = LiveGoatCoreClient(
+                    bridge: bridge,
+                    identity: identity,
+                    machineStore: store,
+                    localCatalogMetadataProvider: localCatalogMetadataProvider,
+                    cutoverState: lockedGateState,
+                    goatBotSelection: { GoatBotDeviceSelection.read(from: UserDefaultsPreferenceStorage()) }
+                )
+                live.botPreferences = { .app }
                 _ = suspensionCoordinator.register(live.suspensionParticipant)
                 let status = "Active core client: LiveGoatCoreClient (penChannel=\(identity.penChannel.rawValue), bundle=\(identity.bundleIdentifier))"
-                startupStatusLine = status
                 GoatCoreLog.info(status)
-                resolvedPostCutoverClient = live
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = live
+                }
                 return live
             } catch {
                 let status = "Active core client: UnconfiguredGoatCoreClient (penChannel=\(identity.penChannel.rawValue), reason=\(type(of: error)): \(error.localizedDescription))"
-                startupStatusLine = status
                 GoatCoreLog.error(status)
                 let unconfigured = UnconfiguredGoatCoreClient()
-                resolvedPostCutoverClient = unconfigured
+                clientLock.withLock {
+                    startupStatusLine = status
+                    resolvedPostCutoverClient = unconfigured
+                }
                 return unconfigured
             }
         }

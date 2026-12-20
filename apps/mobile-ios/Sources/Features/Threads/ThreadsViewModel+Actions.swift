@@ -110,8 +110,7 @@ extension ThreadsViewModel {
             await run("Mark thread as read", refresh) { try await list.markThreadRead(threadID: thread.id, visitedAt: visitedAt) }
         case .dismissWoke:
             // RN `handleAcknowledgeWoke` visits at the wake, so a later completion stays unread (`:562-569`).
-            guard let list else { return }
-            let wokeAt = row.lifecycle.wokeAt
+            guard let list, let wokeAt = row.lifecycle.wokeAt else { return }
             await run("Mark thread as read", refresh) { try await list.markThreadRead(threadID: thread.id, visitedAt: wokeAt) }
         case .markUnread:
             guard let list else { return }

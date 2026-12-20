@@ -399,3 +399,45 @@ fn board_only_owner_wakes_on_unaddressed_done_quiescence_when_all_workers_settle
     assert_eq!(owed.len(), 1);
     assert_eq!(owed[0].request_id, live_wakes[0].request_id);
 }
+
+#[test]
+fn directed_owner_updates_keep_delivery_priority_after_reopen_without_escalating_other_posts() {
+    let mut f = fixture();
+    let (sibling, _) = f.child("thr_sibling");
+    let (_, child) = f.child("thr_child");
+    let owner = f.owner_caller();
+    for (author, kind, broadcast, priority, key) in [
+        (&owner, BoardEventKind::Instruction, false, true, "direct"),
+        (&owner, BoardEventKind::Answer, false, true, "answer"),
+        (
+            &owner,
+            BoardEventKind::Instruction,
+            true,
+            false,
+            "broadcast",
+        ),
+        (&sibling, BoardEventKind::Instruction, false, false, "peer"),
+        (&owner, BoardEventKind::Progress, false, false, "routine"),
+    ] {
+        let mut input = f.input(kind, "urgent", key);
+        input.broadcast = broadcast;
+        if !broadcast {
+            input.to.push(child.member_id.clone());
+        }
+        let outcome = f.post_input(author, input).unwrap();
+        assert!(!outcome.result.event.urgent);
+        let live = outcome.wakes(&f.board);
+        let target = live.iter().find(|w| w.thread == child.thread_key).unwrap();
+        assert_eq!(target.urgent, priority, "{key}");
+        f.reopen();
+        let owed = f.store.owed_wakes(&f.board).unwrap();
+        let recovered = owed
+            .iter()
+            .find(|w| w.request_id == target.request_id)
+            .unwrap();
+        assert_eq!(recovered.urgent, priority, "{key}");
+        for wake in owed {
+            f.store.confirm_wake(&wake).unwrap();
+        }
+    }
+}

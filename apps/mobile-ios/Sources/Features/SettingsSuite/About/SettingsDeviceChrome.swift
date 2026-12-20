@@ -77,21 +77,28 @@ struct SettingsDeviceList: View {
             ForEach(sections) { section in
                 Section {
                     if let banner = section.banner {
-                        Text(banner)
-                            .font(.footnote)
-                            .foregroundStyle(palette.danger.color)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .listRowBackground(palette.groupedCard.color)
+                        SettingsSectionErrorBanner(text: banner)
+                            .listRowBackground(palette.card.color)
                     }
                     ForEach(section.rows) { row in
                         rowBody(row)
-                            .listRowBackground(palette.groupedCard.color)
+                            .opacity(row.isDisabled ? 0.5 : 1)
+                            .listRowBackground(palette.card.color)
                             .disabled(row.isDisabled)
                     }
                 } header: {
-                    if let title = section.title { Text(title) }
+                    if let title = section.title {
+                        Text(title)
+                            .font(.footnote.weight(.medium))
+                            .foregroundStyle(palette.foregroundMuted.color)
+                            .textCase(nil)
+                    }
                 } footer: {
-                    if let footer = section.footer { Text(footer) }
+                    if let footer = section.footer {
+                        Text(footer)
+                            .font(.footnote)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
                 }
             }
         }
@@ -102,14 +109,20 @@ struct SettingsDeviceList: View {
         switch row.kind {
         case .toggle(let isOn):
             Toggle(isOn: Binding(get: { isOn }, set: { _ in perform(row.id) })) {
-                copy(row, destructive: false)
+                // P15C-05: RN draws the row icon beside the label (SettingsSwitchRow icon prop).
+                HStack(spacing: 12) {
+                    symbol(row.symbol)
+                    copy(row, destructive: false)
+                }
             }
             .tint(palette.primary.color)
         case .choice(let selected):
             Button { perform(row.id) } label: {
-                HStack {
-                    Text(row.title).font(.body).foregroundStyle(palette.foreground.color)
-                    Spacer()
+                HStack(spacing: 12) {
+                    symbol(row.symbol)
+                    // RN SettingsChoiceRow draws the description under the label (Alerts from agents).
+                    copy(row, destructive: false)
+                    Spacer(minLength: 8)
                     if selected {
                         Image(systemName: "checkmark")
                             .font(.body.weight(.semibold))
@@ -117,8 +130,11 @@ struct SettingsDeviceList: View {
                             .accessibilityHidden(true)
                     }
                 }
+                // P15C-06: the whole row is the press target, as RN's full-width pressable.
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         case .value:
             labeled(row, destructive: false, disclosure: false)
         case .button:
@@ -228,5 +244,21 @@ extension View {
         } message: { presented in
             Text(presented.message)
         }
+    }
+}
+/// A section's save error. RN marks it accessibilityRole="alert" (HostNotificationSettingsSection.tsx:157), so
+/// VoiceOver announces it when it appears or changes (P15C-07).
+struct SettingsSectionErrorBanner: View {
+    @Environment(\.goatPalette) private var palette
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(palette.danger.color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: text, initial: true) { _, message in
+                AccessibilityNotification.Announcement(message).post()
+            }
     }
 }

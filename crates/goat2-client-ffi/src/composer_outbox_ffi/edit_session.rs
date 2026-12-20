@@ -151,6 +151,7 @@ impl ComposerOutboxState {
                 .iter()
                 .map(|a| a.file_path.clone())
                 .collect();
+            let prev = self.store.as_ref().map(|_| self.outbox.clone());
             let edited = self.outbox.commit_edit_before_send(
                 &active.entry_id,
                 &core_key.environment_id,
@@ -160,6 +161,9 @@ impl ComposerOutboxState {
                 attachment_paths,
                 now_ms,
             )?;
+            if let Some(previous) = prev {
+                self.persist_outbox_with_rollback(previous)?;
+            }
             let removed = self.active_edits.remove(&core_key);
             let stashed = removed.and_then(|s| s.stashed_draft);
             self.record_completed_edit(
@@ -292,7 +296,11 @@ impl ComposerOutboxState {
         entry_id: &str,
         now_ms: u64,
     ) -> Result<OutboxEntry, FfiOutboxError> {
+        let prev = self.store.as_ref().map(|_| self.outbox.clone());
         let removed = self.outbox.cancel_entry(entry_id, now_ms)?;
+        if let Some(previous) = prev {
+            self.persist_outbox_with_rollback(previous)?;
+        }
         let matching_key = self
             .active_edits
             .iter()
@@ -319,10 +327,18 @@ impl ComposerOutboxState {
         environment_id: String,
         floor_epoch: u64,
         now_ms: u64,
-    ) -> u32 {
+    ) -> Result<u32, FfiOutboxError> {
+        let floor_before = self.outbox.tombstone_floor(&environment_id);
+        let prev = self.store.as_ref().map(|_| self.outbox.clone());
         let count = self
             .outbox
-            .set_tombstone_floor(environment_id, floor_epoch, now_ms);
+            .set_tombstone_floor(environment_id.clone(), floor_epoch, now_ms);
+        let floor_after = self.outbox.tombstone_floor(&environment_id);
+        if (floor_after != floor_before || count > 0)
+            && let Some(previous) = prev
+        {
+            self.persist_outbox_with_rollback(previous)?;
+        }
         let orphaned_keys: Vec<ComposerDraftKey> = self
             .active_edits
             .iter()
@@ -342,7 +358,7 @@ impl ComposerOutboxState {
                 self.restore_stashed_draft(&key, session.stashed_draft, false, now_ms);
             }
         }
-        count
+        Ok(count)
     }
 
     /// Clear a draft; refuses untokened clears while an edit session is active so callers must
@@ -417,7 +433,13 @@ impl ComposerOutboxState {
             attachment_paths,
             tombstone_epoch: None,
         };
+        let prev = self.store.as_ref().map(|_| self.outbox.clone());
         let enqueue_outcome = self.outbox.enqueue(request, now_ms)?;
+        if matches!(enqueue_outcome, OutboxEnqueueOutcome::Enqueued { .. })
+            && let Some(previous) = prev
+        {
+            self.persist_outbox_with_rollback(previous)?;
+        }
         let draft_cleared = match enqueue_outcome {
             OutboxEnqueueOutcome::Enqueued { .. } => {
                 self.composer

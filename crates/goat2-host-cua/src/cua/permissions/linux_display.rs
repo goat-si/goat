@@ -186,6 +186,7 @@ pub(crate) fn local_display(
     } else if value(env, "SWAYSOCK").is_some()
         || value(env, "HYPRLAND_INSTANCE_SIGNATURE").is_some()
         || value(env, "NIRI_SOCKET").is_some()
+        || value(env, "UMBRIEL_SOCKET").is_some()
     {
         // Preserve compositor-specific routes started from a TTY.
         return Ok(None);
@@ -271,5 +272,14 @@ mod tests {
         for display in [format!(":{number}"), ":bad".into(), ":1.bad".into()] {
             assert!(local_display(&env(display)).is_err());
         }
+    }
+
+    #[test]
+    fn linux_display_preserves_umbriel_socket_compositor_route() {
+        let env = vec![(
+            "UMBRIEL_SOCKET".into(),
+            "/run/user/1000/umbriel.sock".into(),
+        )];
+        assert_eq!(local_display(&env), Ok(None));
     }
 }

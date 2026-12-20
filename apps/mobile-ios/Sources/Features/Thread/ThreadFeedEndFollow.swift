@@ -11,6 +11,9 @@ struct ThreadFeedEndFollow: Equatable {
     /// Landing in progress: the feed stays hidden until its rows hold still (RN `settling`, `:407,767`).
     private(set) var isSettling = false
     private(set) var isFollowing = true
+    /// A find reveal holds the feed on its match: being near the bottom does not resume following until the user scrolls
+    /// or jumps to the end.
+    private(set) var isHoldingReveal = false
 
     static func landingKey(threadID: String, hasRows: Bool) -> String {
         "\(threadID):\(hasRows ? "filled" : "empty")"
@@ -22,6 +25,7 @@ struct ThreadFeedEndFollow: Equatable {
         landingKey = key
         isSettling = true
         isFollowing = true
+        isHoldingReveal = false
         return true
     }
 
@@ -35,11 +39,14 @@ struct ThreadFeedEndFollow: Equatable {
     mutating func settled() { isSettling = false }
 
     /// The user touched the feed: landing ends where they are.
-    mutating func userScrollBegan() { isSettling = false }
+    mutating func userScrollBegan() {
+        isSettling = false
+        isHoldingReveal = false
+    }
 
     /// Being at the end means following it; leaving it by the user's own scroll stops following. Growth alone never does.
     mutating func geometryChanged(nearBottom: Bool, userScrolling: Bool) {
-        if nearBottom {
+        if nearBottom, !isHoldingReveal {
             isFollowing = true
         } else if userScrolling {
             isFollowing = false
@@ -53,10 +60,14 @@ struct ThreadFeedEndFollow: Equatable {
     mutating func revealed() {
         isSettling = false
         isFollowing = false
+        isHoldingReveal = true
     }
 
     /// Latest, or the composer's send, went to the end.
-    mutating func jumpedToEnd() { isFollowing = true }
+    mutating func jumpedToEnd() {
+        isFollowing = true
+        isHoldingReveal = false
+    }
 
     /// The feed's scroll target changed outside a user scroll. `jumped` means the screen also marked a jump to the newest
     /// row (Latest, a send, the load): follow the end (returns true: scroll there). Otherwise a row before the last few is a
@@ -65,7 +76,7 @@ struct ThreadFeedEndFollow: Equatable {
     /// While the content fits there is nothing to reveal: the scroll view's own report of any row changes nothing.
     mutating func screenMoved(to rowID: String, jumped: Bool, tailRowIDs: [String], contentFits: Bool = false) -> Bool {
         if jumped {
-            isFollowing = true
+            jumpedToEnd()
             return true
         }
         if !isSettling, !contentFits, !tailRowIDs.contains(rowID) { revealed() }

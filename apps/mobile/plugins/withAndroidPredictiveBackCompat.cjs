@@ -1,22 +1,26 @@
 const { withMainActivity } = require("expo/config-plugins");
 
-// RN 0.85 registers back dispatch only on Android 16 with targetSdk 36; Android 13-15 otherwise bypass JS.
+// RN 0.85+ registers back dispatch only when Android 16+ AND targetSdkVersion >= 36; Android 13-15
+// and Android 16 with targetSdkVersion < 36 otherwise bypass JS BackHandler.
 
 const CALLBACK_PROPERTY = `
-  // Routes predictive-back gestures to JS on Android 13-15, where react-native
-  // registers no OnBackPressedDispatcher callback of its own (it only does on
-  // Android 16+). Registered in onCreate; added by withAndroidPredictiveBackCompat.
+  // Routes predictive-back gestures to JS on Android 13-15 and on Android 16 when
+  // targetSdkVersion < 36, where react-native registers no OnBackPressedDispatcher
+  // callback of its own. Registered in onCreate; added by withAndroidPredictiveBackCompat.
   private val predictiveBackCompatCallback = object : OnBackPressedCallback(true) {
     override fun handleOnBackPressed() {
       isEnabled = false
-      onBackPressed()
-      isEnabled = true
+      try {
+        onBackPressed()
+      } finally {
+        isEnabled = true
+      }
     }
   }
 `;
 
 const CALLBACK_REGISTRATION = `
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !(Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA && applicationInfo.targetSdkVersion >= Build.VERSION_CODES.BAKLAVA)) {
       onBackPressedDispatcher.addCallback(this, predictiveBackCompatCallback)
     }`;
 

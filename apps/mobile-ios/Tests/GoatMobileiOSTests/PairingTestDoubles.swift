@@ -48,10 +48,17 @@ final class SpyPenPairingService: PenPairingService {
     private(set) var pairCalls: [String] = []
     private(set) var resumeCalls: [String] = []
     private(set) var cancelCalls: [Bool] = []
+    /// For each held attempt, whether its task was cancelled when the hold ended.
+    private(set) var cancelledWhenReleased: [Bool] = []
+    /// Every `cancelActivePairing` and `discardPending` call, in order.
+    private(set) var cancelLog: [String] = []
     private var holdContinuation: CheckedContinuation<Void, Never>?
     private var holdingWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelWaiters: [CheckedContinuation<Void, Never>] = []
     private var cancelled = false
+    /// When set, `cancelActivePairing` does not return until `releaseCancel()`.
+    var holdCancel = false
+    private var cancelGate: CheckedContinuation<Void, Never>?
 
     init(
         script: [PenPairingView] = [],
@@ -78,6 +85,7 @@ final class SpyPenPairingService: PenPairingService {
                 holdingWaiters.forEach { $0.resume() }
                 holdingWaiters.removeAll()
             }
+            cancelledWhenReleased.append(Task.isCancelled)
         }
         if let error { throw error }
         return final
@@ -90,12 +98,25 @@ final class SpyPenPairingService: PenPairingService {
 
     func cancelActivePairing(discardPending: Bool) async {
         cancelCalls.append(discardPending)
+        cancelLog.append("cancel")
         cancelled = true
         cancelWaiters.forEach { $0.resume() }
         cancelWaiters.removeAll()
+        if holdCancel {
+            await withCheckedContinuation { cancelGate = $0 }
+        }
+        cancelLog.append("cancelled")
     }
 
-    func discardPending(nodeId: String?) async {}
+    func releaseCancel() {
+        holdCancel = false
+        cancelGate?.resume()
+        cancelGate = nil
+    }
+
+    func discardPending(nodeId: String?) async {
+        cancelLog.append("discard")
+    }
     func identified() async throws -> PenIdentityOutcome? { .completed }
     func pairedMachines() async throws -> [PenPairedMachine] { [] }
     func pendingNodeIds() async -> [String] { [] }

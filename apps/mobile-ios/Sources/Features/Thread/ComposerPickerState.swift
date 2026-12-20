@@ -44,12 +44,21 @@ public struct ComposerModelTraits: Sendable, Equatable, Hashable {
     }
 }
 
-/// Favorites the configuration does not carry. Speed and Persistent live on `optionSelections`.
+/// Favorites and hidden overrides the configuration does not carry. Speed and Persistent live on `optionSelections`.
 public struct ComposerPickerExtras: Sendable, Equatable, Hashable {
     public var favoriteModelIDs: Set<String>
+    public var hiddenModelIDs: Set<String>
+    /// Catalog-hidden models explicitly shown again by the person in "Manage hidden models".
+    public var unhiddenModelIDs: Set<String>
 
-    public init(favoriteModelIDs: Set<String> = []) {
+    public init(
+        favoriteModelIDs: Set<String> = [],
+        hiddenModelIDs: Set<String> = [],
+        unhiddenModelIDs: Set<String> = []
+    ) {
         self.favoriteModelIDs = favoriteModelIDs
+        self.hiddenModelIDs = hiddenModelIDs
+        self.unhiddenModelIDs = unhiddenModelIDs
     }
 }
 
@@ -69,6 +78,9 @@ public struct ComposerPickerState: Sendable, Equatable {
     public private(set) var config: ComposerConfiguration
     public private(set) var extras: ComposerPickerExtras
     public var searchQuery: String
+    /// RN `ThreadSettingsModelStage.tsx:257-263`: model filter menu toggles.
+    public var showLegacy: Bool
+    public var manageHidden: Bool
     /// The tab the person picked; `nil` follows the current model's provider.
     public internal(set) var chosenTab: ComposerProviderTab?
 
@@ -79,7 +91,9 @@ public struct ComposerPickerState: Sendable, Equatable {
         extras: ComposerPickerExtras = ComposerPickerExtras(),
         stage: ComposerPickerStage = .effort,
         canUpdateRuntime: Bool = true,
-        planModeEnabled: Bool = ComposerPlanMode.isEnabled
+        planModeEnabled: Bool = ComposerPlanMode.isEnabled,
+        showLegacy: Bool = false,
+        manageHidden: Bool = false
     ) {
         self.models = models
         self.traitsByModelID = traits
@@ -89,6 +103,8 @@ public struct ComposerPickerState: Sendable, Equatable {
         self.extras = extras
         self.stage = stage
         self.searchQuery = ""
+        self.showLegacy = showLegacy
+        self.manageHidden = manageHidden
         self.chosenTab = nil
     }
 
@@ -146,22 +162,64 @@ public struct ComposerPickerState: Sendable, Equatable {
         searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Rows of the open tab: one provider's models, or favorites (every model while searching).
+    /// Whether any model in the catalog is legacy (`ThreadSettingsModelStage.tsx:258`).
+    public var hasLegacyModels: Bool {
+        models.contains(where: \.isLegacy)
+    }
+
+    /// Whether any filter menu toggle is active (`ThreadSettingsModelStage.tsx:263`).
+    public var hasActiveModelFilter: Bool {
+        (hasLegacyModels && showLegacy) || manageHidden
+    }
+
+    public func isHidden(_ model: ComposerModelOption) -> Bool {
+        if extras.hiddenModelIDs.contains(model.id) { return true }
+        if extras.unhiddenModelIDs.contains(model.id) { return false }
+        return model.isHidden
+    }
+
+    /// RN `PickerModelRow` (`ThreadSettingsModelStage.tsx:151`): unavailable or hidden models cannot be picked.
+    public func isInert(_ model: ComposerModelOption) -> Bool {
+        model.isUnavailable || isHidden(model)
+    }
+
+    /// Rows of the open tab: one provider's models, or favorites (every model while searching),
+    /// respecting hidden/legacy filters and favorites-first ordering (RN `providerTabModels`, `visibleCatalogModels`).
     public var visibleModels: [ComposerModelOption] {
         let query = trimmedQuery
+        let searching = !query.isEmpty
         let scoped: [ComposerModelOption]
         switch activeTab {
         case .favorites:
-            scoped = query.isEmpty ? models.filter { extras.favoriteModelIDs.contains($0.id) } : models
+            scoped = searching ? models : models.filter { extras.favoriteModelIDs.contains($0.id) }
         case .provider(let provider):
             scoped = models.filter { $0.providerLabel == provider }
         }
-        guard !query.isEmpty else { return scoped }
-        return scoped.filter {
-            $0.displayName.localizedCaseInsensitiveContains(query)
-                || $0.providerLabel.localizedCaseInsensitiveContains(query)
-                || $0.id.localizedCaseInsensitiveContains(query)
+        let includeLegacy = manageHidden || showLegacy || (activeTab == .favorites && !searching) || searching
+        let filtered = scoped.filter { model in
+            if !manageHidden && isHidden(model) && !isSelected(model) {
+                return false
+            }
+            if !includeLegacy && model.isLegacy && !isSelected(model) && !isFavorite(model) {
+                return false
+            }
+            guard searching else { return true }
+            return model.displayName.localizedCaseInsensitiveContains(query)
+                || (model.subtitle?.localizedCaseInsensitiveContains(query) ?? false)
+                || model.providerLabel.localizedCaseInsensitiveContains(query)
+                || model.id.localizedCaseInsensitiveContains(query)
         }
+        // RN `favoritesFirst` (`thread-settings-sheet-state.ts:8-18`): starred models rise to the top.
+        var favorites: [ComposerModelOption] = []
+        var others: [ComposerModelOption] = []
+        for model in filtered {
+            if isFavorite(model) {
+                favorites.append(model)
+            } else {
+                others.append(model)
+            }
+        }
+        return favorites + others
     }
 
     public var emptyStateText: String {
@@ -198,9 +256,32 @@ public struct ComposerPickerState: Sendable, Equatable {
         }
     }
 
+    public mutating func toggleHidden(modelID: String) {
+        let catalogHidden = models.first(where: { $0.id == modelID })?.isHidden ?? false
+        let currentlyHidden: Bool
+        if extras.hiddenModelIDs.contains(modelID) {
+            currentlyHidden = true
+        } else if extras.unhiddenModelIDs.contains(modelID) {
+            currentlyHidden = false
+        } else {
+            currentlyHidden = catalogHidden
+        }
+        if currentlyHidden {
+            extras.hiddenModelIDs.remove(modelID)
+            if catalogHidden {
+                extras.unhiddenModelIDs.insert(modelID)
+            }
+        } else {
+            extras.unhiddenModelIDs.remove(modelID)
+            if !catalogHidden {
+                extras.hiddenModelIDs.insert(modelID)
+            }
+        }
+    }
+
     /// Applies a model and keeps effort, speed and Persistent inside what the new model offers.
     public mutating func selectModel(id: String) {
-        guard let model = models.first(where: { $0.id == id }) else { return }
+        guard let model = models.first(where: { $0.id == id }), !isInert(model) else { return }
         config.modelID = model.id
         config.modelLabel = model.displayName
         config.optionSelections = ComposerProviderOptions.selections(validOn: model, from: config.optionSelections)

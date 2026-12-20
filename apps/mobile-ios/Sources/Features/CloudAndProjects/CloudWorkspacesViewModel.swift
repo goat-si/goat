@@ -12,6 +12,7 @@ public final class CloudWorkspacesViewModel {
     public private(set) var runs: [CloudRunCard] = []
     public private(set) var busyNodeID: String?
     public private(set) var linkAlert: UserVisibleAlert?
+    @ObservationIgnored public var onMachineConnected: (@MainActor () async -> Void)?
 
     private var inputs: [CloudRunProjectionInput] = []
     private var generation: UInt64 = 0
@@ -146,7 +147,10 @@ public final class CloudWorkspacesViewModel {
         do {
             let snapshot = try await accountClient.completeApprovedMachineConnection(nodeId: pending.nodeId)
             guard token == generation, approvalPollID == requestID, !Task.isCancelled else { return }
-            if let snapshot { apply(snapshot) }
+            if let snapshot {
+                apply(snapshot)
+                await onMachineConnected?()
+            }
         } catch {
             guard token == generation, approvalPollID == requestID, !Task.isCancelled else { return }
             failAccount(error)

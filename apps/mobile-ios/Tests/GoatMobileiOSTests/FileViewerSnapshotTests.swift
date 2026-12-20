@@ -35,7 +35,7 @@ final class FileViewerSnapshotTests: XCTestCase {
                 var ready = fixture == "error"
                 var webCapture: (UIImage, CGRect)?
                 var diagnostics = "viewer not found"
-                var readinessError: Error?
+                var readinessError: (any Error)?
                 await waitUntilPolled("viewer ready: \(fixture) \(name)") {
                     if ready { return true }
                     do {

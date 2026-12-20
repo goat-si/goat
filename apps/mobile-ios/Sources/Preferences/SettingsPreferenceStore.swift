@@ -17,7 +17,11 @@ public final class UserDefaultsPreferenceStorage: SettingsPreferenceStorage {
     }
 
     public func loadData() -> Data? {
-        defaults.data(forKey: Self.key)
+        guard let value = defaults.object(forKey: Self.key) else { return nil }
+        if let data = value as? Data { return data }
+        if let string = value as? String { return Data(string.utf8) }
+        // A value of another type exists. Keep it protected from a cutover overwrite.
+        return Data()
     }
 
     public func saveData(_ data: Data) {
@@ -72,5 +76,39 @@ public final class SettingsPreferences {
     private static func decodeObject(_ data: Data?) -> [String: Any] {
         guard let data, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
         return object
+    }
+
+    /// Copies every top-level key of the JSON object [payload] that the document does not have, never touching a key
+    /// it has (checked now, so a setting changed since the RN copy was read is kept), and saves. Used by the RN
+    /// preferences cutover. Returns nil when [payload] is not a JSON object or the result cannot be saved.
+    func fillMissingTopLevelKeys(fromJSON payload: String) -> (copied: Int, kept: Int)? {
+        guard let source = try? JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { return nil }
+        var object = storedObject
+        if let current = storage.loadData() {
+            guard let fresh = try? JSONSerialization.jsonObject(with: current) as? [String: Any] else { return nil }
+            object = fresh
+        }
+        var copied = 0
+        var kept = 0
+        for (key, value) in source {
+            if object[key] == nil {
+                object[key] = value
+                copied += 1
+            } else {
+                kept += 1
+            }
+        }
+        guard copied > 0 else {
+            storedObject = object
+            document = SettingsPreferenceDocument(jsonObject: object)
+            return (0, kept)
+        }
+        guard JSONSerialization.isValidJSONObject(object),
+              let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) else { return nil }
+        storage.saveData(data)
+        guard storage.loadData() == data else { return nil }
+        storedObject = object
+        document = SettingsPreferenceDocument(jsonObject: object)
+        return (copied, kept)
     }
 }

@@ -175,3 +175,27 @@ Split part (a) with S6 (Thread Chrome), commits `4fc3cdeb97`, `66ce98c770`, `acd
 - **Tests & Headless Captures:** Added 2 red-first tests in `ThreadGitWalkFixesTests.swift` (both verified RED before fixes, GREEN after) plus `git-overview-after-create-pr-{light,dark}.png` in `ThreadGitSnapshotTests.swift`.
 - **`P14B-06` (Unseeded Preview thread agreement):** Unified `PreviewGoatCoreClient.loadThreadChrome(threadID:)` onto the same `previewGitStatusUnsafe(for:)` source as `loadThreadGitStatus` (backed by `PreviewReviewAndGitBacking.sampleUnseededGitStatus`, removing the separate hardcoded `goat/thread-chrome` branch and unused `status(for:)`), with red-first test `testUnseededPreviewThreadsAgreeBetweenThreadChromeAndGitOverview` covering `thr-page2-markdown` and `thr-page2-push`.
 - `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Pass 15 Follow-up (`goat2_nt_ios_s10_pass15`, base `eff3c556a89` incl. `#6729`, `#6736`)
+
+- **`P15C-03` (P1) + `P10T1-04` (External browser fallback for View PR and linked PR rows):**
+  - Matched RN `apps/mobile/src/features/threads/git/GitOverviewSheet.tsx:151-182,290-299,354-367`, `apps/mobile/src/features/threads/LinkedPullRequestList.tsx:85-95`, `apps/mobile/src/native/useOpenPullRequest.ts:26-42`, and `apps/mobile/src/lib/openExternalUrl.ts:66-114`.
+  - Added `ThreadGitPullRequestDestination` (`.inApp(GoatRoute)` / `.externalBrowser(URL)`), fail-closed `ThreadGitPullRequestRouting.allowedExternalWebURL(_:)` (`http://`/`https://` only; rejects non-web schemes, embedded credentials, whitespace padding, and ASCII control chars), and `destination(...)` preferring in-app `.pullRequest` when parseable and registered and falling back to external browser otherwise.
+  - Updated `GitOverviewViewModel`, `GitOverviewSheetView`, `GitOverviewLinkedPullRequestsSection`, `ThreadReviewViewModel`, `ThreadReviewScreen`, and `ThreadGitChromeBridge` (optional `openExternalURL:` closure for S6) so `View PR` never hides and linked PR rows are always tappable buttons, opening in-app first, falling back to SwiftUI `@Environment(\.openURL)` when no in-app route can take it (missing `projectId`, unsupported forge, or unregistered `.pullRequest`), and showing `"Unable to open PR"` only for disallowed/unopenable URLs.
+- **`P15C-04` (P2, Pull-to-refresh chrome sync):**
+  - Updated `GitOverviewViewModel.refresh()` to call `feedbackStore.recordStatusChange(for: thread)` on successful refresh (and not on error/cancellation), matching RN `use-selected-thread-git-actions.ts:65-72,152-160` so `ThreadDetailView`'s cached chrome reloads when branch/PR state changed outside the app.
+- **Tests:** Added red-first `ThreadGitPass15Tests.swift` (verified RED before fixes) and updated legacy `P7T2a-02` assertions in `ThreadGitTests.swift` and `ThreadReviewTests.swift`.
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).
+
+---
+
+## 2026-12-19 Pass 17 Follow-up (`goat2_nt_ios_s10_pass17`, base `37070b75aa3` incl. `#6747`)
+
+- **`P17B-09` (P3, `ThreadReviewScreen` `openURL` refusal alert):**
+  - Updated `ThreadReviewScreen.swift` to open external PR URLs through `openURL(url) { accepted in if !accepted { viewModel.reportOpenPRFailed() } }` (matching `GitOverviewSheetView.swift:296-302`) and present `.alert(...)` with RN's `"Unable to open <shortLabel>"` / `"The <singular> could not be opened."` copy (`GitOverviewSheet.tsx:179-181`).
+  - Added `alertTitle`, `alertMessage`, `isAlertPresented`, and `reportOpenPRFailed()` on `ThreadReviewViewModel` (also triggered when `runQuickGitAction` hits a disallowed URL or missing opener).
+  - Verified zero `Date` `<=`/`>=` comparisons in `Features/Git/` and `Features/Review/`.
+  - Added red-first tests in `ThreadGitPass15Tests.swift` (verified RED before fixes).
+- `NOT RUN:` Live paired iOS Simulator E2E against a real GOAT host (M3-INT live bindings); local `x86_64` simulator link (`GhosttyKit.xcframework` is `arm64`-only for simulator; hosted `Native iOS build and tests` covers CI).

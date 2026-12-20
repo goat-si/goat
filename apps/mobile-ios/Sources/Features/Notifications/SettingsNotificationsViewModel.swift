@@ -15,6 +15,9 @@ public final class SettingsNotificationsViewModel {
     private var hostSnapshot: HostNotificationSettingsSnapshot?
     private var hostError: String?
     private var hostSaving = false
+    /// "Alerts from agents" saves on its own (GoatBotLocalNotificationsSettings.tsx:69-72).
+    private var agentSaving = false
+    private var agentError: String?
 
     @ObservationIgnored private let notifications: any LocalNotificationControlling
     @ObservationIgnored private let hostSettings: (any HostNotificationSettingsServing)?
@@ -40,6 +43,11 @@ public final class SettingsNotificationsViewModel {
         hostSnapshot = await hostSettings?.read()
     }
 
+    /// Re-reads system notification permission when returning from iOS Settings.
+    public func refreshPermission() async {
+        permission = await notifications.currentPermission()
+    }
+
     /// Combined switch value: preference on AND the system permission is enabled (tsx:27-28).
     private var botAlertsOn: Bool {
         preferences.document.resolvedGoatBotLocalAlerts && permission == .enabled
@@ -53,6 +61,7 @@ public final class SettingsNotificationsViewModel {
     public var sections: [SettingsDeviceSection] {
         var result = [goatBotSection]
         if let hostSnapshot {
+            result.append(agentSection(hostSnapshot))
             result.append(deliverySection(hostSnapshot))
             result.append(turnsSection(hostSnapshot))
             result.append(graceSection(hostSnapshot))
@@ -64,6 +73,10 @@ public final class SettingsNotificationsViewModel {
         switch id {
         case "bot-alerts":
             await setBotAlerts(!botAlertsOn)
+        case "lock-screen-privacy":
+            // On means hide (GoatBotLocalNotificationsSettings.tsx:219-226): turning it off writes "full".
+            let hide = preferences.document.resolvedGoatBotLockScreenPreview != .full
+            preferences.update { $0.goatBotLockScreenPreview = hide ? .full : .safeGeneric }
         case "allow-notifications":
             await setBotAlerts(true)
         case "open-system-settings":
@@ -81,6 +94,8 @@ public final class SettingsNotificationsViewModel {
                 let parts = id.dropFirst("quiet-".count).split(separator: "-", maxSplits: 1).map(String.init)
                 guard parts.count == 2 else { return }
                 await selectQuiet(start: parts[0], end: parts[1])
+            } else if id.hasPrefix("agent-scope-"), let scope = AgentNotificationScope(rawValue: String(id.dropFirst("agent-scope-".count))) {
+                await setAgentScope(scope)
             } else if id.hasPrefix("turn-"), let mode = TurnCompleteNotificationMode(rawValue: String(id.dropFirst("turn-".count))) {
                 await save { $0.turnCompleteMode = mode }
             } else if id.hasPrefix("grace-"), let seconds = Int(id.dropFirst("grace-".count)) {
@@ -106,6 +121,13 @@ public final class SettingsNotificationsViewModel {
                 subtitle: "Show alerts from paired computers while GOAT is running.",
                 isDisabled: botSwitchDisabled, kind: .toggle(isOn: botAlertsOn)
             ),
+            // Always shown; RN disables it only while preferences load, and this store is synchronous.
+            SettingsDeviceRow(
+                id: "lock-screen-privacy", symbol: "eye.slash",
+                title: GoatL10n.string(.notificationsLockScreenHideTitle),
+                subtitle: GoatL10n.string(.notificationsLockScreenHideDetail),
+                kind: .toggle(isOn: preferences.document.resolvedGoatBotLockScreenPreview != .full)
+            ),
         ]
         if permission == .undetermined {
             rows.append(SettingsDeviceRow(
@@ -128,6 +150,64 @@ public final class SettingsNotificationsViewModel {
             ))
         }
         return SettingsDeviceSection(id: "goat-bot", title: "GOAT Bot", rows: rows)
+    }
+
+    /// "Alerts from agents" (GoatBotLocalNotificationsSettings.tsx:129-148): a computer that omits the scope means all.
+    private func agentSection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
+        let scope = snapshot.settings.agentScope ?? .allAgents
+        let disabled = !snapshot.canWrite || agentSaving
+        let rows: [SettingsDeviceRow] = [
+            SettingsDeviceRow(
+                id: "agent-scope-\(AgentNotificationScope.allAgents.rawValue)",
+                title: GoatL10n.string(.notificationsAgentScopeAll),
+                subtitle: GoatL10n.string(.notificationsAgentScopeAllDetail),
+                isDisabled: disabled, kind: .choice(selected: scope == .allAgents)
+            ),
+            SettingsDeviceRow(
+                id: "agent-scope-\(AgentNotificationScope.ownedAgentsOnly.rawValue)",
+                title: GoatL10n.string(.notificationsAgentScopeOwned),
+                subtitle: GoatL10n.string(.notificationsAgentScopeOwnedDetail),
+                isDisabled: disabled, kind: .choice(selected: scope == .ownedAgentsOnly)
+            ),
+        ]
+        return SettingsDeviceSection(
+            id: "agent-alerts", title: GoatL10n.string(.notificationsAgentAlertsTitle), banner: agentError, rows: rows
+        )
+    }
+
+    /// GoatBotLocalNotificationsSettings.tsx:90-127: read the computer's settings, update them with the new scope,
+    /// then read back, because an older computer echoes the request while dropping a key it does not know.
+    private func setAgentScope(_ next: AgentNotificationScope) async {
+        guard var snapshot = hostSnapshot, snapshot.canWrite, !agentSaving, let hostSettings else { return }
+        let previous = snapshot.settings.agentScope ?? .allAgents
+        guard next != previous else { return }
+        snapshot.settings.agentScope = next
+        hostSnapshot = snapshot
+        agentSaving = true
+        agentError = nil
+        var saved: AgentNotificationScope?
+        var refusal: String?
+        if let current = await hostSettings.read() {
+            var payload = current.settings
+            payload.agentScope = next
+            switch await hostSettings.update(payload) {
+            case .saved:
+                if let readBack = await hostSettings.read() { saved = readBack.settings.agentScope ?? .allAgents }
+            case .failed(let message):
+                refusal = message
+            }
+        }
+        agentSaving = false
+        hostSnapshot?.settings.agentScope = saved == next ? next : (saved ?? previous)
+        if saved != next {
+            if saved != nil {
+                agentError = GoatL10n.string(.notificationsAgentScopeUpdateHost)
+            } else if let refusal, !refusal.isEmpty {
+                agentError = refusal
+            } else {
+                agentError = GoatL10n.string(.settingsHostSettingNotSaved)
+            }
+        }
     }
 
     private func deliverySection(_ snapshot: HostNotificationSettingsSnapshot) -> SettingsDeviceSection {
@@ -253,7 +333,10 @@ public final class SettingsNotificationsViewModel {
         }
     }
 
-    /// Optimistic write, then the computer's copy, or the previous value plus the error (tsx:102-124).
+    /// Optimistic write, then the computer's copy, or the previous value plus the error
+    /// (HostNotificationSettingsSection.tsx:102-139 at goat2 #6446). The computer is read first and its agent scope
+    /// replaces the local copy, so saving another field never widens "Only my agents" back to all; a failed read
+    /// sends nothing.
     private func save(_ change: (inout HostNotificationSettings) -> Void) async {
         guard var snapshot = hostSnapshot, snapshot.canWrite, !hostSaving, let hostSettings else { return }
         let previous = snapshot
@@ -261,15 +344,32 @@ public final class SettingsNotificationsViewModel {
         hostSnapshot = snapshot
         hostSaving = true
         hostError = nil
-        let result = await hostSettings.update(snapshot.settings)
+        guard let current = await hostSettings.read() else {
+            hostSaving = false
+            hostSnapshot = previous
+            hostError = GoatL10n.string(.settingsHostSettingNotSaved)
+            return
+        }
+        var outgoing = snapshot.settings
+        outgoing.agentScope = current.settings.agentScope
+        let result = await hostSettings.update(outgoing)
         hostSaving = false
         switch result {
         case .saved(let settings):
             hostSnapshot = HostNotificationSettingsSnapshot(settings: settings, canWrite: snapshot.canWrite)
             hostError = nil
+            // RN HostNotificationSettingsSection.tsx:131-133: prompt once if permission was never asked.
+            if permission == .undetermined {
+                let outcome = await notifications.requestPermission()
+                if outcome == .granted {
+                    permission = .enabled
+                } else if outcome == .denied {
+                    permission = .disabled
+                }
+            }
         case .failed(let message):
             hostSnapshot = previous
-            hostError = (message?.isEmpty == false) ? message : "The computer did not save the setting."
+            hostError = (message?.isEmpty == false) ? message : GoatL10n.string(.settingsHostSettingNotSaved)
         }
     }
 }

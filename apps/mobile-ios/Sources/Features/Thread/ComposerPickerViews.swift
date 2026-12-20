@@ -19,19 +19,21 @@ struct ComposerEffortStageView: View {
         VStack(spacing: 0) {
             header
                 .padding(.horizontal, 12)
-                .padding(.top, 18)
+                .padding(.top, 14)
             ComposerEffortSliderRow(state: $state, showsLabels: true) { previewIndex = $0 }
                 .padding(.horizontal, 16)
-                .padding(.top, 10)
-            Text(state.effortUnavailableNote ?? " ")
-                .font(.system(size: 12))
-                .foregroundStyle(palette.foregroundMuted.color)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity, minHeight: 16)
-                .padding(.horizontal, 16)
-                .padding(.top, 4)
-                .accessibilityHidden(state.effortUnavailableNote == nil)
-            Spacer(minLength: 8)
+                .padding(.top, 12)
+            if let note = state.effortUnavailableNote {
+                Text(note)
+                    .font(.system(size: 13))
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+            }
+            Spacer(minLength: 12)
             ComposerPickerFooter(state: $state)
                 .padding(.bottom, 4)
         }

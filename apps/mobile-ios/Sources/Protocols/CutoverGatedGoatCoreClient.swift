@@ -6,6 +6,7 @@ import Foundation
 public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable {
     let underlying: any GoatCoreClientProtocol
     public let cutoverGate: BootstrapCutoverGate
+    let mobileAccount = MobileAccountSlot()
 
     public init(underlying: any GoatCoreClientProtocol, cutoverGate: BootstrapCutoverGate) {
         self.underlying = underlying
@@ -117,7 +118,9 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         return try await underlying.loadWorkspaceMedia(threadID: threadID, path: path)
     }
 
-    public var canLoadWorkspaceMedia: Bool { underlying.canLoadWorkspaceMedia }
+    public var canLoadWorkspaceMedia: Bool {
+        cutoverGate.allowsClientStartupSync ? underlying.canLoadWorkspaceMedia : false
+    }
 
     public func loadThreadDetail(threadID: String, machineID: String?) async throws -> ThreadDetailSnapshot {
         try await ensureCutoverAllowed(operation: "loading thread detail")
@@ -538,71 +541,85 @@ public final class CutoverGatedGoatCoreClient: GoatCoreClientProtocol, Sendable 
         try await ensureCutoverAllowed(operation: "loading thread header")
         return try await underlying.loadThreadChrome(threadID: threadID)
     }
+}
 
-    // MARK: - Media Studio
-
-    public func fetchMediaCapabilities(environmentId: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "loading media capabilities")
-        return try await underlying.fetchMediaCapabilities(environmentId: environmentId)
+extension CutoverGatedGoatCoreClient: GoatArtifactsClientProtocol {
+    public func listArtifacts(machineID: String) async throws -> [ArtifactRecord] {
+        try await ensureCutoverAllowed(operation: "listing artifacts")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).listArtifacts(machineID: machineID)
     }
 
-    public func fetchMediaLibrary(environmentId: String, query: MediaLibraryQuery) async throws -> MediaLibraryPage {
-        try await ensureCutoverAllowed(operation: "loading media library")
-        return try await underlying.fetchMediaLibrary(environmentId: environmentId, query: query)
+    public func getArtifact(machineID: String, artifactID: String) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "loading artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).getArtifact(
+            machineID: machineID,
+            artifactID: artifactID
+        )
     }
 
-    public func updateMediaLibraryItem(environmentId: String, itemId: String, saved: Bool) async throws -> MediaLibraryItem {
-        try await ensureCutoverAllowed(operation: "updating media item")
-        return try await underlying.updateMediaLibraryItem(environmentId: environmentId, itemId: itemId, saved: saved)
+    public func readArtifactText(machineID: String, artifactID: String, version: Int) async throws -> ArtifactText {
+        try await ensureCutoverAllowed(operation: "reading artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).readArtifactText(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version
+        )
     }
 
-    public func deleteMediaLibraryItem(environmentId: String, itemId: String) async throws {
-        try await ensureCutoverAllowed(operation: "deleting media item")
-        try await underlying.deleteMediaLibraryItem(environmentId: environmentId, itemId: itemId)
+    public func setArtifactPinned(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        pinned: Bool
+    ) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "updating artifact pin")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).setArtifactPinned(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            pinned: pinned
+        )
     }
 
-    public func generateMedia(environmentId: String, request: MediaGenerateRequest) async throws -> MediaGenerationResult {
-        try await ensureCutoverAllowed(operation: "generating media")
-        return try await underlying.generateMedia(environmentId: environmentId, request: request)
+    public func renameArtifact(machineID: String, artifactID: String, title: String) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "renaming artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).renameArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            title: title
+        )
     }
 
-    public func uploadMediaInput(environmentId: String, data: Data, mimeType: String) async throws -> MediaInputUploadResult {
-        try await ensureCutoverAllowed(operation: "uploading media reference")
-        return try await underlying.uploadMediaInput(environmentId: environmentId, data: data, mimeType: mimeType)
+    public func setArtifactStarred(machineID: String, artifactID: String, starred: Bool) async throws -> ArtifactDetail {
+        try await ensureCutoverAllowed(operation: "updating artifact bookmark")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).setArtifactStarred(
+            machineID: machineID,
+            artifactID: artifactID,
+            starred: starred
+        )
     }
 
-    public func setMediaProviderEnabled(environmentId: String, provider: String, enabled: Bool) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "updating media provider")
-        return try await underlying.setMediaProviderEnabled(environmentId: environmentId, provider: provider, enabled: enabled)
+    public func deleteArtifact(machineID: String, artifactID: String, expectedVersion: Int) async throws {
+        try await ensureCutoverAllowed(operation: "deleting artifact")
+        try await GoatLibraryClientResolver.resolveArtifacts(underlying).deleteArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            expectedVersion: expectedVersion
+        )
     }
 
-    public func saveMediaProviderKey(environmentId: String, provider: String, apiKey: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "saving media provider key")
-        return try await underlying.saveMediaProviderKey(environmentId: environmentId, provider: provider, apiKey: apiKey)
-    }
-
-    public func deleteMediaProviderKey(environmentId: String, provider: String) async throws -> MediaCapabilitiesResponse {
-        try await ensureCutoverAllowed(operation: "removing media provider key")
-        return try await underlying.deleteMediaProviderKey(environmentId: environmentId, provider: provider)
-    }
-
-    public func resolveMediaFileURL(environmentId: String, path: String) async throws -> URL {
-        try await ensureCutoverAllowed(operation: "loading media file")
-        return try await underlying.resolveMediaFileURL(environmentId: environmentId, path: path)
-    }
-
-    public func downloadMediaFile(
-        environmentId: String,
-        path: String,
-        fileName: String?,
-        mimeType: String?
-    ) async throws -> MediaDownloadedFile {
-        try await ensureCutoverAllowed(operation: "downloading media file")
-        return try await underlying.downloadMediaFile(
-            environmentId: environmentId,
-            path: path,
-            fileName: fileName,
-            mimeType: mimeType
+    public func restoreArtifact(
+        machineID: String,
+        artifactID: String,
+        version: Int,
+        expectedVersion: Int
+    ) async throws -> ArtifactWrite {
+        try await ensureCutoverAllowed(operation: "restoring artifact")
+        return try await GoatLibraryClientResolver.resolveArtifacts(underlying).restoreArtifact(
+            machineID: machineID,
+            artifactID: artifactID,
+            version: version,
+            expectedVersion: expectedVersion
         )
     }
 }

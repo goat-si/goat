@@ -104,6 +104,7 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
                 try? bridge.sendRawText(socketID: socketId, text: pong)
             }
             let epoch = lock.withLock { attachmentEpoch }
+            bridge.recordInboundRpcErrorIfPresent(text)
             _ = try? bridge.handle.ingestRawFrame(
                 environmentId: environmentID,
                 socketId: socketId,
@@ -125,6 +126,9 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private var latestAttachmentEpochByEnv: [String: UInt64] = [:]
     private var activeSocketByEnv: [String: String] = [:]
     private var outboxEnvByClientRequestID: [String: String] = [:]
+    private var rpcErrorMessageByRequestID: [String: String] = [:]
+    private var rpcErrorMessageOrder: [String] = []
+    private static let maxCachedRpcErrorMessages = 128
     private var inboundFrameHandler: (@Sendable (String, String, String) -> Void)?
     private var socketCloseDetailHandler: (@Sendable (String, String, UInt16, String, String?) -> Void)?
     private var activeSurfaceLabel: String = "workspace"
@@ -175,7 +179,16 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         guard let batch = try? handle.drainChanges(byteBudget: budget) else {
             return NativeChangeBatch(changes: [], hasMore: false, approxBytes: 0)
         }
-        let mapped = Self.mapChangeBatch(batch)
+        let mapped = Self.mapChangeBatch(batch) { [weak self] reqID in
+            guard let self else { return nil }
+            return self.lock.withLock {
+                if let msg = self.rpcErrorMessageByRequestID.removeValue(forKey: reqID) {
+                    self.rpcErrorMessageOrder.removeAll { $0 == reqID }
+                    return msg
+                }
+                return nil
+            }
+        }
         lock.withLock {
             rpcResponsesReceived &+= mapped.rpcResponseCount
             for update in mapped.socketUpdates {
@@ -285,6 +298,21 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
     private func notifyInboundFrame(environmentID: String, socketID: String, rawJSON: String) {
         let handler = lock.withLock { inboundFrameHandler }
         handler?(environmentID, socketID, rawJSON)
+    }
+
+    private func recordInboundRpcErrorIfPresent(_ rawJSON: String) {
+        guard let extracted = Self.extractRpcErrorMessage(from: rawJSON) else { return }
+        lock.withLock {
+            if rpcErrorMessageByRequestID[extracted.requestID] == nil {
+                rpcErrorMessageOrder.append(extracted.requestID)
+                if rpcErrorMessageOrder.count > Self.maxCachedRpcErrorMessages,
+                   let oldest = rpcErrorMessageOrder.first {
+                    rpcErrorMessageOrder.removeFirst()
+                    rpcErrorMessageByRequestID.removeValue(forKey: oldest)
+                }
+            }
+            rpcErrorMessageByRequestID[extracted.requestID] = extracted.message
+        }
     }
 
     private func notifySocketCloseDetail(
@@ -482,8 +510,28 @@ public final class UniFFINativeClientBridge: NativeClientBridgeProtocol, @unchec
         }
     }
 
+    private var pendingOutboxObservation: PendingOutboxObservation?
+
+    var composerOutbox: ComposerOutboxHandle { handle.composerOutbox() }
+
+    public var publishesPendingOutboxChanges: Bool {
+        lock.withLock { pendingOutboxObservation != nil }
+    }
+
     public func listOutbox(environmentID: String, scopeID: String) throws -> [NativeOutboxEntryRecord] {
-        try handle.composerOutbox().listOutboxEntries(environmentId: environmentID, scopeId: scopeID).map(Self.mapOutboxEntry)
+        let trimmedScope = scopeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedScope.isEmpty {
+            // Install before the first snapshot so a concurrent change cannot fall between them.
+            try lock.withLock {
+                if pendingOutboxObservation == nil {
+                    pendingOutboxObservation = try PendingOutboxObservation(handle: composerOutbox)
+                }
+            }
+        }
+        return try composerOutbox
+            .listOutboxEntries(environmentId: environmentID, scopeId: trimmedScope.isEmpty ? nil : trimmedScope)
+            .filter { $0.kind == .threadMessage || $0.kind == .offlineApproval }
+            .map(Self.mapOutboxEntry)
     }
 
     public func ackOutboxDelivered(clientRequestID: String) throws {

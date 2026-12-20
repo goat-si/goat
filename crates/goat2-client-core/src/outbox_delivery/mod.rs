@@ -7,6 +7,7 @@ mod backoff;
 mod dispatch;
 mod engine;
 mod mutations;
+mod snapshot;
 mod types;
 
 #[cfg(test)]
@@ -23,6 +24,10 @@ pub const MAX_OUTBOX_ENTRIES: usize = 1_024;
 
 /// Maximum acknowledged `client_request_id` entries retained in the idempotency dedup ledger.
 pub const MAX_ACKED_REQUEST_LEDGER: usize = 4_096;
+
+/// Canonical user-facing fallback error for exhausted attachment upload retries (matches RN / iOS).
+pub const UPLOAD_RETRY_EXHAUSTED_MESSAGE: &str =
+    "Attachment upload failed. Retry to send this message.";
 
 /// Category of queued outbound work managed by the outbox delivery engine.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -60,6 +65,11 @@ pub enum OutboxDeliveryError {
 
 pub use backoff::{DEFAULT_BASE_DELAY_MS, DEFAULT_MAX_ATTEMPTS, DEFAULT_MAX_DELAY_MS, RetryPolicy};
 pub use engine::OutboxDeliveryEngine;
+pub use snapshot::{
+    OUTBOX_SNAPSHOT_SCHEMA_VERSION, OutboxAckedLedgerEntry, OutboxPersistentSnapshot,
+    OutboxRestoreReport,
+};
 pub use types::{
     OutboxChange, OutboxChangeBatch, OutboxEnqueueOutcome, OutboxEnqueueRequest, OutboxEntry,
+    OutboxUploadedAttachment, OutboxWaitReason,
 };

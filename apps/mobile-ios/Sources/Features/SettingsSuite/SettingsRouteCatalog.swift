@@ -42,6 +42,8 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
     case settingsConnectors = "SettingsConnectors"
     case settingsDecisionInbox = "SettingsDecisionInbox"
     case settingsScheduledTasks = "SettingsScheduledTasks"
+    case settingsScheduledTaskNew = "SettingsScheduledTaskNew"
+    case settingsScheduledTaskEdit = "SettingsScheduledTaskEdit"
     case settingsScheduledTaskModel = "SettingsScheduledTaskModel"
     case settingsProjectOverview = "SettingsProjectOverview"
     case settingsOrganization = "SettingsOrganization"
@@ -86,6 +88,8 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsConnectors: "Connectors"
         case .settingsDecisionInbox: "Decision inbox"
         case .settingsScheduledTasks: "Scheduled Tasks"
+        case .settingsScheduledTaskNew: "New scheduled task"
+        case .settingsScheduledTaskEdit: "Edit scheduled task"
         case .settingsScheduledTaskModel: ""
         case .settingsProjectOverview: "Project overview"
         case .settingsOrganization, .settingsProjectGrouping: "Project grouping"
@@ -130,7 +134,8 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settingsConnectors: "settings/connectors"
         case .settingsDecisionInbox: "settings/decision-inbox"
         case .settingsScheduledTasks: "settings/scheduled-tasks"
-        case .settingsScheduledTaskModel, .settingsUsageAccount: nil
+        case .settingsScheduledTaskNew: "settings/scheduled-tasks/new"
+        case .settingsScheduledTaskEdit, .settingsScheduledTaskModel, .settingsUsageAccount: nil
         case .settingsProjectOverview: "settings/project"
         case .settingsOrganization: "settings/organization"
         case .settingsProjectGrouping: "settings/project-grouping"
@@ -168,7 +173,7 @@ public enum SettingsRouteName: String, CaseIterable, Sendable, Hashable {
         case .settings: .hub
         case .settingsUsage, .settingsUsageAccount: .usage
         case .settingsDecisionInbox, .settingsEnvironmentNew: .external
-        case .settingsHubNodes, .settingsScheduledTasks, .settingsScheduledTaskModel, .settingsProviderAccounts,
+        case .settingsHubNodes, .settingsScheduledTaskModel,
              .settingsEnvironmentNewThreads, .settingsEnvironmentSourceControl, .settingsEnvironmentAgentBehavior,
              .settingsEnvironmentMaintenance:
             .unreachableOnGoat2

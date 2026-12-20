@@ -234,6 +234,7 @@ public struct ThreadThinkingRowView: View {
 /// Subagents (RN `ThreadSubagentGroup`, `features/threads/thread-subagent-group.tsx:94-235`).
 public struct ThreadSubagentGroupView: View {
     @Environment(\.goatPalette) private var palette
+    @Environment(\.goatHaptics) private var haptics
     public let model: ThreadSubagentGroupModel
     public let isExpanded: Bool
     public let onToggle: () -> Void
@@ -243,6 +244,7 @@ public struct ThreadSubagentGroupView: View {
         VStack(alignment: .leading, spacing: 0) {
             if model.subagents.count > 1 {
                 Button {
+                    haptics?.selectionTick()
                     withAnimation(ThreadWorkLogMetrics.disclosureAnimation) { onToggle() }
                 } label: {
                     HStack(spacing: 12) {
@@ -367,20 +369,23 @@ private struct ThreadSubagentRowContent: View {
 
     /// The child thread a tap opens, when there is one and a thread screen can open it.
     private var openableChild: String? { onOpenThread == nil ? nil : subagent.childThreadID }
+    private var displayTitle: String { formatSubagentDisplayTitle(subagent.title) }
+    private var displayDetail: String? { subagentCardDetail(subagent.detail) }
 
     var body: some View {
         Button {
             if let child = openableChild { onOpenThread?(child) }
         } label: {
             HStack(alignment: .top, spacing: 12) {
+                // RN `SubagentStatusDot` (`placement="sheet"` = `h-2 w-2` = 8pt circle, `SubagentStatusDot.tsx:28`).
                 Circle()
                     .fill(dotColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                     .frame(height: 20)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 8) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(subagent.title)
+                            Text(displayTitle)
                                 .font(ThreadWorkLogMetrics.labelFont.weight(.medium))
                                 .foregroundStyle(palette.foreground.color)
                                 .lineLimit(1)
@@ -404,7 +409,7 @@ private struct ThreadSubagentRowContent: View {
                             Text(model).font(.caption).foregroundStyle(palette.foregroundMuted.color).lineLimit(1)
                         }
                     }
-                    if let detail = subagent.detail {
+                    if let detail = displayDetail {
                         Text(detail)
                             .font(.caption)
                             .foregroundStyle(subagent.status == .failed ? palette.danger.color : palette.foregroundMuted.color)

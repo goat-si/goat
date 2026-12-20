@@ -6,8 +6,8 @@
 //!   with zero providers.
 //! - **Tier 1 (`Tier1AutoProvider`)**: Default `Auto` mode when at least one authenticated, ready,
 //!   tool-isolated provider has explicit persistent memory-egress consent. Prefers a lightweight
-//!   model on the active provider (or across the authorized pool). Falls back cleanly to Tier 0 on
-//!   provider/model execution failure.
+//!   model on the active provider (or across the authorized pool). Agentic execution failures
+//!   leave the batch for retry.
 //! - **Tier 2 (`Tier2PinnedOverride`)**: Explicit user-pinned `(provider_instance_id, model_id)`
 //!   requiring the same auth, readiness, tool-isolation, and egress consent checks.
 
@@ -757,7 +757,7 @@ pub fn resolve_dream_model(
 ///   3. `antigravity` / `gemini-4-hydrogen` (or `antigravity-hydrogen`)
 ///   4. The lowest-tier eligible chat model across authorized, ready/authenticated sandbox-capable
 ///      providers (lowest input price -> lightweight keyword -> cost rank -> id)
-///   5. Clean fallback to `Tier0Deterministic` with an explicit `fallback_reason`.
+///   5. A Tier 0 resolution signals unavailability. Auto and Pinned fail without local writes.
 pub fn resolve_agentic_dream_model(
     policy: &DreamModelPolicy,
     consent: &DreamModelConsentConfig,
@@ -1247,6 +1247,7 @@ pub fn parse_dream_semantic_response(
 /// rules, staged demotion-archive preservation, and the claim-level diff gate against the Tier 0
 /// staged output (`tier0_content`) so a semantic model can never drop newly staged episodic facts
 /// or staged `<!-- demoted:... -->` archive blocks.
+#[cfg(test)]
 pub(super) fn validate_semantic_file_proposal(
     proposal: &DreamSemanticFileProposal,
     allowed_paths: &BTreeSet<String>,
@@ -1326,6 +1327,7 @@ pub(super) fn resolved_model_for_tier(tier: &DreamExecutionTier) -> Option<Strin
     }
 }
 
+#[cfg(test)]
 /// Outcome of attempting optional Tier 1 / Tier 2 semantic consolidation on top of Tier 0 plans.
 pub(super) struct SemanticTierOutcome {
     pub executed_tier: DreamExecutionTier,
@@ -1335,19 +1337,7 @@ pub(super) struct SemanticTierOutcome {
     pub conflicts: Vec<MemoryDreamConflict>,
 }
 
-impl SemanticTierOutcome {
-    /// The outcome of a Pressure Dream, which never resolves or calls a model.
-    pub(super) fn pressure_tier0_only() -> Self {
-        Self {
-            executed_tier: DreamExecutionTier::Tier0Deterministic,
-            resolved_model: None,
-            fallback_reason: Some("pressure_dream_tier0_only".to_owned()),
-            accepted_rewrites: BTreeMap::new(),
-            conflicts: Vec::new(),
-        }
-    }
-}
-
+#[cfg(test)]
 /// Resolves the Dreaming model tier and, when Tier 1 / Tier 2 is authorized and available, invokes
 /// the sandboxed read-only [`DreamSemanticConsolidator`] under hard input/output/time bounds.
 ///
