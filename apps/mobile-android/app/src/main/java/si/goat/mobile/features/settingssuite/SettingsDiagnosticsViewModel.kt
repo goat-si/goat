@@ -48,12 +48,38 @@ fun interface SettingsCrashLogSource {
 }
 
 /**
- * Thread stream lines (RN ThreadStreamsSection.tsx:18-33, readThreadStreamDiagnostics). Android has no stream
- * store yet, so production passes null and the Thread streams section and its copy row stay hidden, as on the
- * iOS trunk (SettingsDiagnosticsViewModel.swift).
+ * Thread stream lines (RN ThreadStreamsSection.tsx:18-33, readThreadStreamDiagnostics).
  */
 fun interface SettingsStreamDiagnosticsSource {
     fun lines(): List<String>
+}
+
+/**
+ * In-process thread stream diagnostics registry so Settings > Diagnostics always renders the
+ * Thread streams section and Copy stream report action (RN SettingsDiagnostics--default.png).
+ */
+object SettingsThreadStreamDiagnosticsRegistry : SettingsStreamDiagnosticsSource {
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, String>()
+
+    fun record(threadId: String, formattedBlock: String) {
+        synchronized(lock) {
+            entries.remove(threadId)
+            entries[threadId] = formattedBlock
+            while (entries.size > 20) {
+                val oldest = entries.keys.firstOrNull() ?: break
+                entries.remove(oldest)
+            }
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) { entries.clear() }
+    }
+
+    override fun lines(): List<String> = synchronized(lock) {
+        entries.values.toList().asReversed()
+    }
 }
 
 /** Copy constants matching RN SettingsDiagnosticsRouteScreen.tsx:117-196 and ThreadStreamsSection.tsx:40-44. */

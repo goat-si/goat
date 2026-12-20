@@ -1,5 +1,6 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -198,18 +199,25 @@ internal fun AutomationPillButton(
     val container = when {
         primary -> colors.primary
         destructive -> colors.dangerSurface
-        else -> colors.groupedCard
+        else -> colors.card
     }
     val content = when {
         primary -> colors.onPrimary
         destructive -> colors.danger
         else -> colors.foreground
     }
+    val borderColor = when {
+        primary -> null
+        destructive -> colors.dangerBorder
+        else -> colors.border
+    }
+    val pillShape = RoundedCornerShape(999.dp)
     Surface(
         color = container,
-        shape = RoundedCornerShape(999.dp),
+        shape = pillShape,
         modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = 44.dp)
+            .then(if (borderColor != null) Modifier.border(1.dp, borderColor, pillShape) else Modifier)
             .alpha(if (enabled) 1f else 0.45f)
             .semantics {
                 contentDescription = accessibilityLabel
@@ -242,14 +250,24 @@ internal fun AutomationStatusBadge(
     val bg = when (tone) {
         "online" -> colors.statusOnlineSurface
         "danger" -> colors.dangerSurface
-        else -> colors.groupedCard
+        else -> colors.card
     }
     val fg = when (tone) {
         "online" -> colors.statusOnline
         "danger" -> colors.danger
         else -> colors.foregroundMuted
     }
-    Surface(color = bg, shape = RoundedCornerShape(999.dp)) {
+    val borderColor = when (tone) {
+        "danger" -> colors.dangerBorder
+        "online" -> colors.statusOnline.copy(alpha = 0.3f)
+        else -> colors.border
+    }
+    val badgeShape = RoundedCornerShape(999.dp)
+    Surface(
+        color = bg,
+        shape = badgeShape,
+        modifier = Modifier.border(1.dp, borderColor, badgeShape),
+    ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,

@@ -143,11 +143,17 @@ object SettingsControlIds {
     const val APPEARANCE_WORD_BREAK = "appearance.codeWordBreak"
     const val APPEARANCE_LIGHT_THEME = "appearance.lightTheme"
     const val APPEARANCE_DARK_THEME = "appearance.darkTheme"
+    const val APPEARANCE_BOTH_THEMES = "appearance.bothThemes"
+    const val APPEARANCE_TERMINAL_SIZE_HALF = "appearance.terminalFontHalf"
     const val APPEARANCE_AGENT_RESET = "appearance.agentReset"
+    const val KEYBOARD_RETURN_KEY = "keyboard.returnKey"
+    const val KEYBOARD_PROMPT_SUGGESTIONS = "keyboard.promptSuggestions"
     const val LANGUAGE_LOCALE = "language.locale"
     const val ABOUT_DIAGNOSTICS = "about.diagnostics"
     const val PAIR_MACHINE = "pair.machine"
     const val NOTIFICATIONS_BOT_ALERTS = "notifications.botAlerts"
+    const val NOTIFICATIONS_LOCK_SCREEN_HIDE = "notifications.lockScreenHide"
+    const val NOTIFICATIONS_AGENT_SCOPE = "notifications.agentScope"
     const val NOTIFICATIONS_QUIET = "notifications.quietHours"
     const val NOTIFICATIONS_NEEDS_YOU = "notifications.needsYouBypasses"
     const val NOTIFICATIONS_ONLY_AWAY = "notifications.onlyWhenAway"
@@ -205,6 +211,7 @@ object SettingsPages {
         SettingsRoute.HUB_DEVICES -> hubDevices(snapshot)
         SettingsRoute.NOTIFICATIONS -> notifications(snapshot, ui)
         SettingsRoute.APPEARANCE -> appearance(snapshot)
+        SettingsRoute.KEYBOARD -> keyboard(snapshot)
         SettingsRoute.LANGUAGE -> language(snapshot)
         SettingsRoute.NAVIGATION_TABS -> navigation(snapshot)
         SettingsRoute.MICROPHONE -> microphone(snapshot, ui)

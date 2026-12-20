@@ -316,7 +316,6 @@ private fun LimitAccountRow(
                 modifier = Modifier.weight(1f),
             )
             AccountStatusBadge(account.status, colors)
-            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.foregroundTertiary, modifier = Modifier.size(18.dp))
         }
         if (details.isNotEmpty()) {
             Text(
@@ -335,13 +334,13 @@ private fun LimitAccountRow(
 
 @Composable
 private fun AccountStatusBadge(status: UsageLimitAccountStatus, colors: GoatColorTokens) {
-    val (bg, fg) = when (status) {
-        UsageLimitAccountStatus.READY -> colors.secondarySurface to colors.foreground
-        UsageLimitAccountStatus.BLOCKED -> colors.dangerSurface to colors.danger
-        UsageLimitAccountStatus.REAUTH -> colors.warningSurface to colors.warning
-        UsageLimitAccountStatus.UNKNOWN, UsageLimitAccountStatus.PAUSED -> colors.secondarySurface to colors.foregroundMuted
+    val fg = when (status) {
+        UsageLimitAccountStatus.READY -> colors.foreground
+        UsageLimitAccountStatus.BLOCKED -> colors.danger
+        UsageLimitAccountStatus.REAUTH -> colors.warning
+        UsageLimitAccountStatus.UNKNOWN, UsageLimitAccountStatus.PAUSED -> colors.foregroundMuted
     }
-    Surface(color = bg, shape = RoundedCornerShape(6.dp)) {
+    Surface(color = colors.secondarySurface, shape = RoundedCornerShape(6.dp)) {
         Text(
             text = status.label,
             style = MaterialTheme.typography.labelMedium,

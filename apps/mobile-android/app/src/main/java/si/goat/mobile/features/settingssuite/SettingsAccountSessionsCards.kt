@@ -1,9 +1,13 @@
 package si.goat.mobile.features.settingssuite
 
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -12,13 +16,23 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -34,14 +48,34 @@ internal fun ActiveWebSessionsCard(
     val colors = GoatTheme.colors
     val sessions = snapshot.webSessions
     val busy = state.revokingAllWebSessions || state.revokingWebSessionId != null
+    var tickCount by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(sessions.isNotEmpty()) {
+        while (sessions.isNotEmpty()) {
+            delay(30_000L)
+            tickCount += 1L
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Active web sessions", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
-        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+        Text(
+            "Active web sessions",
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foregroundMuted,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        val cardShape = RoundedCornerShape(GoatRadius.Card)
+        Surface(
+            color = colors.card,
+            shape = cardShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(GoatLayout.BorderWidth, colors.border, cardShape),
+        ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
                         "Temporary read-only browser logins approved from this phone.",
@@ -50,16 +84,23 @@ internal fun ActiveWebSessionsCard(
                         modifier = Modifier.weight(1f),
                     )
                     if (sessions.isNotEmpty()) {
-                        TextButton(onClick = viewModel::revokeAllWebSessions, enabled = !busy) {
-                            Text(
-                                if (state.revokingAllWebSessions) "Revoking\u2026" else "Revoke all",
-                                color = colors.danger,
-                            )
-                        }
+                        AccountBorderedActionPill(
+                            label = if (state.revokingAllWebSessions) "Revoking\u2026" else "Revoke all",
+                            danger = true,
+                            enabled = !busy,
+                            onClick = viewModel::revokeAllWebSessions,
+                        )
                     }
                 }
                 if (snapshot.webSessionsPendingRevokeNotice) {
-                    Surface(color = colors.dangerSurface, shape = RoundedCornerShape(12.dp)) {
+                    val noticeShape = RoundedCornerShape(12.dp)
+                    Surface(
+                        color = colors.dangerSurface,
+                        shape = noticeShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(GoatLayout.BorderWidth, colors.dangerBorder, noticeShape),
+                    ) {
                         Text(
                             "Revocation queued: waiting for host acknowledgement; session will stop at expiry at latest.",
                             style = MaterialTheme.typography.bodySmall,
@@ -69,7 +110,14 @@ internal fun ActiveWebSessionsCard(
                     }
                 }
                 state.webSessionNotice?.let { notice ->
-                    Surface(color = colors.groupedCard, shape = RoundedCornerShape(12.dp)) {
+                    val noticeShape = RoundedCornerShape(12.dp)
+                    Surface(
+                        color = colors.screen,
+                        shape = noticeShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(GoatLayout.BorderWidth, colors.border, noticeShape),
+                    ) {
                         Text(
                             notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -79,13 +127,18 @@ internal fun ActiveWebSessionsCard(
                     }
                 }
                 snapshot.webSessionsError?.let { errorMsg ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             errorMsg.ifBlank { "Could not load active web sessions." },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.danger,
                         )
-                        TextButton(onClick = viewModel::refreshAccountStatus) { Text("Retry") }
+                        AccountBorderedActionPill(
+                            label = "Retry",
+                            danger = false,
+                            enabled = !busy,
+                            onClick = viewModel::refreshAccountStatus,
+                        )
                     }
                 }
                 when {
@@ -102,8 +155,8 @@ internal fun ActiveWebSessionsCard(
                         color = colors.foregroundMuted,
                     )
                     else -> Column {
-                        sessions.forEachIndexed { index, session ->
-                            if (index > 0) HorizontalDivider(color = colors.divider)
+                        sessions.forEach { session ->
+                            HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             val revoking = state.revokingWebSessionId == session.sessionId
                             val browser = listOfNotNull(session.browserLabel, session.ipRegion)
                                 .filter { it.isNotBlank() }
@@ -124,14 +177,18 @@ internal fun ActiveWebSessionsCard(
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(browser, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(status, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                                    Text(
+                                        status,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = GoatTokens.TabularFontFeature),
+                                        color = colors.foregroundMuted,
+                                    )
                                 }
-                                TextButton(
-                                    onClick = { viewModel.revokeWebSession(session.sessionId) },
+                                AccountBorderedActionPill(
+                                    label = if (revoking) "Revoking\u2026" else "Revoke",
+                                    danger = true,
                                     enabled = !busy,
-                                ) {
-                                    Text(if (revoking) "Revoking\u2026" else "Revoke", color = colors.danger)
-                                }
+                                    onClick = { viewModel.revokeWebSession(session.sessionId) },
+                                )
                             }
                         }
                     }
@@ -139,6 +196,8 @@ internal fun ActiveWebSessionsCard(
             }
         }
     }
+    // Keeps periodic tick active when sessions are displayed.
+    if (tickCount < 0L) Unit
 }
 
 /**
@@ -154,8 +213,20 @@ internal fun MeshDevicesRevokeCard(
     val active = snapshot.devices.filter { !it.isCurrent && !it.revoked }
     val ordered = active.filter { it.isMeshComputer } + active.filter { !it.isMeshComputer }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Paired devices", style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
-        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+        Text(
+            "Paired devices",
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foregroundMuted,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        val cardShape = RoundedCornerShape(GoatRadius.Card)
+        Surface(
+            color = colors.card,
+            shape = cardShape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(GoatLayout.BorderWidth, colors.border, cardShape),
+        ) {
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
                     "1-tap revocation immediately removes a device and rotates account keys.",
@@ -163,7 +234,14 @@ internal fun MeshDevicesRevokeCard(
                     color = colors.foregroundMuted,
                 )
                 state.deviceRevokeNotice?.let { notice ->
-                    Surface(color = colors.groupedCard, shape = RoundedCornerShape(12.dp)) {
+                    val noticeShape = RoundedCornerShape(12.dp)
+                    Surface(
+                        color = colors.screen,
+                        shape = noticeShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(GoatLayout.BorderWidth, colors.border, noticeShape),
+                    ) {
                         Text(
                             notice,
                             style = MaterialTheme.typography.bodySmall,
@@ -180,8 +258,8 @@ internal fun MeshDevicesRevokeCard(
                     )
                 } else {
                     Column {
-                        ordered.forEachIndexed { index, device ->
-                            if (index > 0) HorizontalDivider(color = colors.divider)
+                        ordered.forEach { device ->
+                            HorizontalDivider(thickness = GoatLayout.HairlineWidth, color = colors.divider)
                             val revoking = state.revokingDeviceId == device.id
                             Row(
                                 Modifier.fillMaxWidth().padding(vertical = 10.dp),
@@ -189,20 +267,54 @@ internal fun MeshDevicesRevokeCard(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(device.displayName, style = MaterialTheme.typography.bodyMedium, color = colors.foreground, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        device.displayName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                     Text(device.subtitle(), style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
-                                TextButton(
-                                    onClick = { viewModel.request(SettingsConfirmation.RevokeDevice(device.id, device.displayName)) },
+                                AccountBorderedActionPill(
+                                    label = if (revoking) "Revoking\u2026" else "Revoke",
+                                    danger = true,
                                     enabled = state.revokingDeviceId == null,
-                                ) {
-                                    Text(if (revoking) "Revoking\u2026" else "Revoke", color = colors.danger)
-                                }
+                                    onClick = { viewModel.request(SettingsConfirmation.RevokeDevice(device.id, device.displayName)) },
+                                )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun AccountBorderedActionPill(
+    label: String,
+    danger: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = GoatTheme.colors
+    val pillShape = RoundedCornerShape(12.dp)
+    Surface(
+        color = colors.card,
+        shape = pillShape,
+        modifier = Modifier
+            .heightIn(min = 40.dp)
+            .border(GoatLayout.BorderWidth, if (danger) colors.dangerBorder else colors.border, pillShape)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+    ) {
+        Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (danger) colors.danger else colors.foreground,
+            )
         }
     }
 }

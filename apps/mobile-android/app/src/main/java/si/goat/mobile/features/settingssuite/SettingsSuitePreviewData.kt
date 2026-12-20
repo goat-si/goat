@@ -42,9 +42,11 @@ internal fun previewApplyToggle(snapshot: SettingsSuiteSnapshot, id: String, val
         SettingsControlIds.APPEARANCE_CODE_CUSTOM -> snapshot.copy(appearance = appearance.copy(codeCustomFont = value))
         SettingsControlIds.APPEARANCE_WORD_BREAK -> snapshot.copy(appearance = appearance.copy(codeWordBreak = value))
         SettingsControlIds.NOTIFICATIONS_BOT_ALERTS -> snapshot.copy(notifications = notifications.copy(botAlertsOnDevice = value))
+        SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE -> snapshot.copy(notifications = notifications.copy(lockScreenHideContent = value))
         SettingsControlIds.NOTIFICATIONS_QUIET -> snapshot.copy(notifications = notifications.copy(quietHoursEnabled = value))
         SettingsControlIds.NOTIFICATIONS_NEEDS_YOU -> snapshot.copy(notifications = notifications.copy(needsYouBypassesQuietHours = value))
         SettingsControlIds.NOTIFICATIONS_ONLY_AWAY -> snapshot.copy(notifications = notifications.copy(onlyWhenAway = value))
+        SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS -> snapshot.copy(keyboard = snapshot.keyboard.copy(promptSuggestions = value))
         SettingsControlIds.GOAT_BOT_SHOW_THREADS -> snapshot.copy(goatBot = goatBot.copy(showGoatBotThreads = value))
         SettingsControlIds.GOAT_BOT_SEPARATE_MEMORY -> snapshot.copy(goatBot = goatBot.copy(keepMemorySeparate = value))
         SettingsControlIds.GOAT_BOT_AUTO_WORKER -> snapshot.copy(goatBot = goatBot.copy(autoWorker = value))
@@ -90,6 +92,14 @@ internal fun previewApplyChoose(snapshot: SettingsSuiteSnapshot, id: String, ind
             val mode = pick(SettingsFinishedTurnAlerts.entries) ?: return previewOutOfRange(id)
             snapshot.copy(notifications = snapshot.notifications.copy(finishedTurns = mode))
         }
+        SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE -> {
+            val scope = pick(SettingsAgentAlertScope.entries) ?: return previewOutOfRange(id)
+            snapshot.copy(notifications = snapshot.notifications.copy(agentAlertScope = scope))
+        }
+        SettingsControlIds.KEYBOARD_RETURN_KEY -> {
+            val key = pick(SettingsReturnKeyBehavior.entries) ?: return previewOutOfRange(id)
+            snapshot.copy(keyboard = snapshot.keyboard.copy(returnKey = key))
+        }
         SettingsControlIds.NOTIFICATIONS_GRACE -> {
             val grace = pick(SettingsDesktopGrace.entries) ?: return previewOutOfRange(id)
             snapshot.copy(notifications = snapshot.notifications.copy(desktopGrace = grace))
@@ -116,7 +126,7 @@ internal fun previewApplyStep(snapshot: SettingsSuiteSnapshot, id: String, value
     inRange(
         when (id) {
             SettingsControlIds.APPEARANCE_TEXT_SIZE -> 11..22
-            SettingsControlIds.APPEARANCE_TERMINAL_SIZE -> 8..24
+            SettingsControlIds.APPEARANCE_TERMINAL_SIZE -> 6..14
             SettingsControlIds.APPEARANCE_CODE_SIZE -> 8..18
             SettingsControlIds.THREAD_INACTIVE_DAYS -> 1..90
             else -> return previewUnknown(id)

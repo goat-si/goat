@@ -41,6 +41,7 @@ data class SettingsAppTheme(val preferences: AppPreferences, val dynamicColorAva
 sealed interface SettingsAppThemeWrite {
     data class Mode(val mode: AppThemeMode) : SettingsAppThemeWrite
     data class Theme(val darkTheme: Boolean, val themeId: String) : SettingsAppThemeWrite
+    data class BothThemes(val themeId: String) : SettingsAppThemeWrite
 }
 
 /** The app theme write a Settings mutation stands for, or null when the mutation is not a theme control. */
@@ -63,6 +64,10 @@ internal fun appThemeWriteFor(mutation: SettingsMutation, dynamicColorAvailable:
                     themeId = AppPreferences.normalizeThemeId(it.id),
                 )
             }
+        SettingsControlIds.APPEARANCE_BOTH_THEMES ->
+            SettingsAppearanceModel.availableThemeOptions(dynamicColorAvailable).getOrNull(mutation.index)?.let {
+                SettingsAppThemeWrite.BothThemes(themeId = AppPreferences.normalizeThemeId(it.id))
+            }
         else -> null
     }
 }
@@ -73,6 +78,10 @@ internal suspend fun runAppThemeWrite(store: SettingsAppThemeStore, write: Setti
         is SettingsAppThemeWrite.Mode -> listOf(store.setThemeMode(write.mode))
         // AppPreferences.withThemeIdForAppearance keeps the other appearance and settles Material You itself.
         is SettingsAppThemeWrite.Theme -> listOf(store.setThemeIdForAppearance(write.darkTheme, write.themeId))
+        is SettingsAppThemeWrite.BothThemes -> listOf(
+            store.setThemeIdForAppearance(false, write.themeId),
+            store.setThemeIdForAppearance(true, write.themeId),
+        )
     }
     return results.firstNotNullOfOrNull {
         when (it) {

@@ -12,8 +12,14 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.ArrowCircleUp
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -29,12 +35,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -51,9 +60,14 @@ internal fun DetailSectionCard(
     content: @Composable () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.labelLarge, color = colors.foregroundMuted)
-        Surface(color = colors.card, shape = RoundedCornerShape(GoatTokens.SheetRadius)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.foregroundMuted,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Surface(color = colors.card, shape = RoundedCornerShape(GoatRadius.InsetSection)) {
             Column(Modifier.fillMaxWidth()) { content() }
         }
     }
@@ -65,19 +79,28 @@ internal fun DetailActionRow(
     disabled: Boolean = false,
     loading: Boolean = false,
     destructive: Boolean = false,
+    leadingIcon: ImageVector? = null,
     onClick: () -> Unit,
 ) {
     val colors = GoatTheme.colors
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = GoatTokens.MinTouchTarget)
+            .heightIn(min = 54.dp)
             .alpha(if (disabled) 0.45f else 1f)
             .clickable(enabled = !disabled && !loading, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (destructive) colors.danger else colors.foreground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
         Text(
             label,
             modifier = Modifier.weight(1f),
@@ -280,6 +303,7 @@ internal fun EnvironmentGoatSection(
             label = "Check for updates",
             disabled = state.isDisabled,
             loading = state.pendingAction == "check",
+            leadingIcon = Icons.Outlined.Refresh,
             onClick = viewModel::checkForUpdates,
         )
         if (targetVersion != null && canSelfUpdate) {
@@ -288,6 +312,7 @@ internal fun EnvironmentGoatSection(
                 label = "Update to $targetVersion",
                 disabled = state.isDisabled,
                 loading = state.pendingAction == "server" || state.isRunningUpdate,
+                leadingIcon = Icons.Outlined.ArrowCircleUp,
                 onClick = viewModel::requestServerUpdate,
             )
         }
@@ -309,6 +334,7 @@ internal fun EnvironmentProvidersSection(
             label = "Refresh providers",
             disabled = state.isBusy || !detail.canRead,
             loading = state.pendingAction == "refresh",
+            leadingIcon = Icons.Outlined.Refresh,
             onClick = viewModel::refreshProviders,
         )
         detail.providers.filter { it.enabled }.forEach { provider ->
@@ -324,21 +350,27 @@ internal fun EnvironmentProvidersSection(
             }
             HorizontalDivider(color = colors.divider)
             Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(name, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(name, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = colors.foreground)
                 Text(versionLine, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
                 val updateState = provider.updateState
                 if (updateState != null && updateState.status != "idle") {
-                    Text(
-                        updateState.message ?: "Update ${updateState.status}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (updateState.status == "failed") colors.danger else colors.foregroundMuted,
-                    )
+                    SelectionContainer {
+                        Text(
+                            updateState.message ?: "Update ${updateState.status}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState.status == "failed") colors.danger else colors.foregroundMuted,
+                        )
+                    }
                 }
                 provider.compatibilityMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    SelectionContainer {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    }
                 }
                 (provider.unavailableReason ?: provider.message)?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    SelectionContainer {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
+                    }
                 }
                 if (needsSiblingSignIn) {
                     Text("Signs in with $siblingName.", style = MaterialTheme.typography.bodySmall, color = colors.foregroundMuted)
@@ -355,6 +387,7 @@ internal fun EnvironmentProvidersSection(
                 HorizontalDivider(color = colors.divider)
                 DetailActionRow(
                     label = "Open $siblingName account sign-in",
+                    leadingIcon = Icons.Outlined.AccountCircle,
                     onClick = { actions.open(providerAccountsTarget) },
                 )
             }
@@ -364,6 +397,7 @@ internal fun EnvironmentProvidersSection(
                     label = "Update $name",
                     disabled = state.isBusy || !detail.canManageProviders,
                     loading = state.pendingAction == provider.instanceId,
+                    leadingIcon = Icons.Outlined.ArrowCircleUp,
                     onClick = { viewModel.updateProvider(provider) },
                 )
             }

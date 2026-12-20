@@ -5,7 +5,7 @@ internal fun applyDeletionSnapshot(
     latest: SettingsSuiteUiState,
     snapshot: SettingsSuiteSnapshot,
 ): SettingsSuiteUiState = when {
-    snapshot.account.deleted -> latest.copy(
+    snapshot.account.deleted || (!snapshot.account.signedIn && !snapshot.account.deletionPending && !snapshot.account.deletionInFlight) -> latest.copy(
         loadState = SettingsSuiteLoadState.Loaded(snapshot),
         actionErrorMessage = null,
         statusBannerMessage = "Account deleted.",

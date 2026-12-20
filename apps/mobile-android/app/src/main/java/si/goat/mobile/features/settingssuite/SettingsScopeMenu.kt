@@ -214,7 +214,7 @@ internal fun SettingsScopeMenuButton(
             Icon(
                 imageVector = Icons.Outlined.FilterList,
                 contentDescription = SettingsScopeFilter.A11Y,
-                tint = if (model.active) colors.focus else colors.foregroundMuted,
+                tint = colors.foreground,
             )
         }
         DropdownMenu(

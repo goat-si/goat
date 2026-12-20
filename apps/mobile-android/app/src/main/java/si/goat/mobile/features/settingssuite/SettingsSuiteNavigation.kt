@@ -62,6 +62,7 @@ object SettingsSuiteRoutes {
         SettingsRoute.PAIRED_HOSTS -> GoatRouteName.SettingsEnvironments
         SettingsRoute.NOTIFICATIONS -> GoatRouteName.SettingsNotifications
         SettingsRoute.APPEARANCE -> GoatRouteName.SettingsAppearance
+        SettingsRoute.KEYBOARD -> GoatRouteName.SettingsKeyboard
         SettingsRoute.LANGUAGE -> GoatRouteName.SettingsLanguage
         SettingsRoute.NAVIGATION_TABS -> GoatRouteName.SettingsNavigation
         SettingsRoute.MICROPHONE -> GoatRouteName.SettingsMicrophone

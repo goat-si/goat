@@ -49,7 +49,7 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
         val context = LocalContext.current
         SettingsDiagnosticsScreen(
             crashes = remember(context) { AndroidExitInfoCrashLogSource(context.applicationContext) },
-            streams = null, // Android has no thread stream store yet (hook for the thread lane).
+            streams = SettingsThreadStreamDiagnosticsRegistry,
             version = BuildConfig.VERSION_NAME,
             build = BuildConfig.VERSION_CODE.toString(),
             actions = rememberSettingsActions(),

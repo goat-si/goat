@@ -18,6 +18,14 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
                 "Show alerts from paired computers while GOAT is running.",
             ),
         )
+        add(
+            toggle(
+                SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE,
+                "Hide message content on lock screen",
+                prefs.lockScreenHideContent,
+                "Alerts on this device show only GOAT and the kind of update. Turn off to show thread names and message previews.",
+            ),
+        )
         if (prefs.permission == SettingsNotificationPermission.NOT_ASKED) {
             add(
                 SettingsControl.Action(
@@ -53,6 +61,18 @@ internal fun notifications(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi =
     val sections = buildList {
         add(section(*localControls.toTypedArray(), title = "GOAT Bot"))
         if (SettingsNotificationsModel.isHostConnected(snapshot)) {
+            add(
+                section(
+                    SettingsControl.Choice(
+                        id = SettingsControlIds.NOTIFICATIONS_AGENT_SCOPE,
+                        label = "Alerts from agents",
+                        options = SettingsAgentAlertScope.entries.map { it.label },
+                        selectedIndex = selected(SettingsAgentAlertScope.entries, prefs.agentAlertScope),
+                        optionDescriptions = SettingsAgentAlertScope.entries.map { it.description },
+                    ),
+                    title = "Alerts from agents",
+                ),
+            )
             val quietSubtitle = if (prefs.quietHoursEnabled) {
                 "${prefs.quietStart} – ${prefs.quietEnd}"
             } else {
@@ -228,6 +248,42 @@ internal fun appearance(snapshot: SettingsSuiteSnapshot): SettingsPage {
 }
 
 /**
+ * Keyboard page (RN SettingsKeyboardRouteScreen.tsx:1-78, HostPromptSuggestionsSetting.tsx:34-108).
+ */
+internal fun keyboard(snapshot: SettingsSuiteSnapshot): SettingsPage {
+    val prefs = snapshot.keyboard
+    val sections = buildList {
+        add(
+            section(
+                SettingsControl.Choice(
+                    id = SettingsControlIds.KEYBOARD_RETURN_KEY,
+                    label = "Return key",
+                    options = SettingsReturnKeyBehavior.entries.map { it.label },
+                    selectedIndex = selected(SettingsReturnKeyBehavior.entries, prefs.returnKey),
+                    optionDescriptions = SettingsReturnKeyBehavior.entries.map { it.description },
+                ),
+                title = "Return key",
+                footer = "Applies to the composer when a hardware keyboard is connected.",
+            ),
+        )
+        if (snapshot.environments.any { it.connected }) {
+            add(
+                section(
+                    toggle(
+                        SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS,
+                        "Prompt suggestions",
+                        prefs.promptSuggestions,
+                        "After a reply, show a likely next prompt above the empty composer. Tap it to fill the composer; it is never sent for you.",
+                    ),
+                    title = "Composer",
+                ),
+            )
+        }
+    }
+    return page(SettingsRoute.KEYBOARD, sections)
+}
+
+/**
  * Language page (RN `SettingsLanguageRouteScreen.tsx:18,43`).
  * Selection is a device preference overlaid from [SettingsAppLocaleStore] and intercepted in [SettingsSuiteViewModel.apply].
  */
@@ -319,7 +375,7 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
                                 SettingsControl.Action(
                                     id = SettingsMicrophoneModel.removeControlId(selectedEnvId, model.id),
                                     label = "Remove ${model.name}",
-                                    destructive = true,
+                                    destructive = false,
                                     enabled = !ui.voiceBusy,
                                     effect = SettingsActionEffect.Mutate,
                                 ),
@@ -337,7 +393,6 @@ internal fun microphone(snapshot: SettingsSuiteSnapshot, ui: SettingsPageUi = Se
                     section(
                         *modelControls.toTypedArray(),
                         title = SettingsMicrophoneModel.SECTION_VOICE_MODELS,
-                        footer = errorMessage,
                     ),
                 )
             }

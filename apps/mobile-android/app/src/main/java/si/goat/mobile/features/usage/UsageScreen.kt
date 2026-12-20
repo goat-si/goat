@@ -250,16 +250,16 @@ fun UsageScreenContent(
                             Icon(
                                 imageVector = Icons.Rounded.FilterList,
                                 contentDescription = "Filter usage environments",
-                                tint = if (allSelected) colors.foreground else colors.focus,
+                                tint = colors.foreground,
                             )
                             if (!allSelected) {
                                 Box(
                                     modifier = Modifier
                                         .align(Alignment.TopEnd)
                                         .offset(x = 3.dp, y = (-2).dp)
-                                        .size(7.dp)
+                                        .size(6.dp)
                                         .clip(CircleShape)
-                                        .background(colors.focus),
+                                        .background(colors.foreground),
                                 )
                             }
                         }
@@ -289,12 +289,11 @@ fun UsageScreenContent(
                 }
             }
         }
-        HorizontalDivider(thickness = GoatTokens.BorderWidth, color = colors.divider)
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 20.dp, vertical = 10.dp),
         ) {
             UsageSegmentedControl(
                 options = state.availableTabs,

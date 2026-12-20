@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -24,14 +25,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.ui.theme.GoatTokens
 
 /**
  * One Settings page, drawn for its navigator route. Back pops the route (RN SettingsScreen.tsx:90); the host's
@@ -48,18 +54,41 @@ fun SettingsSubScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GoatTheme.colors
+    val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel) { if (viewModel.uiState.value.loadState is SettingsSuiteLoadState.Idle) viewModel.load() }
+    if (route == SettingsRoute.NOTIFICATIONS) {
+        DisposableEffect(lifecycleOwner, viewModel) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME && viewModel.uiState.value.loadState is SettingsSuiteLoadState.Loaded) {
+                    viewModel.load(preserveStatus = true)
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+    }
+    val loadedSnapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
     val page = if (route == SettingsRoute.ACCOUNT_DELETE) null else state.page(route, environmentId)
     val title = when (route) {
         SettingsRoute.ACCOUNT_DELETE -> {
-            val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
-            SettingsAccountDeletion.title(snapshot?.account?.deletionPending == true)
+            SettingsAccountDeletion.title(loadedSnapshot?.account?.deletionPending == true)
         }
         else -> page?.title ?: route.title
     }
+    val suppressTopError = route == SettingsRoute.ACCOUNT_DELETE
+    val suppressTopStatus = (route == SettingsRoute.ACCOUNT && loadedSnapshot?.account?.deleted == true) ||
+        (route == SettingsRoute.NOTIFICATIONS && state.testNotificationSent)
     Column(modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars).navigationBarsPadding().imePadding()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = actions.back) { Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back") }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = GoatTokens.HeaderRowHeight)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = actions.back) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = colors.foreground)
+            }
             Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = colors.foreground)
             val trailing = headerTrailing ?: if (SettingsScopeHeader.isScopedRoute(route)) {
                 { SettingsScopeHeaderButton(viewModel, state) }
@@ -69,27 +98,30 @@ fun SettingsSubScreen(
             trailing?.invoke()
             if (route == SettingsRoute.SCHEDULED_TASKS && actions.canOpen(SettingsTarget.ScheduledTaskNew)) {
                 // RN header + (SettingsScheduledTasksRouteScreen.tsx:248-259): disabled with no environment to target.
-                val snapshot = (state.loadState as? SettingsSuiteLoadState.Loaded)?.snapshot
                 IconButton(
                     onClick = { actions.open(SettingsTarget.ScheduledTaskNew) },
-                    enabled = snapshot != null && scheduledTaskTargets(snapshot, state.effectiveScope).isNotEmpty(),
+                    enabled = loadedSnapshot != null && scheduledTaskTargets(loadedSnapshot, state.effectiveScope).isNotEmpty(),
                 ) { Icon(Icons.Rounded.Add, contentDescription = "New task") }
             }
         }
         SettingsScopeSubHeaderHint(route, state)
-        state.actionErrorMessage?.let { message ->
-            Surface(color = colors.dangerSurface) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.danger)
-                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+        if (!suppressTopError) {
+            state.actionErrorMessage?.let { message ->
+                Surface(color = colors.dangerSurface) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f).padding(16.dp), color = colors.danger)
+                        IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                    }
                 }
             }
         }
-        state.statusBannerMessage?.let { message ->
-            Surface(color = colors.groupedCard) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
-                    IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+        if (!suppressTopStatus) {
+            state.statusBannerMessage?.let { message ->
+                Surface(color = colors.groupedCard) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(message, Modifier.weight(1f).padding(16.dp), color = colors.foreground)
+                        IconButton(onClick = viewModel::dismissBanners) { Icon(Icons.Rounded.Close, contentDescription = "Dismiss") }
+                    }
                 }
             }
         }
