@@ -36,9 +36,17 @@ public struct GoatBotChatView: View {
             guard !staticLayout else { return }
             await viewModel.start()
         }
-        .onChange(of: viewModel.rows) { _, rows in
+        .onAppear {
+            guard !staticLayout else { return }
+            viewModel.resumeStreamingIfNeeded()
+        }
+        .onDisappear {
+            guard !staticLayout else { return }
+            viewModel.cancelAllTasks()
+        }
+        .onChange(of: viewModel.rowsRevision) { _, _ in
             guard isFindOpen else { return }
-            syncFindEntries(rows)
+            syncFindEntries(viewModel.rows)
         }
         .confirmationDialog(
             GoatBotChatCopy.closeTitle,
@@ -269,6 +277,9 @@ public struct GoatBotChatView: View {
                 }
                 .defaultScrollAnchor(.bottom)
                 .scrollDismissesKeyboard(.interactively)
+                .refreshable {
+                    await viewModel.refreshCurrentChat()
+                }
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { feedWidth = $0 }
             }
         }

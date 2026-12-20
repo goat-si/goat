@@ -101,6 +101,10 @@ extension DeferredLiveGoatCoreClient {
         try await resolveForPenPairing().saveSettingsBotProfile(environmentID: environmentID, botID: botID, update: update)
     }
 
+    func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult {
+        try await resolveForPenPairing().createBotProfile(request)
+    }
+
     func loadSettingsBotProactive(environmentID: String) async throws -> SettingsBotProactiveSnapshot {
         try await resolveForPenPairing().loadSettingsBotProactive(environmentID: environmentID)
     }

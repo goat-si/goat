@@ -45,21 +45,142 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
         let primarySocket = try requireAttachedSocket(for: primaryEnv)
 
+        // Pre-plan bounded concurrent fetches across all online hosts (kills serial 21-host waterfall).
+        struct RemoteHubFetchJob: Sendable {
+            let hubNodeID: String
+            let transportEnv: String
+            let hubLabel: String
+        }
+        var remoteHubJobs: [RemoteHubFetchJob] = []
+        var remoteProfilesByHub: [String: [[String: Any]]] = [:]
+        var plannedHubIDs: Set<String> = []
+        var localEnvFetchJobs: [String] = []
+        var localProfilesByEnv: [String: [[String: Any]]] = [:]
+
         for env in orderedPairedEnvs {
             let envSnap = frames.botSettings.snapshot(for: env)
 
-            // 1. Remote Pool Hub relayed through this connected secondary host (`host_status.poolOwner` + `poolMain`).
             if let poolOwner = envSnap.poolOwner, poolOwner.isRemoteHub,
-               !coveredHubNodeIDs.contains(poolOwner.nodeID) {
+               plannedHubIDs.insert(poolOwner.nodeID).inserted {
+                let hubNodeID = poolOwner.nodeID
+                let cachedLive = envSnap.remoteHubBotsByNodeID[hubNodeID]?.values
+                    .compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) } ?? []
+                if !cachedLive.isEmpty {
+                    remoteProfilesByHub[hubNodeID] = cachedLive
+                } else if let cached = lock.withLock({ cachedRemotePoolBotsByHub[hubNodeID] }),
+                          let root = LiveGoatCoreClientProjections.parseJSONObject(cached.rawJSON),
+                          let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]),
+                          !bots.isEmpty {
+                    remoteProfilesByHub[hubNodeID] = bots
+                } else {
+                    let hubLabel = botSettingsMachineLabel(for: hubNodeID, home: home, state: machineState)
+                    remoteHubJobs.append(RemoteHubFetchJob(
+                        hubNodeID: hubNodeID,
+                        transportEnv: env,
+                        hubLabel: hubLabel
+                    ))
+                }
+            }
+
+            // Secondary hosts relaying a remote Pool Hub do not own active local bots
+            // (send_owner.rs rejects sends on retired local bots when poolOwner.isRemoteHub).
+            if envSnap.poolOwner?.isRemoteHub == true {
+                continue
+            }
+
+            let liveLocal = envSnap.botsByID.values.compactMap {
+                LiveGoatCoreClientProjections.parseJSONObject($0)
+            }
+            if !liveLocal.isEmpty {
+                localProfilesByEnv[env] = liveLocal
+            } else if let cachedRaw = lock.withLock({ cachedBotsRawJSONByEnv[env] }),
+                      let root = LiveGoatCoreClientProjections.parseJSONObject(cachedRaw),
+                      let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]),
+                      !bots.isEmpty {
+                localProfilesByEnv[env] = bots
+            } else if env == primaryEnv {
+                localEnvFetchJobs.append(env)
+            }
+        }
+
+        // Execute all uncached remote hub + local fetches with bounded concurrency (max 4) and per-host error isolation.
+        enum BotListFetchResult: Sendable {
+            case remoteHub(hubNodeID: String, profilesJSON: [String])
+            case localEnv(envID: String, profilesJSON: [String])
+        }
+        enum BotListFetchJob: Sendable {
+            case remote(RemoteHubFetchJob)
+            case local(String)
+        }
+        let allJobs: [BotListFetchJob] = remoteHubJobs.map(BotListFetchJob.remote)
+            + localEnvFetchJobs.map(BotListFetchJob.local)
+
+        if !allJobs.isEmpty {
+            let maxConcurrency = 4
+            try await withThrowingTaskGroup(of: BotListFetchResult?.self) { group in
+                var nextIndex = 0
+                func enqueueNext() {
+                    guard nextIndex < allJobs.count else { return }
+                    let job = allJobs[nextIndex]
+                    nextIndex += 1
+                    group.addTask { [weak self] in
+                        guard let self else { return nil }
+                        try Task.checkCancellation()
+                        switch job {
+                        case .remote(let remote):
+                            do {
+                                let fetched = try await self.fetchRemotePoolHubProfiles(
+                                    transportEnvironmentID: remote.transportEnv,
+                                    hubNodeID: remote.hubNodeID,
+                                    hubLabel: remote.hubLabel
+                                )
+                                let serialized = fetched.map { LiveGoatCoreClientProjections.encodeJSON($0) }
+                                return .remoteHub(hubNodeID: remote.hubNodeID, profilesJSON: serialized)
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                GoatCoreLog.warning("goatBotList isolated remote hub fetch failure hub=\(remote.hubNodeID)")
+                                return nil
+                            }
+                        case .local(let envID):
+                            let fetched = try await self.fetchRawBotProfiles(environmentID: envID)
+                            let serialized = fetched.map { LiveGoatCoreClientProjections.encodeJSON($0) }
+                            return .localEnv(envID: envID, profilesJSON: serialized)
+                        }
+                    }
+                }
+
+                for _ in 0..<min(maxConcurrency, allJobs.count) {
+                    enqueueNext()
+                }
+                while let result = try await group.next() {
+                    if let result {
+                        switch result {
+                        case .remoteHub(let hubNodeID, let profilesJSON):
+                            remoteProfilesByHub[hubNodeID] = profilesJSON.compactMap {
+                                LiveGoatCoreClientProjections.parseJSONObject($0)
+                            }
+                        case .localEnv(let envID, let profilesJSON):
+                            localProfilesByEnv[envID] = profilesJSON.compactMap {
+                                LiveGoatCoreClientProjections.parseJSONObject($0)
+                            }
+                        }
+                    }
+                    enqueueNext()
+                }
+            }
+        }
+
+        // Reassemble in deterministic `orderedPairedEnvs` order.
+        for env in orderedPairedEnvs {
+            let envSnap = frames.botSettings.snapshot(for: env)
+
+            if let poolOwner = envSnap.poolOwner, poolOwner.isRemoteHub,
+               coveredHubNodeIDs.insert(poolOwner.nodeID).inserted,
+               let remoteProfiles = remoteProfilesByHub[poolOwner.nodeID],
+               !remoteProfiles.isEmpty {
                 let hubNodeID = poolOwner.nodeID
                 let hubLabel = botSettingsMachineLabel(for: hubNodeID, home: home, state: machineState)
-                let remoteProfiles = try await fetchRemotePoolHubProfiles(
-                    transportEnvironmentID: env,
-                    hubNodeID: hubNodeID,
-                    hubLabel: hubLabel
-                )
-                try Task.checkCancellation()
-                coveredHubNodeIDs.insert(hubNodeID)
                 let built = buildFullBots(
                     profiles: remoteProfiles,
                     botEnvironmentID: hubNodeID,
@@ -72,23 +193,11 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 }
             }
 
-            // 2. Local bots on this connected paired host.
-            let localProfiles: [[String: Any]]
-            if env == primaryEnv {
-                if envSnap.poolOwner?.isRemoteHub == true {
-                    localProfiles = envSnap.botsByID.values.compactMap {
-                        LiveGoatCoreClientProjections.parseJSONObject($0)
-                    }
-                } else {
-                    localProfiles = try await fetchRawBotProfiles(environmentID: env)
-                }
-            } else {
-                localProfiles = envSnap.botsByID.values.compactMap {
-                    LiveGoatCoreClientProjections.parseJSONObject($0)
-                }
+            if envSnap.poolOwner?.isRemoteHub == true {
+                continue
             }
-            try Task.checkCancellation()
-            guard !localProfiles.isEmpty else { continue }
+
+            guard let localProfiles = localProfilesByEnv[env], !localProfiles.isEmpty else { continue }
             let machineLabel = botSettingsMachineLabel(for: env, home: home, state: machineState)
             let built = buildFullBots(
                 profiles: localProfiles,
@@ -139,7 +248,8 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         let machineState = botSettingsMachineSnapshot()
 
         // Path A: directly paired connected machine holds this bot.
-        if machineState.records[env] != nil {
+        // If the directly paired Hub is currently offline, fall through to Path B so an online secondary relaying it can serve.
+        if machineState.records[env] != nil, machineState.statuses[env] == .online {
             _ = try requireConnectedBotSettingsEnvironment(env)
             let envSnap = frames.botSettings.snapshot(for: env)
             let profile: [String: Any]?
@@ -173,12 +283,15 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             let project = frames.threadCardMetadata(environmentID: env, rawThreadID: resolvedThread)?.projectID
                 ?? (matching ? saved?.projectId : nil) ?? "goat2-folder:/"
 
+            // Real hosts put MachineRef.nodeId (== phone_hello.environmentId == env) in poolOwner.nodeId
+            // (RN mobilePoolOwner.ts:41-46). Pen's transport record.nodeID is unrelated; keep legacy fallback
+            // only when owner.nodeID matches record.nodeID for unit fixtures.
             let localNodeID = machineState.records[env]?.nodeID
             let expectedPoolOwner: [String: Any]? = {
                 guard let owner = envSnap.poolOwner, !owner.isRemoteHub else { return nil }
-                if let localNodeID, !localNodeID.isEmpty, owner.nodeID != localNodeID {
-                    return nil
-                }
+                let matchesThisHost = owner.nodeID == env
+                    || (localNodeID?.isEmpty == false && owner.nodeID == localNodeID)
+                guard matchesThisHost else { return nil }
                 guard owner.roster.isEmpty || owner.contains(botID: raw) else { return nil }
                 return owner.wireExpectedPoolOwner
             }()
@@ -290,6 +403,18 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             canChange: canChange,
             canUpdateRuntime: !isRemote && canChange
         )
+        let isMainBot = LiveGoatCoreClientProjections.isMainBotProfile(confirmed.profile)
+        let briefing: GoatBotBriefing?
+        if let projectedBriefing = projected.briefing {
+            briefing = projectedBriefing
+        } else if isMainBot && chatID == confirmed.sessionThreadID {
+            briefing = await fetchActiveProactiveBriefing(
+                environmentID: confirmed.transportEnvironmentID,
+                rawBotID: confirmed.rawBotID
+            )
+        } else {
+            briefing = nil
+        }
         return GoatBotChatSnapshot(
             botID: projected.botID,
             chatID: projected.chatID,
@@ -297,8 +422,10 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             approvals: projected.approvals,
             liveStatus: projected.liveStatus,
             turnRunning: projected.turnRunning,
-            briefing: projected.briefing,
-            modelState: chatModelState
+            briefing: briefing,
+            modelState: chatModelState,
+            hasMoreHistory: projected.hasMoreHistory,
+            oldestSeq: projected.oldestSeq
         )
     }
 
@@ -332,28 +459,250 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
 
     public func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { continuation in
-            let task = Task {
-                do {
-                    let target = try confirmedBotTarget(botID, thread: chatID)
-                    let transportScoped = HostScopedThreadID.format(environmentID: target.transportEnvironmentID, threadID: chatID)
-                    let botScoped = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
-                    let notifications = NotificationCenter.default.notifications(named: .goatLiveThreadDidChange)
-                    for await note in notifications {
-                        try Task.checkCancellation()
-                        let info = note.userInfo
-                        let postedThreadID = info?["threadId"] as? String
-                        let postedRawID = info?["rawThreadId"] as? String
-                        let postedEnvID = info?["environmentId"] as? String
-                        let matchesScoped = postedThreadID == transportScoped || postedThreadID == botScoped
-                        let matchesRaw = postedRawID == chatID
-                            && (postedEnvID == target.transportEnvironmentID || postedEnvID == target.botEnvironmentID)
-                        guard matchesScoped || matchesRaw else { continue }
-                        continuation.yield(.snapshot(try await goatBotLoadChat(botID: botID, chatID: chatID)))
+            final class StreamState: @unchecked Sendable {
+                private let lock = NSLock()
+                var lastDeltaRevision: UInt64 = 0
+                var activeRowID: String?
+                var activeRowUTF16: Int = 0
+                var knownRowIDs: Set<String> = []
+                var pendingSnapshotTask: Task<Void, Never>?
+                var observerToken: (any NSObjectProtocol)?
+
+                func setObserver(_ token: any NSObjectProtocol) {
+                    lock.withLock { observerToken = token }
+                }
+
+                func tearDown() {
+                    let (task, token) = lock.withLock { () -> (Task<Void, Never>?, (any NSObjectProtocol)?) in
+                        defer {
+                            pendingSnapshotTask = nil
+                            observerToken = nil
+                        }
+                        return (pendingSnapshotTask, observerToken)
                     }
-                    continuation.finish()
-                } catch { continuation.finish(throwing: error) }
+                    task?.cancel()
+                    if let token {
+                        NotificationCenter.default.removeObserver(token)
+                    }
+                }
+
+                func replacePendingSnapshot(_ task: Task<Void, Never>) {
+                    let previous = lock.withLock { () -> Task<Void, Never>? in
+                        defer { pendingSnapshotTask = task }
+                        return pendingSnapshotTask
+                    }
+                    previous?.cancel()
+                }
+
+                func recordSnapshot(_ snapshot: GoatBotChatSnapshot) {
+                    lock.withLock {
+                        knownRowIDs = Set(snapshot.rows.map(\.id))
+                        if let streaming = snapshot.rows.last(where: { $0.kind == .bot && $0.isStreaming }) {
+                            activeRowID = streaming.id
+                            activeRowUTF16 = streaming.text.utf16.count
+                        } else {
+                            activeRowID = nil
+                            activeRowUTF16 = 0
+                        }
+                    }
+                }
+
+                func withState<T>(_ body: (StreamState) -> T) -> T {
+                    lock.withLock { body(self) }
+                }
             }
-            continuation.onTermination = { _ in task.cancel() }
+
+            let target: ConfirmedBotTarget
+            do {
+                target = try confirmedBotTarget(botID, thread: chatID)
+            } catch {
+                continuation.finish(throwing: error)
+                return
+            }
+
+            let state = StreamState()
+            let transportEnvID = target.transportEnvironmentID
+            let botEnvID = target.botEnvironmentID
+            let transportScoped = HostScopedThreadID.format(environmentID: transportEnvID, threadID: chatID)
+            let botScoped = HostScopedThreadID.format(environmentID: botEnvID, threadID: chatID)
+
+            let scheduleCoalescedSnapshot: @Sendable (UInt64) -> Void = { [weak self] delayNanoseconds in
+                let reloadTask = Task { [weak self] in
+                    if delayNanoseconds > 0 {
+                        try? await Task.sleep(nanoseconds: delayNanoseconds)
+                    }
+                    guard let self, !Task.isCancelled else { return }
+                    do {
+                        let snapshot = try await self.goatBotLoadChat(botID: botID, chatID: chatID)
+                        guard !Task.isCancelled else { return }
+                        state.recordSnapshot(snapshot)
+                        continuation.yield(.snapshot(snapshot))
+                    } catch is CancellationError {
+                        // Coalesced or stream terminated; never kill the live stream.
+                    } catch {
+                        GoatCoreLog.warning("goatBotChatEvents coalesced snapshot failed bot=\(botID)")
+                    }
+                }
+                state.replacePendingSnapshot(reloadTask)
+            }
+
+            // Register synchronously before returning the stream so early streaming deltas are never missed.
+            let token = NotificationCenter.default.addObserver(
+                forName: .goatLiveThreadDidChange,
+                object: nil,
+                queue: nil
+            ) { [weak self] note in
+                guard let self else { return }
+                let info = note.userInfo
+                let postedThreadID = info?["threadId"] as? String
+                let postedRawID = info?["rawThreadId"] as? String
+                let postedEnvID = info?["environmentId"] as? String
+                let matchesScoped = postedThreadID == transportScoped || postedThreadID == botScoped
+                let matchesRaw = postedRawID == chatID
+                    && (postedEnvID == transportEnvID || postedEnvID == botEnvID)
+                guard matchesScoped || matchesRaw else { return }
+
+                // Incremental delta fast-path: emit `.insertRow` / `.appendText` / `.finishRow`
+                // directly with ZERO per-delta `read_page` RPCs!
+                if let deltaText = info?["deltaText"] as? String,
+                   let deltaIsFinal = info?["deltaIsFinal"] as? Bool {
+                    let revision = (info?["deltaRevision"] as? UInt64)
+                        ?? (info?["deltaRevision"] as? NSNumber)?.uint64Value
+                        ?? 0
+                    let rawItemID = (info?["deltaItemId"] as? String)?
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let offsetUTF16: Int? = {
+                        if let u64 = info?["deltaOffsetUtf16"] as? UInt64 { return Int(u64) }
+                        if let num = info?["deltaOffsetUtf16"] as? NSNumber { return num.intValue }
+                        return nil
+                    }()
+
+                    let shouldSkip = state.withState { s -> Bool in
+                        if revision > 0 && revision <= s.lastDeltaRevision {
+                            return true
+                        }
+                        if revision > 0 {
+                            s.lastDeltaRevision = revision
+                        }
+                        return false
+                    }
+                    if shouldSkip { return }
+
+                    enum DeltaAction {
+                        case emit([GoatBotStreamEvent])
+                        case emitAndRefresh([GoatBotStreamEvent])
+                        case refreshOnly
+                    }
+
+                    let currentActiveMarkdown: () -> String? = { [weak self] in
+                        guard let self else { return nil }
+                        return self.bridge.activeMarkdownSnapshot(
+                            environmentID: transportEnvID,
+                            threadID: chatID
+                        ) ?? (botEnvID != transportEnvID
+                            ? self.bridge.activeMarkdownSnapshot(environmentID: botEnvID, threadID: chatID)
+                            : nil)
+                    }
+
+                    let action: DeltaAction = state.withState { s in
+                        var events: [GoatBotStreamEvent] = []
+                        let rowID = (rawItemID?.isEmpty == false ? rawItemID! : nil)
+                            ?? s.activeRowID
+                            ?? "streaming-tail"
+
+                        if !deltaText.isEmpty {
+                            if s.activeRowID != rowID {
+                                // Remove any temporary `"streaming-tail"` placeholder row before inserting a concrete item row
+                                // so snapshot + delta interleaving never renders two duplicate streaming bubbles.
+                                if rowID != "streaming-tail", s.knownRowIDs.remove("streaming-tail") != nil {
+                                    events.append(.removeRow(rowID: "streaming-tail"))
+                                }
+                                events.append(.turnRunning(true))
+                                events.append(.liveStatus(.working))
+                                let alreadyKnown = s.knownRowIDs.contains(rowID)
+                                if let offsetUTF16, offsetUTF16 > 0 {
+                                    if let full = currentActiveMarkdown(), !full.isEmpty {
+                                        if alreadyKnown {
+                                            events.append(.replaceText(rowID: rowID, text: full))
+                                        } else {
+                                            events.append(.insertRow(GoatBotChatRow(
+                                                id: rowID,
+                                                kind: .bot,
+                                                text: full,
+                                                createdAt: Date(),
+                                                isStreaming: true
+                                            )))
+                                            s.knownRowIDs.insert(rowID)
+                                        }
+                                        s.activeRowID = rowID
+                                        s.activeRowUTF16 = full.utf16.count
+                                    } else {
+                                        return .refreshOnly
+                                    }
+                                } else {
+                                    if alreadyKnown {
+                                        events.append(.replaceText(rowID: rowID, text: deltaText))
+                                    } else {
+                                        events.append(.insertRow(GoatBotChatRow(
+                                            id: rowID,
+                                            kind: .bot,
+                                            text: deltaText,
+                                            createdAt: Date(),
+                                            isStreaming: true
+                                        )))
+                                        s.knownRowIDs.insert(rowID)
+                                    }
+                                    s.activeRowID = rowID
+                                    s.activeRowUTF16 = deltaText.utf16.count
+                                }
+                            } else {
+                                if offsetUTF16 == nil || offsetUTF16 == s.activeRowUTF16 {
+                                    events.append(.appendText(
+                                        rowID: rowID,
+                                        offset: s.activeRowUTF16,
+                                        text: deltaText
+                                    ))
+                                    s.activeRowUTF16 += deltaText.utf16.count
+                                } else if let full = currentActiveMarkdown(), !full.isEmpty {
+                                    events.append(.replaceText(rowID: rowID, text: full))
+                                    s.activeRowUTF16 = full.utf16.count
+                                } else {
+                                    return .refreshOnly
+                                }
+                            }
+                        }
+
+                        if deltaIsFinal {
+                            if let finishedID = s.activeRowID {
+                                events.append(.finishRow(rowID: finishedID))
+                            }
+                            s.activeRowID = nil
+                            s.activeRowUTF16 = 0
+                            return .emitAndRefresh(events)
+                        }
+                        return .emit(events)
+                    }
+
+                    switch action {
+                    case .emit(let events):
+                        for event in events { continuation.yield(event) }
+                    case .emitAndRefresh(let events):
+                        for event in events { continuation.yield(event) }
+                        scheduleCoalescedSnapshot(80_000_000)
+                    case .refreshOnly:
+                        scheduleCoalescedSnapshot(80_000_000)
+                    }
+                    return
+                }
+
+                // Non-delta structural thread update (send, reset, approval, reconnect): coalesce.
+                scheduleCoalescedSnapshot(80_000_000)
+            }
+            state.setObserver(token)
+
+            continuation.onTermination = { _ in
+                state.tearDown()
+            }
         }
     }
 
@@ -649,7 +998,7 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             throw GoatCoreError.rpcFailure(message: "Refused non-host avatar path.")
         }
         let state = botSettingsMachineSnapshot()
-        if state.records[environmentID] != nil {
+        if state.records[environmentID] != nil, state.statuses[environmentID] == .online {
             return try await loadSettingsBotAvatar(environmentID: environmentID, path: trimmedPath)
         }
         // Remote Pool Hub / fleet-relayed bot avatar: proxy through online secondary with `?machine=<hubNodeID>`.
@@ -665,6 +1014,9 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
            let peer = frames.catalog.fleetPeer(nodeID: environmentID),
            state.statuses[peer.transportEnvironmentID] == .online {
             relayEnvID = peer.transportEnvironmentID
+        }
+        if relayEnvID == nil, state.records[environmentID] != nil {
+            return try await loadSettingsBotAvatar(environmentID: environmentID, path: trimmedPath)
         }
         guard let transportEnv = relayEnvID else {
             throw GoatCoreError.environmentOffline(environmentID: environmentID)
@@ -894,7 +1246,19 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
                 liveThreadsByRawID: liveThreadsByRawID
             )
             let supportsTabs = hostSupportsChatTabs || chats.count > 1
-            let face = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
+            let decodedFace = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
+            let face: BotFaceDescriptor?
+            if let decodedFace, !isMain, decodedFace.isGoat {
+                face = BotFaceDescriptor(
+                    shape: decodedFace.shape,
+                    color: decodedFace.color,
+                    isGoat: false,
+                    imageURL: decodedFace.imageURL,
+                    imageCrop: decodedFace.imageCrop
+                )
+            } else {
+                face = decodedFace
+            }
             let modelState = buildModelState(
                 profile: profile,
                 chatThreadID: thread,

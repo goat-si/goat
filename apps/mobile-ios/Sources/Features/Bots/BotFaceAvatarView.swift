@@ -64,7 +64,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
         let canonicalID = HostScopedThreadID.rawThreadID(from: botID)
         let colorHex = resolveColorHex(face?.color, botID: canonicalID)
         if let face {
-            if face.isGoat {
+            if isMain && face.isGoat {
                 return .goatMark
             }
             if let preset = resolvePreset(face.shape) {
@@ -89,7 +89,12 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
         guard let rawShape else { return nil }
         let lower = rawShape.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lower.isEmpty else { return nil }
-        let canonical = lower == "circle" ? "round" : lower
+        let canonical: String
+        switch lower {
+        case "circle": canonical = "round"
+        case "square": canonical = "squircle"
+        default: canonical = lower
+        }
         return BotFacePresets.shapes.first(where: { $0.id == canonical })
     }
 
@@ -221,6 +226,7 @@ public struct BotFaceAvatarView: View {
 
     @State private var loadedImage: GoatCachedImage?
     @State private var loadedKey: String?
+    @State private var isLoadingImage = false
     @State private var retryNonce = 0
 
     public init(
@@ -275,6 +281,7 @@ public struct BotFaceAvatarView: View {
                 if let hit = GoatImageCache.shared.cachedImage(forKey: imageCacheKey) {
                     loadedKey = imageCacheKey
                     loadedImage = hit
+                    isLoadingImage = false
                     return
                 }
                 guard loadedKey != imageCacheKey,
@@ -282,25 +289,38 @@ public struct BotFaceAvatarView: View {
                       !env.isEmpty || path.hasPrefix("file://") || path.hasPrefix("data:image/") else {
                     return
                 }
-                guard let data = await BotAvatarImageCache.shared.load(
-                    environmentID: env,
-                    path: path,
-                    fetcher: loadAvatar
-                ), !Task.isCancelled else {
-                    return
-                }
-                if let decoded = await GoatImageCache.shared.decode(
-                    data: data,
-                    key: imageCacheKey,
-                    maxPixelDimension: maxPixelDimension
-                ), !Task.isCancelled {
-                    loadedKey = imageCacheKey
-                    loadedImage = decoded
+                isLoadingImage = true
+                defer { isLoadingImage = false }
+                let delays: [UInt64] = [0, 600_000_000]
+                for delay in delays {
+                    if delay > 0 {
+                        try? await Task.sleep(nanoseconds: delay)
+                    }
+                    guard !Task.isCancelled else { return }
+                    guard let data = await BotAvatarImageCache.shared.load(
+                        environmentID: env,
+                        path: path,
+                        fetcher: loadAvatar
+                    ), !Task.isCancelled else {
+                        continue
+                    }
+                    if let decoded = await GoatImageCache.shared.decode(
+                        data: data,
+                        key: imageCacheKey,
+                        maxPixelDimension: maxPixelDimension
+                    ), !Task.isCancelled {
+                        loadedKey = imageCacheKey
+                        loadedImage = decoded
+                        return
+                    }
                 }
             }
             .onReceive(NotificationCenter.default.publisher(for: .goatLiveWorkspaceDidChange)) { _ in
-                // Retry once a cold-launch connecting socket finishes coming online.
-                if loadedKey != imageCacheKey && GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil {
+                // Retry once a cold-launch connecting socket finishes coming online,
+                // without cancelling an already in-flight avatar fetch.
+                if !isLoadingImage
+                    && loadedKey != imageCacheKey
+                    && GoatImageCache.shared.cachedImage(forKey: imageCacheKey) == nil {
                     retryNonce &+= 1
                 }
             }

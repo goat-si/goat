@@ -1,22 +1,21 @@
 import Foundation
 
 /// Dedicated GOAT Bot thread page (`HostFrame::Page` `lines: Vec<LogLine>`) projection matching RN
-/// `packages/client-runtime/src/goat2/threadProjection.ts` and `threadProjectionUserNotified.ts`:
-/// - `user.notified` (`ack` / `result` / `notice`) ALWAYS projects as `.bot` (NEVER `.user`!).
-/// - Deduplicates `source == "session"` `user.notified` lines that mirror a completed or streaming
-///   `assistant_message` of the same run (exact or stripped-ack `isFinalTextMirror`), and hides
-///   post-result closing chatter (`"전송했습니다."`, `"Sent."`) once all person inputs of a run are answered.
-/// - Suppresses `NO_REPLY` / `No response.` / `(no response)` placeholders and non-person system/agent wakes.
+/// `packages/client-runtime/src/goat2/threadProjection.ts`, `threadProjectionUserNotified.ts`, and
+/// `botInputNotice.ts`:
+/// - `user.notified` (`ack` / `result` / `notice`) ALWAYS projects as `.bot` (NEVER `.user`).
+/// - Drops non-person/provider/MCP/system/notice `user_message` echoes so bot prose never lands in `.user`.
+/// - Deduplicates `source == "session"` `user.notified` mirrors and hides post-result closing chatter.
+/// - Recovers checkpoint open approvals, projects artifacts & failure rows, and returns pagination metadata.
 enum GoatBotPageProjection {
     private static let placeholderReplies: Set<String> = [
-        "no_reply",
-        "no response",
-        "no response.",
-        "(no response)",
+        "no_reply", "no response", "no response.", "(no response)",
     ]
-
     private static let sentenceEndCharacters: Set<Character> = [
         ".", "!", "?", "…", "。", "！", "？",
+    ]
+    private static let humanInputSourceKinds: Set<String> = [
+        "user", "slack", "discord", "telegram", "sidecar",
     ]
 
     private struct UserNotifiedEntry {
@@ -43,10 +42,31 @@ enum GoatBotPageProjection {
     ) -> GoatBotChatSnapshot {
         let root = LiveGoatCoreClientProjections.parseJSONObject(pageJSON)
         let pageObj = (root?["page"] as? [String: Any]) ?? root
-        let rawEntries = (pageObj?["lines"] as? [[String: Any]])
+        let unsortedEntries = (pageObj?["lines"] as? [[String: Any]])
             ?? (pageObj?["items"] as? [[String: Any]])
             ?? (pageObj?["messages"] as? [[String: Any]])
             ?? []
+        // Sort by ascending `seq` while preserving original wire order when `seq` is absent.
+        let rawEntries: [[String: Any]] = unsortedEntries.enumerated().sorted { lhs, rhs in
+            let lSeq = LiveGoatCoreClientProjections.uint64Value(lhs.element["seq"])
+            let rSeq = LiveGoatCoreClientProjections.uint64Value(rhs.element["seq"])
+            if let lSeq, let rSeq, lSeq != rSeq { return lSeq < rSeq }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+        let hasMoreHistory = (pageObj?["hasMore"] as? Bool) ?? false
+        let oldestSeq = rawEntries.compactMap { LiveGoatCoreClientProjections.uint64Value($0["seq"]) }.min()
+        let botMachineID = HostScopedThreadID.parse(botID)?.environmentID
+
+        // Pre-parse dates once per entry instead of re-parsing in Pass 2 and Pass 3.
+        let fallbackNow = Date()
+        var resolvedDates: [Date] = []
+        resolvedDates.reserveCapacity(rawEntries.count)
+        var runningDate = fallbackNow
+        for entry in rawEntries {
+            let (c, u) = LiveGoatCoreClientProjections.parseDates(entry)
+            if let d = c ?? u { runningDate = d }
+            resolvedDates.append(runningDate)
+        }
 
         let (coveredInputIDs, suppressedInputIDs) = LiveGoatCoreClientProjections.collectCoveredAndSuppressedInputIDs(from: rawEntries)
 
@@ -67,9 +87,7 @@ enum GoatBotPageProjection {
         func bindInput(_ inputID: String, to runID: String) {
             guard !nonPersonInputIDs.contains(inputID) else { return }
             var wm = runWatermarks[runID] ?? RunWatermarks()
-            if !wm.inputs.contains(inputID) {
-                wm.inputs.append(inputID)
-            }
+            if !wm.inputs.contains(inputID) { wm.inputs.append(inputID) }
             runWatermarks[runID] = wm
         }
 
@@ -84,50 +102,36 @@ enum GoatBotPageProjection {
                         if let qid = nonEmpty(q["inputId"]) {
                             let sourceKind = ((q["source"] as? [String: Any])?["kind"] as? String ?? "").lowercased()
                             let createdBy = ((q["createdBy"] as? String) ?? "").lowercased()
-                            let isPerson = (sourceKind.isEmpty || sourceKind == "user") && createdBy != "agent" && createdBy != "system"
+                            let isPerson = (sourceKind.isEmpty || humanInputSourceKinds.contains(sourceKind))
+                                && createdBy != "agent" && createdBy != "system"
                             if !isPerson { nonPersonInputIDs.insert(qid) }
                         }
                     }
                     if let rid = nonEmpty(fold["activeRunId"]) {
                         knownRunIDs.insert(rid)
                         activeRunID = rid
-                        if let activeIDs = fold["activeRunInputIds"] as? [String] {
-                            for id in activeIDs { bindInput(id, to: rid) }
-                        }
-                        for q in steered {
-                            if let qid = nonEmpty(q["inputId"]) { bindInput(qid, to: rid) }
-                        }
+                        for id in (fold["activeRunInputIds"] as? [String]) ?? [] { bindInput(id, to: rid) }
+                        for q in steered { if let qid = nonEmpty(q["inputId"]) { bindInput(qid, to: rid) } }
                     }
                 }
-
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"]) ?? ""
-                if !inputID.isEmpty, !isPersonInput(entry) {
-                    nonPersonInputIDs.insert(inputID)
-                }
-
+                if !inputID.isEmpty, !isPersonInput(entry) { nonPersonInputIDs.insert(inputID) }
             case "run.started":
                 sawRunLifecycle = true
                 if let rid = nonEmpty(entry["runId"]) {
                     activeRunID = rid
                     knownRunIDs.insert(rid)
-                    if let inputIDs = entry["inputIds"] as? [String] {
-                        for id in inputIDs {
-                            bindInput(id, to: rid)
-                        }
-                    }
+                    for id in (entry["inputIds"] as? [String]) ?? [] { bindInput(id, to: rid) }
                 }
-
             case "run.finished":
                 sawRunLifecycle = true
-                let rid = nonEmpty(entry["runId"])
-                if let rid {
+                if let rid = nonEmpty(entry["runId"]) {
                     finishedRunIDs.insert(rid)
                     if activeRunID == rid { activeRunID = nil }
                 } else {
                     activeRunID = nil
                 }
-
             case "input.delivered":
                 let rid = nonEmpty(entry["runId"]) ?? activeRunID
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
@@ -142,7 +146,6 @@ enum GoatBotPageProjection {
                         runWatermarks[rid] = wm
                     }
                 }
-
             case "user.notified":
                 let rid = nonEmpty(entry["runId"])
                 let kind = ((entry["kind"] as? String) ?? "").lowercased()
@@ -151,24 +154,18 @@ enum GoatBotPageProjection {
                 if let rid, kind == "result", source == "session", !text.isEmpty, !isPlaceholder(text) {
                     var wm = runWatermarks[rid] ?? RunWatermarks()
                     let atKey = (entry["at"] as? String) ?? String(index)
-                    let key = "\(atKey)\u{0000}\(text)"
-                    if wm.results.insert(key).inserted {
-                        if let owed = wm.inputs.first(where: { !wm.answered.contains($0) }) {
-                            wm.answered.insert(owed)
-                        }
+                    if wm.results.insert("\(atKey)\u{0000}\(text)").inserted,
+                       let owed = wm.inputs.first(where: { !wm.answered.contains($0) }) {
+                        wm.answered.insert(owed)
                     }
                     runWatermarks[rid] = wm
                 }
-
             case "item.completed":
                 if let nested = entry["item"] as? [String: Any],
                    ((nested["type"] as? String) ?? "").lowercased() == "assistant_message" {
                     let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? activeRunID
-                    if isRunAnswered(rid) {
-                        hiddenCompletedIndices.insert(index)
-                    }
+                    if isRunAnswered(rid) { hiddenCompletedIndices.insert(index) }
                 }
-
             default:
                 break
             }
@@ -178,14 +175,10 @@ enum GoatBotPageProjection {
         var completedAssistantTextsByRun: [String: [String]] = [:]
         var userNotifiedEntries: [(index: Int, entry: UserNotifiedEntry)] = []
         var currentRunForPass2: String?
-        var lastKnownDate = Date()
 
         for (index, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? "").lowercased()
-            let (entryCreatedAt, entryUpdatedAt) = LiveGoatCoreClientProjections.parseDates(entry)
-            let resolvedDate = entryCreatedAt ?? entryUpdatedAt ?? lastKnownDate
-            if entryCreatedAt != nil || entryUpdatedAt != nil { lastKnownDate = resolvedDate }
-
+            let resolvedDate = resolvedDates[index]
             if tag == "run.started", let rid = nonEmpty(entry["runId"]) {
                 currentRunForPass2 = rid
             } else if tag == "run.finished" {
@@ -208,7 +201,7 @@ enum GoatBotPageProjection {
                     index: index,
                     entry: UserNotifiedEntry(
                         seq: seq,
-                        runID: nonEmpty(entry["runId"]),
+                        runID: nonEmpty(entry["runId"]) ?? currentRunForPass2,
                         kind: ((entry["kind"] as? String) ?? "result").lowercased(),
                         source: nonEmpty(entry["source"])?.lowercased(),
                         text: text,
@@ -223,9 +216,7 @@ enum GoatBotPageProjection {
             guard let trimmedStreamingOverride, !trimmedStreamingOverride.isEmpty,
                   !(sawRunLifecycle && activeRunID == nil),
                   !isRunAnswered(activeRunID),
-                  !isPlaceholder(trimmedStreamingOverride) else {
-                return []
-            }
+                  !isPlaceholder(trimmedStreamingOverride) else { return [] }
             return [trimmedStreamingOverride]
         }()
 
@@ -251,75 +242,90 @@ enum GoatBotPageProjection {
         var openApprovalsByID: [String: GoatBotApproval] = [:]
         var approvalOrder: [String] = []
         var pass3RunID: String?
-        lastKnownDate = Date()
+        var activePhaseHint: GoatBotLivePhase = .working
+
+        func recordOpenApproval(_ obj: [String: Any]) {
+            let kind = ((obj["kind"] as? String) ?? "").lowercased()
+            guard kind != "question" && kind != "decision" && kind != "usage_limit",
+                  let reqID = nonEmpty(obj["requestId"]) ?? nonEmpty(obj["id"]) else { return }
+            let approvalObj = obj["approval"] as? [String: Any]
+            let rawKind = ((approvalObj?["kind"] as? String) ?? (obj["requestKind"] as? String) ?? kind).lowercased()
+            let requestKind: GoatBotApprovalRequestKind = switch rawKind {
+            case "file", "file_change", "edit": .fileChange
+            case "read", "file_read": .fileRead
+            default: .command
+            }
+            let detail = nonEmpty(approvalObj?["command"]) ?? nonEmpty(approvalObj?["prompt"])
+                ?? nonEmpty(obj["context"]) ?? nonEmpty(obj["text"])
+            let reason = nonEmpty(approvalObj?["reason"]) ?? nonEmpty(obj["reason"])
+            let title = nonEmpty(obj["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
+            if openApprovalsByID[reqID] == nil { approvalOrder.append(reqID) }
+            openApprovalsByID[reqID] = GoatBotApproval(
+                requestID: reqID, threadTitle: title, requestKind: requestKind,
+                detail: detail, reason: reason, canOperate: canOperate
+            )
+        }
 
         for (index, entry) in rawEntries.enumerated() {
             let tag = ((entry["type"] as? String) ?? (entry["role"] as? String) ?? "").lowercased()
-            let (entryCreatedAt, entryUpdatedAt) = LiveGoatCoreClientProjections.parseDates(entry)
-            let resolvedDate = entryCreatedAt ?? entryUpdatedAt ?? lastKnownDate
-            if entryCreatedAt != nil || entryUpdatedAt != nil { lastKnownDate = resolvedDate }
+            let resolvedDate = resolvedDates[index]
 
             switch tag {
+            case "checkpoint":
+                if let fold = entry["fold"] as? [String: Any] {
+                    for key in ["openRequests", "pendingRequests", "openApprovals"] {
+                        for openReq in (fold[key] as? [[String: Any]]) ?? [] { recordOpenApproval(openReq) }
+                    }
+                    if let map = fold["openRequests"] as? [String: Any] {
+                        for value in map.values { if let openReq = value as? [String: Any] { recordOpenApproval(openReq) } }
+                    }
+                }
             case "run.started":
                 if let rid = nonEmpty(entry["runId"]) { pass3RunID = rid }
-
+                activePhaseHint = .thinking
             case "run.finished":
                 let rid = nonEmpty(entry["runId"])
                 if rid == nil || rid == pass3RunID { pass3RunID = nil }
-
-            case "request.opened", "request_opened":
-                let kind = ((entry["kind"] as? String) ?? "").lowercased()
-                guard kind != "question" && kind != "decision" && kind != "usage_limit" else { continue }
-                guard let reqID = nonEmpty(entry["requestId"]) ?? nonEmpty(entry["id"]) else { continue }
-                let approvalObj = entry["approval"] as? [String: Any]
-                let rawKind = ((approvalObj?["kind"] as? String) ?? (entry["requestKind"] as? String) ?? kind).lowercased()
-                let requestKind: GoatBotApprovalRequestKind = switch rawKind {
-                case "file", "file_change", "edit": .fileChange
-                case "read", "file_read": .fileRead
-                default: .command
+            case "turn.failed", "run.failed":
+                let errText = nonEmpty(entry["message"]) ?? nonEmpty(entry["error"])
+                    ?? nonEmpty((entry["error"] as? [String: Any])?["message"])
+                if let errText, !isPlaceholder(errText) {
+                    let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                    let baseID = nonEmpty(entry["id"]) ?? seq.map { "fail-\($0)" } ?? "fail-\(index)"
+                    rows.append(GoatBotChatRow(
+                        id: uniqueRowID(baseID, seq: seq, index: index), kind: .bot,
+                        text: errText, createdAt: resolvedDate, isStreaming: false, isFailure: true
+                    ))
                 }
-                let detail = nonEmpty(approvalObj?["command"])
-                    ?? nonEmpty(approvalObj?["prompt"])
-                    ?? nonEmpty(entry["context"])
-                    ?? nonEmpty(entry["text"])
-                let reason = nonEmpty(approvalObj?["reason"]) ?? nonEmpty(entry["reason"])
-                let title = nonEmpty(entry["title"]) ?? nonEmpty(approvalObj?["title"]) ?? "Approval required"
-                if openApprovalsByID[reqID] == nil { approvalOrder.append(reqID) }
-                openApprovalsByID[reqID] = GoatBotApproval(
-                    requestID: reqID,
-                    threadTitle: title,
-                    requestKind: requestKind,
-                    detail: detail,
-                    reason: reason,
-                    canOperate: canOperate
-                )
-
+            case "artifact.created", "artifact.updated":
+                if let ref = decodeArtifactRef(entry, defaultMachineID: botMachineID) {
+                    let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
+                    rows.append(GoatBotChatRow(
+                        id: uniqueRowID("artifact:\(ref.artifactID):\(ref.version ?? 0)", seq: seq, index: index),
+                        kind: .artifact(ref), text: ref.title, createdAt: resolvedDate, isStreaming: false
+                    ))
+                }
+            case "request.opened", "request_opened":
+                recordOpenApproval(entry)
             case "request.resolved", "request_resolved":
                 if let reqID = nonEmpty(entry["requestId"]) ?? nonEmpty(entry["id"]) {
                     openApprovalsByID.removeValue(forKey: reqID)
                 }
-
             case "input.accepted":
                 let inputID = nonEmpty(entry["inputId"]) ?? nonEmpty(entry["id"])
-                if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) {
-                    continue
-                }
+                if let inputID, coveredInputIDs.contains(inputID) || suppressedInputIDs.contains(inputID) { continue }
                 guard isPersonInput(entry) else { continue }
                 let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if isBotInternalNoticeText(text) { continue }
                 let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
                 guard !displayText.isEmpty else { continue }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = inputID ?? seq.map { "seq-\($0)" } ?? "in-\(index)"
                 rows.append(GoatBotChatRow(
-                    id: uniqueRowID(baseID, seq: seq, index: index),
-                    kind: .user,
-                    text: displayText,
-                    createdAt: resolvedDate,
-                    isStreaming: false,
-                    delivery: .sent
+                    id: uniqueRowID(baseID, seq: seq, index: index), kind: .user,
+                    text: displayText, createdAt: resolvedDate, isStreaming: false, delivery: .sent
                 ))
-
             case "user.notified":
                 guard selectedUserNotifiedIndices.contains(index) else { continue }
                 let text = ((entry["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -329,15 +335,9 @@ enum GoatBotPageProjection {
                 let kind = ((entry["kind"] as? String) ?? "result").lowercased()
                 let isProactive = source == "proactive" || (kind == "notice" && source == "routine")
                 rows.append(GoatBotChatRow(
-                    id: uniqueRowID("user-notified:\(seq)", seq: seq, index: index),
-                    kind: .bot,
-                    text: text,
-                    createdAt: resolvedDate,
-                    isStreaming: false,
-                    isProactive: isProactive,
-                    isFailure: false
+                    id: uniqueRowID("user-notified:\(seq)", seq: seq, index: index), kind: .bot,
+                    text: text, createdAt: resolvedDate, isStreaming: false, isProactive: isProactive, isFailure: false
                 ))
-
             case "item.completed":
                 guard let nested = entry["item"] as? [String: Any] else { continue }
                 let itemType = ((nested["type"] as? String) ?? "").lowercased()
@@ -350,22 +350,21 @@ enum GoatBotPageProjection {
                 case "user_message":
                     let msgID = nonEmpty(nested["messageId"]) ?? itemID
                     let createdBy = ((nested["createdBy"] as? String) ?? "").lowercased()
-                    if createdBy == "system" || createdBy == "agent" || nonPersonInputIDs.contains(msgID) {
+                    let creationSource = ((nested["creationSource"] as? String) ?? "").lowercased()
+                    if createdBy == "system" || createdBy == "agent" || creationSource == "mcp"
+                        || nonEmpty(nested["senderThreadId"]) != nil
+                        || nonPersonInputIDs.contains(msgID) || nonPersonInputIDs.contains(itemID) {
                         continue
                     }
                     let text = ((nested["text"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isBotInternalNoticeText(text) { continue }
                     let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(nested["attachments"])
                     let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
                     guard !displayText.isEmpty else { continue }
                     rows.append(GoatBotChatRow(
-                        id: uniqueRowID(msgID, seq: seq, index: index),
-                        kind: .user,
-                        text: displayText,
-                        createdAt: itemDate,
-                        isStreaming: false,
-                        delivery: .sent
+                        id: uniqueRowID(msgID, seq: seq, index: index), kind: .user,
+                        text: displayText, createdAt: itemDate, isStreaming: false, delivery: .sent
                     ))
-
                 case "assistant_message", "proposed_plan":
                     guard !hiddenCompletedIndices.contains(index) else { continue }
                     let rawText = (nested["text"] as? String) ?? (nested["markdown"] as? String) ?? ""
@@ -374,77 +373,89 @@ enum GoatBotPageProjection {
                     let rid = nonEmpty(entry["runId"]) ?? nonEmpty(nested["runId"]) ?? pass3RunID
                     let isFinished = rid.map { finishedRunIDs.contains($0) } ?? false
                     let isStreaming = isFinished ? false : ((nested["streaming"] as? Bool) ?? false)
+                    let isFailure = (nested["isFailure"] as? Bool) == true
+                        || ((nested["status"] as? String)?.lowercased() == "failed")
+                    let phaseRaw = ((nested["phase"] as? String) ?? "").lowercased()
+                    if phaseRaw == "final_answer" || phaseRaw == "final" { activePhaseHint = .wrappingUp }
+                    else if isStreaming { activePhaseHint = .working }
                     rows.append(GoatBotChatRow(
-                        id: uniqueRowID(itemID, seq: seq, index: index),
-                        kind: .bot,
-                        text: rawText,
-                        createdAt: itemDate,
-                        isStreaming: isStreaming
+                        id: uniqueRowID(itemID, seq: seq, index: index), kind: .bot,
+                        text: rawText, createdAt: itemDate, isStreaming: isStreaming, isFailure: isFailure
                     ))
-
+                case "artifact":
+                    if let ref = decodeArtifactRef(nested, defaultMachineID: botMachineID) {
+                        rows.append(GoatBotChatRow(
+                            id: uniqueRowID("artifact:\(ref.artifactID):\(ref.version ?? 0)", seq: seq, index: index),
+                            kind: .artifact(ref), text: ref.title, createdAt: itemDate, isStreaming: false
+                        ))
+                    }
+                case "reasoning", "thinking":
+                    activePhaseHint = .thinking
+                case "tool_call", "command_execution", "file_change", "mcp_tool_call":
+                    activePhaseHint = .working
+                case "error", "turn_error":
+                    let errText = nonEmpty(nested["message"]) ?? nonEmpty(nested["text"]) ?? ""
+                    if !errText.isEmpty, !isPlaceholder(errText) {
+                        rows.append(GoatBotChatRow(
+                            id: uniqueRowID(itemID, seq: seq, index: index), kind: .bot,
+                            text: errText, createdAt: itemDate, isStreaming: false, isFailure: true
+                        ))
+                    }
                 default:
                     break
                 }
-
             case "user", "user_message":
+                guard isPersonInput(entry) else { continue }
                 let text = ((entry["text"] as? String) ?? (entry["body"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if isBotInternalNoticeText(text) { continue }
                 let attachments = LiveGoatCoreClientProjections.decodeMessageAttachments(entry["attachments"])
                 let displayText = text.isEmpty ? attachmentFallbackText(attachments) : text
                 guard !displayText.isEmpty else { continue }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
                 rows.append(GoatBotChatRow(id: uniqueRowID(baseID, seq: seq, index: index), kind: .user, text: displayText, createdAt: resolvedDate, delivery: .sent))
-
             case "assistant", "assistant_message":
                 let rawText = (entry["text"] as? String) ?? (entry["body"] as? String) ?? ""
                 let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty, !isPlaceholder(trimmed) else { continue }
                 let seq = LiveGoatCoreClientProjections.uint64Value(entry["seq"])
                 let baseID = nonEmpty(entry["id"]) ?? seq.map { "seq-\($0)" } ?? "msg-\(index)"
+                let isFailure = (entry["isFailure"] as? Bool) == true
+                    || ((entry["status"] as? String)?.lowercased() == "failed")
                 rows.append(GoatBotChatRow(
-                    id: uniqueRowID(baseID, seq: seq, index: index),
-                    kind: .bot,
-                    text: rawText,
+                    id: uniqueRowID(baseID, seq: seq, index: index), kind: .bot, text: rawText,
                     createdAt: resolvedDate,
-                    isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false
+                    isStreaming: (entry["streaming"] as? Bool) ?? (entry["isStreaming"] as? Bool) ?? false,
+                    isFailure: isFailure
                 ))
-
             default:
                 break
             }
         }
 
         let hasOpenRun = activeRunID != nil
-        if let activeMarkdownOverride,
-           let trimmed = trimmedStreamingOverride,
-           !trimmed.isEmpty,
-           !(sawRunLifecycle && !hasOpenRun),
-           !isRunAnswered(activeRunID),
-           !isPlaceholder(trimmed) {
+        if let activeMarkdownOverride, let trimmed = trimmedStreamingOverride, !trimmed.isEmpty,
+           !(sawRunLifecycle && !hasOpenRun), !isRunAnswered(activeRunID), !isPlaceholder(trimmed) {
             let lastBotMatches = rows.last(where: { $0.kind == .bot })?.text
                 .trimmingCharacters(in: .whitespacesAndNewlines) == trimmed
             if let lastStreamingIdx = rows.lastIndex(where: { $0.kind == .bot && $0.isStreaming }) {
                 rows[lastStreamingIdx].text = activeMarkdownOverride
             } else if !lastBotMatches {
                 rows.append(GoatBotChatRow(
-                    id: "streaming-tail",
-                    kind: .bot,
-                    text: activeMarkdownOverride,
-                    createdAt: Date(),
-                    isStreaming: true
+                    id: "streaming-tail", kind: .bot, text: activeMarkdownOverride,
+                    createdAt: fallbackNow, isStreaming: true
                 ))
             }
         }
 
         let turnRunning = sawRunLifecycle ? hasOpenRun : (trimmedStreamingOverride?.isEmpty == false)
         let approvals = approvalOrder.compactMap { openApprovalsByID[$0] }
+        let derivedLiveStatus: GoatBotLivePhase? = turnRunning
+            ? ((trimmedStreamingOverride?.isEmpty == false) ? .working : activePhaseHint) : nil
         return GoatBotChatSnapshot(
-            botID: botID,
-            chatID: chatID,
-            rows: rows,
-            approvals: approvals,
-            liveStatus: turnRunning ? .working : nil,
-            turnRunning: turnRunning
+            botID: botID, chatID: chatID, rows: rows, approvals: approvals,
+            liveStatus: derivedLiveStatus, turnRunning: turnRunning,
+            hasMoreHistory: hasMoreHistory, oldestSeq: oldestSeq
         )
     }
 
@@ -460,23 +471,20 @@ enum GoatBotPageProjection {
         var remainingByRun = completedAssistantTextsByRun
         var remainingStreaming = activeStreamingTexts
         var selected: Set<Int> = []
-
         for pair in entries {
             let entry = pair.entry
             if entry.kind == "result", isPlaceholder(entry.text) { continue }
             if let rid = entry.runID, entry.source == "session" {
                 if var completed = remainingByRun[rid], !completed.isEmpty {
-                    let allowSuffixMirror = entry.kind == "result"
-                    if let matchIdx = completed.firstIndex(where: { candidate in
-                        allowSuffixMirror ? isFinalTextMirror(assistantText: candidate, notifiedText: entry.text) : candidate == entry.text
-                    }) {
-                        completed.remove(at: matchIdx)
+                    let allowSuffix = entry.kind == "result"
+                    if let idx = completed.firstIndex(where: { allowSuffix ? isFinalTextMirror(assistantText: $0, notifiedText: entry.text) : $0 == entry.text }) {
+                        completed.remove(at: idx)
                         remainingByRun[rid] = completed
                         continue
                     }
                 }
-                if rid == activeRunID, let streamIdx = remainingStreaming.firstIndex(of: entry.text) {
-                    remainingStreaming.remove(at: streamIdx)
+                if rid == activeRunID, let sIdx = remainingStreaming.firstIndex(of: entry.text) {
+                    remainingStreaming.remove(at: sIdx)
                     continue
                 }
             }
@@ -485,37 +493,48 @@ enum GoatBotPageProjection {
         return selected
     }
 
-    /// Matches `guards::final_text` (`threadProjectionUserNotified.ts:346-354`).
     private static func isFinalTextMirror(assistantText: String, notifiedText: String) -> Bool {
         if assistantText == notifiedText { return true }
-        guard assistantText.count > notifiedText.count, assistantText.hasSuffix(notifiedText) else {
-            return false
-        }
-        let prefixEnd = assistantText.index(assistantText.endIndex, offsetBy: -notifiedText.count)
-        let prefixRaw = assistantText[..<prefixEnd]
+        guard assistantText.count > notifiedText.count, assistantText.hasSuffix(notifiedText) else { return false }
+        let prefixRaw = assistantText[..<assistantText.index(assistantText.endIndex, offsetBy: -notifiedText.count)]
         guard let lastChar = prefixRaw.last, lastChar.isWhitespace else { return false }
-        let prefix = prefixRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let endChar = prefix.last else { return false }
+        guard let endChar = prefixRaw.trimmingCharacters(in: .whitespacesAndNewlines).last else { return false }
         return sentenceEndCharacters.contains(endChar)
     }
 
     private static func isPersonInput(_ entry: [String: Any]) -> Bool {
         let createdBy = ((entry["createdBy"] as? String) ?? "").lowercased()
         if createdBy == "agent" || createdBy == "system" { return false }
+        if ((entry["creationSource"] as? String) ?? "").lowercased() == "mcp" { return false }
         if let from = entry["from"] as? [String: Any] {
             let kind = ((from["kind"] as? String) ?? "").lowercased()
-            if !kind.isEmpty && kind != "user" { return false }
+            if !kind.isEmpty && !humanInputSourceKinds.contains(kind) { return false }
         }
-        if nonEmpty(entry["senderThreadId"]) != nil { return false }
-        return true
+        return nonEmpty(entry["senderThreadId"]) == nil
+    }
+
+    private static func isBotInternalNoticeText(_ text: String) -> Bool {
+        guard !text.isEmpty else { return false }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.hasPrefix("[GOAT:") || t.hasPrefix("<remote_reports>") || t.hasPrefix("<remote_reports ")
+            || t.hasPrefix("<goat_skill") || t.hasPrefix("Decision answered:")
+            || t.hasPrefix("Decision expired:") || t.hasPrefix("Decision withdrawn:")
+    }
+
+    private static func decodeArtifactRef(_ entry: [String: Any], defaultMachineID: String?) -> GoatBotArtifactRef? {
+        let obj = (entry["artifact"] as? [String: Any]) ?? entry
+        guard let artifactID = nonEmpty(obj["artifactId"]) ?? nonEmpty(obj["id"]) else { return nil }
+        let title = nonEmpty(obj["title"]) ?? nonEmpty(obj["name"]) ?? artifactID
+        let version: Int? = (obj["version"] as? Int) ?? (obj["version"] as? NSNumber)?.intValue
+        let machineID = nonEmpty(obj["environmentId"]) ?? nonEmpty(obj["machineId"]) ?? defaultMachineID
+        let machineLabel = nonEmpty(obj["machineLabel"]) ?? nonEmpty(obj["environmentLabel"]) ?? machineID ?? ""
+        return GoatBotArtifactRef(artifactID: artifactID, title: title, version: version, machineLabel: machineLabel, machineID: machineID)
     }
 
     private static func attachmentFallbackText(_ attachments: [ThreadMessageAttachment]) -> String {
         guard !attachments.isEmpty else { return "" }
         let names = attachments.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        if !names.isEmpty {
-            return names.joined(separator: ", ")
-        }
+        if !names.isEmpty { return names.joined(separator: ", ") }
         return attachments.count == 1 ? "1 attachment" : "\(attachments.count) attachments"
     }
 

@@ -1,5 +1,116 @@
 import SwiftUI
 import WebKit
+#if canImport(UIKit) && !os(macOS)
+import UIKit
+#endif
+
+/// Pre-warmed clean standby pool of `WKWebView` instances for `FileWebPreview`.
+/// Holds only fresh, never-navigated web views created with `FileWebPreview.makeConfiguration()` so:
+/// 1. Opening a file preview avoids cold WebContent process launch latency.
+/// 2. Previously navigated web views are NEVER recycled, guaranteeing zero `backForwardList`,
+///    JS global, or `.nonPersistent()` `WKWebsiteDataStore` cross-file leakage.
+@MainActor
+final class FileWebViewPool {
+    static let shared = FileWebViewPool(maxIdleCount: 2)
+
+    let maxIdleCount: Int
+    private var idleWebViews: [WKWebView] = []
+    private var refillTask: Task<Void, Never>?
+    #if canImport(UIKit) && !os(macOS)
+    nonisolated(unsafe) private var memoryObserver: (any NSObjectProtocol)?
+    nonisolated(unsafe) private var backgroundObserver: (any NSObjectProtocol)?
+    #endif
+
+    init(maxIdleCount: Int = 2) {
+        self.maxIdleCount = max(1, maxIdleCount)
+        #if canImport(UIKit) && !os(macOS)
+        self.memoryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.drain() }
+        }
+        self.backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.drain() }
+        }
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit) && !os(macOS)
+        if let memoryObserver { NotificationCenter.default.removeObserver(memoryObserver) }
+        if let backgroundObserver { NotificationCenter.default.removeObserver(backgroundObserver) }
+        #endif
+    }
+
+    var idleCount: Int { idleWebViews.count }
+
+    /// Ensures up to `count` clean standby web views are pre-warmed (bounded by `maxIdleCount`).
+    func prewarm(count: Int = 1) {
+        let target = min(maxIdleCount, max(0, count))
+        while idleWebViews.count < target {
+            idleWebViews.append(makeFreshWebView())
+        }
+    }
+
+    /// Checks out a clean pre-warmed `WKWebView` (or creates one if empty) and schedules standby refill.
+    func checkout() -> WKWebView {
+        let webView: WKWebView
+        if !idleWebViews.isEmpty {
+            webView = idleWebViews.removeLast()
+        } else {
+            webView = makeFreshWebView()
+        }
+        scheduleStandbyRefill()
+        return webView
+    }
+
+    /// Tears down a dismissed `WKWebView` cleanly (stops loading, strips delegates/scripts, purges
+    /// non-persistent storage, discards dirty `backForwardList`) and tops up one clean standby view.
+    func release(_ webView: WKWebView) {
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        webView.stopLoading()
+        webView.configuration.userContentController.removeAllUserScripts()
+        webView.loadHTMLString("", baseURL: nil)
+        let store = webView.configuration.websiteDataStore
+        store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast) {}
+        scheduleStandbyRefill()
+    }
+
+    /// Releases all idle standby web views (called on memory warning / backgrounding).
+    func drain() {
+        refillTask?.cancel()
+        refillTask = nil
+        for webView in idleWebViews {
+            webView.navigationDelegate = nil
+            webView.uiDelegate = nil
+            webView.stopLoading()
+        }
+        idleWebViews.removeAll()
+    }
+
+    private func scheduleStandbyRefill() {
+        guard idleWebViews.count < maxIdleCount, refillTask == nil else { return }
+        refillTask = Task { @MainActor [weak self] in
+            await Task.yield()
+            guard let self, !Task.isCancelled else { return }
+            self.refillTask = nil
+            if self.idleWebViews.count < self.maxIdleCount {
+                self.idleWebViews.append(self.makeFreshWebView())
+            }
+        }
+    }
+
+    private func makeFreshWebView() -> WKWebView {
+        WKWebView(frame: .zero, configuration: FileWebPreview.makeConfiguration())
+    }
+}
 
 /// Native equivalent of WorkspaceFileWebPreview. Navigation is gated for every frame.
 struct FileWebPreview: View {
@@ -55,11 +166,12 @@ struct FileWebPreview: View {
     @Binding var error: String?
     @Binding var linkedPDF: URL?
     let openURL: OpenURLAction
+    var pool: FileWebViewPool = .shared
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
     func makeWebView(coordinator: Coordinator) -> WKWebView {
-        let webView = WKWebView(frame: .zero, configuration: FileWebPreview.makeConfiguration())
+        let webView = pool.checkout()
         webView.navigationDelegate = coordinator
         webView.uiDelegate = coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -75,6 +187,12 @@ struct FileWebPreview: View {
             error = "The preview URL is unavailable."
         }
         return webView
+    }
+
+    static func dismantle(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.observation?.invalidate()
+        coordinator.observation = nil
+        coordinator.parent.pool.release(webView)
     }
 
     @MainActor
@@ -124,10 +242,12 @@ struct FileWebPreview: View {
 extension FileWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(coordinator: context.coordinator) }
     func updateUIView(_ view: WKWebView, context: Context) { context.coordinator.parent = self }
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view, coordinator: coordinator) }
 }
 #elseif canImport(AppKit)
 extension FileWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(coordinator: context.coordinator) }
     func updateNSView(_ view: WKWebView, context: Context) { context.coordinator.parent = self }
+    static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) { dismantle(view, coordinator: coordinator) }
 }
 #endif

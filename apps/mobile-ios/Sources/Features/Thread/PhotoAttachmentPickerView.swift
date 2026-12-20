@@ -597,28 +597,51 @@ public struct PhotoAttachmentDraftStripView: View {
 
     @ViewBuilder
     private func thumbnailContent(_ draft: PhotoAttachmentDraft) -> some View {
-        if let data = draft.thumbnailData ?? Optional(draft.compressedData),
-           let image = decodedThumbnail(from: data) {
-            image
-                .resizable()
-                .scaledToFill()
-        } else {
-            Image(systemName: "photo")
-                .font(.system(size: 20, weight: .regular))
-                .foregroundStyle(palette.iconMuted.color)
-        }
+        let data = draft.thumbnailData ?? draft.compressedData
+        PhotoDraftCachedThumbnailView(data: data, iconMutedColor: palette.iconMuted.color)
     }
+}
 
-    private func decodedThumbnail(from data: Data) -> Image? {
-        #if canImport(UIKit) && !os(macOS)
-        guard let uiImage = UIImage(data: data) else { return nil }
-        return Image(uiImage: uiImage)
-        #elseif canImport(AppKit)
-        guard let nsImage = NSImage(data: data) else { return nil }
-        return Image(nsImage: nsImage)
-        #else
-        return nil
-        #endif
+private struct PhotoDraftCachedThumbnailView: View {
+    let data: Data
+    let iconMutedColor: Color
+
+    @State private var decoded: GoatCachedImage?
+    @State private var decodedKey: String?
+
+    private static let maxPixelDimension = 240
+
+    var body: some View {
+        let key = GoatImageCache.dataCacheKey(for: data, maxPixelDimension: Self.maxPixelDimension)
+        let resolved = (decodedKey == key ? decoded : nil)
+            ?? GoatImageCache.shared.cachedImage(forKey: key)
+        Group {
+            if let resolved {
+                resolved.swiftUIImage
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "photo")
+                    .font(.system(size: 20, weight: .regular))
+                    .foregroundStyle(iconMutedColor)
+            }
+        }
+        .task(id: key) {
+            if let hit = GoatImageCache.shared.cachedImage(forKey: key) {
+                decodedKey = key
+                decoded = hit
+                return
+            }
+            guard !data.isEmpty, GoatImageCache.hasValidImageHeader(in: data) else { return }
+            if let result = await GoatImageCache.shared.decode(
+                data: data,
+                key: key,
+                maxPixelDimension: Self.maxPixelDimension
+            ), !Task.isCancelled {
+                decodedKey = key
+                decoded = result
+            }
+        }
     }
 }
 

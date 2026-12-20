@@ -46,6 +46,8 @@ public struct GoatBotRouteScreen: View {
             navigation: Self.navigation(workspace: workspace, state: state, openURL: Self.openExternal)
         )
         Self.request(route, on: model)
+        model.deferHomeLoad = true
+        model.seed(from: workspace.snapshot)
         model.triggerSources = Self.triggerSources(workspace.snapshot)
         model.loadAvatar = { [client = workspace.client] env, path in
             if let botCalls = client as? any GoatBotClientCalls {
@@ -192,8 +194,11 @@ public struct GoatBotRouteScreen: View {
     private var chat: some View {
         @Bindable var state = state
         return GoatBotChatView(viewModel: viewModel)
-            .onChange(of: workspace.snapshot) { _, snapshot in
-                viewModel.triggerSources = Self.triggerSources(snapshot)
+            .onChange(of: workspace.snapshot?.threads) { _, _ in
+                viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
+            }
+            .onChange(of: workspace.snapshot?.machines) { _, _ in
+                viewModel.triggerSources = Self.triggerSources(workspace.snapshot)
             }
             .sheet(isPresented: $state.isHomePresented, onDismiss: { [weak workspace] in
                 state.homeDismissed(navigator: workspace?.navigator)

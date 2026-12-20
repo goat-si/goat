@@ -95,6 +95,10 @@ extension CutoverGatedGoatCoreClient {
         try await ensureCutoverAllowed(operation: "saving bot profile")
         try await underlying.saveSettingsBotProfile(environmentID: environmentID, botID: botID, update: update)
     }
+    public func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult {
+        try await ensureCutoverAllowed(operation: "creating bot")
+        return try await underlying.createBotProfile(request)
+    }
     public func loadSettingsBotProactive(environmentID: String) async throws -> SettingsBotProactiveSnapshot {
         try await ensureCutoverAllowed(operation: "loading proactive bot settings")
         return try await underlying.loadSettingsBotProactive(environmentID: environmentID)

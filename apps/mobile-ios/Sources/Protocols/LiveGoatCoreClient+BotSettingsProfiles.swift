@@ -263,37 +263,52 @@ extension LiveGoatCoreClient {
                 throw GoatCoreError.rpcFailure(message: "Could not load current bot profile before updating appearance.")
             }
             let existingFace = currentBot["face"] as? [String: Any] ?? [:]
-            let shape = update.avatar
+            let isMainBot = (currentBot["role"] as? String)?.lowercased() == "main"
+            let shape = update.avatar?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
                 ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["shape"])
-                ?? "classic"
+                ?? (isMainBot ? "goat" : "round")
+            let defaultFaceColor = "#64748B"
             let color: String
             if update.colorChanged {
                 color = update.color?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-                    ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["color"])
-                    ?? "slate"
+                    ?? defaultFaceColor
             } else {
-                color = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["color"]) ?? "slate"
+                color = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["color"]) ?? defaultFaceColor
             }
-            let isGoat = (existingFace["goat"] as? Bool) ?? ((currentBot["role"] as? String) == "main")
+            let isGoat: Bool
+            if let explicitAvatar = update.avatar?.trimmingCharacters(in: .whitespacesAndNewlines), !explicitAvatar.isEmpty {
+                isGoat = isMainBot && explicitAvatar.lowercased() == "goat"
+            } else {
+                isGoat = isMainBot && ((existingFace["goat"] as? Bool) ?? true)
+            }
             var face: [String: Any] = [
                 "shape": shape,
                 "color": color,
                 "goat": isGoat,
             ]
+            let clearedImage: Bool
             if update.avatarImageChanged {
                 if let newURL = update.avatarImageURL?.trimmingCharacters(in: .whitespacesAndNewlines), !newURL.isEmpty {
                     guard Self.isValidBotAvatarPath(newURL) else {
                         throw GoatCoreError.rpcFailure(message: "Invalid host avatar path.")
                     }
                     face["imageUrl"] = newURL
+                    clearedImage = false
+                } else {
+                    clearedImage = true
                 }
             } else if let existingURL = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["imageUrl"]) {
                 face["imageUrl"] = existingURL
+                clearedImage = false
+            } else {
+                clearedImage = false
             }
-            if let crop = update.avatarCrop?.trimmingCharacters(in: .whitespacesAndNewlines), !crop.isEmpty {
-                face["imageCrop"] = crop
-            } else if let existingCrop = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["imageCrop"]) {
-                face["imageCrop"] = existingCrop
+            if !clearedImage {
+                if let crop = update.avatarCrop?.trimmingCharacters(in: .whitespacesAndNewlines), !crop.isEmpty {
+                    face["imageCrop"] = crop
+                } else if let existingCrop = LiveGoatCoreClientBotSettingsStore.nonEmpty(existingFace["imageCrop"]) {
+                    face["imageCrop"] = existingCrop
+                }
             }
             params["face"] = face
         }
@@ -305,6 +320,83 @@ extension LiveGoatCoreClient {
             clientRequestID: UUID().uuidString
         )
         cacheUpdatedBotFromRPCResponse(raw, environmentID: envID)
+    }
+
+    /// Creates a new member bot on `request.machineID` via canonical `create_bot` RPC
+    /// (RN parity: `packages/client-runtime/src/goat2/botMethods.ts:1079-1114`).
+    public func createBotProfile(_ request: NewBotRequest) async throws -> BotCreateResult {
+        let envID = try requireOperableBotSettingsEnvironment(
+            request.machineID,
+            message: "Permission required to create a bot."
+        )
+        let trimmedName = request.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedName.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Bot name cannot be empty.")
+        }
+        let trimmedPurpose = request.purpose.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawShape = request.shapeID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shape = rawShape.isEmpty ? "round" : rawShape
+        let color = request.colorHex?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            ?? BotFacePresets.face(from: trimmedName).colorHex
+        let face: [String: Any] = [
+            "shape": shape,
+            "color": color,
+            "goat": false,
+        ]
+
+        // Inherit the host's main bot default model selection (RN botMethods.ts:1084-1088).
+        let existingBots = (try? await fetchRawBotProfiles(environmentID: envID)) ?? []
+        let mainBot = existingBots.first(where: { ($0["role"] as? String)?.lowercased() == "main" }) ?? existingBots.first
+        let inheritedSelection: [String: Any]
+        if let sel = mainBot?["defaultModelSelection"] as? [String: Any],
+           LiveGoatCoreClientBotSettingsStore.nonEmpty(sel["instanceId"]) != nil,
+           LiveGoatCoreClientBotSettingsStore.nonEmpty(sel["model"]) != nil {
+            inheritedSelection = sel
+        } else if let firstChoice = frames.botSettings.snapshot(for: envID).modelChoices.first {
+            inheritedSelection = [
+                "instanceId": firstChoice.instanceID,
+                "model": firstChoice.model,
+            ]
+        } else {
+            inheritedSelection = [
+                "instanceId": "codex",
+                "model": "default",
+            ]
+        }
+
+        let params: [String: Any] = [
+            "name": trimmedName,
+            "purpose": trimmedPurpose,
+            "face": face,
+            "modelSelection": inheritedSelection,
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: envID,
+            method: "create_bot",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw) else {
+            throw GoatCoreError.rpcFailure(message: "Malformed create_bot response.")
+        }
+        let botObj = root["bot"] as? [String: Any]
+        if let botObj {
+            frames.botSettings.upsertBotProfileObject(environmentID: envID, botObject: botObj)
+            notifyWorkspaceChanged()
+        }
+        let rawBotID = LiveGoatCoreClientBotSettingsStore.nonEmpty(botObj?["botId"])
+            ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(root["botId"])
+        guard let rawBotID else {
+            throw GoatCoreError.rpcFailure(message: "Host did not return a bot ID.")
+        }
+        let sessionThreadID = LiveGoatCoreClientBotSettingsStore.nonEmpty(botObj?["sessionThreadId"])
+            ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(root["threadId"])
+            ?? LiveGoatCoreClientBotSettingsStore.nonEmpty(root["sessionThreadId"])
+        return BotCreateResult(
+            botID: HostScopedThreadID.format(environmentID: envID, threadID: rawBotID),
+            machineID: envID,
+            sessionThreadID: sessionThreadID
+        )
     }
 
     public func generateSettingsBotAvatar(

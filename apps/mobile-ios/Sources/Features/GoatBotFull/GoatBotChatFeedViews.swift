@@ -93,10 +93,11 @@ struct GoatBotTimeCaption: View {
     let clock: GoatBotClock
 
     var body: some View {
-        Text(clock.time(date))
+        let formatted = clock.time(date)
+        Text(formatted)
             .font(.caption)
             .foregroundStyle(palette.foregroundMuted.color)
-            .accessibilityLabel("Sent at \(clock.time(date))")
+            .accessibilityLabel("Sent at \(formatted)")
     }
 }
 
@@ -156,11 +157,14 @@ struct GoatBotBotReplyView: View {
             if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
                 GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
             } else {
-                Text(row.text)
-                    .font(.callout)
-                    .lineSpacing(7)
-                    .foregroundStyle(ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(ThreadInlineMarkdownRenderer.attributedString(
+                    for: row.text,
+                    palette: palette,
+                    baseFont: .callout,
+                    baseColor: ink
+                ))
+                .lineSpacing(7)
+                .fixedSize(horizontal: false, vertical: true)
             }
         } else if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
             ThreadMarkdownRendererView(
