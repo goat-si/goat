@@ -1712,3 +1712,75 @@ async fn prune_6212_rechecks_binding_under_gate() {
     owner.shutdown().await;
     owner.control_plane().shutdown().await;
 }
+
+#[tokio::test]
+async fn auto_hub_6828_idle_check_leaves_hub_clean_and_allows_create_bot() {
+    use crate::bot::auto_hub::tests::{clean, full_mesh_voters, hub_state};
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    let (_locks, _peers) = full_mesh_voters(&hosts).await;
+    let owner = &hosts["first"];
+    let thread = main_of(owner).unwrap().session_thread_id;
+
+    // Run one real bot write and seal Clean so we have a clean baseline revision.
+    let write = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    write.finish(owner).await.unwrap();
+    let receipt = clean(owner).await;
+    let before = hub_state(owner).await.unwrap();
+    assert!(before.dirty.is_none() && before.clean.is_some());
+    assert_eq!(before.revision, receipt.revision);
+
+    // Trigger repeated no-op Msg::IdleCheck ticks directly on the main bot actor mailbox.
+    for gen_ in 0..10u64 {
+        owner.send(&thread, goat2_host_core::core::actor::Msg::IdleCheck(gen_));
+    }
+    // discipline-allow: test-fixed-sleep allow no-op IdleCheck ticks to drain without enqueueing a write-reserving barrier message
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let after = hub_state(owner).await.unwrap();
+    assert!(
+        after.dirty.is_none() && after.clean.is_some(),
+        "repeated no-op IdleCheck ticks must leave Hub clean: {after:?}"
+    );
+    assert_eq!(
+        after.revision, before.revision,
+        "repeated no-op IdleCheck ticks must not bump Hub revision"
+    );
+
+    // CreateBot succeeds immediately without hitting Reason::BrainFenced.
+    let created = owner
+        .command(create_member_frame("AfterIdle"))
+        .await
+        .expect("CreateBot must succeed after repeated IdleCheck ticks");
+    assert!(created.bot_id.is_some());
+
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn auto_hub_6828_create_bot_flushes_dirty_hub_instead_of_fencing() {
+    use crate::bot::auto_hub::tests::{full_mesh_voters, hub_state};
+    let (_dirs, hosts) = solo_hosts(&["first", "second", "third"]).await;
+    let (_locks, _peers) = full_mesh_voters(&hosts).await;
+    let owner = &hosts["first"];
+
+    // Simulate a finished real bot turn whose dirty revision has not yet been sealed by tick().
+    let write = owner.bot_runtime().begin_bot_write(owner).await.unwrap();
+    write.finish(owner).await.unwrap();
+    let dirty_state = hub_state(owner).await.unwrap();
+    assert!(dirty_state.dirty.is_some() && dirty_state.clean.is_none());
+
+    let created = owner
+        .command(create_member_frame("WhileDirty"))
+        .await
+        .expect("CreateBot must flush pending dirty Hub revision cleanly");
+    let bot_id = created.bot_id.expect("created bot_id");
+    assert!(owner.roster_bot(&bot_id).is_some());
+
+    for host in hosts.values() {
+        host.shutdown().await;
+        host.control_plane().shutdown().await;
+    }
+}

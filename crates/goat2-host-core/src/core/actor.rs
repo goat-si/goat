@@ -733,6 +733,7 @@ struct Actor {
     /// the restore again.
     restore_failure: Option<String>,
     idle_gen: u64,
+    idle_read_only: bool,
     /// When the engine last went idle, or stopped for idleness ([Actor::reclaim_idle_engine]).
     idle_since: Instant,
     /// When the armed provider-wait timer fires (one at a time; see [Self::arm_wait_check]).
@@ -935,6 +936,9 @@ mod external_mcp_session_tests;
 
 #[cfg(test)]
 mod stream_retry_recovery_tests;
+
+#[cfg(test)]
+mod bot_write_idle_tests;
 
 #[cfg(test)]
 mod channel_priority_tests {

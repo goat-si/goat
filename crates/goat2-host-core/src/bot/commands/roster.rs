@@ -196,18 +196,15 @@ async fn enter<'a>(
     host: &'a Host,
     requested: Option<Edit<'_>>,
 ) -> Result<Editor<'a>, CommandError> {
-    let guard = if host.hub_managed() {
-        Some(host.bot_admission().try_edit().ok_or_else(unavailable)?)
-    } else {
-        None
-    };
-    let mut view = read(host)?;
-    if let Some(view) = &view {
-        view.clean()?;
-        if guard.is_none() || BotWrite::current(host).is_some() {
-            return Err(unavailable());
-        }
-    }
+    let retryable = requested.is_some() && host.options().bot_runtime.is_some();
+    let (guard, mut view) = roster::enter_clean(
+        retryable,
+        || read(host).map_err(Box::new),
+        || host.bot_admission().try_edit(),
+        || BotWrite::current(host).is_some(),
+        || host.bot_runtime().finish_bot_write(host, true),
+    )
+    .await?;
     let _ticket = BotWrite::admit(host).map_err(|why| command_error(Reason::BrainFenced, why))?;
 
     if let Some(current) = &view

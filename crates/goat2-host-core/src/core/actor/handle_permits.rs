@@ -340,15 +340,17 @@ impl Actor {
                     let _ = reply.send(outcome);
                 }
                 Msg::IdleCheck(gen_) => {
+                    let read_only = std::mem::take(&mut self.idle_read_only);
                     if gen_ != self.idle_gen || !matches!(self.phase, Phase::Idle) {
                         return;
                     }
                     // #6113: retry a stranded head; holds and open requests spend no attempts.
                     let now = std::time::Instant::now();
                     let held = self.held || !self.session_requests.is_empty();
-                    if self
-                        .stranded
-                        .due(self.host.store().fold(&self.id), held, now)
+                    if !read_only
+                        && self
+                            .stranded
+                            .due(self.host.store().fold(&self.id), held, now)
                     {
                         self.maybe_start();
                         if matches!(self.phase, Phase::WaitingPermit) {
