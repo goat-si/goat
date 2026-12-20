@@ -179,7 +179,11 @@ pub struct OffloadRecommendation {
 
 /// Structured fail-closed reason why the planner decided to keep work local.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "code", rename_all = "snake_case")]
+#[serde(
+    tag = "code",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum StayReason {
     PolicyDisabled {
         message: String,

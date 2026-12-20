@@ -333,9 +333,17 @@ pub fn decode_wsl_output(raw: &[u8]) -> Result<String, WslError> {
         }
     }
 
-    if le_ascii > be_ascii {
+    let total_pairs = raw.len() / 2;
+    let is_valid_utf8 = std::str::from_utf8(raw).is_ok();
+    let looks_like_utf16le = if is_valid_utf8 {
+        le_ascii > be_ascii && le_ascii * 2 > total_pairs
+    } else {
+        le_ascii > be_ascii
+    };
+
+    if looks_like_utf16le {
         decode_utf16le_strict(raw)
-    } else if std::str::from_utf8(raw).is_ok() {
+    } else if is_valid_utf8 {
         Err(WslError::ContainsNulByte)
     } else {
         Err(WslError::InvalidUtf16Encoding)
@@ -379,7 +387,7 @@ pub fn parse_wsl_list_verbose(raw: &[u8]) -> Result<Vec<WslDistro>, WslError> {
         if line.is_empty() {
             continue;
         }
-        if line.chars().any(char::is_control) {
+        if line.chars().any(|c| c.is_control() && c != '\t') {
             return Err(WslError::ControlCharacter);
         }
 
@@ -513,6 +521,12 @@ fn validate_raw_path_chars(path: &str) -> Result<(), WslError> {
     Ok(())
 }
 
+fn contains_forbidden_win32_char(segment: &str) -> bool {
+    segment
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+}
+
 fn normalize_mount_root(mount_root: &str) -> Result<String, WslError> {
     validate_raw_path_chars(mount_root)?;
     if !mount_root.starts_with('/') {
@@ -520,7 +534,10 @@ fn normalize_mount_root(mount_root: &str) -> Result<String, WslError> {
             "mount root must be an absolute POSIX path".to_owned(),
         ));
     }
-    if mount_root.contains('\\') || mount_root.contains(':') {
+    if mount_root.contains('\\')
+        || mount_root.contains(':')
+        || contains_forbidden_win32_char(mount_root)
+    {
         return Err(WslError::InvalidMountRoot(
             "mount root contains forbidden characters".to_owned(),
         ));
@@ -566,6 +583,11 @@ fn collect_windows_tail_segments(
                 "colon in path segment is forbidden (potential ADS)".to_owned(),
             ));
         }
+        if contains_forbidden_win32_char(seg) {
+            return Err(err_kind(
+                "path segment contains forbidden Win32 character (<, >, \", |, ?, *)".to_owned(),
+            ));
+        }
         segments.push(seg);
     }
     Ok(segments)
@@ -583,6 +605,11 @@ fn collect_posix_segments(tail: &str) -> Result<Vec<&str>, WslError> {
         if seg.contains(':') {
             return Err(WslError::InvalidWslPath(
                 "colon in path segment is forbidden".to_owned(),
+            ));
+        }
+        if contains_forbidden_win32_char(seg) {
+            return Err(WslError::InvalidWslPath(
+                "path segment contains forbidden Win32 character (<, >, \", |, ?, *)".to_owned(),
             ));
         }
         segments.push(seg);
@@ -754,6 +781,27 @@ pub fn normalize_windows_to_wsl(
     }
 }
 
+/// Interprets `wsl.exe --list --verbose` output alongside its exit status.
+///
+/// Windows 11 / Store WSL prints the "no installed distributions" notice to stdout and exits
+/// non-zero (`0xFFFFFFFF`); that notice maps cleanly to `Ok(Vec::new())` while all other
+/// non-zero exits fail closed.
+pub fn parse_wsl_probe_result(
+    stdout: &[u8],
+    success: bool,
+    status_desc: &str,
+) -> Result<Vec<WslDistro>, WslError> {
+    if !success {
+        if decode_wsl_output(stdout).is_ok_and(|decoded| is_no_distros_notice(&decoded)) {
+            return Ok(Vec::new());
+        }
+        return Err(WslError::ProbeFailed(format!(
+            "wsl.exe exited with status {status_desc}"
+        )));
+    }
+    parse_wsl_list_verbose(stdout)
+}
+
 #[cfg(windows)]
 fn windows_system_dir() -> PathBuf {
     use std::os::windows::ffi::OsStringExt;
@@ -831,12 +879,7 @@ pub async fn probe_wsl_distros(timeout: Duration) -> Result<Vec<WslDistro>, WslE
     match tokio::time::timeout(effective_timeout, read_and_wait).await {
         Ok(Ok((buf, status))) => {
             tree.close();
-            if !status.success() {
-                return Err(WslError::ProbeFailed(format!(
-                    "wsl.exe exited with status {status}"
-                )));
-            }
-            parse_wsl_list_verbose(&buf)
+            parse_wsl_probe_result(&buf, status.success(), &status.to_string())
         }
         Ok(Err(err)) => {
             tree.kill(&mut child);

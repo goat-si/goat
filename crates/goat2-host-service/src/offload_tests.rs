@@ -485,6 +485,25 @@ fn handles_overcommitted_source_zero_slots_unknown_load_duplicates_and_serde() {
     let parsed_dec: OffloadDecision =
         serde_json::from_str(&json_dec).expect("deserialize decision");
     assert_eq!(parsed_dec, d);
+
+    // StayReason uses uniform camelCase field names alongside snake_case `code` tag.
+    let stay_dec = OffloadDecision::StayLocal(StayReason::InsufficientHealthMargin {
+        source_score: 50.0,
+        best_candidate_id: "peer-close".to_owned(),
+        best_candidate_score: 55.0,
+        observed_margin: 5.0,
+        required_margin: 15.0,
+        skipped: Vec::new(),
+        message: "margin too small".to_owned(),
+    });
+    let stay_json = serde_json::to_string(&stay_dec).expect("serialize stay decision");
+    assert!(stay_json.contains("\"code\":\"insufficient_health_margin\""));
+    assert!(stay_json.contains("\"bestCandidateId\":\"peer-close\""));
+    assert!(stay_json.contains("\"observedMargin\":5.0"));
+    assert!(stay_json.contains("\"requiredMargin\":15.0"));
+    let parsed_stay: OffloadDecision =
+        serde_json::from_str(&stay_json).expect("deserialize stay decision");
+    assert_eq!(parsed_stay, stay_dec);
 }
 
 #[test]

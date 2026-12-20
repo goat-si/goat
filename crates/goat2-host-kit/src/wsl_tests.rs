@@ -109,6 +109,20 @@ fn rejects_interior_nul_control_chars_and_malformed_list_entries() {
         decode_wsl_output(b"Ubuntu\x00bad"),
         Err(WslError::ContainsNulByte)
     );
+    // Odd-offset interior NUL bytes in even-length UTF-8 must fail closed instead of
+    // being misinterpreted as BOM-less UTF-16LE.
+    assert_eq!(
+        decode_wsl_output(b"foo\x00bar\n"),
+        Err(WslError::ContainsNulByte)
+    );
+    assert_eq!(
+        decode_wsl_output(b"Ubuntu1\x00evil"),
+        Err(WslError::ContainsNulByte)
+    );
+    assert_eq!(
+        decode_wsl_output(b"a\x00bc"),
+        Err(WslError::ContainsNulByte)
+    );
     let utf16_interior_nul = encode_utf16le("Ubu\0ntu\r\n", true);
     assert_eq!(
         decode_wsl_output(&utf16_interior_nul),
@@ -318,6 +332,55 @@ fn rejects_adversarial_paths_traversals_invalid_distros_and_non_wsl_unc() {
     assert!(wsl_mount_to_windows_path("/mnt/c/file:ads", DEFAULT_WSL_MOUNT_ROOT).is_err());
     assert!(wsl_mount_to_windows_path("/mnt/c/Users", "mnt").is_err());
     assert!(wsl_mount_to_windows_path("/mnt/c/Users", "/mnt/..").is_err());
+
+    // Win32 forbidden filename/wildcard characters (<, >, ", |, ?, *) must fail closed.
+    for bad_win in [
+        r"C:\Users\bad*name?\file",
+        r#"C:\Users\bad"quote\file"#,
+        r"C:\Users\a<b>c\file",
+        r"C:\Users\pipe|char\file",
+    ] {
+        assert!(
+            windows_drive_to_wsl_path(bad_win, DEFAULT_WSL_MOUNT_ROOT).is_err(),
+            "forbidden Win32 char path {bad_win:?} must fail"
+        );
+    }
+    assert!(
+        wsl_mount_to_windows_path("/mnt/c/Users/bad<name>|\"*?", DEFAULT_WSL_MOUNT_ROOT).is_err()
+    );
+    assert!(
+        wsl_path_to_windows_unc(
+            "Ubuntu-24.04",
+            "/home/dev/bad*?",
+            WslUncPrefix::WslLocalhost
+        )
+        .is_err()
+    );
+    assert!(windows_unc_to_wsl_path(r"\\wsl$\Ubuntu-24.04\home\dev\bad|name").is_err());
+}
+
+#[test]
+fn parses_tab_delimited_verbose_output_and_nonzero_empty_probe_status() {
+    let tabbed = b"NAME\tSTATE\tVERSION\r\n*\tUbuntu-24.04\tRunning\t2\r\nDebian\tStopped\t1\r\n";
+    let parsed = parse_wsl_list_verbose(tabbed).expect("tab-delimited verbose output must parse");
+    assert_eq!(parsed.len(), 2);
+    assert!(parsed[0].is_default);
+    assert_eq!(parsed[0].name, "Ubuntu-24.04");
+    assert_eq!(parsed[1].version, Some(WslVersion::V1));
+
+    let no_distros = encode_utf16le(
+        "Windows Subsystem for Linux has no installed distributions.\r\n",
+        true,
+    );
+    assert_eq!(
+        parse_wsl_probe_result(&no_distros, false, "exit code: 0xffffffff")
+            .expect("empty distro notice with non-zero exit maps to empty list"),
+        Vec::new()
+    );
+    assert!(matches!(
+        parse_wsl_probe_result(b"error: wsl service unavailable\n", false, "exit code: 1"),
+        Err(WslError::ProbeFailed(_))
+    ));
 }
 
 #[test]
