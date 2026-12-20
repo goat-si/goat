@@ -611,6 +611,7 @@ fn structured_host_command_error_and_subscription_replay_survive_rpc_ffi() {
                 card: None,
                 fold: None,
                 folded_turns: Vec::new(),
+                replay_gap: None,
             })
             .unwrap(),
         )
