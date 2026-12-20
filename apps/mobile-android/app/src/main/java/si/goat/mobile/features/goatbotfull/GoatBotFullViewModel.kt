@@ -32,13 +32,23 @@ class GoatBotFullViewModel(
     private val searchGeneration = AtomicLong(0L)
     private val peekGeneration = AtomicLong(0L)
     private var updatesJob: Job? = null
+    private var cachedEntriesRef: List<GoatBotEntry>? = null
+    private var cachedDayEpoch: Long = Long.MIN_VALUE
+    private var cachedRows: List<GoatBotChatRow> = emptyList()
     private val _uiState = MutableStateFlow(GoatBotFullUiState())
     val uiState: StateFlow<GoatBotFullUiState> = _uiState.asStateFlow()
+    private val _transcriptState = MutableStateFlow(GoatBotTranscriptState())
+    val transcriptState: StateFlow<GoatBotTranscriptState> = _transcriptState.asStateFlow()
+    private val _streamingEntry = MutableStateFlow<GoatBotEntry.Bot?>(null)
+    val streamingEntry: StateFlow<GoatBotEntry.Bot?> = _streamingEntry.asStateFlow()
 
     internal val routineEdits = RoutineEdits(service, viewModelScope, writeMutex, { uiState.value.snapshot }) { applySnapshot(it) }
 
     init {
-        _uiState.value = render(_uiState.value)
+        val initial = render(_uiState.value)
+        _uiState.value = initial
+        _transcriptState.value = initial.toTranscriptState()
+        _streamingEntry.value = initial.extractStreamingEntry()
     }
 
     fun load() {
@@ -88,7 +98,17 @@ class GoatBotFullViewModel(
     }
 
     fun updateComposer(text: String) {
-        edit { it.copy(composerText = text) }
+        _uiState.update { prev ->
+            if (prev.composerText == text) return@update prev
+            val snap = prev.snapshot
+            val ready = snap?.isOnline == true && snap.refusedBy == null && snap.availability == GoatBotAvailability.READY
+            val hasDraft = text.isNotBlank() || prev.attachments.isNotEmpty()
+            prev.copy(
+                composerText = text,
+                canSubmit = ready && GoatBotComposerRules.canSubmit(text, prev.attachments.size, true),
+                showsStopAction = !hasDraft && !snap?.activeRunId.isNullOrBlank(),
+            )
+        }
     }
 
     fun send() {
@@ -249,9 +269,7 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun cancelRunRoutine() {
-        edit { it.copy(pendingRunConfirmation = null) }
-    }
+    fun cancelRunRoutine() = edit { it.copy(pendingRunConfirmation = null) }
 
     fun confirmRunRoutine(confirmation: GoatBotRunConfirmation) {
         val state = _uiState.value
@@ -281,13 +299,9 @@ class GoatBotFullViewModel(
         }
     }
 
-    fun toggleShowAllRoutines() {
-        edit { it.copy(showAllRoutines = !it.showAllRoutines) }
-    }
+    fun toggleShowAllRoutines() = edit { it.copy(showAllRoutines = !it.showAllRoutines) }
 
-    fun dismissBanners() {
-        edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
-    }
+    fun dismissBanners() = edit { it.copy(actionErrorMessage = null, statusBannerMessage = null) }
 
     // An error left in the chat stays there; the sheet alerts only for its own actions (RN MobileBotFollowedThread.tsx:48-50).
     fun openHomeSheet() {
@@ -302,13 +316,8 @@ class GoatBotFullViewModel(
         peekGeneration.incrementAndGet()
         edit {
             it.copy(
-                homeSheetOpen = false,
-                peekTaskId = null,
-                peekSearchHit = null,
-                peekLoading = false,
-                peekFailed = false,
-                peekData = null,
-                taskSearch = GoatBotTaskSearchUiState(),
+                homeSheetOpen = false, peekTaskId = null, peekSearchHit = null,
+                peekLoading = false, peekFailed = false, peekData = null, taskSearch = GoatBotTaskSearchUiState(),
             )
         }
     }
@@ -317,13 +326,9 @@ class GoatBotFullViewModel(
 
     fun toggleShowAllFinishedTasks() = edit { it.copy(showAllFinishedTasks = !it.showAllFinishedTasks) }
 
-    fun hideSuggestion(suggestionId: GoatBotSuggestionId) {
-        runMutating(
-            markBusy = { it.copy(actionErrorMessage = null) },
-            clearBusy = { it },
-            call = { service.hideSuggestion(suggestionId) },
-        )
-    }
+    fun hideSuggestion(suggestionId: GoatBotSuggestionId) = runMutating(
+        markBusy = { it.copy(actionErrorMessage = null) }, clearBusy = { it }, call = { service.hideSuggestion(suggestionId) },
+    )
 
     fun stopFollowingThread(environmentId: String, threadId: String) {
         val key = "$environmentId:$threadId"
@@ -390,32 +395,20 @@ class GoatBotFullViewModel(
     fun openNewChat() {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.chatTabsSupported != true) return
-        runMutating(
-            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isSwitchingChat = false) },
-            call = { service.openNewChat() },
-        )
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.openNewChat() })
     }
 
     fun reopenClosedChat() {
         val state = _uiState.value
         val snap = state.snapshot ?: return
         if (state.isSwitchingChat || !snap.chatTabsSupported || !snap.canReopenClosedChat) return
-        runMutating(
-            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isSwitchingChat = false) },
-            call = { service.reopenClosedChat() },
-        )
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.reopenClosedChat() })
     }
 
     fun selectChatTab(tabId: String, threadId: String) {
         val state = _uiState.value
         if (state.isSwitchingChat || state.snapshot?.activeChatTabId == tabId) return
-        runMutating(
-            markBusy = { it.copy(isSwitchingChat = true, actionErrorMessage = null) },
-            clearBusy = { it.copy(isSwitchingChat = false) },
-            call = { service.selectChatTab(tabId, threadId) },
-        )
+        runMutating({ it.copy(isSwitchingChat = true, actionErrorMessage = null) }, { it.copy(isSwitchingChat = false) }, { service.selectChatTab(tabId, threadId) })
     }
 
     fun loadOlderHistory() {
@@ -575,8 +568,24 @@ class GoatBotFullViewModel(
         edit { applyGoatBotLoadedSnapshot(it, snapshot, submittedText, submittedAttachmentIds) }
     }
 
-    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) = _uiState.update { render(block(it)) }
+    private fun edit(block: (GoatBotFullUiState) -> GoatBotFullUiState) {
+        var nextState: GoatBotFullUiState? = null
+        _uiState.update { prev -> render(block(prev)).also { nextState = it } }
+        nextState?.let {
+            _transcriptState.value = it.toTranscriptState()
+            _streamingEntry.value = it.extractStreamingEntry()
+        }
+    }
 
-    private fun render(state: GoatBotFullUiState): GoatBotFullUiState =
-        renderGoatBotUiState(state = state, now = clock(), zone = zone, locale = locale)
+    private fun render(state: GoatBotFullUiState): GoatBotFullUiState {
+        val now = clock()
+        val entries = state.snapshot?.entries
+        val day = localDayEpoch(now, zone)
+        val reuse = if (entries != null && entries === cachedEntriesRef && day == cachedDayEpoch) cachedRows else null
+        val rendered = renderGoatBotUiState(state = state, now = now, zone = zone, locale = locale, reusableRows = reuse)
+        cachedEntriesRef = entries
+        cachedDayEpoch = day
+        cachedRows = rendered.rows
+        return rendered
+    }
 }

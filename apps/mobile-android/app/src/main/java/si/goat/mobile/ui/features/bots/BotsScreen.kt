@@ -1,13 +1,10 @@
 package si.goat.mobile.ui.features.bots
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,7 +21,10 @@ import androidx.compose.ui.res.stringResource
 import si.goat.mobile.R
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import si.goat.mobile.core.*
 import si.goat.mobile.ui.components.fleet.FleetSwitcherSheet
 import si.goat.mobile.ui.theme.GoatTheme
@@ -37,8 +37,18 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     val rosterClient = coreClient as? GoatBotRosterClient
     val emptyRoster = remember { mutableStateOf(BotRosterSnapshot()) }
     val roster by (rosterClient?.botRoster?.collectAsStateWithLifecycle() ?: emptyRoster)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val hasWorkingBot = remember(roster.entries) { roster.entries.any { it.working } }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) { while (true) { delay(60_000); nowMs = System.currentTimeMillis() } }
+    LaunchedEffect(hasWorkingBot, lifecycleOwner) {
+        if (!hasWorkingBot) return@LaunchedEffect
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                nowMs = System.currentTimeMillis()
+                delay(60_000)
+            }
+        }
+    }
     LaunchedEffect(workspace.hosts, roster.environmentId) { state.synchronizeSelection(workspace) }
     val machines = workspace.fleetMachines()
     val computer = roster.environmentId ?: state.fleetState.selectedMachineId.orEmpty()
@@ -69,35 +79,65 @@ internal fun BotsScreen(coreClient: GoatCoreClient, state: BotsTabState, onOpenP
     val failure = state.refreshError ?: if (timedOut && roster.error == null && roster.refusedBy == null)
         stringResource(R.string.bot_roster_timeout) else resolvedFailure
 
-    Column(modifier.fillMaxSize().background(GoatTheme.colors.screen).verticalScroll(rememberScrollState())) {
+    val computerFallback = stringResource(R.string.bot_roster_its_computer)
+    val canOpenBot = state.canOpenBot()
+    LazyColumn(
+        modifier = modifier.fillMaxSize().background(GoatTheme.colors.screen),
+        contentPadding = PaddingValues(bottom = bottomClearance),
+    ) {
         if (workspace.hosts.isNotEmpty()) {
             if (roster.phase == BotRosterPhase.PENDING && !roster.displayOnlyRefresh && failure == null && !workspace.isOffline) {
-                BotsPending(pinned = lastCounts.first, rows = lastCounts.second, more = lastCounts.third, immediateRecovery = retry || roster.environmentId == null,
-                    recoveryLabel = recoveryLabel, onRecover = recover)
-            } else {
-                BotsRosterContent(sections, roster.computerLabel ?: stringResource(R.string.bot_roster_its_computer), nowMs, state.showAll, enabled = !roster.displayOnlyRefresh, canOpenBot = state.canOpenBot(),
-                    canOpenEntry = { bot -> state.canOpenBot() || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },
-                    onOpen = { state.openBot(it, roster) }, onPin = { state.pin(computer, roster.entries, it.id) },
-                    onUnpin = { state.unpin(computer, roster.entries, it.id) }, onToggleShowAll = { state.showAll = !state.showAll }, imageClient = rosterClient, environmentId = roster.environmentId)
-            }
-            if (roster.displayOnlyRefresh) BotsRefreshNotice(failure, if (retry) state::retry else null)
-            if (!roster.displayOnlyRefresh && (roster.phase != BotRosterPhase.PENDING || failure != null || workspace.isOffline) && (failure != null || !roster.connected || workspace.isOffline)) {
-                val title = when {
-                    failure != null -> roster.computerLabel ?: stringResource(R.string.bot_roster_goat_bot)
-                    workspace.isOffline -> stringResource(R.string.bot_roster_offline)
-                    roster.computerLabel != null -> stringResource(R.string.bot_roster_computer_offline, roster.computerLabel.orEmpty())
-                    else -> stringResource(R.string.bot_roster_machine_offline)
+                item(key = "pending", contentType = "pending") {
+                    BotsPending(
+                        pinned = lastCounts.first, rows = lastCounts.second, more = lastCounts.third,
+                        immediateRecovery = retry || roster.environmentId == null,
+                        recoveryLabel = recoveryLabel, onRecover = recover,
+                    )
                 }
-                BotsConnectionStrip(title, failure ?: stringResource(R.string.bot_roster_offline_detail), workspace.isOffline, recoveryLabel, recover)
+            } else {
+                botsRosterItems(
+                    sections = sections,
+                    computer = roster.computerLabel ?: computerFallback,
+                    nowMs = nowMs,
+                    showAll = state.showAll,
+                    enabled = !roster.displayOnlyRefresh,
+                    canOpenEntry = { bot -> canOpenBot || botTapAction(bot, roster.error, roster.environmentId) is BotTapAction.Alert },
+                    onOpen = { state.openBot(it, roster) },
+                    onPin = { state.pin(computer, roster.entries, it.id) },
+                    onUnpin = { state.unpin(computer, roster.entries, it.id) },
+                    onToggleShowAll = { state.showAll = !state.showAll },
+                    imageClient = rosterClient,
+                    environmentId = roster.environmentId,
+                )
+            }
+            if (roster.displayOnlyRefresh) {
+                item(key = "refresh-notice", contentType = "notice") {
+                    BotsRefreshNotice(failure, if (retry) state::retry else null)
+                }
+            }
+            if (!roster.displayOnlyRefresh && (roster.phase != BotRosterPhase.PENDING || failure != null || workspace.isOffline) && (failure != null || !roster.connected || workspace.isOffline)) {
+                item(key = "connection-strip", contentType = "strip") {
+                    val title = when {
+                        failure != null -> roster.computerLabel ?: stringResource(R.string.bot_roster_goat_bot)
+                        workspace.isOffline -> stringResource(R.string.bot_roster_offline)
+                        roster.computerLabel != null -> stringResource(R.string.bot_roster_computer_offline, roster.computerLabel.orEmpty())
+                        else -> stringResource(R.string.bot_roster_machine_offline)
+                    }
+                    BotsConnectionStrip(title, failure ?: stringResource(R.string.bot_roster_offline_detail), workspace.isOffline, recoveryLabel, recover)
+                }
             }
         } else if (workspace.isLoading || roster.catalogLoading) {
-            BotsPending(pinned = 3, rows = 0, more = false, immediateRecovery = false,
-                recoveryLabel = recoveryLabel, onRecover = recover, showRecoveryAction = false)
+            item(key = "catalog-loading", contentType = "pending") {
+                BotsPending(
+                    pinned = 3, rows = 0, more = false, immediateRecovery = false,
+                    recoveryLabel = recoveryLabel, onRecover = recover, showRecoveryAction = false,
+                )
+            }
         } else {
-            BotsPairCard(onOpenPairing, Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
+            item(key = "pair-card", contentType = "pair") {
+                BotsPairCard(onOpenPairing, Modifier.padding(horizontal = 16.dp, vertical = 16.dp))
+            }
         }
-        // RN BotsTabScreen.tsx:457-466, 784-787: scroll the final item above floating chrome.
-        Spacer(Modifier.height(bottomClearance))
     }
     if (!si.goat.mobile.ui.workspace.LocalWorkspacePaneVisible.current) return
     if (state.fleetSheetOpen) FleetSwitcherSheet(machines = machines, selectedId = state.fleetState.selectedMachineId,

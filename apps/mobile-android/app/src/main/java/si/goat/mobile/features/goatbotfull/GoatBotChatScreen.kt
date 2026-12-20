@@ -58,6 +58,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -137,6 +138,8 @@ private fun GoatBotChatScreenContent(
 ) {
     val colors = GoatTheme.colors
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val transcript by viewModel.transcriptState.collectAsStateWithLifecycle()
+    val avatarLoader: suspend (String) -> ByteArray? = remember(viewModel) { { url -> viewModel.loadAvatarImage(url) } }
     LaunchedEffect(viewModel) {
         if (viewModel.uiState.value.loadState is GoatBotLoadState.Idle) {
             viewModel.load()
@@ -159,6 +162,7 @@ private fun GoatBotChatScreenContent(
             state = state,
             botName = botName,
             viewModel = viewModel,
+            loadAvatarImage = avatarLoader,
             onDismiss = viewModel::closeHomeSheet,
             onEditBot = if (headerVis.showEditBot) {
                 {
@@ -209,7 +213,7 @@ private fun GoatBotChatScreenContent(
             avatarColor = snapshot?.avatarColor,
             avatarImageUrl = snapshot?.avatarImageUrl,
             avatarCrop = snapshot?.avatarCrop,
-            loadAvatarImage = viewModel::loadAvatarImage,
+            loadAvatarImage = avatarLoader,
             visibility = headerVis,
             switchingChat = state.isSwitchingChat,
             onBack = onBack,
@@ -238,21 +242,22 @@ private fun GoatBotChatScreenContent(
             )
         }
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (state.rows.isEmpty()) {
+            if (!transcript.hasAnyRows) {
                 GoatBotEmptyChat(
                     state = state,
                     botName = botName,
                     onSelectStarter = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
                     onRetry = viewModel::load,
-                    loadAvatarImage = viewModel::loadAvatarImage,
+                    loadAvatarImage = avatarLoader,
                 )
             } else {
                 GoatBotTranscript(
-                    state = state,
+                    transcript = transcript,
+                    streamingFlow = viewModel.streamingEntry,
                     botName = botName,
                     focusedEntryId = selectedMatchEntryId,
                     onLoadOlderHistory = viewModel::loadOlderHistory,
-                    loadAvatarImage = viewModel::loadAvatarImage,
+                    loadAvatarImage = avatarLoader,
                     onOpenArtifact = onOpenArtifact,
                     onAnswer = viewModel::answerQuestion,
                     onRespond = viewModel::respondToApproval,
@@ -477,7 +482,8 @@ internal fun GoatBotChatTabStrip(
 
 @Composable
 private fun GoatBotTranscript(
-    state: GoatBotFullUiState,
+    transcript: GoatBotTranscriptState,
+    streamingFlow: StateFlow<GoatBotEntry.Bot?>,
     botName: String,
     focusedEntryId: String?,
     onLoadOlderHistory: () -> Unit,
@@ -488,76 +494,100 @@ private fun GoatBotTranscript(
     onResolve: (String, Boolean) -> Unit,
 ) {
     val listState = rememberLazyListState()
-    val hasMoreHistory = state.snapshot?.hasMoreHistory == true
+    val rows = transcript.settledRows
+    val bodyState = remember(transcript, botName) { transcript.toEntryBodyState(botName) }
     var prevFirstKey by remember { mutableStateOf<String?>(null) }
     var prevLastKey by remember { mutableStateOf<String?>(null) }
     var prevRowCount by remember { mutableIntStateOf(0) }
     var initialScrollSettled by remember { mutableStateOf(false) }
 
-    // Anchor to newest message on initial mount, preserve scroll anchor when older rows prepend at index 0,
-    // and auto-scroll when a new message appends at the bottom.
-    LaunchedEffect(state.rows.firstOrNull()?.key, state.rows.lastOrNull()?.key, state.rows.size) {
-        val firstKey = state.rows.firstOrNull()?.key
-        val lastKey = state.rows.lastOrNull()?.key
-        val addedCount = state.rows.size - prevRowCount
-        val prependedOlder = prevFirstKey != null && firstKey != prevFirstKey && lastKey == prevLastKey && addedCount > 0
+    val totalCount = rows.size + if (transcript.hasStreaming) 1 else 0
+    val tailKey = transcript.streamingId ?: rows.lastOrNull()?.key
+    LaunchedEffect(rows.firstOrNull()?.key, tailKey, totalCount) {
+        val firstKey = rows.firstOrNull()?.key
+        val addedCount = totalCount - prevRowCount
+        val prependedOlder = prevFirstKey != null && firstKey != prevFirstKey && tailKey == prevLastKey && addedCount > 0
         if (prependedOlder) {
-            val anchorIdx = (listState.firstVisibleItemIndex + addedCount).coerceIn(0, state.rows.lastIndex.coerceAtLeast(0))
+            val anchorIdx = (listState.firstVisibleItemIndex + addedCount).coerceIn(0, (totalCount - 1).coerceAtLeast(0))
             listState.scrollToItem(anchorIdx, listState.firstVisibleItemScrollOffset)
-        } else if (lastKey != prevLastKey && state.rows.isNotEmpty() && focusedEntryId == null) {
-            listState.scrollToItem(state.rows.lastIndex)
+        } else if (tailKey != prevLastKey && totalCount > 0 && focusedEntryId == null) {
+            listState.scrollToItem(totalCount - 1)
         }
         prevFirstKey = firstKey
-        prevLastKey = lastKey
-        prevRowCount = state.rows.size
-        if (state.rows.isNotEmpty()) initialScrollSettled = true
+        prevLastKey = tailKey
+        prevRowCount = totalCount
+        if (totalCount > 0) initialScrollSettled = true
     }
 
     val nearTop by remember(listState) {
         derivedStateOf { listState.layoutInfo.totalItemsCount > 0 && listState.firstVisibleItemIndex <= 1 }
     }
-    LaunchedEffect(initialScrollSettled, nearTop, hasMoreHistory, state.isLoadingOlderHistory, state.rows.firstOrNull()?.key) {
-        if (initialScrollSettled && nearTop && hasMoreHistory && !state.isLoadingOlderHistory) {
+    LaunchedEffect(initialScrollSettled, nearTop, transcript.hasMoreHistory, transcript.isLoadingOlderHistory, rows.firstOrNull()?.key) {
+        if (initialScrollSettled && nearTop && transcript.hasMoreHistory && !transcript.isLoadingOlderHistory) {
             onLoadOlderHistory()
         }
     }
 
     LaunchedEffect(focusedEntryId) {
         if (focusedEntryId != null) {
-            val matchRow = state.rows.indexOfFirst { row ->
-                row is GoatBotChatRow.Item && row.entry.id == focusedEntryId
-            }
+            val matchRow = rows.indexOfFirst { row -> row is GoatBotChatRow.Item && row.entry.id == focusedEntryId }
             if (matchRow >= 0) listState.scrollToItem(matchRow)
+            else if (transcript.hasStreaming && transcript.streamingId == focusedEntryId) listState.scrollToItem(rows.size)
         }
     }
-    val canAnswer = state.snapshot?.isOnline == true
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
     ) {
-        items(items = state.rows, key = { it.key }) { row ->
+        items(items = rows, key = { it.key }) { row ->
             when (row) {
                 is GoatBotChatRow.DayStamp -> GoatBotDayStampRow(row.label)
                 is GoatBotChatRow.Item -> {
                     val top = if (row.position == GoatBotGroupPosition.FIRST || row.position == GoatBotGroupPosition.SINGLE) 16.dp else 4.dp
                     Column(modifier = Modifier.fillMaxWidth().padding(top = top)) {
                         GoatBotEntryBody(
-                            entry = row.entry,
-                            position = row.position,
-                            showReceipt = row.showReceipt,
-                            botName = botName,
-                            canAnswer = canAnswer,
-                            state = state,
-                            loadAvatarImage = loadAvatarImage,
-                            onOpenArtifact = onOpenArtifact,
-                            onAnswer = onAnswer,
-                            onRespond = onRespond,
-                            onResolve = onResolve,
+                            entry = row.entry, position = row.position, showReceipt = row.showReceipt,
+                            botName = botName, canAnswer = transcript.canAnswer, state = bodyState,
+                            loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
+                            onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
                         )
                     }
                 }
             }
         }
+        if (transcript.hasStreaming) {
+            item(key = transcript.streamingId ?: "streaming-tail") {
+                GoatBotStreamingTailRow(
+                    streamingFlow = streamingFlow, botName = botName, canAnswer = transcript.canAnswer,
+                    bodyState = bodyState, loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
+                    onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GoatBotStreamingTailRow(
+    streamingFlow: StateFlow<GoatBotEntry.Bot?>,
+    botName: String,
+    canAnswer: Boolean,
+    bodyState: GoatBotFullUiState,
+    loadAvatarImage: (suspend (String) -> ByteArray?)?,
+    onOpenArtifact: ((String, Int?) -> Unit)?,
+    onAnswer: (String, Int) -> Unit,
+    onRespond: (String, String) -> Unit,
+    onResolve: (String, Boolean) -> Unit,
+) {
+    val entry by streamingFlow.collectAsStateWithLifecycle()
+    val current = entry ?: return
+    Column(modifier = Modifier.fillMaxWidth().padding(top = 16.dp)) {
+        GoatBotEntryBody(
+            entry = current, position = GoatBotGroupPosition.SINGLE, showReceipt = false,
+            botName = botName, canAnswer = canAnswer, state = bodyState,
+            loadAvatarImage = loadAvatarImage, onOpenArtifact = onOpenArtifact,
+            onAnswer = onAnswer, onRespond = onRespond, onResolve = onResolve,
+        )
     }
 }

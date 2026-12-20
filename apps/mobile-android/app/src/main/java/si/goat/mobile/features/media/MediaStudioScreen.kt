@@ -38,14 +38,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,7 +87,7 @@ fun MediaStudioDestination(
     coreClient: GoatCoreClient,
 ) {
     val navigator = LocalGoatNavigator.current
-    val workspace by coreClient.workspace.collectAsState()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val connectedEnvId = (workspace.connectionState as? CoreConnectionState.Connected)?.environmentId
     val hostKnown = mediaStudioHostKnown(route.environmentId, workspace.hosts.map { it.id }, connectedEnvId)
 
@@ -106,37 +108,77 @@ fun MediaStudioDestination(
         onDispose { controller.dispose() }
     }
 
-    val bitmapCache = remember(route.environmentId, coreClient) {
-        MediaByteLruCache<CachedMediaBitmap>(
-            maxBytes = computeMediaBitmapCacheMaxBytes(),
-            sizeOfValue = { it.byteCount },
-        )
-    }
-    DisposableEffect(bitmapCache) {
-        onDispose { bitmapCache.evictAll() }
-    }
-
     val appContext = LocalContext.current.applicationContext
-    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, bitmapCache) {
+    remember(appContext) {
+        UnifiedMediaCache.initCacheDir(appContext.cacheDir)
+        true
+    }
+    val hostScopeTag = remember(coreClient) {
+        if (coreClient is si.goat.mobile.core.LiveGoatCoreClient) "live"
+        else "client@${System.identityHashCode(coreClient)}"
+    }
+    val loadBitmap: suspend (String, Int) -> ImageBitmap? = remember(route.environmentId, coreClient, hostScopeTag) {
         { path, targetWidthPx ->
             val bucketWidth = bucketDecodeWidthPx(targetWidthPx)
-            val cacheKey = mediaBitmapCacheKey(path, bucketWidth)
-            val cachedImage = bitmapCache.get(cacheKey)?.image
-            if (cachedImage != null) {
-                cachedImage
+            val memKey = "$hostScopeTag:${mediaStudioTileCacheKey(route.environmentId, path, bucketWidth)}"
+            val cached = UnifiedMediaCache.getMemory(memKey) as? CachedDecodedMedia.Raster
+            if (cached != null) {
+                cached.imageBitmap
             } else {
-                // A photo picked on the phone is read on the phone (bounded); host paths come from the host.
-                val bytes = if (isDeviceMediaUri(path)) {
-                    (readPickedImageFromUri(appContext, Uri.parse(path)) as? PickedImageReadResult.Success)?.bytes
-                } else {
-                    (coreClient.fetchMediaBytes(route.environmentId, path) as? CoreValueResult.Success)?.value?.bytes
-                }
-                bytes?.let { raw ->
-                    withContext(Dispatchers.Default) {
-                        decodeBoundedMediaBitmap(bytes = raw, targetWidthPx = bucketWidth)?.also { decoded ->
-                            bitmapCache.put(cacheKey, decoded)
-                        }?.image
-                    }
+                UnifiedMediaCache.withSingleFlight(memKey) {
+                    (UnifiedMediaCache.getMemory(memKey) as? CachedDecodedMedia.Raster)?.imageBitmap
+                        ?: run {
+                            val diskKey = "$hostScopeTag:${mediaStudioDiskKey(route.environmentId, path)}"
+                            if (!isDeviceMediaUri(path)) {
+                                val diskEntry = withContext(Dispatchers.IO) { UnifiedMediaCache.getDisk(diskKey) }
+                                if (diskEntry != null) {
+                                    val fromDisk = withContext(Dispatchers.Default) {
+                                        decodeBoundedMediaBitmapFromFile(
+                                            file = diskEntry.file,
+                                            targetWidthPx = bucketWidth,
+                                        )
+                                    }
+                                    if (fromDisk != null) {
+                                        UnifiedMediaCache.putMemory(
+                                            memKey,
+                                            CachedDecodedMedia.Raster(
+                                                bitmap = null,
+                                                imageBitmap = fromDisk.image,
+                                                byteCount = fromDisk.byteCount,
+                                                diskFile = diskEntry.file,
+                                            ),
+                                        )
+                                        return@withSingleFlight fromDisk.image
+                                    }
+                                }
+                            }
+                            // A photo picked on the phone is read on the phone (bounded); host paths come from the host.
+                            val bytes = if (isDeviceMediaUri(path)) {
+                                (readPickedImageFromUri(appContext, Uri.parse(path)) as? PickedImageReadResult.Success)?.bytes
+                            } else {
+                                (coreClient.fetchMediaBytes(route.environmentId, path) as? CoreValueResult.Success)?.value?.bytes
+                            }
+                            bytes?.let { raw ->
+                                val savedFile = if (!isDeviceMediaUri(path)) {
+                                    withContext(Dispatchers.IO) { UnifiedMediaCache.putDiskBytes(diskKey, raw) }
+                                } else {
+                                    null
+                                }
+                                withContext(Dispatchers.Default) {
+                                    decodeBoundedMediaBitmap(bytes = raw, targetWidthPx = bucketWidth)?.also { decoded ->
+                                        UnifiedMediaCache.putMemory(
+                                            memKey,
+                                            CachedDecodedMedia.Raster(
+                                                bitmap = null,
+                                                imageBitmap = decoded.image,
+                                                byteCount = decoded.byteCount,
+                                                diskFile = savedFile,
+                                            ),
+                                        )
+                                    }?.image
+                                }
+                            }
+                        }
                 }
             }
         }
@@ -223,35 +265,30 @@ private fun MediaStudioContent(
     val colors = GoatTheme.colors
     val density = LocalDensity.current
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val state by controller.state.collectAsState()
-    val capabilities by controller.capabilities.collectAsState()
-    val draft by controller.draft.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val state by controller.state.collectAsStateWithLifecycle()
+    val capabilities by controller.capabilities.collectAsStateWithLifecycle()
+    val draft by controller.draft.collectAsStateWithLifecycle()
 
     var viewerId by remember { mutableStateOf<String?>(null) }
     var picking by remember { mutableStateOf(false) }
     var providersOpen by remember { mutableStateOf(false) }
     var activeOption by remember { mutableStateOf<MediaOptionKind?>(null) }
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    val hasRunning = state.pending.any { it.status == MediaPendingStatus.RUNNING }
-    LaunchedEffect(hasRunning) {
-        if (!hasRunning) return@LaunchedEffect
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(1_000L)
-        }
-    }
-
-    LaunchedEffect(controller) {
-        controller.loadCapabilities()
-        if (controller.state.value.status == MediaLibraryStatus.IDLE) {
-            controller.refresh()
-        } else {
-            controller.refreshIfStale()
-        }
-        while (true) {
-            delay(60_000L)
-            controller.refreshIfStale()
+    LaunchedEffect(controller, lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            if (controller.capabilities.value.status == MediaCapabilitiesStatus.IDLE) {
+                controller.loadCapabilities()
+            }
+            if (controller.state.value.status == MediaLibraryStatus.IDLE) {
+                controller.refresh()
+            } else {
+                controller.refreshIfStale()
+            }
+            while (true) {
+                delay(60_000L)
+                controller.refreshIfStale()
+            }
         }
     }
 
@@ -383,7 +420,6 @@ private fun MediaStudioContent(
                         ) { job ->
                             PendingJobTile(
                                 job = job,
-                                nowMs = nowMs,
                                 onCancel = { controller.cancel(job.id) },
                                 onRetry = { controller.retry(job.id) },
                                 onDismiss = { controller.dismiss(job.id) },

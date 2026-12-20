@@ -2,6 +2,8 @@ package si.goat.mobile.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.drop
@@ -297,53 +299,71 @@ internal class LiveGoatBotFullService(
         if (rawTid != null) {
             activeScopedThreadFlow.value = HostScopedThreadId.format(route.effectiveEnvId, rawTid)
         }
-        if (connected && rawTid != null) {
-            ensureThreadLoaded(route, rawTid, forceReadPage = forceReadPage)
-        }
         if (connected) {
             val activeTransport = transport!!
-            if (route.isRemoteHub) {
-                // Closed-schema metadata RPCs (`list_scheduled_tasks`, `list_bot_notes`, `list_bot_work`)
-                // do not accept `machine`; avoid querying the secondary's local metadata for a remote Hub bot.
-                cachedNotes = emptyList()
-                cachedWorkTasks = emptyList()
-                cachedRoutines = emptyList()
-                val targetNode = route.targetNodeId?.takeIf { it.isNotBlank() }
-                val socketId = runtime.resolveAttachedSocket(activeTransport)?.socketId
-                if (targetNode != null && socketId != null) {
-                    val providerKey = "$activeTransport|$targetNode"
-                    if (subscribedRemoteProviderSockets.put(providerKey, socketId) != socketId) {
-                        val subParams = JSONObject().put("machine", runtime.machineRefJson(targetNode))
-                        runtime.subscribeOnHost(
-                            "bot-providers:$providerKey",
+            coroutineScope {
+                val threadDeferred = if (rawTid != null) {
+                    async { ensureThreadLoaded(route, rawTid, forceReadPage = forceReadPage) }
+                } else {
+                    null
+                }
+                if (route.isRemoteHub) {
+                    // Closed-schema metadata RPCs (`list_scheduled_tasks`, `list_bot_notes`, `list_bot_work`)
+                    // do not accept `machine`; avoid querying the secondary's local metadata for a remote Hub bot.
+                    cachedNotes = emptyList()
+                    cachedWorkTasks = emptyList()
+                    cachedRoutines = emptyList()
+                    val targetNode = route.targetNodeId?.takeIf { it.isNotBlank() }
+                    val socketId = runtime.resolveAttachedSocket(activeTransport)?.socketId
+                    if (targetNode != null && socketId != null) {
+                        val providerKey = "$activeTransport|$targetNode"
+                        if (subscribedRemoteProviderSockets.put(providerKey, socketId) != socketId) {
+                            val subParams = JSONObject().put("machine", runtime.machineRefJson(targetNode))
+                            runtime.subscribeOnHost(
+                                "bot-providers:$providerKey",
+                                activeTransport,
+                                LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS,
+                                subParams,
+                            )
+                        }
+                    }
+                    threadDeferred?.await()
+                } else {
+                    val notesDeferred = async {
+                        runtime.performCanonicalRpc(
                             activeTransport,
-                            LiveGoatCoreClient.TOPIC_SUBSCRIBE_PROVIDERS,
-                            subParams,
+                            "list_bot_notes",
+                            JSONObject().put("botId", botKey),
+                            freshCid(),
                         )
                     }
+                    val workDeferred = async {
+                        runtime.performCanonicalRpc(
+                            activeTransport,
+                            "list_bot_work",
+                            JSONObject().put("botId", botKey),
+                            freshCid(),
+                        )
+                    }
+                    val schedDeferred = async {
+                        runtime.performCanonicalRpc(
+                            activeTransport,
+                            "list_scheduled_tasks",
+                            JSONObject(),
+                            freshCid(),
+                        )
+                    }
+                    threadDeferred?.await()
+                    (notesDeferred.await() as? CoreValueResult.Success)?.let {
+                        cachedNotes = LiveGoatBotFullSupport.parseNotes(it.value)
+                    }
+                    (workDeferred.await() as? CoreValueResult.Success)?.let {
+                        cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(it.value)
+                    }
+                    (schedDeferred.await() as? CoreValueResult.Success)?.let {
+                        cachedRoutines = LiveGoatBotFullSupport.parseRoutines(it.value)
+                    }
                 }
-            } else {
-                val notesRes = runtime.performCanonicalRpc(
-                    activeTransport,
-                    "list_bot_notes",
-                    JSONObject().put("botId", botKey),
-                    freshCid(),
-                )
-                if (notesRes is CoreValueResult.Success) cachedNotes = LiveGoatBotFullSupport.parseNotes(notesRes.value)
-                val workRes = runtime.performCanonicalRpc(
-                    activeTransport,
-                    "list_bot_work",
-                    JSONObject().put("botId", botKey),
-                    freshCid(),
-                )
-                if (workRes is CoreValueResult.Success) cachedWorkTasks = LiveGoatBotFullSupport.parseWorkTasks(workRes.value)
-                val schedRes = runtime.performCanonicalRpc(
-                    activeTransport,
-                    "list_scheduled_tasks",
-                    JSONObject(),
-                    freshCid(),
-                )
-                if (schedRes is CoreValueResult.Success) cachedRoutines = LiveGoatBotFullSupport.parseRoutines(schedRes.value)
             }
         }
         return M4CResult.Success(buildSnapshot(route, profile))

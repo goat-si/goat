@@ -18,9 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.LocalFocusManager
@@ -231,8 +234,12 @@ private fun RemoteBrowserPictureCard(
     onScroll: (Double, Double, Double, Double, Double, Double, Double, Double) -> Unit,
 ) {
     val colors = GoatTheme.colors
-    val bitmap = remember(frame) {
-        runCatching { BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)?.asImageBitmap() }.getOrNull()
+    var bitmap by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(frame) {
+        val decoded = withContext(Dispatchers.Default) {
+            runCatching { BitmapFactory.decodeByteArray(frame.bytes, 0, frame.bytes.size)?.asImageBitmap() }.getOrNull()
+        }
+        if (decoded != null) bitmap = decoded
     }
     val aspect = if (frame.width > 0 && frame.height > 0) frame.width.toFloat() / frame.height.toFloat() else 16f / 10f
     var layout by remember { mutableStateOf(IntSize.Zero) }
@@ -274,8 +281,9 @@ private fun RemoteBrowserPictureCard(
                     } else Modifier,
                 ),
         ) {
-            if (bitmap != null) {
-                Image(bitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            val currentBitmap = bitmap
+            if (currentBitmap != null) {
+                Image(currentBitmap, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
             }
             val cursor = frame.cursor
             if (showsCursor && cursor != null && layout.width > 0 && layout.height > 0) {
