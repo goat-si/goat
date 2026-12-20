@@ -24,6 +24,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.util.concurrent.atomic.AtomicBoolean
 import si.goat.mobile.R
 import si.goat.mobile.core.McpAppDocument
@@ -37,16 +40,37 @@ internal class McpAppWebViewController {
     private val lock = Any()
     private var webView: WebView? = null
     private var pageReady = false
+    private var paused = false
     private val pendingScripts = ArrayDeque<String>()
 
     /** Views whose renderer died: released with destroy() alone, since a dead renderer takes no other calls. */
     private val goneRendererViews = java.util.Collections.newSetFromMap(java.util.WeakHashMap<WebView, Boolean>())
 
     fun attach(view: WebView) {
-        synchronized(lock) {
+        val shouldPause = synchronized(lock) {
             webView = view
             pageReady = false
+            paused
         }
+        if (shouldPause) {
+            onMainThread { runCatching { view.onPause() } }
+        }
+    }
+
+    fun pause() {
+        val target = synchronized(lock) {
+            paused = true
+            webView?.takeUnless { it in goneRendererViews }
+        } ?: return
+        onMainThread { runCatching { target.onPause() } }
+    }
+
+    fun resume() {
+        val target = synchronized(lock) {
+            paused = false
+            webView?.takeUnless { it in goneRendererViews }
+        } ?: return
+        onMainThread { runCatching { target.onResume() } }
     }
 
     fun markPageReady() {
@@ -117,6 +141,7 @@ internal class McpAppWebViewController {
     private fun destroyWebView(view: WebView) {
         val teardown = {
             runCatching {
+                view.onPause()
                 view.removeJavascriptInterface(MCP_APP_ANDROID_BRIDGE_NAME)
                 view.stopLoading()
                 view.loadUrl("about:blank")
@@ -216,6 +241,24 @@ internal fun McpAppWebViewHost(
 
     DisposableEffect(relay) {
         onDispose { relay.deactivate() }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            controller.pause()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> controller.pause()
+                Lifecycle.Event.ON_RESUME -> controller.resume()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     AndroidView(

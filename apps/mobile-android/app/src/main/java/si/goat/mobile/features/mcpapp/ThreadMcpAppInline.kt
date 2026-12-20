@@ -12,7 +12,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -142,7 +142,7 @@ internal fun ThreadMcpAppInlineInternal(
         )
     }
 
-    val awaitingUser by host.observeAwaitingUser(environmentId, validatedConversationThreadId).collectAsState()
+    val awaitingUser by host.observeAwaitingUser(environmentId, validatedConversationThreadId).collectAsStateWithLifecycle()
     val latestAwaitingUser = rememberUpdatedState(awaitingUser)
     val isHostFocused = presentationController.isHostFocused
     val latestIsHostFocused = rememberUpdatedState(isHostFocused)
@@ -150,7 +150,7 @@ internal fun ThreadMcpAppInlineInternal(
     val confirmController = remember(environmentId, threadId, itemId, cancelLabel) {
         McpAppConfirmController(cancelLabel = cancelLabel)
     }
-    val pendingConfirm by confirmController.pending.collectAsState()
+    val pendingConfirm by confirmController.pending.collectAsStateWithLifecycle()
 
     var heightDp by remember(slotKey, pool) {
         mutableIntStateOf(

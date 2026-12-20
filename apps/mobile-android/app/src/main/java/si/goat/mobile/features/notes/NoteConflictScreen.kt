@@ -19,7 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,11 +61,11 @@ fun NoteConflictDestination(
     val context = LocalContext.current
     val colors = GoatTheme.colors
     val scope = rememberCoroutineScope()
-    val workspace by coreClient.workspace.collectAsState()
+    val workspace by coreClient.workspace.collectAsStateWithLifecycle()
     val environmentId = route.params[NoteRouteParamKeys.ENVIRONMENT_ID].orEmpty()
     val path = route.params[NoteRouteParamKeys.PATH].orEmpty()
     val outboxController = remember(coreClient) { NotesOutboxRegistry.controllerFor(coreClient) }
-    val outboxRows by outboxController.rows.collectAsState()
+    val outboxRows by outboxController.rows.collectAsStateWithLifecycle()
     val row = outboxRows.find { it.environmentId == environmentId && it.path == path }
     val hostOnline = workspace.hosts.find { it.id == environmentId }?.isOnline != false && !workspace.isOffline
 

@@ -24,7 +24,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -190,8 +190,8 @@ fun GitCommitDestination(
     val controller = remember(route.ref, coreClient) {
         GitCommitController(route.ref, coreClient, scope)
     }
-    val uiState by controller.uiState.collectAsState()
-    val actionSnapshot by GitActionStateStore.state.collectAsState()
+    val uiState by controller.uiState.collectAsStateWithLifecycle()
+    val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
 
     var active by remember { mutableStateOf(true) }
     DisposableEffect(Unit) {

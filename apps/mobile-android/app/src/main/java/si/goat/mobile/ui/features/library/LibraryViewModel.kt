@@ -1,26 +1,36 @@
 package si.goat.mobile.ui.features.library
 
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.CutoverMigrationState
+import si.goat.mobile.core.AppPreferences
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.LibrarySectionId
 import si.goat.mobile.core.NotificationPrivacyMode
+import si.goat.mobile.core.WorkspaceSnapshot
 
 class LibraryViewModel(
     private val coreClient: GoatCoreClient,
-    cutoverStateFlow: StateFlow<CutoverMigrationState>,
+    private val cutoverStateFlow: StateFlow<CutoverMigrationState>,
     private val onRetryCutover: () -> Unit,
     private val isPreviewDemoActive: Boolean = false,
     private val scope: CoroutineScope,
+    internal val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val sharingStarted: SharingStarted = SharingStarted.WhileSubscribed(5_000),
 ) {
     private data class LocalLibraryState(
         val selectedSection: LibrarySectionId? = null,
@@ -32,40 +42,93 @@ class LibraryViewModel(
     private val local = MutableStateFlow(
         LocalLibraryState(isPreviewDemoActive = isPreviewDemoActive),
     )
+    private val activeCollectors = AtomicInteger(0)
+    private val snapshotLock = Any()
+    private var lastSnapshotWorkspace: WorkspaceSnapshot? = null
+    private var lastSnapshotPrefs: AppPreferences? = null
+    private var lastSnapshotCutover: CutoverMigrationState? = null
+    private var lastSnapshotLocal: LocalLibraryState? = null
+    private var lastSnapshotState: LibraryUiState? = null
 
-    val uiState: StateFlow<LibraryUiState> = combine(
+    private fun projectUiState(
+        workspace: WorkspaceSnapshot,
+        prefs: AppPreferences,
+        cutover: CutoverMigrationState,
+        localState: LocalLibraryState,
+    ): LibraryUiState = LibraryUiState(
+        penChannel = coreClient.penChannel,
+        connectionState = workspace.connectionState,
+        librarySections = workspace.librarySections,
+        selectedSection = localState.selectedSection,
+        hosts = workspace.hosts,
+        preferences = prefs,
+        cacheSummary = workspace.cacheSummary,
+        cutoverState = cutover,
+        isPreviewDemoActive = localState.isPreviewDemoActive,
+        confirmClearCacheVisible = localState.confirmClearCacheVisible,
+        feedbackMessage = localState.feedbackMessage,
+    )
+
+    private fun snapshotNow(): LibraryUiState {
+        val workspace = coreClient.workspace.value
+        val prefs = coreClient.preferences.value
+        val cutover = cutoverStateFlow.value
+        val localState = local.value
+        synchronized(snapshotLock) {
+            val cached = lastSnapshotState
+            if (cached != null &&
+                lastSnapshotWorkspace === workspace &&
+                lastSnapshotPrefs === prefs &&
+                lastSnapshotCutover === cutover &&
+                lastSnapshotLocal === localState
+            ) {
+                return cached
+            }
+            return projectUiState(workspace, prefs, cutover, localState).also {
+                lastSnapshotWorkspace = workspace
+                lastSnapshotPrefs = prefs
+                lastSnapshotCutover = cutover
+                lastSnapshotLocal = localState
+                lastSnapshotState = it
+            }
+        }
+    }
+
+    private val sharedUiState: StateFlow<LibraryUiState> = combine(
         coreClient.workspace,
         coreClient.preferences,
         cutoverStateFlow,
         local,
     ) { workspace, prefs, cutover, localState ->
-        LibraryUiState(
-            penChannel = coreClient.penChannel,
-            connectionState = workspace.connectionState,
-            librarySections = workspace.librarySections,
-            selectedSection = localState.selectedSection,
-            hosts = workspace.hosts,
-            preferences = prefs,
-            cacheSummary = workspace.cacheSummary,
-            cutoverState = cutover,
-            isPreviewDemoActive = localState.isPreviewDemoActive,
-            confirmClearCacheVisible = localState.confirmClearCacheVisible,
-            feedbackMessage = localState.feedbackMessage,
+        projectUiState(workspace, prefs, cutover, localState)
+    }
+        .flowOn(computeDispatcher)
+        .stateIn(
+            scope = scope,
+            started = sharingStarted,
+            initialValue = projectUiState(
+                workspace = coreClient.workspace.value,
+                prefs = coreClient.preferences.value,
+                cutover = cutoverStateFlow.value,
+                localState = local.value,
+            ),
         )
-    }.stateIn(
-        scope = scope,
-        started = SharingStarted.Eagerly,
-        initialValue = LibraryUiState(
-            penChannel = coreClient.penChannel,
-            connectionState = coreClient.workspace.value.connectionState,
-            librarySections = coreClient.workspace.value.librarySections,
-            hosts = coreClient.workspace.value.hosts,
-            preferences = coreClient.preferences.value,
-            cacheSummary = coreClient.workspace.value.cacheSummary,
-            cutoverState = cutoverStateFlow.value,
-            isPreviewDemoActive = isPreviewDemoActive,
-        ),
-    )
+
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    val uiState: StateFlow<LibraryUiState> = object : StateFlow<LibraryUiState> {
+        override val replayCache: List<LibraryUiState> get() = listOf(value)
+        override val value: LibraryUiState
+            get() = if (activeCollectors.get() > 0) sharedUiState.value else snapshotNow()
+
+        override suspend fun collect(collector: FlowCollector<LibraryUiState>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                sharedUiState.collect(collector)
+            } finally {
+                activeCollectors.decrementAndGet()
+            }
+        }
+    }
 
     fun setPreviewDemoActive(active: Boolean) {
         local.update { it.copy(isPreviewDemoActive = active) }

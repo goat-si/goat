@@ -56,6 +56,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -286,6 +289,24 @@ private fun LegalIncognitoWebView(
 ) {
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedKey by remember { mutableStateOf(-1) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, activeWebView) {
+        val view = activeWebView
+        if (view != null && !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            runCatching { view.onPause() }
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            val current = activeWebView ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> runCatching { current.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { current.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -293,6 +314,7 @@ private fun LegalIncognitoWebView(
             onHistoryChanged(false)
             activeWebView?.let { view ->
                 runCatching {
+                    view.onPause()
                     view.stopLoading()
                     view.clearCache(true)
                     view.clearHistory()

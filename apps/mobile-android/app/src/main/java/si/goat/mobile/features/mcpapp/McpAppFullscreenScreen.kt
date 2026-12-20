@@ -26,7 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -107,7 +107,7 @@ fun McpAppFullscreenScreen(
         threadId = threadId,
         requested = route.conversationThreadId,
     )
-    val awaitingUser by host.observeAwaitingUser(environmentId, conversationThreadId).collectAsState()
+    val awaitingUser by host.observeAwaitingUser(environmentId, conversationThreadId).collectAsStateWithLifecycle()
 
     LaunchedEffect(host, environmentId, conversationThreadId, exitCoordinator, topRouteFlow) {
         exitCoordinator.observeAutoExit(
@@ -222,7 +222,7 @@ private fun McpAppFullscreenContent(
     val confirmController = remember(environmentId, threadId, itemId, cancelLabel) {
         McpAppConfirmController(cancelLabel = cancelLabel)
     }
-    val pendingConfirm by confirmController.pending.collectAsState()
+    val pendingConfirm by confirmController.pending.collectAsStateWithLifecycle()
 
     var phase by remember(environmentId, threadId, itemId) {
         mutableStateOf<McpAppBodyPhase>(McpAppBodyPhase.Resolving)

@@ -27,7 +27,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -107,7 +107,7 @@ fun PullRequestsScreen(
     }
     LaunchedEffect(holder) { holder.start() }
 
-    val uiState by holder.uiState.collectAsState()
+    val uiState by holder.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
 
     var nameDialogTarget by remember { mutableStateOf<SavedViewNameDialogState?>(null) }

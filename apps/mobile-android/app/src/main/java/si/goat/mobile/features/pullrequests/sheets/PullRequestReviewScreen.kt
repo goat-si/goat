@@ -15,7 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -94,8 +94,8 @@ internal fun PullRequestReviewScreen(
         }
     }
 
-    val state by holder.uiState.collectAsState()
-    val mentionState by mentions.uiState.collectAsState()
+    val state by holder.uiState.collectAsStateWithLifecycle()
+    val mentionState by mentions.uiState.collectAsStateWithLifecycle()
 
     PullRequestReviewSheetBody(
         state = state,
