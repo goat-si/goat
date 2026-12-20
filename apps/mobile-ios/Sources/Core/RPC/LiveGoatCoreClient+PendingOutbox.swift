@@ -56,6 +56,145 @@ extension LiveGoatCoreClient {
             userInfo: userInfo
         )
     }
+
+    // MARK: - Automatic Offline Outbox Auto-Drain on Host Reconnect (`IOS-P0-7`)
+
+    func scheduleOutboxDrainOnReconnect(environmentID envID: String, socketID: String) {
+        let shouldLaunch: Bool = lock.withLock {
+            let resolvedSocket = socketID.isEmpty ? (socketIDByEnv[envID] ?? "") : socketID
+            guard !resolvedSocket.isEmpty,
+                  socketIDByEnv[envID] != nil,
+                  !revokedEnvIDs.contains(envID) else {
+                return false
+            }
+            guard lastDrainedSocketIDByEnv[envID] != resolvedSocket else {
+                return false
+            }
+            lastDrainedSocketIDByEnv[envID] = resolvedSocket
+            outboxEmptyConfirmedEnvs.remove(envID)
+            return true
+        }
+        guard shouldLaunch else { return }
+        Task.detached(priority: .userInitiated) { [weak self] in
+            await self?.drainPendingOutbox(environmentID: envID)
+        }
+    }
+
+    func drainPendingOutbox(environmentID envID: String) async {
+        let acquired: Bool = lock.withLock {
+            if outboxDrainInFlightByEnv.contains(envID) {
+                outboxDrainPendingByEnv.insert(envID)
+                return false
+            }
+            outboxDrainInFlightByEnv.insert(envID)
+            return true
+        }
+        guard acquired else { return }
+
+        defer {
+            let needsFollowUp: Bool = lock.withLock {
+                outboxDrainInFlightByEnv.remove(envID)
+                return outboxDrainPendingByEnv.remove(envID) != nil
+            }
+            if needsFollowUp {
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    await self?.drainPendingOutbox(environmentID: envID)
+                }
+            }
+        }
+
+        let startGen = lock.withLock { outboxGenerationByEnv[envID] ?? 0 }
+        guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
+            return
+        }
+        guard let rawEntries = try? bridge.listOutbox(environmentID: envID, scopeID: "") else {
+            return
+        }
+        let drainableStatuses: Set<String> = ["queued", "retry_scheduled", "pending", "ready"]
+        let pending = rawEntries
+            .filter { drainableStatuses.contains($0.status.lowercased()) }
+            .sorted { lhs, rhs in
+                if lhs.createdAtMs != rhs.createdAtMs { return lhs.createdAtMs < rhs.createdAtMs }
+                return lhs.entryID < rhs.entryID
+            }
+
+        if pending.isEmpty {
+            lock.withLock {
+                if (outboxGenerationByEnv[envID] ?? 0) == startGen {
+                    outboxEmptyConfirmedEnvs.insert(envID)
+                }
+            }
+            return
+        }
+
+        var blockedScopes = Set<String>()
+        var anyDelivered = false
+        for record in pending {
+            guard lock.withLock({ socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID) }) else {
+                break
+            }
+            if !record.scopeID.isEmpty && blockedScopes.contains(record.scopeID) {
+                continue
+            }
+            let method: String
+            let newThreadMsgID = Self.newThreadMessageID(entryID: record.entryID)
+            switch record.kind {
+            case .offlineApproval:
+                method = "resolve_request"
+            case .threadMessage:
+                method = newThreadMsgID != nil ? "start_thread" : "send_input"
+            }
+
+            do {
+                let rpcJSON = try await performCanonicalRPC(
+                    environmentID: envID,
+                    method: method,
+                    paramsJSON: record.payloadJSON,
+                    clientRequestID: record.clientRequestID
+                )
+                // On cold-restart SQLite entries, `lifetime_attempts == 0` causes Rust `ack_delivered`
+                // to throw `Conflict`; fall back to `cancelOutbox(entryID:)` so delivered rows never wedge.
+                do {
+                    try bridge.ackOutboxDelivered(clientRequestID: record.clientRequestID)
+                } catch {
+                    _ = try? bridge.cancelOutbox(entryID: record.entryID)
+                }
+                anyDelivered = true
+                if let msgID = newThreadMsgID {
+                    let obj = LiveGoatCoreClientProjections.parseJSONObject(rpcJSON)
+                    let resolvedTID = (obj?["threadId"] as? String)
+                        ?? ((obj?["thread"] as? [String: Any])?["threadId"] as? String)
+                        ?? record.scopeID
+                    let ref = GoatThreadRef(environmentId: envID, threadId: resolvedTID)
+                    lock.withLock { newThreadEnqueuedByMessageID[msgID] = ref }
+                    notifyPendingOutboxChanged()
+                } else {
+                    lock.withLock { _ = outboxScopeByEntryID.removeValue(forKey: record.entryID) }
+                    if !record.scopeID.isEmpty {
+                        notifyThreadChanged(environmentID: envID, rawThreadID: record.scopeID)
+                    }
+                }
+            } catch GoatCoreError.environmentOffline {
+                break
+            } catch {
+                // Preserve per-scope FIFO order: do not send later messages in the same thread behind a failed head.
+                if !record.scopeID.isEmpty {
+                    blockedScopes.insert(record.scopeID)
+                }
+            }
+        }
+
+        if anyDelivered {
+            notifyWorkspaceChanged()
+        }
+        if let remaining = try? bridge.listOutbox(environmentID: envID, scopeID: ""), remaining.isEmpty {
+            lock.withLock {
+                if (outboxGenerationByEnv[envID] ?? 0) == startGen {
+                    outboxEmptyConfirmedEnvs.insert(envID)
+                }
+            }
+        }
+    }
 }
 
 extension NativeOutboxEntryRecord {

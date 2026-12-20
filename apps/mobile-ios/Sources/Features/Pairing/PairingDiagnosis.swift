@@ -89,17 +89,40 @@ public struct PairingDiagnosis: Sendable, Equatable {
     }
 }
 
-/// Tailscale address checks (packages/goat2-client host-classification): MagicDNS names, 100.64.0.0/10 and
-/// the Tailscale IPv6 range.
+/// Shared Tailscale and RFC 1918 LAN address classification (packages/goat2-client host-classification).
 enum TailnetHost {
     static func isTailnet(_ hostname: String) -> Bool {
         let lower = hostname.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         return lower.hasSuffix(".ts.net") || lower.hasPrefix("fd7a:115c:a1e0:")
     }
 
+    static func parseIPv4Octets(_ host: String) -> [Int]? {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var octets: [Int] = []
+        octets.reserveCapacity(4)
+        for part in parts {
+            guard (1...3).contains(part.count),
+                  part.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let value = Int(part),
+                  (0...255).contains(value) else {
+                return nil
+            }
+            octets.append(value)
+        }
+        return octets
+    }
+
     static func isSharedAddressSpace(_ hostname: String) -> Bool {
-        let octets = hostname.split(separator: ".").compactMap { Int($0) }
-        guard octets.count == 4, octets[0] == 100 else { return false }
-        return (64...127).contains(octets[1])
+        guard let octets = parseIPv4Octets(hostname) else { return false }
+        return octets[0] == 100 && (64...127).contains(octets[1])
+    }
+
+    static func isPrivateLANIPv4(_ host: String) -> Bool {
+        guard let octets = parseIPv4Octets(host) else { return false }
+        return octets[0] == 10
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 172 && (16...31).contains(octets[1]))
+            || octets[0] == 127
     }
 }

@@ -35,9 +35,25 @@ public final class InboxViewModel {
     public private(set) var itemErrors: [String: String] = [:]
 
     public let staged: InboxStagedApprovals
+    public private(set) var activitySummary: ThreadActivitySummarySnapshot = .empty
+    @ObservationIgnored private let threadSessionBridge: RustThreadSessionBridge
 
-    public init(scheduler: any InboxUndoScheduling = TaskInboxUndoScheduler()) {
-        staged = InboxStagedApprovals(scheduler: scheduler)
+    public init(
+        scheduler: any InboxUndoScheduling = TaskInboxUndoScheduler(),
+        threadSessionBridge: RustThreadSessionBridge = .shared
+    ) {
+        self.staged = InboxStagedApprovals(scheduler: scheduler)
+        self.threadSessionBridge = threadSessionBridge
+    }
+
+    @discardableResult
+    public func syncActivityItems(
+        _ items: [InboxDecisionItem],
+        nowMs: UInt64 = UInt64(max(0, (Date().timeIntervalSince1970 * 1000.0).rounded()))
+    ) -> ThreadActivitySummarySnapshot {
+        let summary = threadSessionBridge.syncInboxItems(items, nowMs: nowMs)
+        activitySummary = summary
+        return summary
     }
 
     public enum InboxThreadOpenResolution: Sendable, Equatable {

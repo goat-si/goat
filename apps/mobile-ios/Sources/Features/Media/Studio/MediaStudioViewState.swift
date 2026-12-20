@@ -286,61 +286,51 @@ public extension MediaStudioViewModel {
     /// preserving filename and MIME type across every accepted URL scheme (`http`, `https`, `file`, and `/api/...`).
     func prepareShareFile(for item: MediaLibraryItem) async throws -> MediaDownloadedFile {
         let resolvedMime = item.mimeType ?? (item.kind == .video ? "video/mp4" : "image/png")
-        let preferredName = Self.resolvedShareFileName(item: item, mimeType: resolvedMime)
+        let preferredName = LiveGoatCoreClient.resolveDownloadedMediaFileName(
+            fileName: item.fileName,
+            requestPath: item.id,
+            mimeType: resolvedMime
+        )
+        rustStore.upsertAsset(item)
+        _ = rustStore.beginExport(assetID: item.id, destination: "share:\(preferredName)")
 
-        if let rawURL = item.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
-            if !rawURL.hasPrefix("/") {
-                guard let parsed = URL(string: rawURL),
-                      let scheme = parsed.scheme?.lowercased(),
-                      scheme == "https" || scheme == "http" || scheme == "file"
-                else {
-                    throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+        do {
+            if let rawURL = item.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawURL.isEmpty {
+                if !rawURL.hasPrefix("/") {
+                    guard let parsed = URL(string: rawURL),
+                          let scheme = parsed.scheme?.lowercased(),
+                          scheme == "https" || scheme == "http" || scheme == "file"
+                    else {
+                        throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+                    }
                 }
+                let downloaded = try await client.downloadMediaFile(
+                    environmentId: environmentId,
+                    path: rawURL,
+                    fileName: preferredName,
+                    mimeType: resolvedMime
+                )
+                guard downloaded.localFileURL.isFileURL else {
+                    throw MediaStudioClientError.invalidInput(reason: "Downloaded media must be a local file.")
+                }
+                rustStore.completeExport(assetID: item.id, exportedDestination: downloaded.localFileURL.path, errorReason: nil)
+                return downloaded
             }
-            let downloaded = try await client.downloadMediaFile(
-                environmentId: environmentId,
-                path: rawURL,
-                fileName: preferredName,
-                mimeType: resolvedMime
-            )
-            guard downloaded.localFileURL.isFileURL else {
-                throw MediaStudioClientError.invalidInput(reason: "Downloaded media must be a local file.")
+
+            if let data = item.previewImageData, !data.isEmpty {
+                let dir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("goat-media-share", isDirectory: true)
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent(preferredName)
+                try data.write(to: dest, options: .atomic)
+                rustStore.completeExport(assetID: item.id, exportedDestination: dest.path, errorReason: nil)
+                return MediaDownloadedFile(localFileURL: dest, fileName: preferredName, mimeType: resolvedMime)
             }
-            return downloaded
-        }
 
-        if let data = item.previewImageData, !data.isEmpty {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("goat-media-share", isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let dest = dir.appendingPathComponent(preferredName)
-            try data.write(to: dest, options: .atomic)
-            return MediaDownloadedFile(localFileURL: dest, fileName: preferredName, mimeType: resolvedMime)
+            throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
+        } catch {
+            rustStore.completeExport(assetID: item.id, exportedDestination: nil, errorReason: error.localizedDescription)
+            throw error
         }
-
-        throw MediaStudioClientError.invalidInput(reason: "Media unavailable")
-    }
-
-    private static func resolvedShareFileName(item: MediaLibraryItem, mimeType: String?) -> String {
-        let raw = item.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = URL(fileURLWithPath: raw).lastPathComponent
-        let ext: String
-        switch mimeType?.lowercased() {
-        case "image/png": ext = "png"
-        case "image/jpeg", "image/jpg": ext = "jpg"
-        case "image/webp": ext = "webp"
-        case "image/gif": ext = "gif"
-        case "video/mp4": ext = "mp4"
-        case "video/quicktime": ext = "mov"
-        case "video/webm": ext = "webm"
-        default: ext = item.kind == .video ? "mp4" : "png"
-        }
-        if !base.isEmpty && base != "/" && base != "." {
-            if URL(fileURLWithPath: base).pathExtension.isEmpty {
-                return "\(base).\(ext)"
-            }
-            return base
-        }
-        return "\(item.id).\(ext)"
     }
 }
