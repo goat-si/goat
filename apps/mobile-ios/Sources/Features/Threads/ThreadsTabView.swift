@@ -48,11 +48,35 @@ public struct ThreadsTabView: View {
         let projectScope = viewModel.showsTerminals
             ? nil
             : viewModel.scopedProjectKey(in: viewModel.projectOptions(from: threads))
-        return NewTaskPendingDrafts.filtered(
+        return Self.filteredPendingDrafts(
             workspace.pendingNewTaskDrafts?.drafts ?? [],
             machineID: viewModel.selectedMachineID,
-            projectKey: projectScope,
+            scopedProjectKey: projectScope,
             searchQuery: viewModel.isSearchPresented ? viewModel.searchQuery : ""
+        )
+    }
+
+    /// Filters unsent drafts under the resolved Threads filter scope, translating `ThreadProjectOption.noProjectKey`
+    /// to scratch drafts (`newTaskNoProjectStartLocationID`) and falling back cleanly when a stale key resolves to nil.
+    static func filteredPendingDrafts(
+        _ drafts: [NewTaskPendingDraft],
+        machineID: String?,
+        scopedProjectKey: String?,
+        searchQuery: String
+    ) -> [NewTaskPendingDraft] {
+        if scopedProjectKey == ThreadProjectOption.noProjectKey {
+            return NewTaskPendingDrafts.filtered(
+                drafts,
+                machineID: machineID,
+                projectKey: nil,
+                searchQuery: searchQuery
+            ).filter { $0.projectId == newTaskNoProjectStartLocationID }
+        }
+        return NewTaskPendingDrafts.filtered(
+            drafts,
+            machineID: machineID,
+            projectKey: scopedProjectKey,
+            searchQuery: searchQuery
         )
     }
 
@@ -69,6 +93,7 @@ public struct ThreadsTabView: View {
                 WorkspaceCompactBrandTitle(
                     connectionSubtitle: quietConnectionSubtitle,
                     isDegraded: workspace.connectionIsDegraded,
+                    penChannel: workspace.identity.penChannel,
                     onStatusTap: workspace.openEnvironmentSettingsAction
                 )
             }
@@ -363,6 +388,8 @@ public struct ThreadsTabView: View {
             onOpenPullRequest: destinations.openRoute,
             showsMachineLabel: machines.count > 1,
             canDismissWoke: context.canDismissWoke,
+            isSelected: workspace.navigator.usesColumns && workspace.selectedThreadID == row.thread.id,
+            showsTrailingDivider: !workspace.navigator.usesColumns,
             onOpen: { open(row.thread) },
             onAction: { action in
                 Task {

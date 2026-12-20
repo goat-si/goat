@@ -187,12 +187,17 @@ public final class ThreadsViewModel {
     }
 
     /// Distinct projects of the listed threads, most recent first (RN `homeProjectFilterOptions`), keyed by project
-    /// id and shown by folder label; a project with no label (an id only) is not offered.
+    /// id and shown by folder label; a project with no label (an id only) is not offered. Scratch / no-project
+    /// threads surface RN's `"No project"` option at the end (`ThreadListFilters.tsx:321-322`).
     public func projectOptions(from threads: [ThreadSummary]) -> [ThreadProjectOption] {
         var seen = Set<String>()
-        return threads.filter { !$0.isArchived && !$0.projectKey.isEmpty }
+        var options = threads.filter { !$0.isArchived && !$0.isScratchProject && !$0.projectKey.isEmpty }
             .compactMap { thread in thread.projectLabel.map { ThreadProjectOption(key: thread.projectKey, label: $0) } }
             .filter { seen.insert($0.key).inserted }
+        if threads.contains(where: { !$0.isArchived && $0.isScratchProject }) {
+            options.append(ThreadProjectOption(key: ThreadProjectOption.noProjectKey, label: "No project"))
+        }
+        return options
     }
 
     /// RN `findHomeProjectScope` (`HomeScreen.tsx:421-426,506`): the chosen project when a listed project carries its

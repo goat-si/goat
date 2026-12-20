@@ -54,6 +54,14 @@ enum ThreadRowLeadingMark {
     }
 }
 
+/// RN `shouldRecedeThreadRow` (`thread-row-emphasis.ts:3-8`): unselected running/waiting rows recede to 0.55
+/// opacity and regular title weight so actionable Input/Approval/unread rows stand out.
+public enum ThreadRowEmphasis {
+    public static func shouldRecede(status: ThreadListStatus, selected: Bool) -> Bool {
+        !selected && (status == .working || status == .waiting)
+    }
+}
+
 /// RN `ThreadListV2Row`: a card row (title, status or time, origin line) or a slim settled/snoozed row,
 /// with RN's left swipe (`swipeActions`) and long-press menu (`contextMenu`).
 struct ThreadRowView: View {
@@ -70,24 +78,41 @@ struct ThreadRowView: View {
     var showsMachineLabel = true
     /// The row can mark its wake read (the Woke label's dismiss action).
     var canDismissWoke = false
+    /// Selected in split-view sidebar: prevents receding emphasis (RN `shouldRecedeThreadRow`).
+    var isSelected = false
+    /// Phone card rows carry RN's `ml-5 h-px bg-border-subtle` trailing divider (`thread-list-v2-items.tsx:1300-1302`).
+    var showsTrailingDivider = true
     let onOpen: () -> Void
     let onAction: (ThreadRowAction) -> Void
 
     private var thread: ThreadSummary { row.thread }
     private var isSlim: Bool { row.variant == .slim }
+    private var isReceded: Bool {
+        !isSlim && ThreadRowEmphasis.shouldRecede(status: ThreadRowVoiceOver.status(row), selected: isSelected)
+    }
 
     var body: some View {
         // The row opens on tap and is not a Button, so the pull request badge's Button is a sibling target, never
         // nested in the row's (pass 10 P10T2-02).
-        VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: isSlim ? 0 : 4) {
                 titleLine
                 if !isSlim {
                     let meta = ThreadRowOrigin.meta(for: thread, remoteMachineName: row.lifecycle.remoteMachineName,
                                                     showsMachine: showsMachineLabel)
                     HStack(spacing: 6) {
+                        // RN `ProjectFavicon` default folder mark (`ProjectFavicon.tsx:177-184`, `thread-list-v2-items.tsx:988-1002`),
+                        // aligned flush with the row's leading edge directly below the provider icon.
+                        if !meta.origin.isEmpty {
+                            Image(systemName: "folder.fill")
+                                .font(.system(size: 13))
+                                .foregroundStyle(palette.iconMuted.color)
+                                .frame(width: 15, height: 15)
+                                .accessibilityHidden(true)
+                        }
                         // RN: the origin is flex-1, so the badge and the machine label sit at the trailing edge.
                         Text(meta.origin)
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -96,26 +121,33 @@ struct ThreadRowView: View {
                         }
                         if !meta.environment.isEmpty {
                             Text(meta.environment)
-                                .font(.subheadline)
+                                .font(.footnote)
                                 .foregroundStyle(palette.foregroundMuted.color)
                                 .lineLimit(1)
                         }
                     }
-                    .padding(.leading, leadingInset)
                     if showsPreview && !thread.previewText.isEmpty {
                         Text(thread.previewText)
-                            .font(.subheadline)
+                            .font(.footnote)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .lineLimit(1)
-                            .padding(.leading, leadingInset)
                     }
                 }
             }
-            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .opacity(isReceded ? 0.55 : 1.0)
+            .padding(.horizontal, 20)
             .padding(.vertical, isSlim ? 9 : 11)
             .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: onOpen)
+
+            if !isSlim && showsTrailingDivider {
+                Rectangle()
+                    .fill(RNWorkspaceSurfaces.borderSubtle(for: palette))
+                    .frame(height: GoatTokens.Layout.hairlineWidth)
+                    .padding(.leading, 20)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onOpen)
         // RN keeps the row one accessible element and offers the badge as the row's openPullRequests action, because
         // VoiceOver cannot focus buttons inside the accessible row (thread-list-v2-items.tsx:588-595,1286-1297).
         .accessibilityElement(children: .ignore)
@@ -125,7 +157,7 @@ struct ThreadRowView: View {
         .accessibilityAction(.default) { onOpen() }
         .threadRowPullRequestAction(pullRequest, open: onOpenPullRequest)
         .threadRowDismissWokeAction(canDismissWoke && ThreadRowVoiceOver.showsWoke(row) && !isSlim) { onAction(.dismissWoke) }
-        .contextMenu { ThreadRowMenuContent(entries: menu, onAction: onAction) }
+        .contextMenu { ThreadRowMenuContent(entries: ThreadRowActionResolver.layoutMenu(menu, nested: true), onAction: onAction) }
         .swipeActions(edge: .trailing, allowsFullSwipe: swipe.primary != nil) {
             if let primary = swipe.primary {
                 Button(role: primary.destructive ? .destructive : nil) {
@@ -162,7 +194,7 @@ struct ThreadRowView: View {
             leadingMark
             Text(thread.title)
                 .font(isSlim ? .subheadline : .body)
-                .fontWeight(isUnread ? .semibold : (isSlim ? .regular : .medium))
+                .fontWeight(isReceded ? .regular : (isUnread ? .semibold : (isSlim ? .regular : .medium)))
                 .foregroundStyle(isSlim ? palette.foregroundMuted.color : palette.foreground.color)
                 .lineLimit(1)
                 .layoutPriority(1)
@@ -268,9 +300,6 @@ struct ThreadRowView: View {
         }
     }
 
-    /// The origin and preview lines line up under the title, past the provider mark when there is one.
-    private var leadingInset: CGFloat { ThreadRowLeadingMark.providerID(for: thread) == nil ? 0 : 22 }
-
     private var isUnread: Bool { ThreadRowVoiceOver.isUnread(row) }
 
     /// RN's row pull request badge (`thread-list-v2-items.tsx:1199-1238`): glyph and monospaced label in the state's
@@ -312,7 +341,7 @@ struct ThreadRowView: View {
     }
 }
 
-/// Renders `ThreadRowMenuEntry` lists as native menu buttons and submenus.
+/// Renders `ThreadRowMenuEntry` lists as native menu buttons and nested submenus (`More >`, `Arrange >`, `Snooze >`).
 struct ThreadRowMenuContent: View {
     let entries: [ThreadRowMenuEntry]
     let onAction: (ThreadRowAction) -> Void
@@ -323,7 +352,7 @@ struct ThreadRowMenuContent: View {
                 button(entry)
             } else {
                 Menu {
-                    ForEach(entry.children) { button($0) }
+                    ThreadRowMenuContent(entries: entry.children, onAction: onAction)
                 } label: {
                     if let image = entry.systemImage { Label(entry.title, systemImage: image) } else { Text(entry.title) }
                 }
@@ -341,6 +370,9 @@ struct ThreadRowMenuContent: View {
             } else if let subtitle = entry.subtitle {
                 Text(entry.title)
                 Text(subtitle)
+                if let image = entry.systemImage {
+                    Image(systemName: image)
+                }
             } else if let image = entry.systemImage {
                 Label(entry.title, systemImage: image)
             } else {

@@ -82,14 +82,17 @@ struct ThreadsFilterRow: View {
             .accessibilityAddTraits(selectedProject != nil ? .isSelected : [])
         } else {
             Menu {
-                Picker("Filter threads by project", selection: Binding(
-                    get: { selectedProject },
-                    set: { onSelectProject($0) }
-                )) {
-                    Text("All projects").tag(String?.none)
-                    ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                Section("Filter threads by project") {
+                    Picker("Filter threads by project", selection: Binding(
+                        get: { selectedProject },
+                        set: { onSelectProject($0) }
+                    )) {
+                        Text("All projects").tag(String?.none)
+                        ForEach(projects, id: \.key) { Text($0.label).tag(String?.some($0.key)) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
-                .pickerStyle(.inline)
             } label: {
                 RNCompactChip(label: label, isSelected: selectedProject != nil, trailingSymbol: "chevron.down", isGlass: true)
                     .frame(minHeight: GoatTokens.Layout.minTouchTarget)
