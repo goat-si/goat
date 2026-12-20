@@ -2,6 +2,7 @@ package si.goat.mobile.core.push
 
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport as Ffi
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 enum class RustDiagnosticSeverity { DEBUG, INFO, WARN, ERROR }
@@ -90,8 +91,9 @@ object RustDiagnosticsAndNotificationBridge {
         if (UniFFINativeClientBridge.isAvailable()) {
             runCatching {
                 val cls = Ffi.loadClassOrNull("$PKG.DiagnosticsCollectorHandle") ?: return@runCatching null
-                val raw = if (Ffi.findMethod(cls, "withCapacity", 1) != null) Ffi.invokeStatic(cls, "withCapacity", cap) else Ffi.constructRecord(cls)
-                raw?.let(::UniFfiDiagnosticsCollector)
+                val raw = runCatching { LiveGoatCoreClientProjections.invokeCompanionOrStatic(cls, "withCapacity", cap) }
+                    .getOrNull() ?: Ffi.constructRecord(cls)
+                UniFfiDiagnosticsCollector(raw)
             }.getOrNull()?.let { return it }
         }
         return InProcessDiagnosticsCollector(cap)
@@ -103,8 +105,9 @@ object RustDiagnosticsAndNotificationBridge {
         if (UniFFINativeClientBridge.isAvailable()) {
             runCatching {
                 val cls = Ffi.loadClassOrNull("$PKG.NotificationCoordinatorHandle") ?: return@runCatching null
-                val raw = if (Ffi.findMethod(cls, "withCoalesceWindowMs", 1) != null) Ffi.invokeStatic(cls, "withCoalesceWindowMs", win) else Ffi.constructRecord(cls)
-                raw?.let(::UniFfiNotificationCoordinator)
+                val raw = runCatching { LiveGoatCoreClientProjections.invokeCompanionOrStatic(cls, "withCoalesceWindowMs", win) }
+                    .getOrNull() ?: Ffi.constructRecord(cls)
+                UniFfiNotificationCoordinator(raw)
             }.getOrNull()?.let { return it }
         }
         return InProcessNotificationCoordinator(win)
@@ -199,10 +202,17 @@ private class UniFfiNotificationCoordinator(private val raw: Any) : RustNotifica
     }
     override fun routeTapWithCatalog(tap: RustNotificationTap, knownEnvironmentIds: List<String>, catalogReady: Boolean): RustTapRouteOutcome {
         val t = Ffi.constructRecord(Ffi.requireClass("$pkg.FfiNotificationTap"), tap.notificationId, ec("FfiNotificationCategory", tap.category.name), tap.environmentId, tap.threadId, tap.botId, tap.requestId)
-        return when (Ffi.invokeInstance(raw, "routeTapWithCatalog", t, knownEnvironmentIds, catalogReady)?.javaClass?.simpleName) {
+        val res = Ffi.invokeInstance(raw, "routeTapWithCatalog", t, knownEnvironmentIds, catalogReady) ?: return RustTapRouteOutcome.Duplicate
+        return when (res.javaClass.simpleName) {
             "DeferredCatalogNotReady" -> RustTapRouteOutcome.DeferredCatalogNotReady
             "Duplicate" -> RustTapRouteOutcome.Duplicate
-            else -> RustTapRouteOutcome.Routed(tap.environmentId, tap.threadId, tap.botId)
+            else -> {
+                val target = Ffi.readProperty(res, "target")
+                val env = target?.let { Ffi.readNullableString(it, "environmentId") }
+                val tid = target?.let { Ffi.readNullableString(it, "threadId") ?: Ffi.readNullableString(it, "taskId") }
+                val bot = target?.let { Ffi.readNullableString(it, "botId") }
+                RustTapRouteOutcome.Routed(env, tid, bot)
+            }
         }
     }
     override fun resetTransientState() { Ffi.invokeInstance(raw, "resetTransientState") }
@@ -262,12 +272,12 @@ private class InProcessNotificationCoordinator(private val coalesceWindowMs: Lon
         else { lastDismissSeq[k] = directive.sequence; RustNotificationActionKind.DISMISS_EXISTING }
     }
     override fun routeTapWithCatalog(tap: RustNotificationTap, knownEnvironmentIds: List<String>, catalogReady: Boolean) = synchronized(lock) {
-        when {
-            !catalogReady -> RustTapRouteOutcome.DeferredCatalogNotReady
-            !seenTaps.add(tap.notificationId) -> RustTapRouteOutcome.Duplicate
-            tap.environmentId != null && knownEnvironmentIds.isNotEmpty() && tap.environmentId !in knownEnvironmentIds -> RustTapRouteOutcome.DeferredCatalogNotReady
-            else -> RustTapRouteOutcome.Routed(tap.environmentId, tap.threadId, tap.botId)
-        }
+        val env = tap.environmentId?.takeIf { it.isNotBlank() }
+        if (!catalogReady && env != null && env !in knownEnvironmentIds) return@synchronized RustTapRouteOutcome.DeferredCatalogNotReady
+        if (!seenTaps.add(tap.notificationId)) return@synchronized RustTapRouteOutcome.Duplicate
+        val knownEnv = env?.takeIf { it in knownEnvironmentIds }
+        if (knownEnv == null) RustTapRouteOutcome.Routed(null, null, null)
+        else RustTapRouteOutcome.Routed(knownEnv, tap.threadId, tap.botId)
     }
     override fun resetTransientState() = synchronized(lock) { seenEvents.clear(); lastThreadMs.clear(); lastDismissSeq.clear(); seenTaps.clear() }
 }

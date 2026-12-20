@@ -11,7 +11,14 @@ data class RustArtifactCacheLimits(
 )
 data class RustArtifactExportSpec(val filename: String, val extension: String, val mimeType: String, val language: String, val viewerMode: String)
 data class RustArtifactEnvelope(val schemaVersion: Int, val epoch: Long, val payloadJson: String)
-data class RustArtifactWireFrame(val frameType: String, val frameJson: String)
+data class RustArtifactWireFrame(
+    val schemaVersion: Int,
+    val method: String,
+    val clientRequestId: String,
+    val payloadJson: String,
+    val phoneAllowed: Boolean,
+    val requiredScope: String? = null,
+)
 
 /** R8-safe zero-reflection interface mirroring `origin/goat2_rust_wave2_base` `ArtifactStoreHandle`. */
 interface RustWave2ArtifactStoreHandle : AutoCloseable {
@@ -20,8 +27,8 @@ interface RustWave2ArtifactStoreHandle : AutoCloseable {
     fun applyListSnapshotJson(environmentId: String, recordsJson: String, complete: Boolean, nowMs: Long): RustArtifactEnvelope
     fun applyDetailSnapshotJson(environmentId: String, detailJson: String, nowMs: Long): RustArtifactEnvelope
     fun putText(environmentId: String, artifactId: String, versionId: String, contentSha256: String, text: String, nowMs: Long): Boolean
-    fun getTextEnvelope(environmentId: String, artifactId: String, versionId: String, contentSha256: String): RustArtifactEnvelope
-    fun removeArtifact(environmentId: String, artifactId: String): Boolean
+    fun getTextEnvelope(environmentId: String, artifactId: String, versionId: String, contentSha256: String): RustArtifactEnvelope?
+    fun removeArtifact(environmentId: String, artifactId: String): Long
     fun clearEnvironment(environmentId: String): Long
     fun buildSubscribeArtifactsFrame(subId: String): RustArtifactWireFrame
     fun buildCreateFrame(reqId: String, clientRequestId: String, paramsJson: String): RustArtifactWireFrame
@@ -73,10 +80,13 @@ object RustWave2ArtifactsAdapter {
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.artifactValidateWireFrame(frameJson, phoneOnly)`
     fun validateWireFrame(frameJson: String, phoneOnly: Boolean): RustArtifactWireFrame {
-        val type = (CompactJson.parseObject(frameJson)?.get("type") as? String)?.trim().orEmpty()
-        require(type in VALID_FRAME_TYPES) { "Unsupported artifact wire frame type '$type'" }
-        if (phoneOnly && (type == "artifact_create" || type == "artifact_promote")) throw IllegalStateException("Frame '$type' is LocalUiOnly on phone sessions")
-        return RustArtifactWireFrame(type, frameJson)
+        val obj = CompactJson.parseObject(frameJson) ?: throw IllegalArgumentException("Invalid artifact frame JSON")
+        val method = (obj["type"] as? String)?.trim().orEmpty()
+        require(method in VALID_FRAME_TYPES) { "Unsupported artifact wire frame type '$method'" }
+        val phoneAllowed = method != "artifact_create" && method != "artifact_promote"
+        if (phoneOnly && !phoneAllowed) throw IllegalStateException("Frame '$method' is LocalUiOnly on phone sessions")
+        val cid = (obj["clientRequestId"] as? String).orEmpty()
+        return RustArtifactWireFrame(1, method, cid, frameJson, phoneAllowed, if (phoneAllowed) "artifacts" else null)
     }
 }
 
@@ -125,36 +135,39 @@ private class InProcessArtifactStoreHandle(private val limits: RustArtifactCache
         true
     }
 
-    override fun getTextEnvelope(environmentId: String, artifactId: String, versionId: String, contentSha256: String) = synchronized(lock) {
+    override fun getTextEnvelope(environmentId: String, artifactId: String, versionId: String, contentSha256: String): RustArtifactEnvelope? = synchronized(lock) {
         val env = environmentId.trim()
-        val text = texts[env]?.get("$artifactId:$versionId:$contentSha256")?.first
-        val payload = if (text == null) """{"found":false}""" else """{"found":true,"text":${CompactJson.quote(text)}}"""
-        RustArtifactEnvelope(1, epochs[env] ?: 0L, payload)
+        val text = texts[env]?.get("$artifactId:$versionId:$contentSha256")?.first ?: return@synchronized null
+        RustArtifactEnvelope(1, epochs[env] ?: 0L, """{"text":${CompactJson.quote(text)}}""")
     }
 
-    override fun removeArtifact(environmentId: String, artifactId: String) = synchronized(lock) {
+    override fun removeArtifact(environmentId: String, artifactId: String): Long = synchronized(lock) {
         val env = environmentId.trim(); latestVersion.remove(env to artifactId)
-        val removed = texts[env]?.keys?.removeAll { it.startsWith("$artifactId:") } == true
-        if (removed) bump(env); removed
+        texts[env]?.keys?.removeAll { it.startsWith("$artifactId:") }
+        bump(env)
     }
 
     override fun clearEnvironment(environmentId: String) = synchronized(lock) {
         val env = environmentId.trim(); texts.remove(env); latestVersion.keys.removeAll { it.first == env }; bump(env)
     }
 
-    private fun frame(type: String, reqId: String, cid: String, paramsJson: String) =
-        RustArtifactWireFrame(type, """{"type":"$type","reqId":${CompactJson.quote(reqId)},"clientRequestId":${CompactJson.quote(cid)},"params":$paramsJson}""")
+    private fun flatFrame(method: String, reqId: String, cid: String, paramsJson: String, phoneAllowed: Boolean): RustArtifactWireFrame {
+        val body = paramsJson.trim().removePrefix("{").removeSuffix("}").trim()
+        val tail = if (body.isEmpty()) "" else ",$body"
+        val json = """{"type":"$method","reqId":${CompactJson.quote(reqId)},"clientRequestId":${CompactJson.quote(cid)}$tail}"""
+        return RustArtifactWireFrame(1, method, cid, json, phoneAllowed, if (phoneAllowed) "artifacts" else null)
+    }
 
     override fun buildSubscribeArtifactsFrame(subId: String) =
-        RustArtifactWireFrame("subscribe_artifacts", """{"type":"subscribe_artifacts","subId":${CompactJson.quote(subId)}}""")
-    override fun buildCreateFrame(reqId: String, clientRequestId: String, paramsJson: String) = frame("artifact_create", reqId, clientRequestId, paramsJson)
-    override fun buildPromoteFrame(reqId: String, clientRequestId: String, paramsJson: String) = frame("artifact_promote", reqId, clientRequestId, paramsJson)
+        RustArtifactWireFrame(1, "subscribe_artifacts", "", """{"type":"subscribe_artifacts","subId":${CompactJson.quote(subId)}}""", true, "artifacts")
+    override fun buildCreateFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_create", reqId, clientRequestId, paramsJson, false)
+    override fun buildPromoteFrame(reqId: String, clientRequestId: String, paramsJson: String) = flatFrame("artifact_promote", reqId, clientRequestId, paramsJson, false)
     override fun buildUpdateFrame(environmentId: String, reqId: String, clientRequestId: String, paramsJson: String) = synchronized(lock) {
         val obj = CompactJson.parseObject(paramsJson) ?: throw IllegalArgumentException("Invalid paramsJson")
         val artId = (obj["artifactId"] as? String).orEmpty()
         val expected = (obj["expectedVersion"] as? Number)?.toInt()
         val cached = latestVersion[environmentId.trim() to artId]
         if (expected != null && cached != null && cached != expected) throw IllegalStateException("Version conflict on '$artId': expected v$expected, cached v$cached")
-        frame("artifact_update", reqId, clientRequestId, paramsJson)
+        flatFrame("artifact_update", reqId, clientRequestId, paramsJson, true)
     }
 }

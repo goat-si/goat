@@ -49,12 +49,16 @@ import si.goat.mobile.features.usage.RustWave2UsageQueueAdapter
 import si.goat.mobile.features.usage.UsageFormatting
 import si.goat.mobile.features.usage.widget.SubscriptionUsageWidgetSnapshot
 import si.goat.mobile.features.usage.widget.sanitizeWidgetDeepLink
+import si.goat.mobile.navigation.CompactJson
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.RustDeepLinkDispatchOutcome
 import si.goat.mobile.navigation.RustDeepLinkRouterBridge
 import si.goat.mobile.navigation.RustWave2ConversationFindHandle
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.threadRefFor
+import si.goat.mobile.core.models.CoreConnectionState
+import si.goat.mobile.core.models.WorkspaceSnapshot
 
 /**
  * Focused regression and contract tests for Wave-Arch-Android-MIG11-18:
@@ -197,9 +201,11 @@ class WaveArchAndroidMig1118Test {
         assertTrue(dup is RustDeepLinkDispatchOutcome.Deduplicated)
         assertEquals(1, router.pendingCount())
 
-        // External approval and dangerous schemes fail closed.
+        // External approval, untrusted https host, double-encoded traversal, and dangerous schemes fail closed.
         assertTrue(runCatching { router.submitUrl("goat2://approve/req-1", 110L) }.isFailure)
         assertTrue(runCatching { router.submitUrl("javascript:alert(1)", 115L) }.isFailure)
+        assertFalse(RustDeepLinkRouterBridge.validateUrlSecurity("https://evil.com/inbox"))
+        assertFalse(RustDeepLinkRouterBridge.validateUrlSecurity("goat2://threads/%252e%252e/thr-1"))
         assertNull(GoatDeepLink.parse("goat2://approve/req-1"))
         assertEquals(GoatDeepLink.Tab(WorkspaceTab.INBOX), GoatDeepLink.parse("goat2://inbox"))
 
@@ -299,6 +305,15 @@ class WaveArchAndroidMig1118Test {
             RustTapRouteOutcome.DeferredCatalogNotReady,
             coord.routeTapWithCatalog(tap, knownEnvironmentIds = emptyList(), catalogReady = false),
         )
+        // P1-3: When catalogReady == true and env is unknown, route strips env safely rather than deferring.
+        val unknownEnvRouted = coord.routeTapWithCatalog(
+            tap.copy(notificationId = "tap-unknown-env"),
+            knownEnvironmentIds = listOf("other-env"),
+            catalogReady = true,
+        ) as? RustTapRouteOutcome.Routed
+        assertNotNull(unknownEnvRouted)
+        assertNull(unknownEnvRouted!!.environmentId)
+
         val routed = coord.routeTapWithCatalog(tap, knownEnvironmentIds = listOf("env-1"), catalogReady = true)
         assertTrue(routed is RustTapRouteOutcome.Routed)
     }
@@ -325,24 +340,29 @@ class WaveArchAndroidMig1118Test {
 
         val store: RustWave2ArtifactStoreHandle = RustWave2ArtifactsAdapter.createStore()
         assertEquals(0L, store.epochForEnvironment("env-1"))
+        assertNull(store.getTextEnvelope("env-1", "art-1", "v2", "sha2"))
         val changed = store.applyArtifactChangedEvent(
             environmentId = "env-1",
-            eventJson = """{"type":"artifact_updated","artifact":{"artifactId":"art-1","title":"Doc","kind":"markdown","latestVersion":2,"latestVersionId":"v2","updatedAtMs":20,"createdAtMs":10},"deleted":false}""",
+            eventJson = """{"type":"artifact_updated","subId":"s1","artifact":{"artifactId":"art-1","title":"Doc","kind":"markdown","latestVersion":2,"latestVersionId":"v2","updatedAtMs":20,"createdAtMs":10},"deleted":false}""",
             nowMs = 50L,
         )
         assertEquals(1, changed.schemaVersion)
         assertEquals(1L, changed.epoch)
         assertTrue(store.putText("env-1", "art-1", "v2", "sha2", "line1\nline2\nline3", 60L))
         val textEnv = store.getTextEnvelope("env-1", "art-1", "v2", "sha2")
-        assertTrue(textEnv.payloadJson.contains("line1"))
+        assertNotNull(textEnv)
+        assertTrue(textEnv!!.payloadJson.contains("line1"))
+        assertEquals(2L, store.removeArtifact("env-1", "art-1"))
 
         val frame = store.buildCreateFrame(
             reqId = "r1",
             clientRequestId = "crq-1",
             paramsJson = """{"title":"Spec","kind":"markdown","text":"# hi"}""",
         )
-        assertEquals("artifact_create", frame.frameType)
-        assertTrue(RustWave2ArtifactsAdapter.validateWireFrame(frame.frameJson, phoneOnly = false).frameType == "artifact_create")
+        assertEquals(1, frame.schemaVersion)
+        assertEquals("artifact_create", frame.method)
+        assertFalse(frame.phoneAllowed)
+        assertEquals("artifact_create", RustWave2ArtifactsAdapter.validateWireFrame(frame.payloadJson, phoneOnly = false).method)
     }
 
     @Test
@@ -356,10 +376,12 @@ class WaveArchAndroidMig1118Test {
             resetsAtRfc3339 = null,
             resetsAtEpochMs = 1_000_000L + 3_900_000L, // +1h 5m
             nowEpochMs = 1_000_000L,
-            observedAtEpochMs = null,
-            windowDurationMins = null,
+            observedAtEpochMs = 1_000_000L,
+            windowDurationMins = 300,
         )
-        assertEquals("1h 5m", cd.formatted)
+        assertEquals("1h 5m", cd.durationLabel)
+        assertEquals("↻ 1h 5m", cd.quotaResetSuffix)
+        assertEquals(3_900_000L, cd.delayMs)
         assertEquals("↻ 1h 5m", UsageFormatting.formatResetCountdown(1_000_000L + 3_900_000L, 1_000_000L))
 
         assertEquals("goat2://settings/usage?tab=limits", sanitizeWidgetDeepLink("goat2://settings/usage?tab=limits"))
@@ -386,18 +408,43 @@ class WaveArchAndroidMig1118Test {
         assertTrue(fleet.payloadJson.contains("42000"))
 
         val built = handle.buildClientFrameJson("memory_search", """{"query":"rust","limit":10}""")
+        assertEquals(1, built.schemaVersion)
         assertEquals("memory_search", built.frameType)
+        assertTrue(built.frameJson.contains("\"type\":\"memory_search\""))
+        assertTrue(built.frameJson.contains("\"query\":\"rust\""))
     }
 
     @Test
     fun wave2WireAndFindAdapter_coversAllFiveWireHelpersAndConversationFindFencing() {
-        // 1. wire_parse_host_scoped_id_json
-        val scoped = RustWave2WireAndFindAdapter.parseHostScopedId("::\$env-1::thr-42")
-        assertTrue(scoped.isScoped)
-        assertEquals("env-1", scoped.environmentId)
-        assertEquals("thr-42", scoped.threadId)
-        assertEquals("thr-42", RustWave2WireAndFindAdapter.unwrapThreadId("::\$env-1::thr-42", "env-1"))
+        // 1. wire_parse_host_scoped_id_json: BOTH standard `<env>::<tid>` AND length-prefixed `::$<len>:<env><tid>`
+        val standard = RustWave2WireAndFindAdapter.parseHostScopedId("env-1::thr-42")
+        assertTrue(standard.isScoped)
+        assertEquals("env-1", standard.environmentId)
+        assertEquals("thr-42", standard.threadId)
+        assertEquals("env-1::thr-42", standard.canonicalId)
+
+        val escaped = RustWave2WireAndFindAdapter.parseHostScopedId("::\$6:a::b::thr-42")
+        assertTrue(escaped.isScoped)
+        assertEquals("a::b::", escaped.environmentId)
+        assertEquals("thr-42", escaped.threadId)
+        assertEquals("::\$6:a::b::thr-42", escaped.canonicalId)
+        assertEquals("thr-42", RustWave2WireAndFindAdapter.unwrapThreadId("::\$6:a::b::thr-42", "a::b::"))
         assertEquals("thr-42", RustWave2WireAndFindAdapter.unwrapThreadId("env-1::thr-42", "env-1"))
+        val ref = threadRefFor(
+            "env-1::thr-42",
+            WorkspaceSnapshot(
+                connectionState = CoreConnectionState.Disconnected,
+                activeEnvironmentName = null,
+                accountInitial = "G",
+                needsYouCount = 0,
+                bots = emptyList(),
+                threads = emptyList(),
+                inboxItems = emptyList(),
+                librarySections = emptyList(),
+            ),
+        )
+        assertEquals("env-1", ref.environmentId)
+        assertEquals("thr-42", ref.threadId)
         assertTrue(RustWave2WireAndFindAdapter.parseHostScopedIdJson("bad\u0000id").contains("\"ok\":false"))
 
         // 2. wire_classify_rpc_error_json
@@ -415,29 +462,32 @@ class WaveArchAndroidMig1118Test {
         assertTrue(relJson.contains("\"ok\":true"))
         assertTrue(relJson.contains("3m"))
 
-        // 4. wire_redact_diagnostics_text
+        // 4. wire_redact_diagnostics_text & valid-JSON wire_redact_diagnostics_json
         val scrubbed = RustWave2WireAndFindAdapter.redactDiagnosticsText("Authorization: Bearer super-secret-xyz")
         assertFalse(scrubbed.contains("super-secret-xyz"))
+        val scrubbedJson = RustWave2WireAndFindAdapter.redactDiagnosticsJson("""{"token":"secret-val","ok":true}""")
+        val parsedRedacted = CompactJson.parseObject(scrubbedJson)
+        assertNotNull("Redacted JSON must remain valid JSON", parsedRedacted)
+        assertEquals("[redacted]", parsedRedacted!!["token"])
 
-        // 5. wire_sort_priority_threads_json
+        // 5. wire_sort_priority_threads_json (requires environmentId & threadId)
         val prioJson = RustWave2WireAndFindAdapter.sortPriorityThreadsJson(
-            """{"schemaVersion":1,"nowMs":10000,"candidates":[{"id":"t1","status":"running","updatedAtMs":1000},{"id":"t2","status":"needs_approval","updatedAtMs":900}],"holds":{}}""",
+            """{"schemaVersion":1,"nowMs":10000,"candidates":[{"environmentId":"env-1","threadId":"t1","runtimeStatus":"running","updatedAtMs":1000},{"environmentId":"env-1","threadId":"t2","hasPendingApproval":true,"updatedAtMs":900}],"holds":{}}""",
         )
         assertTrue(prioJson.contains("\"ok\":true"))
-        assertTrue(prioJson.contains("t2"))
+        assertTrue(prioJson.contains("env-1::t2"))
 
-        // 6. ConversationFindHandle generation fencing
+        // 6. ConversationFindHandle generation fencing (`outcome`: `stale_ignored` vs `applied`, `radiusUtf16`)
         val find: RustWave2ConversationFindHandle = RustWave2WireAndFindAdapter.createConversationFindHandle()
         assertEquals(1, find.schemaVersion())
         val t1 = find.beginHistorySearchJson("""{"schemaVersion":1,"payload":{"query":"alpha","limit":20}}""", immediate = true)
         assertTrue(t1.contains("\"generation\":1"))
         val t2 = find.beginHistorySearchJson("""{"schemaVersion":1,"payload":{"query":"beta","limit":20}}""", immediate = true)
         assertTrue(t2.contains("\"generation\":2"))
-        // Stale generation 1 response must be ignored.
         val stale = find.applyHistorySearchResponseJson(1L, """{"threads":[{"id":"old"}]}""", null)
-        assertTrue(stale.contains("\"stale\":true"))
+        assertTrue(stale.contains("\"outcome\":\"stale_ignored\""))
         val fresh = find.applyHistorySearchResponseJson(2L, """{"threads":[{"id":"new"}]}""", null)
-        assertTrue(fresh.contains("\"stale\":false"))
-        assertTrue(find.extractSnippetJson("hello alpha beta gamma", "beta", 24).contains("beta"))
+        assertTrue(fresh.contains("\"outcome\":\"applied\""))
+        assertTrue(find.extractSnippetJson("hello alpha beta gamma", "beta", radiusUtf16 = 12).contains("beta"))
     }
 }

@@ -1,7 +1,9 @@
 package si.goat.mobile.navigation
 
+import java.net.URLEncoder
 import si.goat.mobile.core.ffi.UniFFINativeClientBridge
 import si.goat.mobile.core.ffi.UniFFIReflectionSupport as Ffi
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
 
 data class RustPendingDeepLink(val rawUrl: String, val receivedAtMs: Long)
 
@@ -27,6 +29,7 @@ object RustDeepLinkRouterBridge {
     private val DANGEROUS_SCHEMES = setOf("javascript", "data", "file", "vbscript", "blob", "intent")
     private val BLOCKED_PREFIXES = setOf("approve", "mesh-join", "web-login", "expo-development-client", "expo-sharing", "connect-onboarding")
     private val BLOCKED_EXACT = setOf("oauth/callback", "oauth/connector-callback", "settings/auth", "settings/waitlist")
+    private val TRUSTED_HTTPS_HOSTS = setOf("goat.si", "app.goat.si")
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.DeepLinkRouterHandle.withCapacity(maxEntries.toUInt())` directly
     fun createRouter(maxEntries: Int = 16): RustDeepLinkRouter {
@@ -34,9 +37,9 @@ object RustDeepLinkRouterBridge {
         if (UniFFINativeClientBridge.isAvailable()) {
             runCatching {
                 val cls = Ffi.loadClassOrNull("$PKG.DeepLinkRouterHandle") ?: return@runCatching null
-                val raw = if (Ffi.findMethod(cls, "withCapacity", 1) != null) Ffi.invokeStatic(cls, "withCapacity", cap)
-                else Ffi.constructRecord(cls)
-                raw?.let(::UniFfiDeepLinkRouter)
+                val raw = runCatching { LiveGoatCoreClientProjections.invokeCompanionOrStatic(cls, "withCapacity", cap) }
+                    .getOrNull() ?: Ffi.constructRecord(cls)
+                UniFfiDeepLinkRouter(raw)
             }.getOrNull()?.let { return it }
         }
         return InProcessDeepLinkRouter(cap)
@@ -45,6 +48,7 @@ object RustDeepLinkRouterBridge {
     fun isBlockedPath(rawPath: String): Boolean {
         val lower = rawPath.trim('/').lowercase()
         if (lower.isEmpty() || lower.any { it.isISOControl() || it == '\\' }) return true
+        if (lower.contains("%0d") || lower.contains("%0a") || lower.contains("%5c") || lower.contains("%252e")) return true
         val segments = lower.split('/')
         return segments.any { it == ".." || it.contains("%2e%2e") } || segments.first() in BLOCKED_PREFIXES || lower in BLOCKED_EXACT
     }
@@ -54,14 +58,62 @@ object RustDeepLinkRouterBridge {
         val t = rawUrl.trim()
         val colon = t.indexOf(':')
         if (colon <= 0 || t.any { it.isISOControl() }) return false
-        if (t.substring(0, colon).lowercase() in DANGEROUS_SCHEMES) return false
+        val scheme = t.substring(0, colon).lowercase()
+        if (scheme in DANGEROUS_SCHEMES) return false
         if (UniFFINativeClientBridge.isAvailable()) {
             val top = Ffi.loadClassOrNull("$PKG.Goat_client_coreKt")
             if (top != null && Ffi.findMethod(top, "parseDeepLinkUrl", 1) != null) {
-                if (runCatching { Ffi.invokeStatic(top, "parseDeepLinkUrl", t) }.isSuccess) return true
+                return try {
+                    Ffi.invokeStatic(top, "parseDeepLinkUrl", t)
+                    true
+                } catch (_: UnsatisfiedLinkError) {
+                    validateFallback(scheme, t.substring(colon + 1))
+                } catch (_: ClassNotFoundException) {
+                    validateFallback(scheme, t.substring(colon + 1))
+                } catch (_: NoSuchMethodException) {
+                    validateFallback(scheme, t.substring(colon + 1))
+                } catch (_: Throwable) {
+                    // Authoritative Rust FfiCorePlatformError rejection: fail closed!
+                    false
+                }
             }
         }
-        return !isBlockedPath(t.substring(colon + 1).substringBefore('#').substringBefore('?'))
+        return validateFallback(scheme, t.substring(colon + 1))
+    }
+
+    private fun validateFallback(scheme: String, afterColon: String): Boolean {
+        val body = afterColon.substringBefore('#').substringBefore('?')
+        if (body.contains('@')) return false
+        if (scheme == "https") {
+            val withoutSlashes = body.removePrefix("//")
+            val host = withoutSlashes.substringBefore('/').lowercase()
+            if (host !in TRUSTED_HTTPS_HOSTS) return false
+            return !isBlockedPath(withoutSlashes.substringAfter('/', ""))
+        }
+        if (scheme !in GoatDeepLink.schemes) return false
+        return !isBlockedPath(body)
+    }
+
+    internal fun reconstructUrlFromFfiTarget(target: Any?): String? {
+        target ?: return null
+        val s = GoatDeepLink.appScheme
+        fun enc(v: String) = URLEncoder.encode(v, Charsets.UTF_8.name())
+        return when (target.javaClass.simpleName) {
+            "Thread" -> "$s://threads/${enc(Ffi.readString(target, "environmentId"))}/${enc(Ffi.readString(target, "threadId"))}"
+            "Bot" -> buildString {
+                append("$s://bot")
+                val q = listOfNotNull(
+                    Ffi.readNullableString(target, "botId")?.let { "botId=${enc(it)}" },
+                    Ffi.readNullableString(target, "environmentId")?.let { "rosterEnvironmentId=${enc(it)}" },
+                )
+                if (q.isNotEmpty()) append('?').append(q.joinToString("&"))
+            }
+            "Inbox" -> "$s://inbox"
+            "Pairing" -> "$s://pair"
+            "PullRequest" -> "$s://pull-request/${enc(Ffi.readString(target, "environmentId"))}/${enc(Ffi.readString(target, "repository"))}/${Ffi.readLong(target, "number")}"
+            "Settings" -> Ffi.readNullableString(target, "section")?.takeIf { it.isNotBlank() }?.let { "$s://settings/${enc(it)}" } ?: "$s://settings"
+            else -> null
+        }
     }
 }
 
@@ -75,7 +127,11 @@ private class UniFfiDeepLinkRouter(private val raw: Any) : RustDeepLinkRouter {
         }
     }
     override fun markReady(): List<RustPendingDeepLink> =
-        (Ffi.invokeInstance(raw, "markReady") as? List<*>).orEmpty().mapNotNull { it?.let { x -> RustPendingDeepLink(x.toString(), Ffi.readLong(x, "receivedAtMs")) } }
+        (Ffi.invokeInstance(raw, "markReady") as? List<*>).orEmpty().mapNotNull { item ->
+            item ?: return@mapNotNull null
+            val url = RustDeepLinkRouterBridge.reconstructUrlFromFfiTarget(Ffi.readProperty(item, "target")) ?: return@mapNotNull null
+            RustPendingDeepLink(url, Ffi.readLong(item, "receivedAtMs"))
+        }
     override fun markNotReady() { Ffi.invokeInstance(raw, "markNotReady") }
     override fun isReady(): Boolean = Ffi.invokeInstance(raw, "isReady") as? Boolean ?: false
     override fun pendingCount(): Int = (Ffi.invokeInstance(raw, "pendingCount") as? Number)?.toInt() ?: 0
@@ -90,8 +146,6 @@ private class InProcessDeepLinkRouter(private val maxEntries: Int) : RustDeepLin
 
     override fun submitUrl(rawUrl: String, receivedAtMs: Long): RustDeepLinkDispatchOutcome = synchronized(lock) {
         if (!RustDeepLinkRouterBridge.validateUrlSecurity(rawUrl)) throw IllegalArgumentException("Deep link blocked: $rawUrl")
-        val scheme = rawUrl.substringBefore(':', "").lowercase()
-        if (scheme !in GoatDeepLink.schemes && scheme != "https") throw IllegalArgumentException("Unsupported scheme: $scheme")
         val item = RustPendingDeepLink(rawUrl, receivedAtMs)
         if (ready) return@synchronized RustDeepLinkDispatchOutcome.Immediate(item)
         if (buffer.any { it.rawUrl == rawUrl }) return@synchronized RustDeepLinkDispatchOutcome.Deduplicated(buffer.size)

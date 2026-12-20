@@ -18,7 +18,7 @@ interface RustWave2ConversationFindHandle : AutoCloseable {
     fun applyFindInThreadResponseJson(generation: Long, rawHostJson: String): String
     fun applyFindInThreadErrorJson(generation: Long, message: String, cancelled: Boolean): String
     fun cancelFindInThread(): Long
-    fun extractSnippetJson(text: String, query: String, maxChars: Int): String
+    fun extractSnippetJson(text: String, query: String, radiusUtf16: Int): String
     fun findUtf16HighlightsJson(text: String, query: String): String
     fun parseIso8601TimestampMs(iso: String): Long?
     override fun close() = Unit
@@ -30,7 +30,7 @@ object RustWave2WireAndFindAdapter {
     private val KEYS = "device_code|deviceCode|code_verifier|assertion|room_key|roomKey|token|entitlement|proof|noiseKey|api_key|apiKey|password|secret"
     private val JWT_RX = Regex("""eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*""")
     private val BEARER_RX = Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*""")
-    private val JSON_SECRET_RX = Regex("""(?i)"(?:$KEYS)"\s*:\s*"[^"]*"""")
+    private val JSON_SECRET_RX = Regex("""(?i)"($KEYS)"\s*:\s*"[^"]*"""")
     private val KV_SECRET_RX = Regex("""(?i)(?:$KEYS)=[^\s&"']+""")
 
     @Volatile private var findFactoryOverride: (() -> RustWave2ConversationFindHandle)? = null
@@ -42,10 +42,12 @@ object RustWave2WireAndFindAdapter {
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireRedactDiagnosticsText(text)`
     fun redactDiagnosticsText(text: String): String = text
         .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
-        .replace(JSON_SECRET_RX, "\"[redacted]\"").replace(KV_SECRET_RX, "[redacted]")
+        .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"").replace(KV_SECRET_RX, "[redacted]")
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireRedactDiagnosticsJson(jsonStr)`
-    fun redactDiagnosticsJson(jsonStr: String): String = redactDiagnosticsText(jsonStr)
+    fun redactDiagnosticsJson(jsonStr: String): String = jsonStr
+        .replace(JSON_SECRET_RX, "\"$1\":\"[redacted]\"")
+        .replace(JWT_RX, "[redacted-jwt]").replace(BEARER_RX, "Bearer [redacted]")
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireParseHostScopedIdJson(raw)`
     fun parseHostScopedIdJson(raw: String): String {
@@ -57,23 +59,33 @@ object RustWave2WireAndFindAdapter {
         return ok("""{"isScoped":${p.isScoped},"environmentId":${p.environmentId?.let(CompactJson::quote) ?: "null"},"threadId":${CompactJson.quote(p.threadId)},"canonicalId":${CompactJson.quote(p.canonicalId)}}""")
     }
 
+    /** Exact parity with `goat2-client-wire::id::parse_host_scoped_thread_id_strict` (`::$<len>:<env><tid>` and `<env>::<tid>`). */
     fun parseHostScopedId(raw: String): ParsedHostScopedId {
         val t = raw.trim()
         if (t.startsWith("::$")) {
-            val sep = t.indexOf("::", 3)
-            if (sep > 3 && sep + 2 < t.length) {
-                val env = t.substring(3, sep); val tid = t.substring(sep + 2)
-                if (env.isNotEmpty() && tid.isNotEmpty()) return ParsedHostScopedId(true, env, tid, "::\$$env::$tid")
+            val colon = t.indexOf(':', 3)
+            val envLen = if (colon > 3) t.substring(3, colon).toIntOrNull() else null
+            if (envLen != null && envLen > 0 && colon + 1 + envLen < t.length) {
+                val env = t.substring(colon + 1, colon + 1 + envLen)
+                val tid = t.substring(colon + 1 + envLen)
+                if (env.isNotBlank() && tid.isNotBlank()) return ParsedHostScopedId(true, env, tid, formatCanonical(env, tid))
             }
+        }
+        val sep = t.indexOf("::")
+        if (sep > 0 && sep + 2 < t.length) {
+            val env = t.substring(0, sep).trim()
+            val tid = t.substring(sep + 2).trim()
+            if (env.isNotEmpty() && tid.isNotEmpty()) return ParsedHostScopedId(true, env, tid, formatCanonical(env, tid))
         }
         return ParsedHostScopedId(false, null, t, t)
     }
 
+    private fun formatCanonical(env: String, tid: String): String =
+        if ("::" in env || env.endsWith(':')) "::\$${env.length}:$env$tid" else "$env::$tid"
+
     fun unwrapThreadId(rawThreadId: String, environmentId: String): String {
         val p = parseHostScopedId(rawThreadId)
-        if (p.isScoped && p.environmentId == environmentId) return p.threadId
-        val prefix = "$environmentId::"
-        return if (rawThreadId.startsWith(prefix)) rawThreadId.removePrefix(prefix).ifEmpty { rawThreadId } else rawThreadId
+        return if (p.isScoped && p.environmentId == environmentId) p.threadId else rawThreadId
     }
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireClassifyRpcErrorJson(inputJson)`
@@ -112,13 +124,25 @@ object RustWave2WireAndFindAdapter {
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.wireSortPriorityThreadsJson(inputJson)`
     fun sortPriorityThreadsJson(inputJson: String): String {
         val obj = CompactJson.parseObject(inputJson) ?: return err("invalid_json", "expected JSON object")
+        val v = (obj["schemaVersion"] as? Number)?.toInt() ?: SCHEMA
+        if (v != SCHEMA) return err("unsupported_schema_version", "unsupported schemaVersion $v")
         val list = (obj["candidates"] as? List<*>).orEmpty().mapNotNull { it as? Map<*, *> }
-        fun rank(s: String) = when (s.lowercase(Locale.US)) {
-            "needs_approval", "needs_input", "needs_you" -> 0; "running", "working", "streaming" -> 1
-            "failed", "error" -> 2; else -> 3
+        for (c in list) {
+            if ((c["environmentId"] as? String).isNullOrBlank() || (c["threadId"] as? String).isNullOrBlank()) {
+                return err("invalid_input", "candidate requires non-empty environmentId and threadId")
+            }
         }
-        val sorted = list.sortedWith(compareBy<Map<*, *>> { rank((it["status"] as? String).orEmpty()) }.thenByDescending { (it["updatedAtMs"] as? Number)?.toLong() ?: 0L })
-        return ok("""{"orderedIds":[${sorted.joinToString(",") { CompactJson.quote((it["id"] as? String).orEmpty()) }}],"count":${sorted.size}}""")
+        fun rank(c: Map<*, *>): Int = when {
+            (c["hasPendingApproval"] as? Boolean) == true || ((c["pendingAskCount"] as? Number)?.toInt() ?: 0) > 0 -> 0
+            (c["runtimeStatus"] as? String)?.lowercase(Locale.US) in setOf("running", "working", "streaming") -> 1
+            (c["runtimeStatus"] as? String)?.lowercase(Locale.US) in setOf("failed", "error") -> 2
+            else -> 3
+        }
+        val sorted = list.sortedWith(compareBy<Map<*, *>>(::rank).thenByDescending { (it["updatedAtMs"] as? Number)?.toLong() ?: 0L })
+        val ids = sorted.joinToString(",") { c ->
+            CompactJson.quote(formatCanonical(c["environmentId"] as String, c["threadId"] as String))
+        }
+        return ok("""{"orderedThreadKeys":[$ids],"count":${sorted.size}}""")
     }
 
     internal fun parseIsoMs(iso: String): Long? =
@@ -136,30 +160,36 @@ private class InProcessConversationFindHandle : RustWave2ConversationFindHandle 
     override fun schemaVersion() = 1
     override fun beginHistorySearchJson(requestEnvelopeJson: String, immediate: Boolean) = synchronized(lock) {
         lastQuery = (((CompactJson.parseObject(requestEnvelopeJson)?.get("payload") as? Map<*, *>)?.get("query")) as? String).orEmpty().trim()
-        val g = ++historyGen
-        """{"schemaVersion":1,"payload":{"generation":$g,"query":${CompactJson.quote(lastQuery)},"immediate":$immediate}}"""
+        """{"schemaVersion":1,"payload":{"generation":${++historyGen},"query":${CompactJson.quote(lastQuery)},"immediate":$immediate}}"""
     }
     override fun applyHistorySearchResponseJson(generation: Long, rawHostJson: String, filterEnvelopeJson: String?) = synchronized(lock) {
-        if (generation != historyGen) """{"schemaVersion":1,"payload":{"stale":true,"generation":$generation,"activeGeneration":$historyGen}}"""
-        else """{"schemaVersion":1,"payload":{"stale":false,"generation":$generation,"rawApplied":true}}"""
+        val outcome = if (generation != historyGen) "stale_ignored" else "applied"
+        """{"schemaVersion":1,"payload":{"outcome":"$outcome","generation":$generation,"activeGeneration":$historyGen}}"""
     }
     override fun applyHistorySearchErrorJson(generation: Long, message: String, cancelled: Boolean) = synchronized(lock) {
-        """{"schemaVersion":1,"payload":{"stale":${generation != historyGen},"generation":$generation,"cancelled":$cancelled,"error":${CompactJson.quote(message)}}}"""
+        val outcome = if (generation != historyGen) "stale_ignored" else "applied"
+        """{"schemaVersion":1,"payload":{"outcome":"$outcome","generation":$generation,"cancelled":$cancelled,"error":${CompactJson.quote(message)}}}"""
     }
     override fun cancelHistorySearch() = synchronized(lock) { ++historyGen }
     override fun historyStateJson() = synchronized(lock) { """{"schemaVersion":1,"payload":{"generation":$historyGen,"query":${CompactJson.quote(lastQuery)}}}""" }
     override fun beginFindInThreadJson(requestEnvelopeJson: String) = synchronized(lock) { """{"schemaVersion":1,"payload":{"generation":${++findGen}}}""" }
     override fun applyFindInThreadResponseJson(generation: Long, rawHostJson: String) = synchronized(lock) {
-        """{"schemaVersion":1,"payload":{"stale":${generation != findGen},"generation":$generation}}"""
+        val outcome = if (generation != findGen) "stale_ignored" else "applied"
+        """{"schemaVersion":1,"payload":{"outcome":"$outcome","generation":$generation}}"""
     }
     override fun applyFindInThreadErrorJson(generation: Long, message: String, cancelled: Boolean) = synchronized(lock) {
-        """{"schemaVersion":1,"payload":{"stale":${generation != findGen},"generation":$generation,"cancelled":$cancelled,"error":${CompactJson.quote(message)}}}"""
+        val outcome = if (generation != findGen) "stale_ignored" else "applied"
+        """{"schemaVersion":1,"payload":{"outcome":"$outcome","generation":$generation,"cancelled":$cancelled,"error":${CompactJson.quote(message)}}}"""
     }
     override fun cancelFindInThread() = synchronized(lock) { ++findGen }
-    override fun extractSnippetJson(text: String, query: String, maxChars: Int): String {
-        val cap = maxChars.coerceAtLeast(8); val needle = query.trim()
+    override fun extractSnippetJson(text: String, query: String, radiusUtf16: Int): String {
+        val r = radiusUtf16.coerceAtLeast(4); val needle = query.trim()
         val idx = if (needle.isEmpty()) -1 else text.indexOf(needle, ignoreCase = true)
-        val snippet = if (idx < 0) text.take(cap) else text.substring((idx - cap / 3).coerceAtLeast(0), ((idx - cap / 3).coerceAtLeast(0) + cap).coerceAtMost(text.length))
+        val snippet = if (idx < 0) text.take(r * 2) else {
+            val start = (idx - r).coerceAtLeast(0)
+            val end = (idx + needle.length + r).coerceAtMost(text.length)
+            text.substring(start, end)
+        }
         return """{"schemaVersion":1,"payload":{"snippet":${CompactJson.quote(snippet)},"matchIndex":$idx}}"""
     }
     override fun findUtf16HighlightsJson(text: String, query: String): String {

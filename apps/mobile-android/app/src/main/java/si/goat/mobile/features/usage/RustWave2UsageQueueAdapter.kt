@@ -6,8 +6,14 @@ import si.goat.mobile.navigation.CompactJson
 import si.goat.mobile.navigation.RustWave2WireAndFindAdapter
 
 data class RustUsageQueueEnvelope(val schemaVersion: Int, val kind: String, val payloadJson: String)
-data class RustUsageResetCountdown(val remainingMs: Long, val formatted: String, val isExpired: Boolean)
-data class RustWireFrameBuildResult(val frameType: String, val frameJson: String)
+data class RustUsageResetCountdown(
+    val delayMs: Long,
+    val isExpired: Boolean,
+    val durationLabel: String,
+    val quotaResetSuffix: String,
+    val evenPaceRemainingPct: Int? = null,
+)
+data class RustWireFrameBuildResult(val schemaVersion: Int, val frameType: String, val frameJson: String)
 
 /** R8-safe zero-reflection interface mirroring `origin/goat2_rust_wave2_base` `UsageAndQueueOpsHandle`. */
 interface RustWave2UsageAndQueueOpsHandle : AutoCloseable {
@@ -27,6 +33,18 @@ object RustWave2UsageQueueAdapter {
     private const val MINS_PER_DAY = 24L * MINS_PER_HOUR
     private val SCHEME_PREFIX = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$")
     private val TRAVERSAL = Regex("(?i)(?:^|/)(?:\\.\\.|%2e%2e|%2e\\.|\\.%2e)(?:/|$)")
+    private val SUPPORTED_FRAMES = setOf(
+        "goal_control", "persistence_control", "merge_back", "restore_thread_workspace", "change_thread_workspace",
+        "reorder_queued", "promote_to_steer", "stop_held_turn", "revert_checkpoint", "approve_worktree_script",
+        "resync_item", "retry_thread", "edit_queued", "resume_queue", "stop_agents", "get_turn_item",
+        "set_machine_interest", "subscribe_pull_request", "subscribe_pull_request_refreshes", "subscribe_vcs_branch",
+        "subscribe_vcs_status", "subscribe_workspace", "subscribe_usage", "subscribe_fleet_usage",
+        "subscribe_project_clones", "git_delete_branch", "git_prepare_pull_request_thread",
+        "pull_request_diff_file_contents", "vcs_refresh_upstream", "workspace_git_status",
+        "workspace_search_contents", "vcs_patch", "browse_directory", "forge_providers", "publish_repository",
+        "memory_search", "memory_effective_prompt", "memory_external_sources", "memory_list_history_runs",
+        "proactive_action", "read_appearance",
+    )
 
     @Volatile private var handleFactoryOverride: (() -> RustWave2UsageAndQueueOpsHandle)? = null
     internal fun resetForTests() { handleFactoryOverride = null }
@@ -51,18 +69,16 @@ object RustWave2UsageQueueAdapter {
     fun calculateResetCountdown(resetsAtRfc3339: String?, resetsAtEpochMs: Long?, nowEpochMs: Long, observedAtEpochMs: Long?, windowDurationMins: Int?): RustUsageResetCountdown {
         val target = resetsAtEpochMs ?: resetsAtRfc3339?.let(RustWave2WireAndFindAdapter::parseIsoMs)
             ?: throw IllegalArgumentException("Either resetsAtRfc3339 or resetsAtEpochMs is required")
-        val maxMs = windowDurationMins?.takeIf { it > 0 }?.let { it.toLong() * MINUTE_MS }
-        val raw = target - nowEpochMs
-        val ms = if (maxMs != null && observedAtEpochMs != null && raw > maxMs) maxMs else raw
-        val fmt = when {
-            ms <= 0L -> "0m"
-            ms < MINUTE_MS -> "<1m"
-            else -> {
-                val m = ms / MINUTE_MS; val d = m / MINS_PER_DAY; val h = (m % MINS_PER_DAY) / MINS_PER_HOUR; val rm = m % MINS_PER_HOUR
-                when { d > 0L -> "${d}d ${h}h"; h > 0L -> "${h}h ${rm}m"; else -> "${rm}m" }
-            }
+        val effectiveNow = observedAtEpochMs?.let { maxOf(it, nowEpochMs) } ?: nowEpochMs
+        val delay = (target - effectiveNow).coerceAtLeast(0L)
+        val totalMins = delay / MINUTE_MS
+        val d = totalMins / MINS_PER_DAY; val h = (totalMins % MINS_PER_DAY) / MINS_PER_HOUR; val rm = totalMins % MINS_PER_HOUR
+        val label = when { d > 0L -> "${d}d ${h}h"; h > 0L -> "${h}h ${rm}m"; else -> "${rm}m" }
+        val evenPct = windowDurationMins?.takeIf { it > 0 }?.let { mins ->
+            val windowMs = mins.toLong() * MINUTE_MS
+            ((delay.toDouble() / windowMs.toDouble()) * 100.0).toInt().coerceIn(0, 100)
         }
-        return RustUsageResetCountdown(ms.coerceAtLeast(0L), fmt, ms <= 0L)
+        return RustUsageResetCountdown(delay, delay <= 0L, label, "↻ $label", evenPct)
     }
 
     // BETA7_DIRECT_UNIFFI_BIND: call `expo.modules.goatpenrs.core.usageSanitizeWidgetDeepLink(url)`
@@ -79,6 +95,8 @@ object RustWave2UsageQueueAdapter {
         if (route.any { it == '@' || it == '\\' || it == ':' } || TRAVERSAL.containsMatchIn(route)) return ""
         return if (route.trimStart('/') == "settings/usage" && (query.isEmpty() || query == "tab=limits")) url else ""
     }
+
+    internal fun isSupportedFrameType(frameType: String): Boolean = frameType in SUPPORTED_FRAMES
 }
 
 private class InProcessUsageAndQueueOpsHandle : RustWave2UsageAndQueueOpsHandle {
@@ -106,8 +124,11 @@ private class InProcessUsageAndQueueOpsHandle : RustWave2UsageAndQueueOpsHandle 
         RustUsageQueueEnvelope(1, "widget_usage_summary", """{"url":${CompactJson.quote(RustWave2UsageQueueAdapter.sanitizeWidgetDeepLink(deepLinkUrl))},"environmentCount":${envs.size},"checkedAt":$nowEpochMs}""")
     }
     override fun buildClientFrameJson(frameType: String, paramsJson: String): RustWireFrameBuildResult {
-        val type = frameType.trim().ifEmpty { throw IllegalArgumentException("frameType must not be empty") }
+        val type = frameType.trim()
+        require(RustWave2UsageQueueAdapter.isSupportedFrameType(type)) { "Unsupported wire frame type '$type'" }
         require(CompactJson.parseObject(paramsJson) != null) { "paramsJson must be a JSON object" }
-        return RustWireFrameBuildResult(type, """{"type":${CompactJson.quote(type)},"params":$paramsJson}""")
+        val inner = paramsJson.trim().removePrefix("{").removeSuffix("}").trim()
+        val tail = if (inner.isEmpty()) "" else ",$inner"
+        return RustWireFrameBuildResult(1, type, """{"type":${CompactJson.quote(type)}$tail}""")
     }
 }

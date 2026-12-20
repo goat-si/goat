@@ -141,7 +141,7 @@ internal class LiveLibraryAndMemoryClients(
                         title = f.title ?: f.path,
                         content = f.summary.orEmpty(),
                         tags = emptyList(),
-                        revision = lastMemoryRevisionByKey[envId to f.path].orEmpty(),
+                        revision = lastMemoryRevisionByKey[envId to f.path]?.takeIf { it.isNotBlank() } ?: "listed:${f.bytes}",
                         updatedAtMs = 0L,
                         readOnly = false,
                     )
@@ -173,7 +173,7 @@ internal class LiveLibraryAndMemoryClients(
                     title = resolvedPath,
                     content = content,
                     tags = emptyList(),
-                    revision = rev,
+                    revision = rev.ifBlank { "read:$bytes" },
                     updatedAtMs = System.currentTimeMillis(),
                     readOnly = false,
                 ),

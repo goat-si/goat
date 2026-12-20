@@ -11,6 +11,7 @@ import org.json.JSONObject
 import si.goat.mobile.core.media.ArtifactRecord
 import si.goat.mobile.core.media.ArtifactWrite
 import si.goat.mobile.core.media.HostCallResult
+import si.goat.mobile.navigation.CompactJson
 
 /** Canonical result of `artifact_save_to_workspace`. */
 data class ArtifactSavedToWorkspace(
@@ -106,11 +107,8 @@ object ArtifactInvalidationEpochStore {
         val event = synchronized(lock) {
             val nextEpoch = (_epochs.value[env] ?: 0L) + 1L
             runCatching {
-                RustWave2ArtifactsAdapter.sharedStore.applyArtifactChangedEvent(
-                    environmentId = env,
-                    eventJson = """{"type":"artifact_updated","artifact":{"artifactId":"${artifact.artifactId}","latestVersion":${artifact.latestVersion}},"deleted":$deleted}""",
-                    nowMs = artifact.updatedAtMs,
-                )
+                val eventJson = """{"type":"artifact_updated","subId":"live","artifact":{"artifactId":${CompactJson.quote(artifact.artifactId)},"title":${CompactJson.quote(artifact.title)},"kind":${CompactJson.quote(artifact.kind)},"latestVersion":${artifact.latestVersion},"latestVersionId":${CompactJson.quote(artifact.latestVersionId)},"updatedAtMs":${artifact.updatedAtMs},"createdAtMs":${artifact.createdAtMs},"starred":${artifact.starred}},"deleted":$deleted}"""
+                RustWave2ArtifactsAdapter.sharedStore.applyArtifactChangedEvent(env, eventJson, artifact.updatedAtMs)
             }
             val ev = ArtifactInvalidationEvent(env, artifact, deleted, nextEpoch, localWrite)
             _epochs.value = _epochs.value + (env to nextEpoch)

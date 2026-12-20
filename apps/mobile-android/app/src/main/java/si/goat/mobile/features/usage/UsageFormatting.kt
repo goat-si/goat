@@ -62,25 +62,17 @@ object UsageFormatting {
         return String.format(Locale.US, "%.1fx", savingsUsd / rawCostUsd)
     }
 
-    fun formatDuration(millis: Long): String =
-        RustWave2UsageQueueAdapter.calculateResetCountdown(
-            resetsAtRfc3339 = null,
-            resetsAtEpochMs = millis,
-            nowEpochMs = 0L,
-            observedAtEpochMs = null,
-            windowDurationMins = null,
-        ).formatted
+    fun formatDuration(millis: Long): String {
+        if (millis <= 0L) return "0m"
+        if (millis < 60_000L) return "<1m"
+        return RustWave2UsageQueueAdapter.calculateResetCountdown(null, millis, 0L, null, null).durationLabel
+    }
 
     fun formatResetCountdown(resetsAtEpochMs: Long?, nowEpochMs: Long): String? {
         val resetsAt = resetsAtEpochMs ?: return null
-        val cd = RustWave2UsageQueueAdapter.calculateResetCountdown(
-            resetsAtRfc3339 = null,
-            resetsAtEpochMs = resetsAt,
-            nowEpochMs = nowEpochMs,
-            observedAtEpochMs = null,
-            windowDurationMins = null,
-        )
-        return "↻ ${cd.formatted}"
+        val delay = resetsAt - nowEpochMs
+        if (delay in 1L until 60_000L) return "↻ <1m"
+        return RustWave2UsageQueueAdapter.calculateResetCountdown(null, resetsAt, nowEpochMs, null, null).quotaResetSuffix
     }
 
     fun formatDayShort(dayIso: String): String =
