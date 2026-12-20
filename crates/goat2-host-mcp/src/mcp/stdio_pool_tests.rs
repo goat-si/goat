@@ -534,3 +534,70 @@ done
     drop(lease);
     pool.shutdown().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn timed_out_request_removes_pending_entry_and_dead_slot_fails_registration_immediately() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = SharedMcpStdioPool::new(StdioPoolConfig {
+        idle_ttl: Duration::from_secs(30),
+        request_timeout: Duration::from_millis(80),
+        ..Default::default()
+    })
+    .unwrap();
+
+    // Server answers "ping" immediately and ignores "drop_reply" (never replies).
+    let script = r#"
+while IFS= read -r line; do
+  [ -z "$line" ] && continue
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9][0-9]*\).*/\1/p')
+  method=$(printf '%s' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+  if [ "$method" = "drop_reply" ]; then
+    continue
+  fi
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"ok":true}}\n' "$id"
+done
+"#;
+    let spec = StdioServerSpec {
+        server_name: "timeout-mcp".to_owned(),
+        command: "/bin/sh".to_owned(),
+        args: vec!["-c".to_owned(), script.to_owned()],
+        cwd: dir.path().to_path_buf(),
+        env: BTreeMap::new(),
+        trust_partition: TrustPartition::new("user-1", "ws-1", "strict"),
+        inherit_minimal_env: true,
+    };
+
+    let lease = pool.acquire(spec).await.unwrap();
+    // Confirm child is ready before arming the short timeout.
+    let ok = lease.request("ping", json!({})).await.unwrap();
+    assert_eq!(ok["ok"], json!(true));
+
+    let err = lease
+        .request("drop_reply", json!({}))
+        .await
+        .expect_err("silent method must time out");
+    assert!(matches!(err, StdioPoolError::RequestTimedOut { .. }));
+
+    // Verify zero leaked entries in `slot.pending.requests` and `in_flight == 0`.
+    let slot = lease.slot.lock().unwrap().clone();
+    {
+        let pending = slot.pending.lock().unwrap();
+        assert!(
+            pending.requests.is_empty(),
+            "timed-out request must be removed from pending map"
+        );
+    }
+    assert_eq!(pool.stats().servers[0].in_flight, 0);
+
+    // Marking slot dead must reject subsequent pending registrations immediately without waiting.
+    slot.fail_all_pending("synthetic crash");
+    let (tx, _rx) = oneshot::channel();
+    assert!(matches!(
+        slot.register_pending("late-wire-id".to_owned(), tx),
+        Err(StdioPoolError::ProcessCrashed { .. })
+    ));
+
+    drop(lease);
+    pool.shutdown().await;
+}

@@ -79,18 +79,25 @@ pub(super) fn spawn_writer_task(
     mut rx: mpsc::Receiver<Vec<u8>>,
     handle: &tokio::runtime::Handle,
 ) {
+    let shutdown_grace = pool.shutdown_grace();
     handle.spawn(async move {
         while let Some(frame) = rx.recv().await {
             if let Err(err) = stdin.write_all(&frame).await {
                 let reason = format!("stdin write error: {}", err.kind());
-                let _ = slot.mark_dead(&reason).await;
+                let child_opt = slot.mark_dead(&reason).await;
                 pool.evict_slot(&slot, &reason, true);
+                if let Some(child_arc) = child_opt {
+                    reap_child(&child_arc, shutdown_grace).await;
+                }
                 break;
             }
             if let Err(err) = stdin.flush().await {
                 let reason = format!("stdin flush error: {}", err.kind());
-                let _ = slot.mark_dead(&reason).await;
+                let child_opt = slot.mark_dead(&reason).await;
                 pool.evict_slot(&slot, &reason, true);
+                if let Some(child_arc) = child_opt {
+                    reap_child(&child_arc, shutdown_grace).await;
+                }
                 break;
             }
         }
@@ -183,7 +190,7 @@ pub(super) fn spawn_reader_task(
                     };
                     let sender = {
                         let mut pending = slot.pending.lock().unwrap_or_else(|e| e.into_inner());
-                        pending.remove(wire_id)
+                        pending.requests.remove(wire_id)
                     };
                     if let Some(tx) = sender {
                         let _ = tx.send(Ok(msg));

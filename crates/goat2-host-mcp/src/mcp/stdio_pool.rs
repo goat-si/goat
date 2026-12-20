@@ -95,7 +95,19 @@ enum SlotRuntime {
     Dead(String),
 }
 
-type PendingMap = HashMap<String, oneshot::Sender<Result<Value, StdioPoolError>>>;
+pub(super) struct PendingState {
+    dead_reason: Option<String>,
+    pub(super) requests: HashMap<String, oneshot::Sender<Result<Value, StdioPoolError>>>,
+}
+
+impl PendingState {
+    fn new() -> Self {
+        Self {
+            dead_reason: None,
+            requests: HashMap::new(),
+        }
+    }
+}
 
 pub(super) struct PooledServerSlot {
     pub(super) slot_id: u64,
@@ -108,7 +120,7 @@ pub(super) struct PooledServerSlot {
     next_wire_seq: AtomicU64,
     idle_notify: Notify,
     in_flight_sem: Arc<Semaphore>,
-    pub(super) pending: Arc<Mutex<PendingMap>>,
+    pub(super) pending: Arc<Mutex<PendingState>>,
     runtime: AsyncMutex<SlotRuntime>,
 }
 
@@ -131,7 +143,7 @@ impl PooledServerSlot {
             next_wire_seq: AtomicU64::new(1),
             idle_notify: Notify::new(),
             in_flight_sem: Arc::new(Semaphore::new(max_in_flight)),
-            pending: Arc::new(Mutex::new(HashMap::new())),
+            pending: Arc::new(Mutex::new(PendingState::new())),
             runtime: AsyncMutex::new(SlotRuntime::NotStarted),
         }
     }
@@ -148,8 +160,11 @@ impl PooledServerSlot {
 
     fn fail_all_pending(&self, reason: &str) {
         let drained: Vec<_> = {
-            let mut map = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            map.drain().collect()
+            let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            if state.dead_reason.is_none() {
+                state.dead_reason = Some(reason.to_owned());
+            }
+            state.requests.drain().collect()
         };
         for (_, tx) in drained {
             let _ = tx.send(Err(StdioPoolError::ProcessCrashed {
@@ -157,6 +172,22 @@ impl PooledServerSlot {
                 reason: reason.to_owned(),
             }));
         }
+    }
+
+    fn register_pending(
+        &self,
+        wire_id: String,
+        tx: oneshot::Sender<Result<Value, StdioPoolError>>,
+    ) -> Result<(), StdioPoolError> {
+        let mut state = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref reason) = state.dead_reason {
+            return Err(StdioPoolError::ProcessCrashed {
+                server_name: self.server_name.clone(),
+                reason: reason.clone(),
+            });
+        }
+        state.requests.insert(wire_id, tx);
+        Ok(())
     }
 
     async fn writer_sender(&self) -> Result<mpsc::Sender<Vec<u8>>, StdioPoolError> {
@@ -361,7 +392,7 @@ impl SharedMcpStdioPool {
             inner.slots.drain().map(|(_, slot)| slot).collect()
         };
         for slot in &drained {
-            slot.idle_notify.notify_waiters();
+            slot.idle_notify.notify_one();
             slot.shutdown_process(self.state.config.shutdown_grace)
                 .await;
             let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -538,7 +569,7 @@ impl SharedMcpStdioPool {
         };
         slot.pid.store(0, Ordering::Release);
         slot.fail_all_pending(reason);
-        slot.idle_notify.notify_waiters();
+        slot.idle_notify.notify_one();
         if transitioned {
             self.bump_change();
         }
@@ -588,6 +619,7 @@ impl SharedMcpStdioPool {
                 None
             }
         };
+        let adopted_new = created_new && swapped_out.is_some();
         let active_slot = match swapped_out {
             Some(old) => {
                 self.release_lease_on_slot(&old);
@@ -599,7 +631,7 @@ impl SharedMcpStdioPool {
             }
         };
         if let Err(err) = self.ensure_slot_started(&active_slot, &handle).await {
-            if created_new {
+            if adopted_new {
                 self.evict_slot(&active_slot, "respawn failed", false);
             }
             return Err(err);
@@ -649,21 +681,12 @@ struct InFlightGuard {
     active: bool,
 }
 
-impl InFlightGuard {
-    fn disarm(&mut self) {
-        if self.active {
-            self.active = false;
-            self.pool.end_in_flight(&self.slot);
-        }
-    }
-}
-
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
         if self.active {
             self.active = false;
             let mut pending = self.slot.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending.remove(&self.wire_id);
+            pending.requests.remove(&self.wire_id);
             drop(pending);
             self.pool.end_in_flight(&self.slot);
         }
@@ -761,16 +784,13 @@ impl PooledStdioLease {
                 reason: "slot closed before request dispatch".to_owned(),
             });
         }
-        let mut guard = InFlightGuard {
+        let _guard = InFlightGuard {
             pool: self.pool.clone(),
             slot: Arc::clone(&slot),
             wire_id: wire_id.clone(),
             active: true,
         };
-        {
-            let mut pending = slot.pending.lock().unwrap_or_else(|e| e.into_inner());
-            pending.insert(wire_id.clone(), resp_tx);
-        }
+        slot.register_pending(wire_id, resp_tx)?;
 
         if writer_tx.send(frame).await.is_err() {
             return Err(StdioPoolError::ProcessCrashed {
@@ -791,7 +811,7 @@ impl PooledStdioLease {
                 timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
             }),
         };
-        guard.disarm();
+        drop(_guard);
 
         let mut response = received?;
         if let Some(obj) = response.as_object_mut() {
@@ -823,6 +843,12 @@ fn spawn_idle_reaper(
     let shutdown_grace = pool.state.config.shutdown_grace;
     handle.spawn(async move {
         loop {
+            // Register the Notify waiter BEFORE inspecting pool state under the mutex so a
+            // concurrent evict_slot/shutdown/lease-change can never lose a wakeup.
+            let notified = slot.idle_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
             let idle_epoch = {
                 let inner = pool.state.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let Some(meta) = inner.meta.get(&slot.slot_id) else {
@@ -839,13 +865,12 @@ fn spawn_idle_reaper(
             };
             match idle_epoch {
                 None => {
-                    slot.idle_notify.notified().await;
+                    notified.await;
                 }
                 Some(expected_epoch) => {
                     let triggered = if idle_ttl.is_zero() {
                         true
                     } else {
-                        let notified = slot.idle_notify.notified();
                         tokio::select! {
                             _ = notified => false,
                             _ = tokio::time::sleep(idle_ttl) => true,
