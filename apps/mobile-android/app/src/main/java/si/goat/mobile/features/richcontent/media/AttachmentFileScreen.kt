@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -24,11 +24,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
@@ -42,7 +42,6 @@ import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.LocalGoatNavigator
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
 private data class LoadedAttachmentDocument(
     val payload: HostMediaPayload,
@@ -151,7 +150,7 @@ private fun AttachmentFileScreenContent(
     var document by remember(routeKey) { mutableStateOf<LoadedAttachmentDocument?>(null) }
 
     var rendered by remember(routeKey) { mutableStateOf(true) }
-    var wordWrap by remember(routeKey) { mutableStateOf(true) }
+    var wordWrap by remember(routeKey) { mutableStateOf(false) }
     var menuExpanded by remember { mutableStateOf(false) }
     var sharing by remember { mutableStateOf(false) }
     var openingViewer by remember { mutableStateOf(false) }
@@ -429,8 +428,6 @@ private fun AttachmentFileScreenContent(
             },
         )
 
-        HorizontalDivider(color = colors.border, thickness = GoatTokens.BorderWidth)
-
         if (showModeSwitch) {
             AttachmentModeSwitch(rendered = rendered, onChange = { rendered = it })
         }
@@ -469,9 +466,15 @@ private fun AttachmentFileScreenContent(
                                             .weight(1f)
                                             .background(colors.screen)
                                             .verticalScroll(rememberScrollState())
-                                            .padding(16.dp),
+                                            .padding(18.dp),
+                                        contentAlignment = Alignment.TopCenter,
                                     ) {
-                                        RichMarkdownDocument(markdown = content.text)
+                                        RichMarkdownDocument(
+                                            markdown = content.text,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .widthIn(max = 760.dp),
+                                        )
                                     }
                                 }
                                 if (markdownScope != null) ProvideRichContent(markdownScope, markdownBody) else markdownBody()
@@ -480,7 +483,12 @@ private fun AttachmentFileScreenContent(
                                 LockedDownHtmlView(html = content.text, modifier = Modifier.fillMaxWidth().weight(1f))
                             }
                             else -> {
-                                AttachmentSourceCodeBody(text = content.text, wordWrap = wordWrap, modifier = Modifier.weight(1f))
+                                AttachmentSourceCodeBody(
+                                    text = content.text,
+                                    wordWrap = wordWrap,
+                                    fileName = fileName,
+                                    modifier = Modifier.weight(1f),
+                                )
                             }
                         }
                     }

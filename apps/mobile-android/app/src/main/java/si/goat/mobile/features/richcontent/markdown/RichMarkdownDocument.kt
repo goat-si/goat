@@ -111,14 +111,18 @@ private fun RichBlockView(
     val colors = GoatTheme.colors
     val body = MaterialTheme.typography.bodyLarge.copy(color = colors.foreground)
     when (block) {
-        is RichBlock.Heading -> MarkdownText(
-            block.text,
-            body.copy(
-                fontSize = HEADING_SIZES.getOrElse(block.level - 1) { 15.sp },
-                lineHeight = (HEADING_SIZES.getOrElse(block.level - 1) { 15.sp }.value * 1.3f).sp,
-                fontWeight = FontWeight.SemiBold,
-            ),
-        )
+        is RichBlock.Heading -> {
+            val headingSize = HEADING_SIZES.getOrElse(block.level - 1) { 15.sp }
+            MarkdownText(
+                block.text,
+                body.copy(
+                    fontSize = headingSize,
+                    lineHeight = (headingSize.value * 1.32f).sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = if (block.level <= 2) (-0.3).sp else TextStyle.Default.letterSpacing,
+                ),
+            )
+        }
         is RichBlock.Paragraph -> ParagraphView(block.text, body, gallery)
         is RichBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             block.items.forEachIndexed { index, item ->
@@ -173,7 +177,7 @@ private fun RichBlockView(
     }
 }
 
-private val HEADING_SIZES = listOf(22.sp, 19.sp, 17.sp, 16.sp, 15.sp, 15.sp)
+private val HEADING_SIZES = listOf(24.sp, 20.sp, 17.sp, 16.sp, 15.sp, 15.sp)
 
 @Composable
 private fun ParagraphView(text: String, style: TextStyle, gallery: List<MarkdownImageRef>) {

@@ -10,20 +10,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -39,6 +29,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
 import si.goat.mobile.features.richcontent.RichContentSharing
+import si.goat.mobile.ui.components.GoatHairline
+import si.goat.mobile.ui.components.GoatModalSheet
+import si.goat.mobile.ui.components.GoatTextField
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -49,55 +42,24 @@ internal fun ArtifactSheetContainer(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val colors = GoatTheme.colors
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    GoatModalSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = GoatTokens.SheetRadius, topEnd = GoatTokens.SheetRadius),
-        containerColor = colors.card,
-        contentColor = colors.foreground,
+        title = title,
+        onClose = onDismiss,
     ) {
+        GoatHairline()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.foreground,
-                    modifier = Modifier.weight(1f),
-                )
-                IconButton(
-                    onClick = onDismiss,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = stringResource(R.string.action_close),
-                        tint = colors.foregroundMuted,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            HorizontalDivider(color = colors.divider)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                content()
-            }
+            content()
         }
     }
 }
@@ -184,32 +146,17 @@ internal fun ArtifactMoreSheet(
         when {
             state.renameOpen -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    GoatTextField(
                         value = state.renameValue,
                         onValueChange = onRenameValueChange,
+                        placeholder = stringResource(R.string.artifacts_rename),
                         singleLine = true,
-                        isError = state.renameError,
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.focus,
-                            unfocusedBorderColor = colors.border,
-                            errorBorderColor = colors.danger,
-                            focusedContainerColor = colors.screen,
-                            unfocusedContainerColor = colors.screen,
-                            focusedTextColor = colors.foreground,
-                            unfocusedTextColor = colors.foreground,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = GoatTokens.MinTouchTarget),
+                        errorMessage = if (state.renameError) {
+                            stringResource(R.string.artifacts_rename_invalid)
+                        } else {
+                            null
+                        },
                     )
-                    if (state.renameError) {
-                        Text(
-                            text = stringResource(R.string.artifacts_rename_invalid),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.danger,
-                        )
-                    }
                     SheetActionRow(
                         label = stringResource(R.string.action_save),
                         enabled = writable && !state.actionBusy,

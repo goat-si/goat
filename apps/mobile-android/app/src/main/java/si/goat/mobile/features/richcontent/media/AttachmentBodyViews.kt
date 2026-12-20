@@ -26,10 +26,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -44,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
@@ -65,14 +68,24 @@ import si.goat.mobile.R
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
 import si.goat.mobile.features.mediaviewer.LightboxMath
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.code.resolveHighlightLanguage
+import si.goat.mobile.ui.components.GoatPrimaryButton
+import si.goat.mobile.ui.theme.GoatLayout
+import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 private val DELIMITED_CELL_WIDTH = 192.dp
 
-/** RN `FileModeSwitch` (`features/files/FileModeSwitch.tsx`): Preview / Source segmented control. */
+/**
+ * RN `FileModeSwitch` (`features/files/FileModeSwitch.tsx` + `SegmentedControl.tsx` +
+ * `ThreadFile--markdown-readme.png`): full-pill recessed track with a raised inner pill on the
+ * active segment (`PHIL-01`), keeping Android's 48dp touch floor.
+ */
 @Composable
 internal fun AttachmentModeSwitch(
     rendered: Boolean,
@@ -80,9 +93,12 @@ internal fun AttachmentModeSwitch(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
+    // Recessed outer track -> raised active pill in both Light (#EAECF0 -> #FDFDFE) and Dark (#24262C -> #2B2E35).
+    val trackColor = if (colors.isDark) colors.card else colors.groupedCard
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.groupedCard,
+        shape = CircleShape,
+        color = trackColor,
+        border = BorderStroke(GoatTokens.BorderWidth, colors.border),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -90,8 +106,8 @@ internal fun AttachmentModeSwitch(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .selectableGroup(),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
             ModeSwitchTab(
                 label = stringResource(R.string.notes_preview),
@@ -117,23 +133,44 @@ private fun ModeSwitchTab(
     modifier: Modifier = Modifier,
 ) {
     val colors = GoatTheme.colors
-    val shape = RoundedCornerShape(10.dp)
+    val activeFill = if (colors.isDark) colors.groupedCard else colors.card
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
-            .heightIn(min = GoatTokens.MinTouchTarget)
-            .clip(shape)
-            .background(if (isSelected) colors.primary else colors.groupedCard)
-            .semantics { selected = isSelected }
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .heightIn(min = GoatLayout.MinTouchTarget)
+            .clip(CircleShape)
+            .selectable(
+                selected = isSelected,
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .padding(3.dp),
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelLarge,
-            color = if (isSelected) colors.onPrimary else colors.foregroundMuted,
-            maxLines = 1,
-        )
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 42.dp)
+                .clip(CircleShape)
+                .background(if (isSelected) activeFill else Color.Transparent, CircleShape)
+                .then(
+                    if (isSelected) {
+                        Modifier.border(GoatLayout.HairlineWidth, colors.border, CircleShape)
+                    } else {
+                        Modifier
+                    },
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        ) {
+            Text(
+                text = label,
+                style = GoatType.Segment.copy(
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                ),
+                color = if (isSelected) colors.foreground else colors.foregroundMuted,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -218,7 +255,7 @@ internal fun AttachmentMessageState(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(GoatTokens.ExpandedCardRadius),
+            shape = RoundedCornerShape(GoatRadius.InboxCard),
             color = colors.card,
             border = BorderStroke(GoatTokens.BorderWidth, colors.border),
             modifier = Modifier.fillMaxWidth(),
@@ -238,75 +275,81 @@ internal fun AttachmentMessageState(
                     color = colors.foregroundMuted,
                 )
                 if (actionLabel != null && onAction != null) {
-                    Button(
+                    GoatPrimaryButton(
+                        text = actionLabel,
                         onClick = onAction,
                         enabled = actionEnabled,
-                        shape = RoundedCornerShape(GoatTokens.CardRadius),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.primary,
-                            contentColor = colors.onPrimary,
-                        ),
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .heightIn(min = GoatTokens.MinTouchTarget),
-                    ) {
-                        Text(text = actionLabel)
-                    }
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
                 }
             }
         }
     }
 }
 
-/** Line-numbered monospace source viewer with word-wrap toggle (`SourceFileSurface.tsx`). */
+/**
+ * Line-numbered, syntax-highlighted monospace source viewer with word-wrap toggle on flat screen
+ * canvas (`SourceFileSurface.tsx`, `ThreadFile--typescript-source.png`).
+ */
 @Composable
 internal fun AttachmentSourceCodeBody(
     text: String,
     wordWrap: Boolean,
     modifier: Modifier = Modifier,
+    fileName: String? = null,
 ) {
     val colors = GoatTheme.colors
-    val lines = remember(text) { text.split('\n').map { it.removeSuffix("\r") } }
-    val digits = remember(lines.size) { max(2, lines.size.toString().length) }
-    val gutterWidth = (digits * 9 + 16).dp
+    val language = remember(fileName) { fileName?.let { resolveHighlightLanguage(path = it) } }
+    val highlightedLines = remember(text, language, colors.isDark) {
+        SyntaxHighlighter.highlightLines(
+            code = text,
+            language = language,
+            isDark = colors.isDark,
+            enabled = language != null && language != "text",
+        )
+    }
+    val digits = remember(highlightedLines.size) { max(2, highlightedLines.size.toString().length) }
+    val gutterWidth = (digits * 9 + 18).dp
     val horizontalScrollState = rememberScrollState()
 
     val listModifier = if (wordWrap) {
         modifier
             .fillMaxSize()
-            .background(colors.card)
+            .background(colors.screen)
     } else {
         modifier
             .fillMaxSize()
-            .background(colors.card)
+            .background(colors.screen)
             .horizontalScroll(horizontalScrollState)
     }
 
     SelectionContainer(modifier = listModifier) {
         LazyColumn(
             modifier = if (wordWrap) Modifier.fillMaxSize() else Modifier.widthIn(min = 360.dp),
-            contentPadding = PaddingValues(vertical = 12.dp, horizontal = 8.dp),
+            contentPadding = PaddingValues(vertical = 10.dp, horizontal = 8.dp),
         ) {
             itemsIndexed(
-                items = lines,
+                items = highlightedLines,
                 key = { index, _ -> index },
             ) { index, line ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 1.dp),
+                        .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.Top,
                 ) {
-                    Text(
-                        text = (index + 1).toString(),
-                        style = GoatTokens.MonoStyle,
-                        color = colors.foregroundTertiary,
-                        textAlign = TextAlign.End,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .width(gutterWidth)
-                            .padding(end = 12.dp),
-                    )
+                    DisableSelection {
+                        Text(
+                            text = (index + 1).toString(),
+                            style = GoatTokens.MonoStyle,
+                            color = colors.foregroundTertiary,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            modifier = Modifier
+                                .width(gutterWidth)
+                                .padding(end = 12.dp),
+                        )
+                    }
                     Text(
                         text = line,
                         style = GoatTokens.MonoStyle,

@@ -2,6 +2,7 @@ package si.goat.mobile.features.artifacts
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,19 +15,18 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,13 +35,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import si.goat.mobile.R
@@ -50,8 +53,11 @@ import si.goat.mobile.features.richcontent.chart.NativeChartCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualCard
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualMode
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
+import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
+import si.goat.mobile.ui.theme.GoatType
 
 @Composable
 internal fun ArtifactViewerTopBar(
@@ -60,55 +66,44 @@ internal fun ArtifactViewerTopBar(
     onBack: () -> Unit,
 ) {
     val colors = GoatTheme.colors
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(colors.screen)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .heightIn(min = GoatLayout.HeaderHeight)
+            .padding(horizontal = 11.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        GoatHeaderCircleButton(
+            icon = Icons.Rounded.ChevronLeft,
+            contentDescription = stringResource(R.string.action_back),
+            onClick = onBack,
+        )
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = GoatTokens.HeaderRowHeight)
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                .weight(1f)
+                .padding(end = 8.dp),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(GoatTokens.MinTouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = stringResource(R.string.action_back),
-                    tint = colors.foreground,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 12.dp),
-            ) {
+            Text(
+                text = title,
+                style = GoatType.HeaderTitle,
+                color = colors.foreground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics { heading() },
+            )
+            if (!subtitle.isNullOrBlank()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.foreground,
+                    text = subtitle,
+                    style = GoatType.Caption,
+                    color = colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.foregroundMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
         }
-        HorizontalDivider(color = colors.divider)
     }
 }
 
@@ -166,31 +161,50 @@ internal fun ArtifactVersionStrip(
     onSelectVersion: (Int) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val trackColor = if (colors.isDark) colors.card else colors.groupedCard
+    val activeFill = if (colors.isDark) colors.groupedCard else colors.card
+    val pillShape = RoundedCornerShape(8.dp)
     Row(
         modifier = Modifier
             .horizontalScroll(rememberScrollState())
             .clip(RoundedCornerShape(12.dp))
-            .background(colors.groupedCard)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .background(trackColor)
+            .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         for (v in versions) {
             val active = v.version == selectedVersion
             val versionA11y = stringResource(R.string.artifacts_version_a11y, v.version)
             Box(
                 modifier = Modifier
-                    .heightIn(min = 36.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) colors.primary else colors.groupedCard)
+                    .sizeIn(
+                        minWidth = GoatLayout.MinTouchTarget,
+                        minHeight = GoatLayout.MinTouchTarget,
+                    )
+                    .clip(pillShape)
                     .semantics {
                         selected = active
                         contentDescription = versionA11y
                     }
                     .clickable(role = Role.Button) { onSelectVersion(v.version) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
+                    modifier = Modifier
+                        .heightIn(min = GoatLayout.SegmentMinHeight)
+                        .clip(pillShape)
+                        .background(if (active) activeFill else Color.Transparent, pillShape)
+                        .then(
+                            if (active) {
+                                Modifier.border(GoatLayout.HairlineWidth, colors.border, pillShape)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -198,14 +212,16 @@ internal fun ArtifactVersionStrip(
                         Icon(
                             imageVector = Icons.Rounded.PushPin,
                             contentDescription = null,
-                            tint = if (active) colors.onPrimary else colors.foregroundMuted,
+                            tint = if (active) colors.foreground else colors.foregroundMuted,
                             modifier = Modifier.size(12.dp),
                         )
                     }
                     Text(
                         text = stringResource(R.string.artifacts_version_short, v.version),
-                        style = GoatTokens.TabularNumericStyle,
-                        color = if (active) colors.onPrimary else colors.foreground,
+                        style = GoatTokens.TabularNumericStyle.copy(
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (active) colors.foreground else colors.foregroundMuted,
                     )
                 }
             }
@@ -403,8 +419,12 @@ internal fun ArtifactViewerBody(
         }
     }
 
-    if (mode == ArtifactViewerKind.CHART && !showSource && viewer.text is ArtifactTextState.Ready) {
-        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    // Unwrap self-framed renderers (NativeChartCard and LiveVisualCard) to avoid card-in-card (PHIL-01).
+    val isSelfFramed = (mode == ArtifactViewerKind.CHART || mode == ArtifactViewerKind.SANDBOXED_HTML) &&
+        !showSource &&
+        viewer.text is ArtifactTextState.Ready
+    if (isSelfFramed) {
+        Box(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             content()
         }
     } else {
@@ -430,6 +450,7 @@ internal fun ArtifactViewerBottomBar(
     onOpenMore: () -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val trackColor = if (colors.isDark) colors.card else colors.groupedCard
     val previewLabel = stringResource(R.string.notes_preview)
     val sourceLabel = stringResource(R.string.files_mode_source)
     Row(
@@ -442,12 +463,13 @@ internal fun ArtifactViewerBottomBar(
     ) {
         Row(
             modifier = Modifier
-                .heightIn(min = GoatTokens.MinTouchTarget)
+                .heightIn(min = GoatLayout.MinTouchTarget)
                 .clip(RoundedCornerShape(12.dp))
-                .background(colors.groupedCard)
+                .background(trackColor)
+                .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp))
                 .semantics { contentDescription = if (showSource) previewLabel else sourceLabel }
                 .clickable(role = Role.Button, onClick = onToggleShowSource)
-                .padding(4.dp),
+                .padding(3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SegmentPill(label = previewLabel, selected = !showSource)
@@ -478,17 +500,29 @@ internal fun ArtifactViewerBottomBar(
 @Composable
 private fun SegmentPill(label: String, selected: Boolean) {
     val colors = GoatTheme.colors
+    val activeFill = if (colors.isDark) colors.groupedCard else colors.card
+    val pillShape = RoundedCornerShape(9.dp)
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) colors.primary else colors.groupedCard)
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .heightIn(min = GoatLayout.SegmentMinHeight)
+            .clip(pillShape)
+            .background(if (selected) activeFill else Color.Transparent, pillShape)
+            .then(
+                if (selected) {
+                    Modifier.border(GoatLayout.HairlineWidth, colors.border, pillShape)
+                } else {
+                    Modifier
+                },
+            )
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) colors.onPrimary else colors.foregroundMuted,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = if (selected) colors.foreground else colors.foregroundMuted,
         )
     }
 }

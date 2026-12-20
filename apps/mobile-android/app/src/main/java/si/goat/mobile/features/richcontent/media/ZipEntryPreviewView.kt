@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,9 +18,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -44,8 +42,8 @@ import si.goat.mobile.features.richcontent.ProvideRichContent
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
+import si.goat.mobile.ui.components.GoatHeaderCircleButton
 import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.theme.GoatTokens
 
 /** In-place preview of a single file selected inside [ZipArchiveScreenBody] (`ZipArchiveView.tsx:661-900`). */
 @Composable
@@ -171,51 +169,31 @@ internal fun ZipEntryPreviewScreen(
             subtitle = subtitle,
             onBack = onBack,
             trailing = {
-                if (renderedMode != null) {
-                    IconButton(
+                if (renderedMode != null && !showSwitch) {
+                    GoatHeaderCircleButton(
+                        icon = if (rendered) Icons.Outlined.Description else Icons.Outlined.Visibility,
+                        contentDescription = stringResource(
+                            if (rendered) R.string.files_show_source else R.string.files_show_preview,
+                        ),
                         onClick = { rendered = !rendered },
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = if (rendered) Icons.Outlined.Description else Icons.Outlined.Visibility,
-                            contentDescription = stringResource(
-                                if (rendered) R.string.files_show_source else R.string.files_show_preview,
-                            ),
-                            tint = colors.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                if (draftTarget != null) {
-                    IconButton(
-                        onClick = addToChat,
-                        enabled = !busy,
-                        modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AddComment,
-                            contentDescription = stringResource(R.string.files_add_to_chat),
-                            tint = colors.foreground,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = saveEntry,
-                    enabled = !busy,
-                    modifier = Modifier.size(GoatTokens.MinTouchTarget),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = stringResource(R.string.files_save_file),
-                        tint = colors.foreground,
-                        modifier = Modifier.size(20.dp),
                     )
                 }
+                if (draftTarget != null) {
+                    GoatHeaderCircleButton(
+                        icon = Icons.Outlined.AddComment,
+                        contentDescription = stringResource(R.string.files_add_to_chat),
+                        enabled = !busy,
+                        onClick = addToChat,
+                    )
+                }
+                GoatHeaderCircleButton(
+                    icon = Icons.Outlined.Share,
+                    contentDescription = stringResource(R.string.files_save_file),
+                    enabled = !busy,
+                    onClick = saveEntry,
+                )
             },
         )
-
-        HorizontalDivider(color = colors.border, thickness = GoatTokens.BorderWidth)
 
         if (showSwitch && textPreview != null) {
             AttachmentModeSwitch(rendered = rendered, onChange = { rendered = it })
@@ -246,9 +224,15 @@ internal fun ZipEntryPreviewScreen(
                                         .weight(1f)
                                         .background(colors.screen)
                                         .verticalScroll(rememberScrollState())
-                                        .padding(16.dp),
+                                        .padding(18.dp),
+                                    contentAlignment = Alignment.TopCenter,
                                 ) {
-                                    RichMarkdownDocument(markdown = textPreview.text)
+                                    RichMarkdownDocument(
+                                        markdown = textPreview.text,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .widthIn(max = 760.dp),
+                                    )
                                 }
                             }
                             if (markdownScope != null) {
@@ -267,6 +251,7 @@ internal fun ZipEntryPreviewScreen(
                             AttachmentSourceCodeBody(
                                 text = textPreview.text,
                                 wordWrap = true,
+                                fileName = entry.name,
                                 modifier = Modifier.weight(1f),
                             )
                         }
