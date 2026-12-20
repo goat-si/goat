@@ -2,6 +2,33 @@ package si.goat.mobile.core
 
 import java.security.MessageDigest
 
+/** Reason an environment's offline notes outbox was revoked (`LANE-RS-2` `FfiRevokedEnvReason`). */
+enum class NoteRevocationReason(val ffiEnumName: String, val wireName: String) {
+    WS_4401("WS4401", "ws-4401"),
+    ROOM_REVOKED("ROOM_REVOKED", "room-revoked"),
+    SEALED_KEY_LOST("SEALED_KEY_LOST", "sealed-key-lost"),
+    ENVIRONMENT_REMOVED("ENVIRONMENT_REMOVED", "environment-removed"),
+    ;
+
+    companion object {
+        fun fromFfiName(name: String?): NoteRevocationReason = when (name?.trim()?.uppercase()) {
+            "WS4401", "WS_4401" -> WS_4401
+            "ROOM_REVOKED" -> ROOM_REVOKED
+            "SEALED_KEY_LOST" -> SEALED_KEY_LOST
+            else -> ENVIRONMENT_REMOVED
+        }
+    }
+}
+
+/** Durable revocation tombstone persisted in Rust `revoked_envs` (`LANE-RS-2` `FfiRevokedEnvTombstone`). */
+data class NoteRevokedEnvironmentTombstone(
+    val environmentId: String,
+    val reason: NoteRevocationReason,
+    val revokedAtMs: Long,
+    val active: Boolean,
+    val generation: Long,
+)
+
 /**
  * Host calls behind lane A8's Notes screens. Every call defaults to [hostCallNotAttached]; the live client
  * (M3-INT) overrides them.
@@ -65,6 +92,183 @@ interface NotesHostCalls {
 
     suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> =
         hostCallNotAttached()
+
+    suspend fun enqueueNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        body: String,
+        status: NoteStatus?,
+        baseRevision: String?,
+        nowMs: Long,
+        title: String? = null,
+        tags: List<String> = emptyList(),
+    ): CoreValueResult<NoteOutboxRow> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val prev = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+        val next = NoteOutboxRow(
+            environmentId = environmentId,
+            path = path,
+            body = body,
+            status = status ?: prev?.status,
+            baseRevision = if (prev != null) prev.baseRevision else baseRevision,
+            localUpdatedAt = maxOf(nowMs, (prev?.localUpdatedAt ?: -1L) + 1L),
+            state = prev?.state ?: NoteOutboxState.PENDING,
+            current = prev?.current,
+            inFlight = prev?.inFlight,
+        )
+        return when (val saved = saveNoteOutboxRow(next)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(next)
+        }
+    }
+
+    suspend fun listNoteOutboxRows(environmentId: String? = null): CoreValueResult<List<NoteOutboxRow>> =
+        when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> res
+            is CoreValueResult.Success -> CoreValueResult.Success(
+                if (environmentId == null) res.value else res.value.filter { it.environmentId == environmentId },
+            )
+        }
+
+    suspend fun markNoteOutboxInFlight(
+        environmentId: String,
+        path: String,
+    ): CoreValueResult<NoteOutboxRow> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val row = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+            ?: return CoreValueResult.Failure("Note outbox entry not found.", isUnavailable = false)
+        if (row.state == NoteOutboxState.CONFLICT || row.inFlight != null) {
+            return CoreValueResult.Success(row)
+        }
+        val marked = row.copy(
+            inFlight = NoteSentEdit(
+                body = row.body,
+                status = row.status,
+                baseRevision = row.baseRevision,
+                localUpdatedAt = row.localUpdatedAt,
+            ),
+        )
+        return when (val saved = saveNoteOutboxRow(marked)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(marked)
+        }
+    }
+
+    suspend fun ackNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        sentUpdatedAtMs: Long,
+        newRevision: String,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val row = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+            ?: return CoreValueResult.Success(null)
+        if (row.inFlight?.localUpdatedAt != sentUpdatedAtMs) {
+            return CoreValueResult.Success(row)
+        }
+        if (row.localUpdatedAt == sentUpdatedAtMs) {
+            return when (val removed = removeNoteOutboxRow(environmentId, path)) {
+                is CoreValueResult.Failure -> removed
+                is CoreValueResult.Success -> CoreValueResult.Success(null)
+            }
+        }
+        val updated = row.copy(baseRevision = newRevision, inFlight = null)
+        return when (val saved = saveNoteOutboxRow(updated)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(updated)
+        }
+    }
+
+    suspend fun markNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        current: NoteDocumentItem,
+    ): CoreValueResult<NoteOutboxRow> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val row = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+            ?: return CoreValueResult.Failure("Note outbox entry not found.", isUnavailable = false)
+        val conflicted = row.copy(state = NoteOutboxState.CONFLICT, current = current, inFlight = null)
+        return when (val saved = saveNoteOutboxRow(conflicted)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(conflicted)
+        }
+    }
+
+    suspend fun resolveNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        keepMine: Boolean,
+        newBaseRevision: String?,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val row = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+            ?: return CoreValueResult.Success(null)
+        if (row.state != NoteOutboxState.CONFLICT) {
+            return CoreValueResult.Success(row)
+        }
+        if (!keepMine) {
+            return when (val removed = removeNoteOutboxRow(environmentId, path)) {
+                is CoreValueResult.Failure -> removed
+                is CoreValueResult.Success -> CoreValueResult.Success(null)
+            }
+        }
+        val rebased = row.copy(
+            baseRevision = newBaseRevision ?: row.current?.revision,
+            state = NoteOutboxState.PENDING,
+            current = null,
+            inFlight = null,
+        )
+        return when (val saved = saveNoteOutboxRow(rebased)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(rebased)
+        }
+    }
+
+    suspend fun clearNoteOutboxInFlight(
+        environmentId: String,
+        path: String,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val loaded = when (val res = loadNoteOutbox()) {
+            is CoreValueResult.Failure -> return res
+            is CoreValueResult.Success -> res.value
+        }
+        val row = loaded.firstOrNull { it.environmentId == environmentId && it.path == path }
+            ?: return CoreValueResult.Success(null)
+        val cleared = row.copy(inFlight = null)
+        return when (val saved = saveNoteOutboxRow(cleared)) {
+            is CoreValueResult.Failure -> saved
+            is CoreValueResult.Success -> CoreValueResult.Success(cleared)
+        }
+    }
+
+    suspend fun revokeNotesEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone> = hostCallNotAttached()
+
+    suspend fun reinstateNotesEnvironment(
+        environmentId: String,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone?> = hostCallNotAttached()
+
+    suspend fun isNotesEnvironmentRevoked(
+        environmentId: String,
+    ): CoreValueResult<Boolean> = CoreValueResult.Success(false)
 }
 
 /** Deterministic in-memory demo implementation for preview and headless render verification only. */
@@ -72,6 +276,7 @@ class PreviewNotesHostCalls : NotesHostCalls {
     private val lock = Any()
     private val notesByEnv: MutableMap<String, MutableMap<String, NoteDocumentItem>> = mutableMapOf()
     private val outboxRows: MutableMap<Pair<String, String>, NoteOutboxRow> = linkedMapOf()
+    private val revokedEnvs: MutableMap<String, NoteRevokedEnvironmentTombstone> = linkedMapOf()
     private val startedRequests: MutableMap<String, NoteStartWorkOutcome.Started> = mutableMapOf()
     private var nextThreadIndex = 1
     private var simulatedWriteError: String? = null
@@ -274,6 +479,10 @@ class PreviewNotesHostCalls : NotesHostCalls {
     }
 
     override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(lock) {
+        val tomb = revokedEnvs[row.environmentId]
+        if (tomb != null && (tomb.active || row.localUpdatedAt <= tomb.revokedAtMs)) {
+            return CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
+        }
         outboxRows[row.environmentId to row.path] = row
         CoreValueResult.Success(Unit)
     }
@@ -284,6 +493,42 @@ class PreviewNotesHostCalls : NotesHostCalls {
     ): CoreValueResult<Unit> = synchronized(lock) {
         outboxRows.remove(environmentId to path)
         CoreValueResult.Success(Unit)
+    }
+
+    override suspend fun revokeNotesEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone> = synchronized(lock) {
+        val prev = revokedEnvs[environmentId]
+        val isActive = reason == NoteRevocationReason.WS_4401 ||
+            reason == NoteRevocationReason.ROOM_REVOKED ||
+            prev?.active == true
+        val tombstone = NoteRevokedEnvironmentTombstone(
+            environmentId = environmentId,
+            reason = reason,
+            revokedAtMs = if (prev == null) nowMs else maxOf(prev.revokedAtMs, nowMs),
+            active = isActive,
+            generation = (prev?.generation ?: 0L) + 1L,
+        )
+        revokedEnvs[environmentId] = tombstone
+        outboxRows.keys.removeAll { it.first == environmentId }
+        CoreValueResult.Success(tombstone)
+    }
+
+    override suspend fun reinstateNotesEnvironment(
+        environmentId: String,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone?> = synchronized(lock) {
+        val prev = revokedEnvs[environmentId] ?: return CoreValueResult.Success(null)
+        val updated = prev.copy(active = false)
+        revokedEnvs[environmentId] = updated
+        CoreValueResult.Success(updated)
+    }
+
+    override suspend fun isNotesEnvironmentRevoked(
+        environmentId: String,
+    ): CoreValueResult<Boolean> = synchronized(lock) {
+        CoreValueResult.Success(revokedEnvs[environmentId]?.active == true)
     }
 
     private fun seedDemoNotes() {

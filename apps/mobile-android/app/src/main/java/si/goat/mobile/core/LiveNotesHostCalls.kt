@@ -2,22 +2,52 @@ package si.goat.mobile.core
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.util.UUID
 
 /**
  * Live [NotesHostCalls] implementation over canonical GOAT 2 host RPCs (`workspace_list_entries`,
  * `workspace_read_file`, `workspace_write_file`, `workspace_asset_url`, `start_thread`,
- * `list_bot_notes`, `write_bot_notes`) with thread-safe durable note outbox persistence.
+ * `list_bot_notes`, `write_bot_notes`) backed durably by Rust `NotesStoreHandle`
+ * (`openWithShellCache`, `note_outbox`, `revoked_envs`) with zero manual Kotlin disk caches.
  */
 internal class LiveNotesHostCalls(
-    private val runtime: LiveGoatCoreClientRuntime,
-    private val outboxFile: File? = null,
+    internal val runtime: LiveGoatCoreClientRuntime,
 ) : NotesHostCalls {
 
-    private val outboxLock = Any()
-    private val outboxRows = LinkedHashMap<Pair<String, String>, NoteOutboxRow>()
-    private var outboxLoadedFromDisk = false
+    private val storeLock = Any()
+    private var rustNotesHandle: Any? = null
+    private var rustHandleResolved = false
+    private var rustOpenedFromShellCache = false
+    private var rustWriteFactory: ((String, String, String?, String, String?, List<String>, String?, Long) -> Any)? = null
+    private var rustRevocationReasonFactory: ((NoteRevocationReason) -> Any)? = null
+    private var rustShellReopenHook: (() -> Any)? = null
+    private val inFlightSnapshots = mutableMapOf<Pair<String, String>, NoteSentEdit>()
+    private val fallbackEntries = LinkedHashMap<Pair<String, String>, NoteOutboxRow>()
+    private val fallbackRevoked = LinkedHashMap<String, NoteRevokedEnvironmentTombstone>()
+
+    internal fun attachRustNotesStoreForTest(
+        rawHandle: Any,
+        writeFactory: ((
+            environmentId: String,
+            path: String,
+            title: String?,
+            body: String,
+            status: String?,
+            tags: List<String>,
+            baseRevision: String?,
+            nowMs: Long,
+        ) -> Any)? = null,
+        revocationReasonFactory: ((NoteRevocationReason) -> Any)? = null,
+        onShellReopen: (() -> Any)? = null,
+    ) = synchronized(storeLock) {
+        rustNotesHandle = rawHandle
+        rustHandleResolved = true
+        rustOpenedFromShellCache = onShellReopen != null
+        rustWriteFactory = writeFactory
+        rustRevocationReasonFactory = revocationReasonFactory
+        rustShellReopenHook = onShellReopen
+        inFlightSnapshots.clear()
+    }
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
 
@@ -269,82 +299,571 @@ internal class LiveNotesHostCalls(
         }
     }
 
-    override suspend fun loadNoteOutbox(): CoreValueResult<List<NoteOutboxRow>> = synchronized(outboxLock) {
-        ensureOutboxLoadedLocked()
-        CoreValueResult.Success(outboxRows.values.toList())
-    }
+    override suspend fun loadNoteOutbox(): CoreValueResult<List<NoteOutboxRow>> =
+        listNoteOutboxRows(environmentId = null)
 
-    override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(outboxLock) {
-        ensureOutboxLoadedLocked()
-        outboxRows[row.environmentId to row.path] = row
-        persistOutboxLocked()
-        CoreValueResult.Success(Unit)
-    }
+    override suspend fun listNoteOutboxRows(environmentId: String?): CoreValueResult<List<NoteOutboxRow>> =
+        synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked()
+            if (handle != null) {
+                return@synchronized runCatching {
+                    val raw = UniFFIReflectionSupport.invokeInstance(handle, "listNoteOutbox", environmentId) as? List<*>
+                        ?: emptyList<Any>()
+                    CoreValueResult.Success(raw.mapNotNull { it?.let(::mapFfiOutboxEntryLocked) })
+                }.getOrElse { err ->
+                    CoreValueResult.Failure(err.message ?: "Failed to list Rust note outbox.", isUnavailable = false)
+                }
+            }
+            val filtered = fallbackEntries.values
+                .filter { environmentId == null || it.environmentId == environmentId }
+                .sortedWith(compareBy({ it.localUpdatedAt }, { it.environmentId }, { it.path }))
+            CoreValueResult.Success(filtered)
+        }
 
-    override suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> = synchronized(outboxLock) {
-        ensureOutboxLoadedLocked()
-        outboxRows.remove(environmentId to path)
-        persistOutboxLocked()
-        CoreValueResult.Success(Unit)
-    }
-
-    private fun ensureOutboxLoadedLocked() {
-        if (outboxLoadedFromDisk) return
-        outboxLoadedFromDisk = true
-        val file = outboxFile ?: return
-        if (!file.exists()) return
-        runCatching {
-            val arr = JSONArray(file.readText(Charsets.UTF_8))
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                val envId = obj.optString("environmentId")
-                val path = obj.optString("path")
-                if (envId.isBlank() || path.isBlank()) continue
-                val statusStr = obj.optString("status").lowercase()
-                val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr }
-                val stateStr = obj.optString("state").uppercase()
-                val state = NoteOutboxState.entries.firstOrNull { it.name == stateStr } ?: NoteOutboxState.PENDING
-                val row = NoteOutboxRow(
-                    environmentId = envId,
+    override suspend fun enqueueNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        body: String,
+        status: NoteStatus?,
+        baseRevision: String?,
+        nowMs: Long,
+        title: String?,
+        tags: List<String>,
+    ): CoreValueResult<NoteOutboxRow> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                val write = buildFfiOutboxWrite(
+                    environmentId = environmentId,
                     path = path,
-                    body = obj.optString("body"),
-                    status = status,
-                    baseRevision = if (obj.isNull("baseRevision")) null else obj.optString("baseRevision").ifBlank { null },
-                    localUpdatedAt = obj.optLong("localUpdatedAt", 0L),
-                    state = state,
-                    current = null,
-                    inFlight = null,
+                    title = title,
+                    body = body,
+                    status = status?.wireName,
+                    tags = tags,
+                    baseRevision = baseRevision,
+                    nowMs = nowMs,
                 )
-                outboxRows[envId to path] = row
+                val entry = UniFFIReflectionSupport.invokeInstance(handle, "enqueueNoteOutbox", write)
+                    ?: error("NotesStoreHandle.enqueueNoteOutbox returned null")
+                CoreValueResult.Success(mapFfiOutboxEntryLocked(entry))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to enqueue note outbox.", isUnavailable = false)
             }
+        }
+        return rustResult ?: super.enqueueNoteOutboxRow(environmentId, path, body, status, baseRevision, nowMs, title, tags)
+    }
+
+    override suspend fun markNoteOutboxInFlight(
+        environmentId: String,
+        path: String,
+    ): CoreValueResult<NoteOutboxRow> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                val entry = UniFFIReflectionSupport.invokeInstance(handle, "markNoteOutboxInFlight", environmentId, path)
+                    ?: error("NotesStoreHandle.markNoteOutboxInFlight returned null")
+                val row = mapFfiOutboxEntryLocked(entry)
+                val snapshot = NoteSentEdit(row.body, row.status, row.baseRevision, row.localUpdatedAt)
+                inFlightSnapshots[environmentId to path] = snapshot
+                CoreValueResult.Success(row.copy(inFlight = snapshot))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to mark note outbox in-flight.", isUnavailable = false)
+            }
+        }
+        return rustResult ?: super.markNoteOutboxInFlight(environmentId, path)
+    }
+
+    override suspend fun ackNoteOutboxRow(
+        environmentId: String,
+        path: String,
+        sentUpdatedAtMs: Long,
+        newRevision: String,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                val raw = UniFFIReflectionSupport.invokeInstance(
+                    handle,
+                    "ackNoteOutbox",
+                    environmentId,
+                    path,
+                    sentUpdatedAtMs,
+                    newRevision,
+                )
+                val mapped = raw?.let(::mapFfiOutboxEntryLocked)
+                if (mapped == null || mapped.inFlight == null) {
+                    inFlightSnapshots.remove(environmentId to path)
+                }
+                CoreValueResult.Success(mapped)
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to acknowledge note outbox.", isUnavailable = false)
+            }
+        }
+        return rustResult ?: super.ackNoteOutboxRow(environmentId, path, sentUpdatedAtMs, newRevision)
+    }
+
+    override suspend fun markNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        current: NoteDocumentItem,
+    ): CoreValueResult<NoteOutboxRow> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                val remoteJson = serializeNoteDocument(current)
+                val raw = UniFFIReflectionSupport.invokeInstance(
+                    handle,
+                    "markNoteOutboxConflict",
+                    environmentId,
+                    path,
+                    remoteJson,
+                ) ?: error("NotesStoreHandle.markNoteOutboxConflict returned null")
+                inFlightSnapshots.remove(environmentId to path)
+                CoreValueResult.Success(mapFfiOutboxEntryLocked(raw).copy(current = current, inFlight = null))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to mark note conflict.", isUnavailable = false)
+            }
+        }
+        return rustResult ?: super.markNoteOutboxConflict(environmentId, path, current)
+    }
+
+    override suspend fun resolveNoteOutboxConflict(
+        environmentId: String,
+        path: String,
+        keepMine: Boolean,
+        newBaseRevision: String?,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                val raw = UniFFIReflectionSupport.invokeInstance(
+                    handle,
+                    "resolveNoteOutboxConflict",
+                    environmentId,
+                    path,
+                    keepMine,
+                    newBaseRevision,
+                )
+                inFlightSnapshots.remove(environmentId to path)
+                CoreValueResult.Success(raw?.let(::mapFfiOutboxEntryLocked))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to resolve note conflict.", isUnavailable = false)
+            }
+        }
+        return rustResult ?: super.resolveNoteOutboxConflict(environmentId, path, keepMine, newBaseRevision)
+    }
+
+    override suspend fun clearNoteOutboxInFlight(
+        environmentId: String,
+        path: String,
+    ): CoreValueResult<NoteOutboxRow?> {
+        val rustResult = synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked() ?: return@synchronized null
+            runCatching {
+                inFlightSnapshots.remove(environmentId to path)
+                val refreshedHandle = if (rustOpenedFromShellCache || rustShellReopenHook != null) {
+                    resolveRustNotesHandleLocked(forceReopen = true) ?: handle
+                } else if (UniFFIReflectionSupport.findMethod(handle.javaClass, "clearNoteOutboxInFlight", 2) != null) {
+                    UniFFIReflectionSupport.invokeInstance(handle, "clearNoteOutboxInFlight", environmentId, path)
+                    handle
+                } else {
+                    val existing = listRawOutboxEntryLocked(handle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
+                    if (existing != null && existing.inFlight != null) {
+                        UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
+                        enqueueRowOnHandleLocked(handle, existing)
+                    }
+                    handle
+                }
+                val entry = listRawOutboxEntryLocked(refreshedHandle, environmentId, path)?.let(::mapFfiOutboxEntryLocked)
+                CoreValueResult.Success(entry)
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to clear in-flight note outbox.", isUnavailable = false)
+            }
+        }
+        return rustResult ?: super.clearNoteOutboxInFlight(environmentId, path)
+    }
+
+    override suspend fun saveNoteOutboxRow(row: NoteOutboxRow): CoreValueResult<Unit> = synchronized(storeLock) {
+        val handle = resolveRustNotesHandleLocked()
+        if (handle != null) {
+            return@synchronized runCatching {
+                val existing = listRawOutboxEntryLocked(handle, row.environmentId, row.path)?.let(::mapFfiOutboxEntryLocked)
+                when {
+                    existing?.state == NoteOutboxState.CONFLICT && row.state == NoteOutboxState.PENDING -> {
+                        UniFFIReflectionSupport.invokeInstance(
+                            handle,
+                            "resolveNoteOutboxConflict",
+                            row.environmentId,
+                            row.path,
+                            true,
+                            row.baseRevision,
+                        )
+                        if (existing.body != row.body || existing.status != row.status) {
+                            enqueueRowOnHandleLocked(handle, row)
+                        }
+                        inFlightSnapshots.remove(row.environmentId to row.path)
+                    }
+                    row.state == NoteOutboxState.CONFLICT -> {
+                        if (existing == null) enqueueRowOnHandleLocked(handle, row)
+                        val remoteJson = row.current?.let(::serializeNoteDocument) ?: "{}"
+                        UniFFIReflectionSupport.invokeInstance(
+                            handle,
+                            "markNoteOutboxConflict",
+                            row.environmentId,
+                            row.path,
+                            remoteJson,
+                        )
+                        inFlightSnapshots.remove(row.environmentId to row.path)
+                    }
+                    row.inFlight != null -> {
+                        if (existing == null || existing.body != row.body || existing.status != row.status) {
+                            enqueueRowOnHandleLocked(handle, row)
+                        }
+                        if (existing?.inFlight == null) {
+                            UniFFIReflectionSupport.invokeInstance(
+                                handle,
+                                "markNoteOutboxInFlight",
+                                row.environmentId,
+                                row.path,
+                            )
+                        }
+                        inFlightSnapshots[row.environmentId to row.path] = row.inFlight
+                    }
+                    existing?.inFlight != null -> {
+                        val sentTs = inFlightSnapshots[row.environmentId to row.path]?.localUpdatedAt
+                            ?: existing.inFlight.localUpdatedAt
+                        if (!row.baseRevision.isNullOrBlank() && row.baseRevision != existing.baseRevision) {
+                            UniFFIReflectionSupport.invokeInstance(
+                                handle,
+                                "ackNoteOutbox",
+                                row.environmentId,
+                                row.path,
+                                sentTs,
+                                row.baseRevision,
+                            )
+                        } else if (rustOpenedFromShellCache || rustShellReopenHook != null) {
+                            resolveRustNotesHandleLocked(forceReopen = true)
+                        } else {
+                            UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", row.environmentId, row.path)
+                            enqueueRowOnHandleLocked(handle, row)
+                        }
+                        inFlightSnapshots.remove(row.environmentId to row.path)
+                    }
+                    else -> enqueueRowOnHandleLocked(handle, row)
+                }
+                CoreValueResult.Success(Unit)
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to persist note outbox row.", isUnavailable = false)
+            }
+        }
+        val tomb = fallbackRevoked[row.environmentId]
+        if (tomb != null && (tomb.active || row.localUpdatedAt <= tomb.revokedAtMs)) {
+            return@synchronized CoreValueResult.Failure("Environment ${row.environmentId} is revoked.", isUnavailable = false)
+        }
+        fallbackEntries[row.environmentId to row.path] = row
+        CoreValueResult.Success(Unit)
+    }
+
+    private fun enqueueRowOnHandleLocked(handle: Any, row: NoteOutboxRow) {
+        val write = buildFfiOutboxWrite(
+            environmentId = row.environmentId,
+            path = row.path,
+            title = null,
+            body = row.body,
+            status = row.status?.wireName,
+            tags = emptyList(),
+            baseRevision = row.baseRevision,
+            nowMs = row.localUpdatedAt,
+        )
+        UniFFIReflectionSupport.invokeInstance(handle, "enqueueNoteOutbox", write)
+    }
+
+    override suspend fun removeNoteOutboxRow(environmentId: String, path: String): CoreValueResult<Unit> =
+        synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked()
+            if (handle != null) {
+                return@synchronized runCatching {
+                    inFlightSnapshots.remove(environmentId to path)
+                    UniFFIReflectionSupport.invokeInstance(handle, "removeNoteOutbox", environmentId, path)
+                    CoreValueResult.Success(Unit)
+                }.getOrElse { err ->
+                    CoreValueResult.Failure(err.message ?: "Failed to remove note outbox row.", isUnavailable = false)
+                }
+            }
+            fallbackEntries.remove(environmentId to path)
+            CoreValueResult.Success(Unit)
+        }
+
+    override suspend fun revokeNotesEnvironment(
+        environmentId: String,
+        reason: NoteRevocationReason,
+        nowMs: Long,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone> = synchronized(storeLock) {
+        val handle = resolveRustNotesHandleLocked()
+        if (handle != null) {
+            return@synchronized runCatching {
+                val ffiReason = rustRevocationReasonFactory?.invoke(reason)
+                    ?: UniFFIReflectionSupport.enumConstant(
+                        "${UniFFINativeClientBridge.PKG}.FfiRevokedEnvReason",
+                        reason.ffiEnumName,
+                    )
+                val raw = UniFFIReflectionSupport.invokeInstance(
+                    handle,
+                    "revokeEnvironment",
+                    environmentId,
+                    ffiReason,
+                    nowMs,
+                ) ?: error("NotesStoreHandle.revokeEnvironment returned null")
+                inFlightSnapshots.keys.removeAll { it.first == environmentId }
+                CoreValueResult.Success(mapFfiRevokedTombstone(raw))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to revoke notes environment.", isUnavailable = false)
+            }
+        }
+        val prev = fallbackRevoked[environmentId]
+        val isActive = reason == NoteRevocationReason.WS_4401 ||
+            reason == NoteRevocationReason.ROOM_REVOKED ||
+            prev?.active == true
+        val tombstone = NoteRevokedEnvironmentTombstone(
+            environmentId = environmentId,
+            reason = reason,
+            revokedAtMs = if (prev == null) nowMs else maxOf(prev.revokedAtMs, nowMs),
+            active = isActive,
+            generation = (prev?.generation ?: 0L) + 1L,
+        )
+        fallbackRevoked[environmentId] = tombstone
+        fallbackEntries.keys.removeAll { it.first == environmentId }
+        CoreValueResult.Success(tombstone)
+    }
+
+    override suspend fun reinstateNotesEnvironment(
+        environmentId: String,
+    ): CoreValueResult<NoteRevokedEnvironmentTombstone?> = synchronized(storeLock) {
+        val handle = resolveRustNotesHandleLocked()
+        if (handle != null) {
+            return@synchronized runCatching {
+                val raw = UniFFIReflectionSupport.invokeInstance(handle, "reinstateEnvironment", environmentId)
+                CoreValueResult.Success(raw?.let(::mapFfiRevokedTombstone))
+            }.getOrElse { err ->
+                CoreValueResult.Failure(err.message ?: "Failed to reinstate notes environment.", isUnavailable = false)
+            }
+        }
+        val prev = fallbackRevoked[environmentId] ?: return@synchronized CoreValueResult.Success(null)
+        val updated = prev.copy(active = false)
+        fallbackRevoked[environmentId] = updated
+        CoreValueResult.Success(updated)
+    }
+
+    override suspend fun isNotesEnvironmentRevoked(environmentId: String): CoreValueResult<Boolean> =
+        synchronized(storeLock) {
+            val handle = resolveRustNotesHandleLocked()
+            if (handle != null) {
+                return@synchronized runCatching {
+                    val revoked = UniFFIReflectionSupport.invokeInstance(
+                        handle,
+                        "isEnvironmentRevoked",
+                        environmentId,
+                    ) as? Boolean ?: false
+                    CoreValueResult.Success(revoked)
+                }.getOrElse { err ->
+                    CoreValueResult.Failure(err.message ?: "Failed to query notes environment revocation.", isUnavailable = false)
+                }
+            }
+            CoreValueResult.Success(fallbackRevoked[environmentId]?.active == true)
+        }
+
+    private fun resolveRustNotesHandleLocked(forceReopen: Boolean = false): Any? {
+        if (!forceReopen && rustHandleResolved) return rustNotesHandle
+        if (forceReopen && rustShellReopenHook != null) {
+            rustNotesHandle = rustShellReopenHook!!.invoke()
+            rustHandleResolved = true
+            return rustNotesHandle
+        }
+        val shellCache = LiveGoatCoreClientProjections.resolveRustSubHandle(runtime.bridge, "shellCache")
+        if (shellCache != null) {
+            val opened = runCatching {
+                val handleClass = UniFFIReflectionSupport.requireClass(
+                    "${UniFFINativeClientBridge.PKG}.NotesStoreHandle",
+                )
+                LiveGoatCoreClientProjections.invokeCompanionOrStatic(
+                    handleClass,
+                    "openWithShellCache",
+                    "default",
+                    shellCache,
+                )
+            }.getOrNull()
+            if (opened != null) {
+                rustNotesHandle = opened
+                rustOpenedFromShellCache = true
+                rustHandleResolved = true
+                return opened
+            }
+        }
+        if (!forceReopen) {
+            val direct = LiveGoatCoreClientProjections.resolveRustSubHandle(runtime.bridge, "notes")
+            if (direct != null) {
+                rustNotesHandle = direct
+                rustOpenedFromShellCache = false
+                rustHandleResolved = true
+                return direct
+            }
+        }
+        rustHandleResolved = true
+        return rustNotesHandle
+    }
+
+    private fun buildFfiOutboxWrite(
+        environmentId: String,
+        path: String,
+        title: String?,
+        body: String,
+        status: String?,
+        tags: List<String>,
+        baseRevision: String?,
+        nowMs: Long,
+    ): Any {
+        rustWriteFactory?.let { factory ->
+            return factory(environmentId, path, title, body, status, tags, baseRevision, nowMs)
+        }
+        return UniFFIReflectionSupport.constructRecord(
+            UniFFIReflectionSupport.requireClass("${UniFFINativeClientBridge.PKG}.FfiNoteOutboxWrite"),
+            environmentId,
+            path,
+            title,
+            body,
+            status,
+            tags,
+            baseRevision,
+            nowMs,
+        )
+    }
+
+    private fun listRawOutboxEntryLocked(handle: Any, environmentId: String, path: String): Any? {
+        val raw = UniFFIReflectionSupport.invokeInstance(handle, "listNoteOutbox", environmentId) as? List<*>
+            ?: return null
+        return raw.firstOrNull { item ->
+            item != null &&
+                UniFFIReflectionSupport.readString(item, "environmentId") == environmentId &&
+                UniFFIReflectionSupport.readString(item, "path") == path
         }
     }
 
-    private fun persistOutboxLocked() {
-        val file = outboxFile ?: return
-        runCatching {
-            file.parentFile?.mkdirs()
-            val arr = JSONArray()
-            for (row in outboxRows.values) {
-                arr.put(
-                    JSONObject().apply {
-                        put("environmentId", row.environmentId)
-                        put("path", row.path)
-                        put("body", row.body)
-                        row.status?.let { put("status", it.wireName) }
-                        row.baseRevision?.let { put("baseRevision", it) }
-                        put("localUpdatedAt", row.localUpdatedAt)
-                        put("state", row.state.name)
-                    },
-                )
-            }
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(arr.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(arr.toString(), Charsets.UTF_8)
-                tmp.delete()
+    private fun mapFfiOutboxEntryLocked(raw: Any): NoteOutboxRow {
+        val envId = UniFFIReflectionSupport.readString(raw, "environmentId")
+        val path = UniFFIReflectionSupport.readString(raw, "path")
+        val body = UniFFIReflectionSupport.readString(raw, "body")
+        val statusStr = UniFFIReflectionSupport.readNullableString(raw, "status")?.lowercase()
+        val status = NoteStatus.entries.firstOrNull { it.wireName == statusStr }
+        val baseRevision = UniFFIReflectionSupport.readNullableString(raw, "baseRevision")
+        val localUpdatedAt = UniFFIReflectionSupport.readLong(raw, "localUpdatedAtMs", 0L)
+        val stateName = UniFFIReflectionSupport.readProperty(raw, "state")?.toString()?.uppercase()
+        val state = if (stateName == "CONFLICT") NoteOutboxState.CONFLICT else NoteOutboxState.PENDING
+        val conflictRemoteJson = UniFFIReflectionSupport.readNullableString(raw, "conflictRemoteJson")
+        val current = conflictRemoteJson?.takeIf { it.isNotBlank() }?.let { deserializeNoteDocument(path, it) }
+        val inFlightFlag = UniFFIReflectionSupport.readBoolean(raw, "inFlight", false)
+        val inFlight = if (inFlightFlag) {
+            inFlightSnapshots[envId to path] ?: NoteSentEdit(
+                body = body,
+                status = status,
+                baseRevision = baseRevision,
+                localUpdatedAt = localUpdatedAt,
+            )
+        } else {
+            null
+        }
+        return NoteOutboxRow(
+            environmentId = envId,
+            path = path,
+            body = body,
+            status = status,
+            baseRevision = baseRevision,
+            localUpdatedAt = localUpdatedAt,
+            state = state,
+            current = current,
+            inFlight = inFlight,
+        )
+    }
+
+    private fun mapFfiRevokedTombstone(raw: Any): NoteRevokedEnvironmentTombstone =
+        NoteRevokedEnvironmentTombstone(
+            environmentId = UniFFIReflectionSupport.readString(raw, "environmentId"),
+            reason = NoteRevocationReason.fromFfiName(
+                UniFFIReflectionSupport.readProperty(raw, "reason")?.toString(),
+            ),
+            revokedAtMs = UniFFIReflectionSupport.readLong(raw, "revokedAtMs", 0L),
+            active = UniFFIReflectionSupport.readBoolean(raw, "active", false),
+            generation = UniFFIReflectionSupport.readLong(raw, "generation", 0L),
+        )
+
+    private fun serializeNoteDocument(doc: NoteDocumentItem): String = JSONObject().apply {
+        put("path", doc.path)
+        doc.folder?.let { put("folder", it) }
+        put("title", doc.title)
+        put("status", doc.status.wireName)
+        put("pinned", doc.pinned)
+        put("preview", doc.preview)
+        doc.updatedBy?.let { put("updatedBy", it.wireName) }
+        put("revision", doc.revision)
+        put("updatedAt", doc.updatedAt)
+        put("size", doc.size)
+        put("body", doc.body)
+        if (doc.threads.isNotEmpty()) {
+            put(
+                "threads",
+                JSONArray().apply {
+                    for (link in doc.threads) {
+                        put(
+                            JSONObject().apply {
+                                put("threadId", link.threadId)
+                                link.host?.let { put("host", it) }
+                                link.lastResult?.let { lr ->
+                                    put(
+                                        "lastResult",
+                                        JSONObject().apply {
+                                            put("runStatus", lr.runStatus)
+                                            lr.outcome?.let { put("outcome", it) }
+                                            lr.summary?.let { put("summary", it) }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
+                },
+            )
+        }
+    }.toString()
+
+    private fun deserializeNoteDocument(path: String, rawJson: String): NoteDocumentItem? {
+        val obj = runCatching { JSONObject(rawJson) }.getOrNull() ?: return null
+        if (obj.length() == 0) return null
+        val doc = parseNoteDocument(path, rawJson)
+        val updatedBy = NoteAuthor.entries.firstOrNull {
+            it.wireName.equals(obj.optString("updatedBy"), ignoreCase = true)
+        }
+        val threadsArr = obj.optJSONArray("threads")
+        val threads = if (threadsArr == null) {
+            emptyList()
+        } else {
+            buildList(threadsArr.length()) {
+                for (i in 0 until threadsArr.length()) {
+                    val t = threadsArr.optJSONObject(i) ?: continue
+                    val tid = t.optString("threadId").trim()
+                    if (tid.isEmpty()) continue
+                    val host = if (t.isNull("host")) null else t.optString("host").takeIf { it.isNotBlank() }
+                    val lrObj = t.optJSONObject("lastResult")
+                    val lr = lrObj?.let {
+                        NoteThreadResult(
+                            runStatus = it.optString("runStatus"),
+                            outcome = if (it.isNull("outcome")) null else it.optString("outcome").takeIf { s -> s.isNotBlank() },
+                            summary = if (it.isNull("summary")) null else it.optString("summary").takeIf { s -> s.isNotBlank() },
+                        )
+                    }
+                    add(NoteThreadLink(threadId = tid, host = host, lastResult = lr))
+                }
             }
         }
+        return doc.copy(updatedBy = updatedBy, threads = threads)
     }
 
     private fun parseNotesFeed(raw: String): NotesFeedSnapshot {
