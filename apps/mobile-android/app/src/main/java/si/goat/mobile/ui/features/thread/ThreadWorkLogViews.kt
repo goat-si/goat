@@ -197,6 +197,9 @@ internal fun ThreadLineCounts(counts: ThreadFeedLineCounts) {
     }
 }
 
+/** Optional test observer invoked on each [ThreadWorkLabelLine] composition; always null in production. */
+internal var onWorkLabelLineComposeForTests: (() -> Unit)? = null
+
 /** Glyph slot plus a one-line label (RN `WorkLogIconSlot` + `WorkLogLabel`); live labels shimmer in draw phase. */
 @Composable
 internal fun ThreadWorkLabelLine(
@@ -207,6 +210,7 @@ internal fun ThreadWorkLabelLine(
     live: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    onWorkLabelLineComposeForTests?.invoke()
     val reduceMotion = rememberSystemReduceMotionEnabled()
     val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val animateShimmer = live && !reduceMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)

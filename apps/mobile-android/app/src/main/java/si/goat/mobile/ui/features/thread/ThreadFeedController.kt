@@ -102,7 +102,12 @@ class ThreadFeedController(
         if (snapshot == null) return ThreadFeedUiState(presentation = presentation, errorMessage = state.errorMessage)
         val atHistoryCap = isSnapshotAtHistoryCap(snapshot)
         val boundedSnapshot = capSnapshotHistory(snapshot)
-        val source = ThreadFeedSourceResolver.resolve(boundedSnapshot)
+        val resolvedSource = ThreadFeedSourceResolver.resolve(boundedSnapshot)
+        val source = if (resolvedSource.entries.size > MAX_THREAD_HISTORY_ITEMS) {
+            resolvedSource.copy(entries = resolvedSource.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
+        } else {
+            resolvedSource
+        }
         feedState.observeLatestRun(source.latestRun)
         val rows = feedState.rows(source)
         val approvals = snapshot.openApprovals()
@@ -304,16 +309,31 @@ private fun isSnapshotAtHistoryCap(snapshot: ThreadDetailSnapshot): Boolean =
         (snapshot.feed?.entries?.size ?: 0) >= MAX_THREAD_HISTORY_ITEMS
 
 private fun capSnapshotHistory(snapshot: ThreadDetailSnapshot): ThreadDetailSnapshot {
-    val cappedItems = if (snapshot.items.size > MAX_THREAD_HISTORY_ITEMS) {
-        snapshot.items.take(MAX_THREAD_HISTORY_ITEMS)
-    } else {
-        snapshot.items
-    }
     val feed = snapshot.feed
+    var droppedFeedMessageIds: Set<String> = emptySet()
     val cappedFeed = if (feed != null && feed.entries.size > MAX_THREAD_HISTORY_ITEMS) {
+        val dropCount = feed.entries.size - MAX_THREAD_HISTORY_ITEMS
+        val droppedIds = HashSet<String>()
+        for (idx in 0 until dropCount) {
+            val entry = feed.entries[idx]
+            if (entry is si.goat.mobile.core.ThreadFeedSourceEntry.Message) {
+                droppedIds.add(entry.message.item.id)
+            }
+        }
+        droppedFeedMessageIds = droppedIds
         feed.copy(entries = feed.entries.takeLast(MAX_THREAD_HISTORY_ITEMS))
     } else {
         feed
+    }
+    val filteredItems = if (droppedFeedMessageIds.isNotEmpty()) {
+        snapshot.items.filterNot { it.id in droppedFeedMessageIds }
+    } else {
+        snapshot.items
+    }
+    val cappedItems = if (filteredItems.size > MAX_THREAD_HISTORY_ITEMS) {
+        filteredItems.take(MAX_THREAD_HISTORY_ITEMS)
+    } else {
+        filteredItems
     }
     return if (cappedItems === snapshot.items && cappedFeed === feed) {
         snapshot

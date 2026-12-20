@@ -12,9 +12,9 @@ import androidx.compose.material.icons.automirrored.outlined.WrapText
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -65,21 +65,19 @@ fun HighlightedCodeBlock(
         )
     }
     val plainFallback = remember(code) { AnnotatedString(code) }
-    val highlighted by produceState(
-        initialValue = cachedHighlighted ?: plainFallback,
-        keys = arrayOf(code, language, colors.isDark, highlightable),
-    ) {
-        if (cachedHighlighted != null) {
-            value = cachedHighlighted
-            return@produceState
-        }
-        value = SyntaxHighlighter.highlightAsync(
+    var asyncHighlighted by remember(code, language, colors.isDark, highlightable) {
+        mutableStateOf<AnnotatedString?>(null)
+    }
+    LaunchedEffect(code, language, colors.isDark, highlightable, cachedHighlighted) {
+        if (cachedHighlighted != null) return@LaunchedEffect
+        asyncHighlighted = SyntaxHighlighter.highlightAsync(
             code = code,
             language = language,
             isDark = colors.isDark,
             enabled = highlightable,
         )
     }
+    val highlighted = cachedHighlighted ?: asyncHighlighted ?: plainFallback
     val insideSelection = LocalInsideSelectionContainer.current
 
     CodeBlockFrame(

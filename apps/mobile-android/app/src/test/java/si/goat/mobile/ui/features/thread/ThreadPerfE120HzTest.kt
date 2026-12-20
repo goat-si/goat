@@ -5,11 +5,26 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import android.view.View
+import android.view.ViewGroup
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -57,13 +72,16 @@ import si.goat.mobile.core.ThreadFeedActivity
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadFeedItemKind
 import si.goat.mobile.core.ThreadFeedLifecycle
+import si.goat.mobile.core.ThreadFeedMessage
 import si.goat.mobile.core.ThreadFeedRun
 import si.goat.mobile.core.ThreadFeedRunStatus
 import si.goat.mobile.core.ThreadFeedSource
 import si.goat.mobile.core.ThreadFeedSourceEntry
 import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.core.WorkspaceSnapshot
+import si.goat.mobile.features.richcontent.code.HighlightedCodeBlock
 import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownBlockCache
 import si.goat.mobile.features.richcontent.markdown.RichMarkdownDocument
 import si.goat.mobile.features.richcontent.markdown.StreamingRichMarkdownParser
@@ -92,6 +110,7 @@ class ThreadPerfE120HzTest {
     @After
     fun cleanup() {
         onThreadFeedListComposeForTests = null
+        onWorkLabelLineComposeForTests = null
         Dispatchers.resetMain()
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
     }
@@ -221,6 +240,62 @@ class ThreadPerfE120HzTest {
                 presentationsBefore,
                 controller.feedState.presentationCount,
             )
+
+            // P2 regression: when snapshot.feed != null has > 500 entries (activities + messages) and
+            // snapshot.items has fewer entries, merge() must NOT resurrect dropped older messages.
+            val feedEntries = mutableListOf<ThreadFeedSourceEntry>()
+            val mergedItems = mutableListOf<ThreadFeedItem>()
+            for (seq in 1..650) {
+                if (seq % 2 == 1) {
+                    val item = ThreadFeedItem(
+                        id = "fm-$seq",
+                        kind = ThreadMessageKind.ASSISTANT,
+                        authorLabel = "Assistant",
+                        body = "Feed message #$seq",
+                        timestampLabel = "10:00 AM",
+                        runId = "run-$seq",
+                        createdAtEpochMs = seq * 1_000L,
+                    )
+                    mergedItems.add(item)
+                    feedEntries.add(
+                        ThreadFeedSourceEntry.Message(
+                            ThreadFeedMessage(item = item, runId = "run-$seq", createdAt = seq * 1_000L),
+                        ),
+                    )
+                } else {
+                    feedEntries.add(
+                        ThreadFeedSourceEntry.Activity(
+                            ThreadFeedActivity(
+                                id = "fa-$seq",
+                                createdAt = seq * 1_000L,
+                                runId = "run-${seq - 1}",
+                                kind = ThreadFeedItemKind.COMMAND_EXECUTION,
+                                lifecycle = ThreadFeedLifecycle.COMPLETED,
+                                label = "cmd $seq",
+                            ),
+                        ),
+                    )
+                }
+            }
+            threadFlow.value = hugeSnapshot.copy(
+                items = mergedItems.asReversed(),
+                feed = ThreadFeedSource(entries = feedEntries),
+                hasMoreHistory = true,
+            )
+            val feedRows = controller.uiState.value.rows
+            val messageIds = feedRows.filterIsInstance<ThreadFeedRow.Message>().map { it.message.item.id }
+            assertFalse("Dropped older feed message fm-1 must not be resurrected by merge()", "fm-1" in messageIds)
+            assertTrue("Newest feed message fm-649 must be retained", "fm-649" in messageIds)
+            assertTrue("Capped feed rows must remain bounded <= $MAX_THREAD_HISTORY_ITEMS", feedRows.size <= MAX_THREAD_HISTORY_ITEMS)
+
+            // Normal < 500 thread still allows older-history pagination.
+            val smallItems = (1..20).map { i ->
+                ThreadFeedItem("small-$i", ThreadMessageKind.USER, "You", "Msg $i", "10:00 AM", createdAtEpochMs = i * 1_000L)
+            }.asReversed()
+            threadFlow.value = hugeSnapshot.copy(items = smallItems, feed = null, hasMoreHistory = true)
+            assertTrue("Threads under cap must preserve hasMoreHistory=true", controller.uiState.value.hasMoreHistory)
+            controller.loadOlderHistory()
+            assertEquals("Threads under cap must still invoke loadOlderThreadHistory", 1, loadOlderCalls.get())
         }
 
     @Test
@@ -253,10 +328,9 @@ class ThreadPerfE120HzTest {
             seenActions.add(actions)
         }
 
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val harness = ComposeTestHarness()
         try {
-            val activity = controller.get()
-            activity.setContent {
+            harness.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalGoatNavigator provides navigator) {
                         ThreadDetailScreen(
@@ -269,12 +343,12 @@ class ThreadPerfE120HzTest {
                     }
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            harness.pumpFrames(4)
             val baselineCompositions = feedCompositions.get()
             assertTrue("Expected ThreadFeedList to compose initially", baselineCompositions >= 1)
             val baselineActions = seenActions.last()
 
-            // Simulate rapid draftText typing in composer: ThreadFeedList MUST NOT recompose!
+            // Simulate rapid draftText typing in composer: composer MUST update while ThreadFeedList stays untouched!
             repeat(6) { i ->
                 draftStore.mutate(threadKey) { current ->
                     current.copy(
@@ -282,9 +356,12 @@ class ThreadPerfE120HzTest {
                         draftRevision = current.draftRevision + 1L,
                     )
                 }
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                harness.pumpFrames(2)
             }
+            assertTrue(
+                "Composer must actually recompose with updated draftText",
+                harness.collectAllText().any { it.contains("Hello world 5") },
+            )
             assertEquals(
                 "draftText keystrokes must not recompose ThreadFeedList",
                 baselineCompositions,
@@ -296,8 +373,7 @@ class ThreadPerfE120HzTest {
                 workspaceFlow.value = workspaceFlow.value.copy(
                     threads = workspaceFlow.value.threads.map { it.copy(unreadCount = i + 10) },
                 )
-                Snapshot.sendApplyNotifications()
-                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                harness.pumpFrames(2)
             }
             assertEquals(
                 "Unrelated workspace updates must not recompose ThreadFeedList",
@@ -306,7 +382,7 @@ class ThreadPerfE120HzTest {
             )
             assertSame(baselineActions, seenActions.last())
         } finally {
-            controller.pause().stop().destroy()
+            harness.dispose()
         }
     }
 
@@ -351,13 +427,23 @@ class ThreadPerfE120HzTest {
                     append("$$\n\\frac{a}{b}\n\n+ c\n$$\n\n")
                 }
                 if (idx == 15) {
-                    append("<details>\n<summary>Logs</summary>\n\nInside fold paragraph\n\n</details>\n\n")
+                    append("<details>\n<summary>Logs</summary>\n\nClose with `</details>`.\n\n<!-- </details> -->\n\nInside fold paragraph\n\n</details>\n\n")
+                }
+                if (idx == 18) {
+                    append("<details><!--\nmultiline comment\n-->\n<summary>Commented</summary>\n\nStill inside fold\n\n</details>\n\n")
+                }
+                if (idx == 20) {
+                    append("::artifact-template{artifact_kind=\"document\" display_name=\"Spec\" skill_directory=\"/skills/doc\" skill_name=\"artifact-template-doc\"}\n\n")
+                }
+                if (idx == 22 || idx == 24 || idx == 26) {
+                    append("```genui\n{\"title\":\"Card $idx\"}\n```\n\n")
                 }
             }
             append("Final active streaming tail line")
         }
 
-        val parser = StreamingRichMarkdownParser()
+        val testBudget = GenUiBudget(cards = 2, bytes = 4_096)
+        val parser = StreamingRichMarkdownParser(initialBudget = testBudget)
         val chunkCount = 80
         var naiveTotalChars = 0L
         var latestDoc = parser.update("")
@@ -368,9 +454,9 @@ class ThreadPerfE120HzTest {
             latestDoc = parser.update(prefix)
         }
 
-        val expectedBlocks = parseRichBlocks(fullStreamingMarkdown, streaming = true)
+        val expectedBlocks = parseRichBlocks(fullStreamingMarkdown, streaming = true, genUiBudget = testBudget)
         assertEquals(
-            "Streaming prefix freeze must produce identical blocks & sourceOffsets to full parseRichBlocks",
+            "Streaming prefix freeze must produce identical blocks, sourceOffsets & GenUiBudget to full parseRichBlocks",
             expectedBlocks,
             latestDoc.blocks,
         )
@@ -451,6 +537,58 @@ class ThreadPerfE120HzTest {
     }
 
     @Test
+    fun highlightedCodeBlockShowsFreshCodeImmediatelyAcrossStreamingAndFinalize() {
+        SyntaxHighlighter.clearCacheForTests()
+        val codeState = mutableStateOf("val step1 = 1")
+        val finalState = mutableStateOf(false)
+        val darkState = mutableStateOf(false)
+
+        val harness = ComposeTestHarness()
+        try {
+            harness.setContent {
+                GoatNativeTheme(darkTheme = darkState.value) {
+                    Box(Modifier.width(360.dp)) {
+                        HighlightedCodeBlock(
+                            code = codeState.value,
+                            language = "kotlin",
+                            isFinal = finalState.value,
+                        )
+                    }
+                }
+            }
+            harness.pumpFrames(2)
+            assertTrue(
+                "Initial streaming code must render immediately",
+                harness.collectAllText().any { it == "val step1 = 1" },
+            )
+
+            // Update streaming code -> must reflect fresh text on the exact composition without stale lag.
+            codeState.value = "val step2 = 2"
+            harness.pumpFrames(2)
+            assertTrue(
+                "Updated streaming code must replace previous code immediately",
+                harness.collectAllText().any { it == "val step2 = 2" },
+            )
+
+            // Finalize AND change code simultaneously (cache miss) -> must never show stale step2 text.
+            codeState.value = "val finalAnswer = 42"
+            finalState.value = true
+            harness.pumpFrames(1)
+            val textsOnFinalize = harness.collectAllText()
+            assertTrue(
+                "Finalized code block must immediately display new code while async highlighting runs",
+                textsOnFinalize.any { it == "val finalAnswer = 42" },
+            )
+            assertFalse(
+                "Finalized code block must never retain stale previous code",
+                textsOnFinalize.any { it == "val step2 = 2" },
+            )
+        } finally {
+            harness.dispose()
+        }
+    }
+
+    @Test
     fun threadWorkingRowPausesOneSecondTickerOnStopAndResumesOnStart() {
         // 1. Deterministic virtual-time verification of runWorkingTicker across 10s of ON_STOP.
         val testDispatcher = StandardTestDispatcher()
@@ -506,10 +644,9 @@ class ThreadPerfE120HzTest {
             fakeNow.addAndGet(1_000L)
         }
 
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val harness = ComposeTestHarness()
         try {
-            val activity = controller.get()
-            activity.setContent {
+            harness.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
                         Box(Modifier.width(240.dp)) {
@@ -518,16 +655,16 @@ class ThreadPerfE120HzTest {
                     }
                 }
             }
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            harness.pumpFrames(3)
             val readsWhileStarted = clockReads.get()
             assertTrue("Expected initial + STARTED ticker reads, got $readsWhileStarted", readsWhileStarted >= 2)
 
             // Transition to ON_STOP (CREATED) -> ticker pauses.
             lifecycleOwner.registry.currentState = Lifecycle.State.CREATED
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            harness.pumpFrames(3)
             val readsAfterStop = clockReads.get()
 
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+            harness.pumpFrames(3)
             assertEquals(
                 "ThreadWorkingRow must perform 0 ticks while stopped (ON_STOP)",
                 readsAfterStop,
@@ -536,13 +673,13 @@ class ThreadPerfE120HzTest {
 
             // Transition back to ON_START (STARTED) -> ticker resumes immediately.
             lifecycleOwner.registry.currentState = Lifecycle.State.STARTED
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            harness.pumpFrames(3)
             assertTrue(
                 "ThreadWorkingRow must resume ticking on ON_START",
                 clockReads.get() > readsAfterStop,
             )
         } finally {
-            controller.pause().stop().destroy()
+            harness.dispose()
         }
     }
 
@@ -604,11 +741,11 @@ class ThreadPerfE120HzTest {
             override val lifecycle: Lifecycle get() = registry
         }
         lifecycleOwner.registry.currentState = Lifecycle.State.STARTED
-        val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        val harness = ComposeTestHarness()
         try {
-            val activity = controller.get()
             val shimmerCompositions = AtomicInteger(0)
-            activity.setContent {
+            onWorkLabelLineComposeForTests = { shimmerCompositions.incrementAndGet() }
+            harness.setContent {
                 GoatNativeTheme(darkTheme = false) {
                     CompositionLocalProvider(
                         LocalGoatNavigator provides navigator,
@@ -618,7 +755,6 @@ class ThreadPerfE120HzTest {
                             RichMarkdownDocument(
                                 markdown = "# Title\n\nPara one.\n\nPara two.\n\n- Bullet A\n- Bullet B\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```kotlin\nval x = 1\n```",
                             )
-                            shimmerCompositions.incrementAndGet()
                             ThreadWorkLabelLine(
                                 glyph = ThreadWorkGlyph.THOUGHT,
                                 glyphColor = Color.Gray,
@@ -630,18 +766,77 @@ class ThreadPerfE120HzTest {
                     }
                 }
             }
+            harness.pumpFrames(1)
             val beforeFrames = shimmerCompositions.get()
             assertTrue("Expected initial composition of ThreadWorkLabelLine", beforeFrames >= 1)
-            // Step a single Choreographer task (do not call unbounded idleFor while infinite transition is active).
-            shadowOf(Looper.getMainLooper()).runOneTask()
+            // Pump 10 animation frames (160ms of shimmer): draw-phase shimmer MUST trigger 0 recompositions!
+            harness.pumpFrames(10)
             assertEquals(
-                "Draw-phase shimmer must not trigger recompositions across animation frames",
+                "Draw-phase shimmer must not trigger ThreadWorkLabelLine recompositions across animation frames",
                 beforeFrames,
                 shimmerCompositions.get(),
             )
-            // Stop lifecycle before teardown so infinite transition detaches cleanly before @After drain.
             lifecycleOwner.registry.currentState = Lifecycle.State.CREATED
+            harness.pumpFrames(1)
         } finally {
+            harness.dispose()
+        }
+    }
+
+    /** Deterministic Robolectric Compose harness with an explicit [BroadcastFrameClock] (matches InlineMathSettingTest). */
+    private class ComposeTestHarness {
+        private val controller = Robolectric.buildActivity(ComponentActivity::class.java).setup()
+        private val activity = controller.get()
+        private val frameClock = BroadcastFrameClock()
+        private val job = Job()
+        private val scope = CoroutineScope(job + Dispatchers.Unconfined + frameClock)
+        private val recomposer = Recomposer(scope.coroutineContext)
+        private var frameNanos = 0L
+
+        init {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { recomposer.runRecomposeAndApplyChanges() }
+        }
+
+        fun setContent(content: @Composable () -> Unit) {
+            activity.setContentView(
+                ComposeView(activity).apply {
+                    setParentCompositionContext(recomposer)
+                    setContent(content)
+                },
+            )
+        }
+
+        fun pumpFrames(count: Int = 1) {
+            repeat(count) {
+                Snapshot.sendApplyNotifications()
+                frameNanos += 16_000_000L
+                frameClock.sendFrame(frameNanos)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+        @OptIn(ExperimentalComposeUiApi::class)
+        fun collectAllText(): List<String> {
+            val roots = mutableListOf<ViewRootForTest>()
+            fun walk(view: View) {
+                if (view is ViewRootForTest) roots += view
+                if (view is ViewGroup) {
+                    for (i in 0 until view.childCount) walk(view.getChildAt(i))
+                }
+            }
+            walk(activity.window.decorView)
+            return roots.flatMap { owner ->
+                owner.measureAndLayoutForTest()
+                owner.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+            }.flatMap { node ->
+                node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+                    listOfNotNull(node.config.getOrNull(SemanticsProperties.EditableText)?.text)
+            }
+        }
+
+        fun dispose() {
+            recomposer.cancel()
+            job.cancel()
             controller.pause().stop().destroy()
         }
     }

@@ -138,8 +138,7 @@ internal object RichMarkdownBlockCache {
 }
 
 private val STREAM_DISPLAY_MATH_OPEN = Regex("""^ {0,3}\$\$(.*)$""")
-private val STREAM_DETAILS_OPEN_LINE = Regex("""^ {0,3}<details(?:\s|>|$)""", RegexOption.IGNORE_CASE)
-private val STREAM_DETAILS_TAG_SCAN = Regex("""<(/?)details(?:\s|>|$)""", RegexOption.IGNORE_CASE)
+private val STREAM_DETAILS_TAG_AT = Regex("""^<(/?)details(?:\s|>|/|$)""", RegexOption.IGNORE_CASE)
 
 /**
  * Append-only incremental Markdown block parser for streaming assistant replies.
@@ -274,9 +273,15 @@ private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
                 val closeIdx = line.indexOf("-->")
                 if (closeIdx >= 0) {
                     inHtmlComment = false
-                    if (detailsDepth > 0) {
-                        detailsDepth = updateDetailsDepth(line.substring(closeIdx + 3), detailsDepth)
-                    }
+                    val remainder = line.substring(closeIdx + 3)
+                    val scan = scanDetailsAndComments(
+                        line = remainder,
+                        startDepth = detailsDepth,
+                        allowBlockOpenAtZero = false,
+                    )
+                    if (scan.ambiguous) return safeEnd
+                    detailsDepth = scan.detailsDepth
+                    inHtmlComment = scan.inHtmlComment
                 }
             }
             else -> {
@@ -298,20 +303,18 @@ private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
                             inDisplayMath = true
                         }
                     } else {
-                        val openComment = line.indexOf("<!--")
-                        if (openComment >= 0) {
-                            val closeComment = line.indexOf("-->", openComment + 4)
-                            if (closeComment < 0) {
-                                inHtmlComment = true
-                            }
-                        }
-                        if (!inHtmlComment) {
-                            if (detailsDepth > 0 || STREAM_DETAILS_OPEN_LINE.containsMatchIn(line)) {
-                                detailsDepth = updateDetailsDepth(line, detailsDepth)
-                            }
-                            if (detailsDepth == 0 && line.isBlank() && nextCursor > startOffset && nextCursor < markdown.length) {
-                                safeEnd = nextCursor
-                            }
+                        val scan = scanDetailsAndComments(
+                            line = line,
+                            startDepth = detailsDepth,
+                            allowBlockOpenAtZero = true,
+                        )
+                        if (scan.ambiguous) return safeEnd
+                        detailsDepth = scan.detailsDepth
+                        inHtmlComment = scan.inHtmlComment
+                        if (!inHtmlComment && detailsDepth == 0 && line.isBlank() &&
+                            nextCursor > startOffset && nextCursor < markdown.length
+                        ) {
+                            safeEnd = nextCursor
                         }
                     }
                 }
@@ -322,16 +325,90 @@ private fun findSafeFreezeOffset(markdown: String, startOffset: Int): Int {
     return safeEnd
 }
 
-private fun updateDetailsDepth(line: String, currentDepth: Int): Int {
-    var depth = currentDepth
-    for (match in STREAM_DETAILS_TAG_SCAN.findAll(line)) {
-        if (match.groupValues[1].isEmpty()) {
-            depth += 1
-        } else if (depth > 0) {
-            depth -= 1
+private data class DetailsLineScan(
+    val detailsDepth: Int,
+    val inHtmlComment: Boolean,
+    val ambiguous: Boolean = false,
+)
+
+/**
+ * Walks [line] left-to-right honoring inline code backtick spans and `<!-- ... -->` HTML comments
+ * before matching `<details>` / `</details>` tags so comments or inline code never corrupt fold
+ * depth during streaming prefix freeze.
+ */
+private fun scanDetailsAndComments(
+    line: String,
+    startDepth: Int,
+    allowBlockOpenAtZero: Boolean,
+): DetailsLineScan {
+    if (!line.contains('<') && !line.contains('`')) {
+        return DetailsLineScan(detailsDepth = startDepth, inHtmlComment = false)
+    }
+    var depth = startDepth
+    var i = 0
+    val n = line.length
+    var leadingSpaces = 0
+    while (leadingSpaces < n && leadingSpaces < 3 && line[leadingSpaces] == ' ') {
+        leadingSpaces++
+    }
+    while (i < n) {
+        when (line[i]) {
+            '`' -> {
+                var ticks = 0
+                while (i + ticks < n && line[i + ticks] == '`') ticks++
+                val closeIdx = findClosingBackticks(line, i + ticks, ticks)
+                if (closeIdx < 0) {
+                    // Unclosed inline code span while inside or opening a fold: bail out safely.
+                    return DetailsLineScan(
+                        detailsDepth = depth,
+                        inHtmlComment = false,
+                        ambiguous = depth > 0,
+                    )
+                }
+                i = closeIdx + ticks
+            }
+            '<' -> {
+                if (line.startsWith("<!--", i)) {
+                    val closeComment = line.indexOf("-->", i + 4)
+                    if (closeComment < 0) {
+                        return DetailsLineScan(detailsDepth = depth, inHtmlComment = true)
+                    }
+                    i = closeComment + 3
+                } else {
+                    val match = STREAM_DETAILS_TAG_AT.find(line.substring(i))
+                    if (match != null) {
+                        val isClosing = match.groupValues[1].isNotEmpty()
+                        if (isClosing) {
+                            if (depth > 0) depth -= 1
+                        } else if (depth > 0 || (allowBlockOpenAtZero && i == leadingSpaces)) {
+                            depth += 1
+                        }
+                        i += match.value.length
+                    } else {
+                        i++
+                    }
+                }
+            }
+            else -> i++
         }
     }
-    return depth
+    return DetailsLineScan(detailsDepth = depth, inHtmlComment = false)
+}
+
+private fun findClosingBackticks(line: String, fromIndex: Int, tickCount: Int): Int {
+    var i = fromIndex
+    val n = line.length
+    while (i < n) {
+        if (line[i] == '`') {
+            var count = 0
+            while (i + count < n && line[i + count] == '`') count++
+            if (count == tickCount) return i
+            i += count
+        } else {
+            i++
+        }
+    }
+    return -1
 }
 
 private fun isStreamEscapedClosingDollars(trimmedEnd: String): Boolean {
