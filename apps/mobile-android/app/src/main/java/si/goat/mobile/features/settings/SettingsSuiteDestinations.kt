@@ -73,18 +73,7 @@ fun GoatDestinationRegistry.registerSettingsSuite(coreClient: GoatCoreClient) {
         val context = LocalContext.current
         val liveStreams = remember(coreClient) {
             SettingsStreamDiagnosticsSource {
-                for (thread in coreClient.workspace.value.threads.take(20)) {
-                    val env = thread.environmentId.ifBlank { "local" }
-                    val status = when {
-                        thread.isRunning -> "running"
-                        thread.isArchived -> "archived"
-                        else -> "idle"
-                    }
-                    SettingsThreadStreamDiagnosticsRegistry.record(
-                        thread.id,
-                        "thread=${thread.id} env=$env state=$status unread=${thread.unreadCount} updatedMs=${thread.updatedEpochMs}",
-                    )
-                }
+                SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(coreClient.workspace.value.threads)
                 SettingsThreadStreamDiagnosticsRegistry.lines()
             }
         }

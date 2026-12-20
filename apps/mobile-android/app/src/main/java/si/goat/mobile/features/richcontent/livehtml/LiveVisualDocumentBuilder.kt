@@ -1,36 +1,62 @@
 package si.goat.mobile.features.richcontent.livehtml
 
+import si.goat.mobile.features.richcontent.RustWave2RichContentAdapter
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentOutput
+import si.goat.mobile.features.richcontent.Wave2LiveHtmlDocumentRequest
+
 data class MobileLiveVisualShellOptions(
     val compact: Boolean = false,
 )
 
 private val CSS_VAR_NAME_REGEX = Regex("""^--[a-z0-9-]+$""")
-private val UNSAFE_CSS_VALUE_CHARS = Regex("""[;{}<>]""")
+private val CSS_URL_OR_COMMENT_REGEX = Regex("""/\*|\*/|url\(""", RegexOption.IGNORE_CASE)
 
-private fun sanitizeCssValue(value: String): String =
-    value.replace(UNSAFE_CSS_VALUE_CHARS, "")
+private fun sanitizeCssValue(value: String): String {
+    var current = buildString(value.length) {
+        for (ch in value) {
+            val code = ch.code
+            if (ch !in ";{}<>\r\n\u0000" && (code >= 0x20 || ch == '\t')) append(ch)
+        }
+    }
+    repeat(4) {
+        val next = CSS_URL_OR_COMMENT_REGEX.replace(current, "")
+        if (next == current) return current
+        current = next
+    }
+    return current
+}
 
-private fun buildInitialThemeCss(theme: GoatVizThemePayload?): String {
-    if (theme == null) return ":root{color-scheme:dark;}"
+private fun buildRootThemeCss(mode: String, tokens: Map<String, String>): String {
     val sb = StringBuilder(":root{color-scheme:")
-    sb.append(if (theme.mode == "light") "light" else "dark")
+    sb.append(if (mode == "light") "light" else "dark")
     sb.append(';')
-    for ((name, value) in theme.tokens) {
+    for ((name, value) in tokens) {
         if (CSS_VAR_NAME_REGEX.matches(name)) {
-            sb.append(name)
-            sb.append(':')
-            sb.append(sanitizeCssValue(value))
-            sb.append(';')
+            sb.append(name).append(':').append(sanitizeCssValue(value)).append(';')
         }
     }
     sb.append('}')
     return sb.toString()
 }
 
+private fun buildInitialThemeCss(theme: GoatVizThemePayload?): String =
+    if (theme == null) ":root{color-scheme:dark;}" else buildRootThemeCss(theme.mode, theme.tokens)
+
+/**
+ * Builds a CSP-hardened, sanitized LiveHTML/SVG document via Rust Wave-2
+ * `rich_build_live_html_document_json`. Fails closed (`null`) when Rust Wave-2 is unbound so
+ * callers never emit unsanitized HTML without page-world egress lockdown; Android's live-visual
+ * WebView uses [buildLiveVisualBootstrapShell] with its hardened patch runtime until Beta .7 binds.
+ */
+fun buildLiveVisualDocument(
+    fragment: String,
+    request: Wave2LiveHtmlDocumentRequest = Wave2LiveHtmlDocumentRequest(),
+): Wave2LiveHtmlDocumentOutput? =
+    RustWave2RichContentAdapter.buildLiveHtmlDocumentOrNull(fragment, request)
+
 /**
  * Builds the 1-time static bootstrap shell loaded into the WebView at `about:blank`.
  * Streaming chunks are injected via `window.__goatVizPatch(...)` without reloading.
- * Mirrors `apps/mobile/src/features/threads/LiveVisualWebView.tsx:buildLiveVisualBootstrapShell`.
  */
 fun buildLiveVisualBootstrapShell(
     bridgeSecret: String,

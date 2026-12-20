@@ -3,6 +3,7 @@ package si.goat.mobile.features.richcontent.markdown
 import si.goat.mobile.features.richcontent.genui.card.MAX_GENUI_FOLD_DEPTH
 import si.goat.mobile.features.richcontent.genui.card.NO_GENUI_BUDGET
 import si.goat.mobile.features.richcontent.genui.card.budgetAfterLiveSegments
+import si.goat.mobile.features.richcontent.genui.card.budgetedGenUiFenceOffsets
 import si.goat.mobile.features.richcontent.livehtml.GENUI_MESSAGE_BUDGET
 import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
@@ -97,7 +98,7 @@ fun parseRichBlocks(
 ): List<RichBlock> {
     if (markdown.isEmpty()) return emptyList()
     if (!markdown.contains("::artifact-template")) {
-        val budgetedOffsets = collectBudgetedGenUiOffsets(markdown, streaming, genUiBudget)
+        val budgetedOffsets = budgetedGenUiFenceOffsets(markdown, streaming, genUiBudget)
         RustRichMarkdownBridge.parseRichBlocksOrNull(
             markdown = markdown,
             baseOffset = 0,
@@ -111,73 +112,6 @@ fun parseRichBlocks(
         streaming = streaming,
         genUiBudget = genUiBudget,
     ).blocks
-}
-
-internal fun collectBudgetedGenUiOffsets(
-    markdown: String,
-    streaming: Boolean,
-    genUiBudget: GenUiBudget,
-): Set<Int> {
-    if (!markdown.contains("genui", ignoreCase = true) &&
-        !markdown.contains("interactive-card", ignoreCase = true)
-    ) {
-        return emptySet()
-    }
-    val offsets = HashSet<Int>()
-    collectBudgetedGenUiOffsetsRecursive(
-        markdown = markdown,
-        baseOffset = 0,
-        detailsDepth = 0,
-        streaming = streaming,
-        budget = genUiBudget,
-        out = offsets,
-    )
-    return offsets
-}
-
-private fun collectBudgetedGenUiOffsetsRecursive(
-    markdown: String,
-    baseOffset: Int,
-    detailsDepth: Int,
-    streaming: Boolean,
-    budget: GenUiBudget,
-    out: MutableSet<Int>,
-): GenUiBudget {
-    val detailSegments = if (detailsDepth < MAX_DETAILS_NESTING_DEPTH) {
-        splitMarkdownDetails(markdown)
-    } else {
-        listOf(MarkdownDetailsSegment.Markdown(markdown, 0))
-    }
-    var remaining = budget
-    for (segment in detailSegments) {
-        when (segment) {
-            is MarkdownDetailsSegment.Details -> {
-                val after = collectBudgetedGenUiOffsetsRecursive(
-                    markdown = segment.body,
-                    baseOffset = baseOffset + segment.bodyOffset,
-                    detailsDepth = detailsDepth + 1,
-                    streaming = streaming,
-                    budget = remaining,
-                    out = out,
-                )
-                remaining = if (detailsDepth >= MAX_GENUI_FOLD_DEPTH) NO_GENUI_BUDGET else after
-            }
-            is MarkdownDetailsSegment.Markdown -> {
-                val liveSegments = splitLiveVisualBlocks(
-                    markdown = segment.markdown,
-                    streaming = streaming,
-                    budget = remaining,
-                )
-                for (live in liveSegments) {
-                    if (live is LiveVisualBlockSegment.GenUi) {
-                        out += baseOffset + segment.sourceOffset + live.sourceOffset
-                    }
-                }
-                remaining = budgetAfterLiveSegments(remaining, liveSegments)
-            }
-        }
-    }
-    return remaining
 }
 
 private fun parseRichBlocksInternal(

@@ -1,0 +1,309 @@
+package si.goat.mobile.features.settings
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.pm.PackageManager
+import android.os.Build
+import org.json.JSONObject
+import si.goat.mobile.core.models.HostScopedThreadId
+import si.goat.mobile.core.models.WorkspaceSnapshot
+import si.goat.mobile.core.push.PhoneAlertPreferences
+import si.goat.mobile.core.rpc.LiveProjectRecord
+import si.goat.mobile.features.bots.parseBotModelSelectionJson
+import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
+import si.goat.mobile.features.settings.bot.SettingsModelChoice
+import si.goat.mobile.features.settings.diagnostics.SettingsThreadStreamDiagnosticsRegistry
+import si.goat.mobile.features.settings.notifications.SettingsAgentAlertScope
+import si.goat.mobile.features.settings.notifications.SettingsKeyboardPrefs
+import si.goat.mobile.features.settings.notifications.SettingsReturnKeyBehavior
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsProjectCheckout
+import java.util.Locale
+
+internal fun LiveSettingsSuiteService.buildSnapshotImpl(tasks: List<SettingsScheduledTask> = emptyList()): SettingsSuiteSnapshot {
+    val ws = runtime.workspaceFlow.value
+    val targetEnvId = targetEnvironmentId()
+    val hostSettings = targetEnvId?.let { runtime.frames.hostSettingsFor(it) }
+    val hostToggles = confirmedHostTogglesFor(targetEnvId, hostSettings)
+    val rustPrefs = preferencesStore.snapshot()
+    val (toggles, choices, steps) = snapshotLocalPrefs()
+    SettingsThreadStreamDiagnosticsRegistry.recordWorkspaceThreads(ws.threads)
+
+    val envs = ws.hosts.map { host ->
+        val connected = host.isOnline || runtime.isConnected(host.id)
+        val memoryReachable = runtime.frames.phoneCapabilities.value[host.id]?.supportsHostMemory
+            ?: (runtime.frames.hostSupportsCapability(host.id, "host_memory") || runtime.frames.memoryStatusFor(host.id) != null || connected)
+        SettingsEnvironment(
+            id = host.id, label = host.name, kind = SettingsEnvironmentKind.GOAT2,
+            displayUrl = host.endpointSummary.ifBlank { null }, supportsHome = true,
+            memoryReachable = memoryReachable, connected = connected, penTarget = host.id,
+            platform = cachedServerMetaByEnv[host.id]?.platform, mobileRoutineCrud = true,
+            settingsWrite = true, canOperateRoutines = true, canToggleRoutines = true, canRunRoutines = true,
+        )
+    }
+    val machines = ws.hosts.map { host ->
+        val connected = host.isOnline || runtime.isConnected(host.id)
+        val prRouting = choices[PR_ROUTING_CONTROL_PREFIX + host.id]?.let(SettingsPullRequestRouting.entries::getOrNull) ?: SettingsPullRequestRouting.OFF
+        SettingsMachine(host.id, host.name, host.isActive, connected, host.endpointSummary.ifBlank { null }, machineEnabledOverrides[host.id] ?: true, connectionState = if (connected) "connected" else "offline", pullRequestRouting = prRouting)
+    }
+    val targetConnected = targetEnvId != null && (runtime.isConnected(targetEnvId) || ws.hosts.any { it.id == targetEnvId && it.isOnline })
+    val account = cachedAccountState ?: SettingsAccountState(
+        signedIn = false, displayName = ws.activeEnvironmentName ?: "GOAT", email = "", accountId = "",
+        providerLabel = "Google", plan = SettingsAccountPlan.FREE, meshBound = false,
+        machineName = ws.activeEnvironmentName.orEmpty(), deletionPending = false,
+        activeRunsCount = ws.threads.count { it.isRunning }, statusLoaded = ws.hosts.isEmpty(),
+        statusLoading = ws.hosts.isNotEmpty() && accountStatusError == null && targetConnected,
+        statusError = if (ws.hosts.isNotEmpty()) accountStatusError ?: if (!targetConnected) "Could not reach your paired computer." else null else null,
+    )
+    val pairedCount = runtime.pairedHostIds().size.coerceAtLeast(ws.hosts.size)
+    return SettingsSuiteSnapshot(
+        environments = envs,
+        hasCloudConfig = account.signedIn || account.meshBound,
+        projectGroups = buildProjectGroups(ws),
+        hubInputs = SettingsHubInputs(pairedCount, maxOf(pairedCount, runtime.frames.fleetState.allMachines().size, ws.hosts.size)),
+        account = account,
+        devices = buildDevices(ws),
+        machines = machines,
+        hubDevices = runtime.frames.fleetState.allMachines().filterNot { it.isLocalHub }.map { SettingsHubDevice(it.nodeId, it.name, it.isOnline) },
+        appearance = SettingsAppearancePrefs(
+            colorScheme = when (rustPrefs.theme) {
+                RustThemePreference.SYSTEM -> SettingsColorScheme.SYSTEM
+                RustThemePreference.LIGHT -> SettingsColorScheme.LIGHT
+                RustThemePreference.DARK -> SettingsColorScheme.DARK
+            },
+            palette = choices[SettingsControlIds.APPEARANCE_PALETTE]?.let(SettingsThemePalette.entries::getOrNull) ?: SettingsThemePalette.GOAT,
+            useMaterialYou = toggles[SettingsControlIds.APPEARANCE_MATERIAL_YOU] ?: false,
+            syncComputerTheme = rustPrefs.syncHostTheme,
+            textSizePt = steps[SettingsControlIds.APPEARANCE_TEXT_SIZE] ?: 16,
+            renderMath = toggles[SettingsControlIds.APPEARANCE_RENDER_MATH] ?: true,
+            terminalCustomFont = toggles[SettingsControlIds.APPEARANCE_TERMINAL_CUSTOM] ?: false,
+            terminalFontPt = steps[SettingsControlIds.APPEARANCE_TERMINAL_SIZE]?.toDouble() ?: 10.5,
+            codeCustomFont = toggles[SettingsControlIds.APPEARANCE_CODE_CUSTOM] ?: false,
+            codeFontPt = steps[SettingsControlIds.APPEARANCE_CODE_SIZE] ?: 12,
+            codeWordBreak = toggles[SettingsControlIds.APPEARANCE_WORD_BREAK] ?: false,
+        ),
+        locale = SettingsLocale.entries.firstOrNull { it.code.equals(rustPrefs.locale, ignoreCase = true) } ?: SettingsLocale.SYSTEM,
+        keyboard = SettingsKeyboardPrefs(
+            returnKey = choices[SettingsControlIds.KEYBOARD_RETURN_KEY]?.let(SettingsReturnKeyBehavior.entries::getOrNull) ?: SettingsReturnKeyBehavior.SEND_MESSAGE,
+            promptSuggestions = hostToggles[SettingsControlIds.KEYBOARD_PROMPT_SUGGESTIONS] ?: hostSettings?.optBoolean("promptSuggestions", true) ?: true,
+        ),
+        notifications = buildNotificationsPrefs(targetEnvId, hostSettings),
+        decisions = syncDecisionsFromWorkspace(ws),
+        grouping = choices[SettingsControlIds.GROUPING_MODE]?.let(SettingsProjectGrouping.entries::getOrNull) ?: SettingsProjectGrouping.REPOSITORY,
+        threadBehavior = SettingsThreadBehaviorPrefs(
+            useLastProject = toggles[SettingsControlIds.THREAD_USE_LAST_PROJECT] ?: true,
+            showGoatBotThreads = toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: false,
+            resumeAfterUsageLimits = hostToggles[SettingsControlIds.THREAD_RESUME_LIMITS] ?: hostSettings?.optBoolean("autoResumeLimitedThreads", false) ?: false,
+            snoozeUntilLimitsReset = hostToggles[SettingsControlIds.THREAD_SNOOZE] ?: hostSettings?.optBoolean("snoozeLimitedThreads", false) ?: false,
+            autoSettleMerged = hostToggles[SettingsControlIds.THREAD_AUTO_SETTLE_MERGED] ?: hostSettings?.optBoolean("sidebarAutoSettleOnMerge", false) ?: false,
+            autoSettleInactive = toggles[SettingsControlIds.THREAD_AUTO_SETTLE_INACTIVE] ?: false,
+            inactiveDays = steps[SettingsControlIds.THREAD_INACTIVE_DAYS] ?: 7,
+            workingSection = toggles[SettingsControlIds.THREAD_WORKING_SECTION] ?: true,
+            toolCalls = choices[SettingsControlIds.THREAD_TOOL_CALLS]?.let(SettingsToolCallVisibility.entries::getOrNull) ?: SettingsToolCallVisibility.SHOW_ALL,
+        ),
+        followUp = choices[SettingsControlIds.FOLLOW_UP_BEHAVIOR]?.let(SettingsFollowUpBehavior.entries::getOrNull) ?: SettingsFollowUpBehavior.STEER,
+        archived = buildArchivedThreads(ws),
+        memory = cachedMemoryByEnv.values.flatten(),
+        goatBot = buildGoatBotPrefs(ws, targetEnvId, hostSettings, toggles, hostToggles),
+        channels = targetEnvId?.let { cachedChannelsByEnv[it] } ?: cachedChannelsByEnv.values.flatten(),
+        connectors = targetEnvId?.let { cachedConnectorsByEnv[it] } ?: cachedConnectorsByEnv.values.flatten(),
+        connectorApprovals = targetEnvId?.let { cachedApprovalsByEnv[it] } ?: cachedApprovalsByEnv.values.flatten(),
+        scheduledTasks = tasks,
+        providers = buildProviders(ws, targetEnvId),
+        server = SettingsServerControls(
+            defaultWorkspace = choices[SettingsControlIds.SERVER_WORKSPACE]?.let(SettingsDefaultWorkspace.entries::getOrNull) ?: SettingsDefaultWorkspace.INHERIT,
+            defaultPermissions = choices[SettingsControlIds.SERVER_PERMISSIONS]?.let(SettingsDefaultPermissions.entries::getOrNull) ?: SettingsDefaultPermissions.FULL_ACCESS,
+            automaticallyPull = toggles[SettingsControlIds.SERVER_PULL] ?: false,
+            removeAgentCredits = toggles[SettingsControlIds.SERVER_CREDITS] ?: false,
+            responseStreaming = choices[SettingsControlIds.SERVER_STREAMING]?.let(SettingsResponseStreaming.entries::getOrNull) ?: SettingsResponseStreaming.AFTER_THE_TURN,
+            keepAwake = hostToggles[SettingsControlIds.SERVER_AWAKE] ?: hostSettings?.optBoolean("keepAwakeWhileAgentsWork", false) ?: false,
+            automaticServerUpdates = hostToggles[SettingsControlIds.SERVER_UPDATES] ?: hostSettings?.optBoolean("automaticServerUpdates", false) ?: false,
+            shareUsageData = toggles[SettingsControlIds.SERVER_USAGE] ?: false,
+        ),
+        caches = buildCaches(ws),
+        about = SettingsAboutState(versionLabel = versionLabelProvider()),
+        webSessions = cachedWebSessions,
+        webSessionsPendingRevokeNotice = pendingWebSessionRevokeNotice,
+        checklist = SettingsChecklistPrefs(dismissed = toggles["onboarding.checklistDismissed"] ?: false),
+        voiceModelsByEnvironment = HashMap(cachedVoiceByEnv),
+    )
+}
+
+private fun LiveSettingsSuiteService.readOsNotificationPermission(): Pair<SettingsNotificationPermission, Boolean> {
+    val ctx = contextProvider() ?: return SettingsNotificationPermission.NOT_ASKED to true
+    val prefs = runCatching { PhoneAlertPreferences(ctx) }.getOrNull()
+    val localEnabled = prefs?.enabled ?: true
+    val osEnabled = runCatching { ctx.getSystemService(NotificationManager::class.java) }.getOrNull()?.areNotificationsEnabled() == true
+    val permGranted = if (Build.VERSION.SDK_INT >= 33) {
+        runCatching { ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED }.getOrDefault(osEnabled)
+    } else osEnabled
+    val permission = when {
+        osEnabled && permGranted -> SettingsNotificationPermission.ENABLED
+        Build.VERSION.SDK_INT >= 33 && prefs?.prompted != true -> SettingsNotificationPermission.NOT_ASKED
+        else -> SettingsNotificationPermission.DISABLED
+    }
+    return permission to localEnabled
+}
+
+private fun LiveSettingsSuiteService.buildNotificationsPrefs(targetEnvId: String?, hostSettings: JSONObject?): SettingsNotificationPrefs {
+    val (permission, localAlertsEnabled) = readOsNotificationPermission()
+    val notifObj = currentHostNotificationsJson(targetEnvId)
+    val hasConnectedHost = targetEnvId != null && (runtime.isConnected(targetEnvId) || runtime.workspaceFlow.value.hosts.any { it.id == targetEnvId && it.isOnline })
+    val quietObj = notifObj.optJSONObject("quietHours")
+    val agentScope = when (notifObj.optString("agentScope")) {
+        SettingsAgentAlertScope.OWNED_AGENTS_ONLY.wire -> SettingsAgentAlertScope.OWNED_AGENTS_ONLY
+        SettingsAgentAlertScope.ALL_AGENTS.wire -> SettingsAgentAlertScope.ALL_AGENTS
+        else -> if (hasConnectedHost) SettingsAgentAlertScope.ALL_AGENTS else null
+    }
+    val finished = when (notifObj.optString("turnCompleteMode")) {
+        "off" -> SettingsFinishedTurnAlerts.OFF
+        "long_only" -> SettingsFinishedTurnAlerts.LONG_RUNS
+        "always" -> SettingsFinishedTurnAlerts.ALWAYS
+        else -> SettingsFinishedTurnAlerts.WHEN_UNFOCUSED
+    }
+    val graceSecs = notifObj.optInt("heldEscalationSecs", 30)
+    val grace = when {
+        graceSecs <= 0 -> SettingsDesktopGrace.IMMEDIATE
+        graceSecs <= 15 -> SettingsDesktopGrace.SECONDS_15
+        graceSecs <= 30 -> SettingsDesktopGrace.SECONDS_30
+        else -> SettingsDesktopGrace.SECONDS_60
+    }
+    val confirmedBotAlerts = confirmedHostTogglesFor(targetEnvId, hostSettings)[SettingsControlIds.NOTIFICATIONS_BOT_ALERTS]
+    val botAlertsOn = confirmedBotAlerts ?: if (hostSettings?.optString("goatBotAlerts") == "off") false else localAlertsEnabled
+    return SettingsNotificationPrefs(
+        botAlertsOnDevice = botAlertsOn,
+        lockScreenHideContent = preferencesStore.snapshot().notificationPrivacy != RustNotificationPrivacyMode.FULL_PREVIEW,
+        permission = permission,
+        quietHoursEnabled = quietObj?.optBoolean("enabled", false) ?: false,
+        quietStart = quietObj?.optString("start").orEmpty().ifBlank { "22:00" },
+        quietEnd = quietObj?.optString("end").orEmpty().ifBlank { "08:00" },
+        needsYouBypassesQuietHours = notifObj.optBoolean("muteExemptNeedsYou", true),
+        onlyWhenAway = notifObj.optBoolean("phoneOnlyWhenAway", true),
+        finishedTurns = finished,
+        desktopGrace = grace,
+        agentScope = if (hasConnectedHost) agentScope else null,
+        canWriteNotifications = hasConnectedHost,
+    )
+}
+
+private fun LiveSettingsSuiteService.syncDecisionsFromWorkspace(ws: WorkspaceSnapshot): List<SettingsDecisionItem> {
+    val hostLabels = ws.hosts.associate { it.id to it.name }
+    val activeIds = HashSet<String>(ws.inboxItems.size)
+    for (item in ws.inboxItems) {
+        activeIds.add(item.id)
+        val meta = runtime.frames.inboxResolutionMeta(item.id)
+        val envId = meta?.environmentId?.takeIf { it.isNotBlank() } ?: HostScopedThreadId.parse(item.threadId).environmentId.takeIf { it.isNotBlank() }
+        knownDecisionsById[item.id] = SettingsDecisionItem(
+            id = item.id, title = item.title, state = SettingsDecisionState.OPEN,
+            roleLabel = meta?.source?.ifBlank { "decision" } ?: "decision",
+            context = item.summary.takeIf { it.isNotBlank() }, environmentId = envId,
+            hostLabel = envId?.let { hostLabels[it] } ?: item.environmentName.takeIf { it.isNotBlank() },
+            humanRequired = item.requiresAction,
+        )
+    }
+    for ((id, existing) in knownDecisionsById.entries.toList()) {
+        if (existing.state == SettingsDecisionState.OPEN && id !in activeIds) knownDecisionsById[id] = existing.copy(state = SettingsDecisionState.ANSWERED)
+    }
+    return knownDecisionsById.values.let { all -> if (lastIncludeClosedDecisions) all.toList() else all.filter { it.state == SettingsDecisionState.OPEN } }
+}
+
+private fun LiveSettingsSuiteService.buildProjectGroups(ws: WorkspaceSnapshot): List<SettingsProjectGroup> {
+    val hostsById = ws.hosts.associateBy { it.id }
+    val grouped = LinkedHashMap<String, MutableList<Pair<String, LiveProjectRecord>>>()
+    for ((envId, rec) in runtime.frames.allProjects()) grouped.getOrPut(rec.title.ifBlank { rec.id }) { mutableListOf() }.add(envId to rec)
+    return grouped.map { (key, members) ->
+        SettingsProjectGroup(
+            key = members.first().second.id, label = key,
+            archived = members.all { it.second.archived }, pinned = members.any { it.second.pinned },
+            checkouts = members.map { (envId, rec) ->
+                val host = hostsById[envId]
+                SettingsProjectCheckout(rec.id, envId, host?.name ?: envId, rec.workspaceRoot.ifBlank { "~/${rec.title}" }, host?.endpointSummary?.ifBlank { null }, host?.isOnline == true || runtime.isConnected(envId), true)
+            },
+        )
+    }
+}
+
+private fun LiveSettingsSuiteService.buildArchivedThreads(ws: WorkspaceSnapshot): List<SettingsArchivedThread> {
+    val hostLabels = ws.hosts.associate { it.id to it.name }
+    val localHubIds = runtime.pairedHostIds()
+    val metaMap = runtime.frames.threadsListMetadata.value
+    return ws.threads.filter { it.isArchived }.map { t ->
+        val envId = t.environmentId
+        val isRemote = envId.isNotBlank() && localHubIds.isNotEmpty() && envId !in localHubIds && runtime.frames.fleetState.relayHubForMachine(envId) != null
+        SettingsArchivedThread(t.id, t.title.ifBlank { "Untitled thread" }, hostLabels[envId] ?: t.environmentName.ifBlank { envId }, t.updatedEpochMs, envId, t.projectName, metaMap[t.id]?.originLabel?.takeIf { it.isNotBlank() }, metaMap[t.id]?.canOperate ?: true, isRemote)
+    }
+}
+
+private fun LiveSettingsSuiteService.buildProviders(ws: WorkspaceSnapshot, targetEnvId: String?): List<SettingsProviderAccount> {
+    val envIds = buildList { targetEnvId?.let(::add); ws.hosts.forEach { if (it.id !in this) add(it.id) } }
+    val out = LinkedHashMap<String, SettingsProviderAccount>()
+    for (envId in envIds) {
+        for ((inst, list) in runtime.frames.usageAndCatalog.availableModels(envId).groupBy { it.providerInstanceId ?: it.provider.lowercase(Locale.US) }) {
+            out.putIfAbsent(inst, SettingsProviderAccount(inst, list.first().provider, "${list.size} model(s) ready", true))
+        }
+    }
+    return out.values.toList()
+}
+
+private fun LiveSettingsSuiteService.buildDevices(ws: WorkspaceSnapshot): List<SettingsPairedDevice> {
+    val out = LinkedHashMap<String, SettingsPairedDevice>()
+    for (peer in runtime.frames.fleetState.allMachines()) {
+        if (!peer.isLocalHub) out[peer.nodeId] = SettingsPairedDevice(peer.nodeId, peer.name, "desktop", true, false, peer.nodeId in revokedDeviceIds, peer.isOnline)
+    }
+    for (host in ws.hosts) {
+        val phoneId = runtime.frames.phoneIdFor(host.id)?.takeIf { it.isNotBlank() } ?: continue
+        out.putIfAbsent(phoneId, SettingsPairedDevice(phoneId, "This phone", "android", false, true, phoneId in revokedDeviceIds, host.isOnline || runtime.isConnected(host.id)))
+    }
+    return out.values.toList()
+}
+
+private fun LiveSettingsSuiteService.buildCaches(ws: WorkspaceSnapshot): List<SettingsEnvironmentCache> {
+    val appCacheBytes = runCatching {
+        contextProvider()?.cacheDir?.takeIf { it.isDirectory }?.walkTopDown()?.filter { it.isFile }?.sumOf { it.length().coerceAtLeast(0L) } ?: 0L
+    }.getOrDefault(0L)
+    val perEnv = if (ws.hosts.isNotEmpty() && appCacheBytes > 0L) (appCacheBytes / ws.hosts.size).coerceAtLeast(1L)
+    else (ws.cacheSummary.cachedThreadsCount.toLong() * 4096L).coerceAtLeast(if (ws.threads.isNotEmpty()) 4096L else 0L)
+    return ws.hosts.map { host -> SettingsEnvironmentCache(host.id, host.name, if (host.id in clearedCacheEnvs) 0L else perEnv) }
+}
+
+private fun LiveSettingsSuiteService.buildGoatBotPrefs(
+    ws: WorkspaceSnapshot,
+    targetEnvId: String?,
+    hostSettings: JSONObject?,
+    toggles: Map<String, Boolean>,
+    hostToggles: Map<String, Boolean>,
+): SettingsGoatBotPrefs {
+    val homeEnvId = chosenHomeEnvId ?: targetEnvId ?: ws.hosts.firstOrNull { it.isOnline || runtime.isConnected(it.id) }?.id ?: ws.hosts.firstOrNull()?.id
+    val mainBotId = resolvedMainBotId(homeEnvId)
+    val rosterProfiles = homeEnvId?.let { runtime.frames.botRoster.machines.value[it]?.profiles?.values.orEmpty() }.orEmpty()
+    val mainProfile = rosterProfiles.firstOrNull { it.entry.isMain } ?: rosterProfiles.firstOrNull { it.entry.id == mainBotId }
+    val mainSummary = ws.bots.firstOrNull { it.id == mainBotId } ?: ws.bots.firstOrNull { it.isMain }
+    val parsedModel = parseBotModelSelectionJson(mainProfile?.modelJson)
+    val models = homeEnvId?.let { runtime.frames.usageAndCatalog.availableModels(it) }.orEmpty()
+    val activeModelId = parsedModel?.modelId ?: mainSummary?.defaultModelId.orEmpty()
+    val seen = HashSet<String>()
+    val members = buildList {
+        for (p in rosterProfiles) if (!p.entry.isMain && p.entry.id != mainBotId && seen.add(p.entry.id)) {
+            add(SettingsBotMember(p.entry.id, p.entry.name, false, p.entry.purpose.orEmpty(), cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, p.entry.id)] ?: false, true))
+        }
+        for (b in ws.bots) if (!b.isMain && b.id != mainBotId && seen.add(b.id)) {
+            add(SettingsBotMember(b.id, b.name, false, b.roleSummary, cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, b.id)] ?: false, true))
+        }
+    }
+    return SettingsGoatBotPrefs(
+        homeComputer = ws.hosts.firstOrNull { it.id == homeEnvId }?.name,
+        showGoatBotThreads = toggles[SettingsControlIds.GOAT_BOT_SHOW_THREADS] ?: toggles[SettingsControlIds.THREAD_SHOW_GOAT_BOT] ?: false,
+        keepMemorySeparate = cachedBotExcludeSharedMemoryByKey[botCacheKey(homeEnvId, mainBotId)] ?: toggles[SettingsControlIds.GOAT_BOT_SEPARATE_MEMORY] ?: false,
+        autoWorker = hostToggles[SettingsControlIds.GOAT_BOT_AUTO_WORKER] ?: hostSettings?.optBoolean("autoWorker", false) ?: false,
+        model = models.firstOrNull { it.id == activeModelId }?.label ?: activeModelId,
+        askBeforeSwitching = toggles[SettingsControlIds.GOAT_BOT_ASK] ?: true,
+        backupModels = cachedFallbacksByBot[botCacheKey(homeEnvId, mainBotId)].orEmpty().map { SettingsBackupModel(it.id, it.model, it.provider, true) },
+        backupLimit = 3, members = members, mainBotId = mainBotId,
+        mainBotName = mainProfile?.entry?.name ?: mainSummary?.name ?: "GOAT Bot",
+        mainBotPurpose = mainProfile?.entry?.purpose ?: mainSummary?.roleSummary.orEmpty(),
+        homeEnvironmentId = homeEnvId,
+        modelProvider = parsedModel?.instanceId ?: mainSummary?.defaultProviderInstanceId.orEmpty(),
+        modelChoices = models.map { SettingsModelChoice("${it.providerInstanceId ?: it.provider.lowercase(Locale.US)}:${it.id}", it.label, it.providerInstanceId ?: it.provider.lowercase(Locale.US)) },
+        sessionRouting = cachedBotFastRoutingByKey[botCacheKey(homeEnvId, mainBotId)] ?: true,
+    )
+}

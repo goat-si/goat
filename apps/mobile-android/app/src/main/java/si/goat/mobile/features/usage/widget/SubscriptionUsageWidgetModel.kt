@@ -1,11 +1,14 @@
 package si.goat.mobile.features.usage.widget
 
+import si.goat.mobile.features.usage.RustWave2UsageQueueAdapter
 import si.goat.mobile.features.usage.UsageEnvironmentSummary
 import si.goat.mobile.features.usage.UsageLimitAccount
 import si.goat.mobile.features.usage.UsageLimitAccountStatus
 import si.goat.mobile.features.usage.UsageLimitWindow
 import si.goat.mobile.features.usage.UsageLimitWindowKind
 import si.goat.mobile.features.usage.UsageProviderKind
+import si.goat.mobile.navigation.CompactJson
+import si.goat.mobile.navigation.CompactJson.appendQuoted
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -32,8 +35,6 @@ private const val ACCOUNT_GAP_DP = 4
 private const val MIN_ACCOUNT_WIDTH_DP = 64
 
 private val WIDGET_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
-private val SCHEME_PREFIX_REGEX = Regex("^([A-Za-z][A-Za-z0-9+.-]*)://(.*)$")
-private val TRAVERSAL_REGEX = Regex("(?i)(?:^|/)(?:\\.\\.|%2e%2e|%2e\\.|\\.%2e)(?:/|$)")
 private val HEX_COLOR_REGEX = Regex("^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
 
 data class SubscriptionUsageWidgetAccount(val name: String, val color: String? = null, val remaining: Int? = null)
@@ -219,24 +220,7 @@ fun planWidgetRender(
 fun sanitizeWidgetDeepLink(
     url: String?,
     allowedSchemes: Set<String> = DEFAULT_ALLOWED_WIDGET_SCHEMES,
-): String {
-    if (url.isNullOrEmpty() || url.trim() != url || url.contains('#')) return ""
-    if (url.any { it.code <= 0x1F || it.code == 0x7F || it.isWhitespace() }) return ""
-    val match = SCHEME_PREFIX_REGEX.matchEntire(url) ?: return ""
-    val scheme = match.groupValues[1].lowercase(Locale.US)
-    if (allowedSchemes.none { it.equals(scheme, ignoreCase = true) }) return ""
-
-    val afterScheme = match.groupValues[2]
-    val queryIdx = afterScheme.indexOf('?')
-    val routePart = if (queryIdx >= 0) afterScheme.substring(0, queryIdx) else afterScheme
-    val queryPart = if (queryIdx >= 0) afterScheme.substring(queryIdx + 1) else ""
-    if (routePart.any { it == '@' || it == '\\' || it == ':' } || TRAVERSAL_REGEX.containsMatchIn(routePart)) {
-        return ""
-    }
-    if (routePart.trimStart('/') != "settings/usage") return ""
-    if (queryPart.isNotEmpty() && queryPart != "tab=limits") return ""
-    return url
-}
+): String = RustWave2UsageQueueAdapter.sanitizeWidgetDeepLink(url, allowedSchemes)
 
 fun formatWidgetTimestamp(epochMs: Long, zoneId: ZoneId = ZoneId.systemDefault()): String =
     Instant.ofEpochMilli(epochMs).atZone(zoneId).format(WIDGET_TIME_FORMATTER)
@@ -402,7 +386,7 @@ private fun baseWidgetAccountLabel(displayName: String?, email: String?): String
 
 private object WidgetSnapshotJson {
     fun encode(s: SubscriptionUsageWidgetSnapshot): String = buildString {
-        append("{\"url\":").appendStr(s.url).append(",\"checkedAt\":").append(s.checkedAt).append(",\"providers\":")
+        append("{\"url\":").appendQuoted(s.url).append(",\"checkedAt\":").append(s.checkedAt).append(",\"providers\":")
         val providers = s.providers
         if (providers == null) {
             append("null")
@@ -410,19 +394,19 @@ private object WidgetSnapshotJson {
             append('[')
             providers.forEachIndexed { i, p ->
                 if (i > 0) append(',')
-                append("{\"name\":").appendStr(p.name).append(",\"detail\":").appendStr(p.detail)
+                append("{\"name\":").appendQuoted(p.name).append(",\"detail\":").appendQuoted(p.detail)
                     .append(",\"expiresAt\":").append(p.expiresAt).append(",\"totalWindows\":").append(p.totalWindows)
                     .append(",\"windows\":[")
                 p.windows.forEachIndexed { j, w ->
                     if (j > 0) append(',')
-                    append("{\"kind\":").appendStr(w.kind.wireName).append(",\"label\":").appendStr(w.label)
-                        .append(",\"remaining\":").append(w.remaining).append(",\"reset\":").appendStr(w.reset)
+                    append("{\"kind\":").appendQuoted(w.kind.wireName).append(",\"label\":").appendQuoted(w.label)
+                        .append(",\"remaining\":").append(w.remaining).append(",\"reset\":").appendQuoted(w.reset)
                     if (w.accounts.isNotEmpty()) {
                         append(",\"accounts\":[")
                         w.accounts.forEachIndexed { k, a ->
                             if (k > 0) append(',')
-                            append("{\"name\":").appendStr(a.name)
-                            a.color?.let { append(",\"color\":").appendStr(it) }
+                            append("{\"name\":").appendQuoted(a.name)
+                            a.color?.let { append(",\"color\":").appendQuoted(it) }
                             a.remaining?.let { append(",\"remaining\":").append(it) }
                             append('}')
                         }
@@ -436,14 +420,14 @@ private object WidgetSnapshotJson {
         }
         s.theme?.let { widgetTheme ->
             append(",\"theme\":")
-            encodeWidgetThemeJson(this, widgetTheme) { appendStr(it) }
+            encodeWidgetThemeJson(this, widgetTheme) { appendQuoted(it) }
         }
         append('}')
     }
 
     @Suppress("UNCHECKED_CAST")
     fun decode(raw: String): SubscriptionUsageWidgetSnapshot? = runCatching {
-        val root = Parser(raw).parseRoot()
+        val root = CompactJson.parseObject(raw) ?: return null
         val providers = root["providers"]?.let { value ->
             (value as List<Map<String, Any?>>).map { p ->
                 val rawWins = (p["windows"] as? List<Map<String, Any?>>).orEmpty()
@@ -466,100 +450,11 @@ private object WidgetSnapshotJson {
                 )
             }
         }
-        val theme = decodeWidgetThemeJson(root["theme"])
         SubscriptionUsageWidgetSnapshot(
             url = root["url"] as? String ?: "",
             checkedAt = (root["checkedAt"] as? Number)?.toLong() ?: 0L,
             providers = providers,
-            theme = theme,
+            theme = decodeWidgetThemeJson(root["theme"]),
         )
     }.getOrNull()
-
-    private fun StringBuilder.appendStr(value: String): StringBuilder {
-        append('"')
-        for (ch in value) {
-            when (ch) {
-                '"' -> append("\\\""); '\\' -> append("\\\\"); '\b' -> append("\\b"); '\u000C' -> append("\\f")
-                '\n' -> append("\\n"); '\r' -> append("\\r"); '\t' -> append("\\t")
-                else -> if (ch.code < 0x20) append(String.format(Locale.US, "\\u%04x", ch.code)) else append(ch)
-            }
-        }
-        return append('"')
-    }
-
-    private class Parser(private val src: String) {
-        private var pos = 0
-
-        fun parseRoot(): Map<String, Any?> {
-            skipWs()
-            return readObject().also { skipWs(); check(pos == src.length) { "Trailing tokens at $pos" } }
-        }
-
-        private fun readValue(): Any? {
-            skipWs(); check(pos < src.length) { "Unexpected EOF" }
-            return when (src[pos]) {
-                '{' -> readObject()
-                '[' -> readArray()
-                '"' -> readString()
-                't' -> { expect("true"); true }
-                'f' -> { expect("false"); false }
-                'n' -> { expect("null"); null }
-                else -> readNumber()
-            }
-        }
-
-        private fun readObject(): Map<String, Any?> {
-            expect('{'); val map = LinkedHashMap<String, Any?>(); skipWs()
-            if (pos < src.length && src[pos] == '}') { pos++; return map }
-            while (true) {
-                skipWs(); val key = readString(); skipWs(); expect(':'); map[key] = readValue(); skipWs()
-                check(pos < src.length) { "Unterminated object" }
-                when (src[pos++]) { ',' -> continue; '}' -> return map; else -> error("Expected ',' or '}'") }
-            }
-        }
-
-        private fun readArray(): List<Any?> {
-            expect('['); val list = mutableListOf<Any?>(); skipWs()
-            if (pos < src.length && src[pos] == ']') { pos++; return list }
-            while (true) {
-                list.add(readValue()); skipWs(); check(pos < src.length) { "Unterminated array" }
-                when (src[pos++]) { ',' -> continue; ']' -> return list; else -> error("Expected ',' or ']'") }
-            }
-        }
-
-        private fun readString(): String {
-            expect('"'); val sb = StringBuilder()
-            while (pos < src.length) {
-                when (val ch = src[pos++]) {
-                    '"' -> return sb.toString()
-                    '\\' -> {
-                        check(pos < src.length) { "Unterminated escape" }
-                        when (val esc = src[pos++]) {
-                            '"', '\\', '/' -> sb.append(esc)
-                            'b' -> sb.append('\b'); 'f' -> sb.append('\u000C'); 'n' -> sb.append('\n')
-                            'r' -> sb.append('\r'); 't' -> sb.append('\t')
-                            'u' -> {
-                                check(pos + 4 <= src.length) { "Short unicode escape" }
-                                sb.append(src.substring(pos, pos + 4).toInt(16).toChar()); pos += 4
-                            }
-                            else -> error("Invalid escape \\$esc")
-                        }
-                    }
-                    else -> sb.append(ch)
-                }
-            }
-            error("Unterminated string")
-        }
-
-        private fun readNumber(): Number {
-            val start = pos
-            while (pos < src.length && src[pos] in "-0123456789.eE+") pos++
-            val token = src.substring(start, pos); check(token.isNotEmpty()) { "Invalid number" }
-            return token.toLongOrNull() ?: token.toDouble()
-        }
-
-        private fun expect(c: Char) { check(pos < src.length && src[pos] == c) { "Expected '$c'" }; pos++ }
-        private fun expect(s: String) { check(src.startsWith(s, pos)) { "Expected '$s'" }; pos += s.length }
-        private fun skipWs() { while (pos < src.length && src[pos].isWhitespace()) pos++ }
-    }
 }

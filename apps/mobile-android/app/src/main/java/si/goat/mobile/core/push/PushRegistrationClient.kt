@@ -190,6 +190,7 @@ internal class LiveFcmPushController(
     )
 
     private val lock = Any()
+    private val coordinator = RustDiagnosticsAndNotificationBridge.createNotificationCoordinator()
     private val registeredTargetsByEnv = LinkedHashMap<String, RegisteredTarget>()
     private val _state = MutableStateFlow(PushRegistrationState())
     override val pushRegistrationState: StateFlow<PushRegistrationState> = _state.asStateFlow()
@@ -239,6 +240,27 @@ internal class LiveFcmPushController(
                     )
                 }
                 anySuccess = true
+                runCatching {
+                    coordinator.registerPushToken(
+                        RustRegisterPushInput(
+                            deviceId = deviceId,
+                            bundleId = BuildConfig.APPLICATION_ID,
+                            platform = RustPushPlatform.FCM,
+                            pushToken = cleanToken,
+                            apsEnvironment = null,
+                            appVersion = BuildConfig.VERSION_NAME,
+                            notificationsEnabled = true,
+                            updatedAtMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    RustDiagnosticsAndNotificationBridge.sharedDiagnostics.record(
+                        timestampMs = System.currentTimeMillis(),
+                        severity = RustDiagnosticSeverity.INFO,
+                        component = "push",
+                        message = "Registered FCM push token for environment $envId",
+                        fields = mapOf("environmentId" to envId, "fingerprint" to fingerprint.take(12)),
+                    )
+                }
             }
         }
         if (!anyPushTargetAdvertised) {
@@ -283,6 +305,7 @@ internal class LiveFcmPushController(
                     entitlement = entitlement,
                 )
             }
+            runCatching { coordinator.unregisterPushToken(target.deviceId, BuildConfig.APPLICATION_ID) }
         }
         _state.update { current ->
             val remaining = if (!environmentId.isNullOrBlank()) {

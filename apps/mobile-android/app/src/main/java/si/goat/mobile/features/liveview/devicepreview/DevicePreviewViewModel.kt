@@ -9,6 +9,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import si.goat.mobile.R
+import si.goat.mobile.features.liveview.RustLiveViewAccessMode
+import si.goat.mobile.features.liveview.RustLiveViewFrameTelemetryInput
+import si.goat.mobile.features.liveview.RustLiveViewSessionStatus
+import si.goat.mobile.features.liveview.RustLiveViewStoreAdapter
+import si.goat.mobile.features.liveview.RustLiveViewTargetKind
 import si.goat.mobile.features.liveview.overlay.Wave11FText
 
 /**
@@ -191,11 +196,28 @@ class DevicePreviewViewModel(
     private val client: DevicePreviewClient,
     private val threadId: String,
     initialDeviceKey: String? = null,
+    private val liveViewStore: RustLiveViewStoreAdapter = RustLiveViewStoreAdapter.create(),
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(
         DevicePreviewUiState(selectedKey = DevicePreviewKey.parse(initialDeviceKey)),
     )
     val uiState: StateFlow<DevicePreviewUiState> = _uiState.asStateFlow()
+    private var frameSeq = 0L
+
+    private fun toRustAccess(access: DeviceLiveAccess): RustLiveViewAccessMode = when (access) {
+        DeviceLiveAccess.OFF -> RustLiveViewAccessMode.OFF
+        DeviceLiveAccess.VIEW -> RustLiveViewAccessMode.VIEW_ONLY
+        DeviceLiveAccess.CONTROL -> RustLiveViewAccessMode.CONTROL
+    }
+
+    private fun syncStoreSession(key: DevicePreviewKey?, access: DeviceLiveAccess) {
+        val sid = key?.toString() ?: return
+        if (liveViewStore.session(sid) == null) {
+            liveViewStore.openSession(sid, RustLiveViewTargetKind.PHONE_DEVICE, key.deviceId, toRustAccess(access))
+        } else {
+            liveViewStore.setAccessMode(sid, toRustAccess(access))
+        }
+    }
 
     fun setLoadError(message: String?) {
         _uiState.update { it.copy(loadError = message?.trim()?.ifEmpty { null }) }
@@ -243,6 +265,7 @@ class DevicePreviewViewModel(
 
     fun setLiveAccess(access: DeviceLiveAccess) {
         _uiState.update { it.copy(liveAccess = access, streamGeneration = it.streamGeneration + if ((it.liveAccess == DeviceLiveAccess.OFF) != (access == DeviceLiveAccess.OFF)) 1 else 0).failClosed() }
+        syncStoreSession(_uiState.value.selectedKey, access)
     }
 
     fun setFocused(focused: Boolean) {
@@ -256,8 +279,13 @@ class DevicePreviewViewModel(
     fun onFrame(bytes: ByteArray, width: Int, height: Int) = onFrame(_uiState.value.selectedKey, _uiState.value.streamGeneration, bytes, width, height)
 
     fun onFrame(key: DevicePreviewKey?, generation: Long, bytes: ByteArray, width: Int, height: Int) {
+        var acceptedAccess: DeviceLiveAccess? = null
         _uiState.update { state ->
-            if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) return@update state
+            if (!state.isStreamMounted || key != state.selectedKey || generation != state.streamGeneration) {
+                acceptedAccess = null
+                return@update state
+            }
+            acceptedAccess = state.liveAccess
             state.copy(
                 frame = bytes.copyOf(),
                 frameWidth = width,
@@ -265,6 +293,15 @@ class DevicePreviewViewModel(
                 inputConnected = true,
                 consecutiveErrors = 0,
                 errorMessage = null,
+            )
+        }
+        val access = acceptedAccess ?: return
+        syncStoreSession(key, access)
+        key?.toString()?.let { sid ->
+            liveViewStore.setSessionStatus(sid, RustLiveViewSessionStatus.STREAMING)
+            liveViewStore.ingestFrameTelemetry(
+                sid,
+                RustLiveViewFrameTelemetryInput(width, height, width, height, ++frameSeq, System.currentTimeMillis(), false),
             )
         }
     }

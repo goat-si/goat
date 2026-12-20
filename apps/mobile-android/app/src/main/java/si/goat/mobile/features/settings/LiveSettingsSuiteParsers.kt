@@ -1,0 +1,515 @@
+package si.goat.mobile.features.settings
+
+import org.json.JSONArray
+import org.json.JSONObject
+import si.goat.mobile.core.rpc.LiveGoatCoreClientProjections
+import si.goat.mobile.features.settings.bot.SettingsChannelStatus
+import si.goat.mobile.features.settings.bot.SettingsConnectorApprovalKind
+import si.goat.mobile.features.settings.pages.SettingsVoiceEnvironmentState
+import si.goat.mobile.features.settings.pages.SettingsVoiceModel
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskUpsertRequest
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterValue
+import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
+import java.util.Locale
+import java.util.UUID
+
+internal data class BotFallbackEntry(
+    val id: String,
+    val model: String,
+    val provider: String,
+    val fromProvider: String? = null,
+    val consentedAt: String? = null,
+)
+
+internal inline fun <T> JSONArray?.mapObjects(transform: (JSONObject) -> T?): List<T> {
+    if (this == null || length() == 0) return emptyList()
+    return buildList(length()) {
+        for (i in 0 until length()) {
+            val obj = optJSONObject(i) ?: continue
+            transform(obj)?.let(::add)
+        }
+    }
+}
+
+internal fun JSONArray?.toNonBlankStrings(): List<String> {
+    if (this == null || length() == 0) return emptyList()
+    return buildList(length()) {
+        for (i in 0 until length()) optString(i).takeIf { it.isNotBlank() }?.let(::add)
+    }
+}
+
+internal fun JSONObject.optNonBlank(vararg keys: String): String =
+    keys.firstNotNullOfOrNull { k -> optString(k).takeIf { it.isNotBlank() } }.orEmpty()
+
+internal fun JSONObject.optNullableString(key: String): String? =
+    if (isNull(key)) null else optString(key).trim().ifBlank { null }
+
+internal object LiveSettingsSuiteParsers {
+    fun isAppEventSchedule(obj: JSONObject): Boolean =
+        obj.optJSONObject("schedule")?.optString("type")?.equals("app_event", ignoreCase = true) == true
+
+    fun isAbsoluteWorkspacePath(path: String): Boolean =
+        path.startsWith("/") || (path.length >= 3 && path[0].isLetter() && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))
+
+    fun normalizeNotificationPolicy(raw: String?): String? = when (raw?.trim()) {
+        "all_runs", "failed_runs_only", "important_updates" -> raw.trim()
+        else -> null
+    }
+
+    fun encodeSchedule(schedule: ScheduledTaskSchedule): JSONObject = when (schedule) {
+        is ScheduledTaskSchedule.FixedTime -> JSONObject().apply {
+            put("type", "fixed_time")
+            put("timeOfDay", schedule.timeOfDay)
+            schedule.weekdays?.takeIf { it.isNotEmpty() }?.let { put("weekdays", JSONArray(it)) }
+        }
+        is ScheduledTaskSchedule.Interval -> JSONObject()
+            .put("type", "interval")
+            .put("everyMs", schedule.everyMs.coerceAtLeast(60_000L))
+        is ScheduledTaskSchedule.Webhook -> JSONObject().apply {
+            put("type", "webhook")
+            schedule.signature?.let { sig ->
+                val header = sig.header.trim()
+                if (header.isNotEmpty()) {
+                    put(
+                        "signature",
+                        JSONObject().put("header", header).apply {
+                            sig.encoding.trim().takeIf { it.isNotEmpty() }?.let { put("encoding", it) }
+                            sig.prefix.takeIf { it.isNotEmpty() }?.let { put("prefix", it) }
+                        },
+                    )
+                }
+            }
+            schedule.maxDeliveryAgeMinutes?.let { put("maxDeliveryAgeMinutes", it) }
+            val replay = schedule.replayKey?.trim()?.takeIf { it.isNotEmpty() }
+            val coalesce = schedule.coalesceKey?.trim()?.takeIf { it.isNotEmpty() }
+            val window = schedule.coalesceWindowSeconds
+            if (replay != null || coalesce != null || window != null) {
+                put(
+                    "dedupe",
+                    JSONObject().apply {
+                        replay?.let { put("replayKey", it) }
+                        coalesce?.let { put("coalesceKey", it) }
+                        window?.let { put("coalesceWindowSeconds", it) }
+                    },
+                )
+            }
+            schedule.filters?.let { filters ->
+                put(
+                    "filters",
+                    JSONArray().apply {
+                        for (filter in filters) {
+                            put(
+                                JSONObject().put("path", filter.path).put("op", filter.op.id).apply {
+                                    when (filter) {
+                                        is WebhookFilterValue.Exists -> Unit
+                                        is WebhookFilterValue.Text -> put("value", filter.value)
+                                        is WebhookFilterValue.InList -> put("value", JSONArray(filter.values))
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    fun parseSchedule(obj: JSONObject?, fallback: ScheduledTaskSchedule?): ScheduledTaskSchedule {
+        if (obj == null) return fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+        return when (obj.optString("type").lowercase(Locale.US)) {
+            "interval" -> ScheduledTaskSchedule.Interval(obj.optLong("everyMs", 3_600_000L).coerceAtLeast(60_000L))
+            "fixed_time" -> {
+                val daysArr = obj.optJSONArray("weekdays")
+                val weekdays = if (daysArr != null && daysArr.length() > 0) {
+                    List(daysArr.length()) { daysArr.optInt(it) }
+                } else null
+                ScheduledTaskSchedule.FixedTime(obj.optString("timeOfDay").ifBlank { "09:00" }, weekdays)
+            }
+            "webhook" -> {
+                val sig = obj.optJSONObject("signature")?.let {
+                    WebhookSignatureConfig(it.optString("header"), it.optString("encoding").ifBlank { "hex" }, it.optString("prefix"))
+                }
+                val dedupe = obj.optJSONObject("dedupe")
+                val filters = obj.optJSONArray("filters").mapObjects { f ->
+                    val path = f.optString("path").ifBlank { return@mapObjects null }
+                    when (f.optString("op")) {
+                        "exists" -> WebhookFilterValue.Exists(path)
+                        "in" -> WebhookFilterValue.InList(path, (f.optJSONArray("value") ?: f.optJSONArray("values")).toNonBlankStrings())
+                        "not_equals", "notEquals" -> WebhookFilterValue.Text(path, WebhookFilterOp.NOT_EQUALS, f.optString("value"))
+                        "starts_with", "startsWith" -> WebhookFilterValue.Text(path, WebhookFilterOp.STARTS_WITH, f.optString("value"))
+                        else -> WebhookFilterValue.Text(path, WebhookFilterOp.EQUALS, f.optString("value"))
+                    }
+                }.ifEmpty { null }
+                ScheduledTaskSchedule.Webhook(
+                    signature = sig,
+                    maxDeliveryAgeMinutes = if (obj.has("maxDeliveryAgeMinutes") && !obj.isNull("maxDeliveryAgeMinutes")) obj.optInt("maxDeliveryAgeMinutes") else null,
+                    replayKey = dedupe?.optNullableString("replayKey"),
+                    coalesceKey = dedupe?.optNullableString("coalesceKey"),
+                    coalesceWindowSeconds = dedupe?.takeIf { it.has("coalesceWindowSeconds") && !it.isNull("coalesceWindowSeconds") }?.optInt("coalesceWindowSeconds"),
+                    filters = filters,
+                )
+            }
+            else -> fallback ?: ScheduledTaskSchedule.FixedTime("09:00", listOf(1, 2, 3, 4, 5))
+        }
+    }
+
+    fun parseScheduledTaskRecord(
+        environmentId: String,
+        obj: JSONObject,
+        fallback: ScheduledTaskUpsertRequest? = null,
+    ): ScheduledTaskRecord = ScheduledTaskRecord(
+        id = obj.optNonBlank("scheduledTaskId", "id").ifBlank { fallback?.id ?: "task-${UUID.randomUUID()}" },
+        environmentId = environmentId,
+        title = obj.optString("title").ifBlank { fallback?.title.orEmpty() },
+        prompt = obj.optString("prompt").ifBlank { fallback?.prompt.orEmpty() },
+        enabled = obj.optBoolean("enabled", fallback?.enabled ?: true),
+        schedule = parseSchedule(obj.optJSONObject("schedule"), fallback?.schedule),
+        projectId = obj.optString("projectId").ifBlank { fallback?.projectId.orEmpty() },
+        threadId = obj.optString("boundThreadId").ifBlank { fallback?.threadId },
+        webhookUrl = obj.optNullableString("webhookUrl"),
+    )
+
+    fun parseBotFallbackEntries(arr: JSONArray?): List<BotFallbackEntry> = arr.mapObjects { obj ->
+        val sel = obj.optJSONObject("selection") ?: return@mapObjects null
+        val provider = sel.optString("instanceId").ifBlank { return@mapObjects null }
+        val model = sel.optString("model").ifBlank { return@mapObjects null }
+        val consent = obj.optJSONObject("consent")
+        BotFallbackEntry(
+            id = "$provider:$model",
+            model = model,
+            provider = provider,
+            fromProvider = consent?.optNullableString("fromProvider"),
+            consentedAt = consent?.optNullableString("consentedAt"),
+        )
+    }
+
+    fun encodeApprovedFallbacks(entries: List<BotFallbackEntry>, nowMs: Long): JSONArray = JSONArray().apply {
+        for (fb in entries) {
+            val selection = JSONObject().put("instanceId", fb.provider).put("model", fb.model)
+            val obj = JSONObject().put("selection", selection)
+            if (!fb.fromProvider.isNullOrBlank()) {
+                obj.put(
+                    "consent",
+                    JSONObject()
+                        .put("fromProvider", fb.fromProvider)
+                        .put("selection", JSONObject().put("instanceId", fb.provider).put("model", fb.model))
+                        .put("consentedAt", fb.consentedAt ?: LiveGoatCoreClientProjections.formatRfc3339Utc(nowMs))
+                        .put("scope", "bot_fallback"),
+                )
+            }
+            put(obj)
+        }
+    }
+
+    fun parseAccountStatus(root: JSONObject, hostLabel: String, runningThreadsCount: Int): SettingsAccountState {
+        val rawStatus = root.optString("status").lowercase(Locale.US)
+        val deletionPending = root.optBoolean("deletionPending", false) || rawStatus == "deleting"
+        val acct = if (!deletionPending) root.optJSONObject("account") else null
+        val early = root.optJSONObject("earlyAccess")
+        val plan = when (early?.optString("tier").orEmpty().lowercase(Locale.US)) {
+            "ultra" -> SettingsAccountPlan.ULTRA
+            "pro" -> SettingsAccountPlan.PRO
+            "waitlist" -> SettingsAccountPlan.WAITLIST
+            else -> SettingsAccountPlan.FREE
+        }
+        val signedIn = !deletionPending && (root.optBoolean("authenticated", acct != null) || rawStatus == "signed_in")
+        val statusError = if (rawStatus == "error") {
+            root.optNonBlank("error", "message").ifBlank { "Could not load account status." }
+        } else null
+        return SettingsAccountState(
+            signedIn = signedIn,
+            displayName = acct?.optNonBlank("displayName", "email").orEmpty().ifBlank { "GOAT" },
+            email = acct?.optString("email").orEmpty(),
+            accountId = acct?.optString("accountId").orEmpty(),
+            providerLabel = acct?.optString("provider").orEmpty().ifBlank { "Google" },
+            plan = plan,
+            meshBound = root.optBoolean("meshBound", false),
+            machineName = hostLabel,
+            deletionPending = deletionPending,
+            activeRunsCount = root.optInt("activeRunsCount", runningThreadsCount),
+            statusLoaded = rawStatus != "error",
+            statusError = statusError,
+            pendingDeletionEmail = root.optNullableString("pendingDeletionEmail"),
+            pendingDeletionAccountId = root.optNullableString("pendingDeletionAccountId"),
+            deletionHold = root.optBoolean("deletionHold", false),
+            hasEarlyAccess = early?.optBoolean("relayAllowed", true) ?: true,
+        )
+    }
+
+    fun parseWebSessions(root: JSONObject): List<SettingsWebSession> = root.optJSONArray("sessions").mapObjects { s ->
+        val sid = s.optString("sessionId").ifBlank { return@mapObjects null }
+        val connected = s.optBoolean("connected", true)
+        SettingsWebSession(
+            sessionId = sid,
+            origin = s.optString("origin").ifBlank { "Web" },
+            browserLabel = s.optNullableString("browserLabel"),
+            ipRegion = s.optNullableString("ipRegion"),
+            connected = connected,
+            remainingLabel = if (connected) "Active" else "Idle",
+        )
+    }
+
+    fun parseDeletionSteps(arr: JSONArray?): List<SettingsDeletionStep> = arr.mapObjects { obj ->
+        SettingsDeletionStep(obj.optString("step"), obj.optString("status"), obj.optNullableString("detail"))
+    }
+
+    fun parseChannelsResponse(raw: String): List<SettingsChannel>? {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val arr = (root.optJSONObject("botChannel") ?: root).optJSONArray("connections") ?: return null
+        return arr.mapObjects { c ->
+            val platform = when (c.optString("platform").lowercase(Locale.US)) {
+                "slack" -> SettingsChannelPlatform.SLACK
+                "discord" -> SettingsChannelPlatform.DISCORD
+                "telegram" -> SettingsChannelPlatform.TELEGRAM
+                else -> return@mapObjects null
+            }
+            val status = when (c.optString("status").lowercase(Locale.US)) {
+                "connected" -> SettingsChannelStatus.CONNECTED
+                "connecting" -> SettingsChannelStatus.CONNECTING
+                "reconnecting" -> SettingsChannelStatus.RECONNECTING
+                "error" -> SettingsChannelStatus.ERROR
+                else -> SettingsChannelStatus.DISABLED
+            }
+            SettingsChannel(
+                platform = platform,
+                connected = status == SettingsChannelStatus.CONNECTED,
+                workspaceLabel = c.optNonBlank("displayName", "workspaceName", "botHandle", "label"),
+                connectionId = c.optNonBlank("connectionId", "id").ifBlank { platform.name.lowercase(Locale.US) },
+                status = status,
+                lastError = c.optNullableString("lastError"),
+            )
+        }
+    }
+
+    fun parseConnectorAccess(raw: String?, enabled: Boolean): SettingsConnectorAccess = when (raw?.trim()?.lowercase(Locale.US)) {
+        "off" -> SettingsConnectorAccess.OFF
+        "read", "read_only" -> SettingsConnectorAccess.READ
+        "read_write", "readwrite" -> SettingsConnectorAccess.READ_WRITE
+        else -> if (enabled) SettingsConnectorAccess.READ else SettingsConnectorAccess.OFF
+    }
+
+    fun parseConnectorsSnapshot(
+        root: JSONObject,
+        botAccessByConnectorId: Map<String, SettingsConnectorAccess> = emptyMap(),
+    ): Triple<List<SettingsConnector>, List<SettingsConnectorApproval>, Map<String, String>> {
+        val surfaceHashes = LinkedHashMap<String, String>()
+        val connectors = root.optJSONArray("connectors").mapObjects { c ->
+            val id = c.optNonBlank("id", "name").ifBlank { return@mapObjects null }
+            val enabled = c.optBoolean("enabled", true)
+            val status = when (c.optNonBlank("onboardingState", "status").lowercase(Locale.US)) {
+                "pending_approval" -> SettingsConnectorStatus.PENDING_APPROVAL
+                "needs_auth", "needs_sign_in", "auth_in_progress" -> SettingsConnectorStatus.NEEDS_SIGN_IN
+                "needs_reconsent" -> SettingsConnectorStatus.NEEDS_RECONSENT
+                "connected" -> SettingsConnectorStatus.CONNECTED
+                "active" -> SettingsConnectorStatus.ACTIVE
+                "disabled" -> SettingsConnectorStatus.DISABLED
+                else -> if (enabled) SettingsConnectorStatus.CONNECTED else SettingsConnectorStatus.DISABLED
+            }
+            c.optNullableString("surfaceHash")?.let { surfaceHashes[id] = it }
+            val spec = c.optJSONObject("spec")
+            val oauthSupported = spec?.optBoolean("oauth_supported", false) == true ||
+                spec?.optBoolean("oauthSupported", false) == true || c.optBoolean("oauthSupported", false)
+            val explicitAccess = c.optNullableString("access")
+            val access = when {
+                explicitAccess != null -> parseConnectorAccess(explicitAccess, enabled)
+                id in botAccessByConnectorId -> botAccessByConnectorId.getValue(id)
+                else -> parseConnectorAccess(null, enabled)
+            }
+            SettingsConnector(
+                id = id,
+                name = c.optNonBlank("displayName", "name").ifBlank { id },
+                status = status,
+                access = access,
+                enabled = enabled,
+                healthDetail = c.optNullableString("healthDetail"),
+                oauthSupported = oauthSupported,
+            )
+        }
+        val approvals = (root.optJSONArray("pendingApprovals") ?: root.optJSONArray("approvals")).mapObjects { a ->
+            val id = a.optNonBlank("approvalId", "id").ifBlank { return@mapObjects null }
+            val connectorId = a.optString("connectorId")
+            val kind = if (a.optString("kind").equals("draft_to_send", ignoreCase = true)) {
+                SettingsConnectorApprovalKind.DRAFT_TO_SEND
+            } else SettingsConnectorApprovalKind.INSTALL
+            val origin = a.optJSONObject("origin")
+            val allowedDomains = a.optJSONArray("allowedDomains").toNonBlankStrings().ifEmpty {
+                listOfNotNull(a.optNullableString("recipientOrTarget"))
+            }
+            SettingsConnectorApproval(
+                id = id,
+                name = a.optNonBlank("displayName", "toolName", "name").ifBlank { connectorId.ifBlank { id } },
+                kind = kind,
+                approvalHash = a.optString("approvalHash"),
+                connectorId = connectorId,
+                originBotName = origin?.optNullableString("botName"),
+                originRole = origin?.optNullableString("role"),
+                originThreadId = origin?.optNullableString("threadId"),
+                fromLabel = a.optString("fromLabel"),
+                to = a.optJSONArray("to").toNonBlankStrings(),
+                cc = a.optJSONArray("cc").toNonBlankStrings(),
+                bcc = a.optJSONArray("bcc").toNonBlankStrings(),
+                attachmentNames = a.optJSONArray("attachmentNames").toNonBlankStrings(),
+                subject = a.optNonBlank("subject", "reason"),
+                bodyPreview = a.optNonBlank("bodyPreview", "argumentsPreview"),
+                serverUrl = a.optNullableString("serverUrl"),
+                command = a.optNullableString("command"),
+                allowedDomains = allowedDomains,
+                scopes = a.optJSONArray("scopes").toNonBlankStrings(),
+                readToolCount = a.optJSONArray("readTools")?.length() ?: 0,
+                writeToolCount = a.optJSONArray("writeTools")?.length() ?: 0,
+                externalSendToolCount = a.optJSONArray("externalSendTools")?.length() ?: 0,
+            )
+        }
+        return Triple(connectors, approvals, surfaceHashes)
+    }
+
+    fun parseVoiceCatalog(environmentId: String, raw: String): SettingsVoiceEnvironmentState {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return SettingsVoiceEnvironmentState(environmentId = environmentId)
+        val selectedId = root.optNullableString("selectedModelId")
+        val models = root.optJSONArray("models").mapObjects { m ->
+            val id = m.optString("id").ifBlank { return@mapObjects null }
+            SettingsVoiceModel(
+                id = id,
+                name = m.optString("name").ifBlank { id },
+                description = m.optString("description"),
+                sizeBytes = m.optLong("sizeBytes", m.optLong("size", 0L)),
+                installed = m.optBoolean("installed", false),
+                selected = m.optBoolean("selected", id == selectedId),
+                linkedFrom = m.optNullableString("linkedFrom"),
+            )
+        }
+        return SettingsVoiceEnvironmentState(
+            environmentId = environmentId,
+            models = models,
+            supportsModelLinking = root.optBoolean("supportsModelLinking", false),
+            canManage = true,
+            canReadFiles = true,
+        )
+    }
+
+    fun extractHttpError(raw: String, fallback: String): String {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        fun clean(key: String): String? = obj?.optNullableString(key)?.takeUnless {
+            it.startsWith("Device request failed (HTTP ", ignoreCase = true) ||
+                it.contains("does not expose device previews", ignoreCase = true)
+        }
+        return clean("message") ?: clean("error") ?: fallback
+    }
+
+    fun parseWebhookDeliveries(raw: String): List<WebhookDeliveryRecord> {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("webhookDeliveries")
+            ?: root.optJSONArray("deliveries")
+            ?: root.optJSONObject("webhookDeliveries")?.optJSONArray("deliveries")
+        return arr.mapObjects { d ->
+            val id = d.optNonBlank("id", "deliveryId").ifBlank { return@mapObjects null }
+            WebhookDeliveryRecord(
+                deliveryId = id,
+                status = d.optNonBlank("outcome", "status").ifBlank { "unknown" },
+                receivedAt = d.optNullableString("receivedAt"),
+                error = d.optNullableString("error"),
+                payloadPreview = d.optNullableString("body") ?: d.optNullableString("payloadPreview"),
+            )
+        }
+    }
+
+    fun parseAppEventCatalog(raw: String): List<AppEventCatalogEntry> {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("appEventCatalog") ?: root.optJSONArray("events") ?: root.optJSONArray("catalog")
+        return arr.mapObjects { e ->
+            val id = e.optNonBlank("connectionId", "id", "eventId").ifBlank { return@mapObjects null }
+            AppEventCatalogEntry(
+                id = id,
+                label = e.optNonBlank("label", "name").ifBlank { id },
+                description = e.optNullableString("unavailableReason") ?: e.optNullableString("description") ?: e.optNullableString("provider"),
+            )
+        }
+    }
+
+    fun parseAppEventAttempts(raw: String): List<AppEventAttemptRecord> {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("appEventAttempts") ?: root.optJSONArray("attempts")
+        return arr.mapObjects { parseAppEventAttempt(it) }
+    }
+
+    fun parseAppEventAttempt(root: JSONObject): AppEventAttemptRecord {
+        val obj = root.optJSONObject("appEventAttempt") ?: root
+        val outcome = obj.optNullableString("outcome") ?: obj.optNullableString("status")
+        val matched = if (outcome != null) {
+            outcome.equals("started", ignoreCase = true) || outcome.equals("joined", ignoreCase = true)
+        } else obj.optBoolean("matched", false)
+        return AppEventAttemptRecord(
+            attemptId = obj.optNonBlank("id", "attemptId").ifBlank { "attempt" },
+            matched = matched,
+            status = outcome,
+            createdAt = obj.optNullableString("receivedAt") ?: obj.optNullableString("createdAt"),
+        )
+    }
+
+    fun parseComputerUseApps(threadId: String, raw: String): ComputerUseAppsResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val payload = root.optJSONObject("computerUseApps") ?: root
+        val apps = payload.optJSONArray("apps").mapObjects { a ->
+            val name = a.optNonBlank("app", "name").ifBlank { return@mapObjects null }
+            ComputerUseAppRecord(name, a.optNullableString("bundleId"))
+        }
+        return ComputerUseAppsResult(payload.optString("threadId").ifBlank { threadId }, apps)
+    }
+
+    fun parseComputerUsePermissions(raw: String): ComputerUsePermissionsResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val p = root.optJSONObject("computerUsePermissions") ?: root.optJSONObject("permissions") ?: root
+        return ComputerUsePermissionsResult(
+            platform = p.optString("platform").ifBlank { "unknown" },
+            state = p.optString("state").ifBlank { "unknown" },
+            accessibility = p.optNullableString("accessibility"),
+            screenRecording = p.optNullableString("screenRecording"),
+            nextStep = p.optNullableString("nextStep"),
+            checkedAt = if (p.has("checkedAt") && !p.isNull("checkedAt")) p.optLong("checkedAt") else null,
+        )
+    }
+
+    fun parseComputerUseControlState(raw: String, defaultStopped: Boolean): ComputerUseControlStateResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val obj = root.optJSONObject("computerUseState") ?: root
+        return ComputerUseControlStateResult(
+            emergencyStopped = obj.optBoolean("emergencyStopped", defaultStopped),
+            reason = obj.optNullableString("reason"),
+            stoppedAt = if (obj.has("stoppedAt") && !obj.isNull("stoppedAt")) obj.optLong("stoppedAt") else null,
+        )
+    }
+
+    fun parseGlobalSkills(raw: String): GlobalSkillsInventoryResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val payload = root.optJSONObject("globalSkills") ?: root
+        val skills = payload.optJSONArray("skills").mapObjects { s ->
+            val name = s.optString("name").ifBlank { return@mapObjects null }
+            val builtIn = s.optString("scope").equals("builtin", ignoreCase = true) || s.optBoolean("builtIn", false)
+            GlobalSkillEntry(name, s.optNullableString("description"), s.optNullableString("path"), builtIn)
+        }
+        return GlobalSkillsInventoryResult(skills)
+    }
+
+    fun parseBotNotesWrite(raw: String): BotNotesWriteResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val obj = root.optJSONObject("notes") ?: root
+        return BotNotesWriteResult(
+            revision = obj.optNullableString("revision"),
+            noteCount = obj.optJSONArray("notes")?.length() ?: obj.optInt("noteCount", 0),
+            truncated = obj.optBoolean("truncated", false),
+        )
+    }
+
+    fun parseAppearanceResult(raw: String): AppearanceSettingsResult {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: JSONObject()
+        val payload = root.optJSONObject("appearance") ?: root
+        return AppearanceSettingsResult(
+            theme = payload.optNullableString("themeId") ?: payload.optNullableString("theme"),
+            colorScheme = payload.optNullableString("themeMode") ?: payload.optNullableString("colorScheme"),
+            raw = payload,
+        )
+    }
+}
