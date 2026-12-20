@@ -105,6 +105,17 @@ fn is_policy_authoritative(issue: Option<&HostSettingsReadIssue>) -> bool {
 }
 
 impl Providers {
+    /// Attach the host's live interactive UI eligibility policy to every registered built-in
+    /// engine factory so CLI `ui_request` prompts only open on eligible owner threads.
+    pub fn set_interactive_ui_policy(
+        &self,
+        policy: Arc<dyn goat2_engine_api::InteractiveUiPolicy>,
+    ) {
+        for factory in self.factories.values() {
+            factory.set_interactive_ui_policy(Arc::clone(&policy));
+        }
+    }
+
     /// Attach the host's [`SettingsStore`] once during host startup so `allowedModelProviders` is
     /// enforced dynamically on every engine start and provider selection.
     pub fn attach_settings_store(&self, store: Arc<SettingsStore>) {

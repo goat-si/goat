@@ -23,6 +23,8 @@ mod mcp_telemetry_tests;
 #[cfg(all(test, unix))]
 mod mcp_terminal_tests;
 #[cfg(test)]
+mod media_only_turn_tests;
+#[cfg(test)]
 mod pen2_cross_thread_tests;
 #[cfg(test)]
 mod pen2_cross_thread_wait_tests;

@@ -639,7 +639,10 @@ impl McpSurface {
                         })),
                         LogEvent::ChildStarted(ChildStarted {
                             child_thread_id: child.id.clone(),
-                            task: args.text.clone(),
+                            task: goat2_host_kit::media_turn::effective_turn_summary(
+                                &args.text,
+                                &attachments,
+                            ),
                             by_item_id,
                         }),
                     ],

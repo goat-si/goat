@@ -589,6 +589,113 @@ internal class LiveGoatCoreClientActions(
     suspend fun dismissUserInput(threadId: String, requestId: String): CoreActionResult =
         resolveThreadRequest(threadId, LiveRequestWire.dismiss(runtime.resolveScopedThreadId(threadId).threadId, requestId))
 
+    suspend fun createThread(title: String?, botId: String?): Pair<CoreActionResult, String?> {
+        val params = JSONObject().apply {
+            put("kind", if (!botId.isNullOrBlank()) "bot" else "user")
+            if (!title.isNullOrBlank()) put("title", title.trim())
+            if (!botId.isNullOrBlank()) put("botId", botId)
+        }
+        return when (val res = runtime.performCanonicalRpc(null, LiveGoatCoreClient.METHOD_START_THREAD, params, UUID.randomUUID().toString())) {
+            is CoreValueResult.Failure -> CoreActionResult.Unavailable(res.message) to null
+            is CoreValueResult.Success -> {
+                val createdId = runCatching { JSONObject(res.value).optString("threadId", "") }.getOrDefault("")
+                val scopedId = createdId.takeIf { it.isNotEmpty() }?.let { HostScopedThreadId.format(runtime.activeEnvironmentId, it) }
+                CoreActionResult.Accepted to scopedId
+            }
+        }
+    }
+
+    suspend fun toggleThreadPin(threadId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        val pinned = workspaceFlow.value.threads.firstOrNull { it.id == scoped.compositeId }?.isPinned == true
+        val method = if (pinned) LiveGoatCoreClient.METHOD_UNPIN_THREAD else LiveGoatCoreClient.METHOD_PIN_THREAD
+        return rpcToAction(scoped.environmentId.ifBlank { null }, method, JSONObject().put("threadId", scoped.threadId))
+    }
+
+    suspend fun setThreadArchived(threadId: String, archived: Boolean): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        return rpcToAction(
+            scoped.environmentId.ifBlank { null },
+            LiveGoatCoreClient.METHOD_ARCHIVE_THREAD,
+            JSONObject().put("threadId", scoped.threadId).put("archived", archived),
+        )
+    }
+
+    suspend fun loadMoreThreads(): CoreActionResult {
+        val attached = runtime.resolveAttachedSocket(null)
+            ?: return CoreActionResult.Unavailable("No paired host is connected.")
+        if (!runtime.loadNextCardPage(environmentId = null, projectKey = null)) runtime.paintHotShellFromCache()
+        return if (attached.socketId.isNotBlank()) CoreActionResult.Accepted else CoreActionResult.Unavailable("Host is not connected.")
+    }
+
+    suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult {
+        val scoped = workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
+        val rawThreadId = scoped?.threadId?.takeIf { it.isNotEmpty() } ?: itemId
+        val snoozedUntil = LiveGoatCoreClientProjections.parseRfc3339Ms(durationLabel)?.let {
+            LiveGoatCoreClientProjections.formatRfc3339Utc(it)
+        } ?: LiveGoatCoreClientProjections.formatRfc3339Utc(
+            clockMs() + LiveGoatCoreClientProjections.parseSnoozeDurationMs(durationLabel),
+        )
+        return rpcToAction(
+            scoped?.environmentId?.ifBlank { null },
+            LiveGoatCoreClient.METHOD_SNOOZE_THREAD,
+            JSONObject().put("threadId", rawThreadId).put("snoozedUntil", snoozedUntil),
+        )
+    }
+
+    suspend fun unsnoozeInboxItem(itemId: String): CoreActionResult {
+        val scoped = workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
+        return rpcToAction(
+            scoped?.environmentId?.ifBlank { null },
+            LiveGoatCoreClient.METHOD_UNSNOOZE_THREAD,
+            JSONObject().put("threadId", scoped?.threadId?.takeIf { it.isNotEmpty() } ?: itemId),
+        )
+    }
+
+    suspend fun markInboxItemRead(itemId: String): CoreActionResult {
+        val scoped = workspaceFlow.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
+        val rawThreadId = scoped?.threadId?.takeIf { it.isNotEmpty() } ?: itemId
+        val seqKey = scoped?.compositeId ?: HostScopedThreadId.format(runtime.activeEnvironmentId, rawThreadId)
+        return rpcToAction(
+            scoped?.environmentId?.ifBlank { null },
+            LiveGoatCoreClient.METHOD_MARK_READ,
+            JSONObject().put("threadId", rawThreadId).put("seq", runtime.latestSeqForThread(seqKey)),
+        )
+    }
+
+    suspend fun markAllInboxRead(): CoreActionResult {
+        workspaceFlow.value.inboxItems.filter { !it.isRead }.forEach { markInboxItemRead(it.id) }
+        return CoreActionResult.Accepted
+    }
+
+    suspend fun stopThreadRun(threadId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        return rpcToAction(scoped.environmentId.ifBlank { null }, LiveGoatCoreClient.METHOD_STOP_THREAD, JSONObject().put("threadId", scoped.threadId))
+    }
+
+    suspend fun retryOutboxItem(threadId: String, outboxId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        bridge.retryOutboxEntry(outboxId, clockMs())
+        runtime.refreshOutboxSnapshots()
+        val route = runtime.resolveRouteTarget(scoped.environmentId.ifBlank { null })
+        val transportEnv = route?.transportEnvironmentId ?: scoped.environmentId.ifBlank { null }
+        val attached = runtime.resolveAttachedSocket(transportEnv)
+            ?: return CoreActionResult.QueuedOffline(outboxId, "Queued for retry once host reconnects.")
+        return runtime.dispatchReadyOutbox(attached, targetClientRequestId = null, targetEntryId = outboxId)
+    }
+
+    suspend fun cancelOutboxItem(threadId: String, outboxId: String): CoreActionResult {
+        val scoped = runtime.resolveScopedThreadId(threadId)
+        bridge.cancelOutboxEntry(outboxId, clockMs())
+        runtime.refreshOutboxSnapshots()
+        val envId = scoped.environmentId.ifBlank { runtime.activeEnvironmentId.orEmpty() }
+        if (runtime.isConnected(envId)) {
+            val params = JSONObject().put("threadId", scoped.threadId).put("inputId", outboxId)
+            runtime.performRoutedRpc(envId, LiveGoatCoreClient.METHOD_CANCEL_QUEUED, params, UUID.randomUUID().toString())
+        }
+        return CoreActionResult.Accepted
+    }
+
     private fun updateThreadItems(scopedCompositeId: String, transform: (ThreadFeedItem) -> ThreadFeedItem) {
         threadFlows[scopedCompositeId]?.update { current ->
             current?.copy(items = current.items.map(transform))

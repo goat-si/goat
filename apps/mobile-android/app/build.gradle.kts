@@ -49,10 +49,23 @@ val standaloneBindingsFile = configuredBindingsDir?.let {
     File(it, "expo/modules/goatpenrs/core/goat_client_core.kt")
 }
 val hasStandaloneUniFfiBindings = standaloneBindingsFile?.isFile == true
-val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
-    standaloneBindingsFile!!.useLines { lines ->
-        lines.any { it.contains("open class SettingsSuiteStoreHandle") }
+fun hasWave2AndWave3UniFfiExports(file: File?): Boolean {
+    if (file == null || !file.isFile) return false
+    var hasSettings = false
+    var hasMediaStudio = false
+    var hasDiskCache = false
+    file.useLines { lines ->
+        for (line in lines) {
+            if (!hasSettings && line.contains("open class SettingsSuiteStoreHandle")) hasSettings = true
+            if (!hasMediaStudio && line.contains("open class MediaStudioStoreHandle")) hasMediaStudio = true
+            if (!hasDiskCache && line.contains("open class PenMediaDiskCache")) hasDiskCache = true
+            if (hasSettings && hasMediaStudio && hasDiskCache) return@useLines
+        }
     }
+    return hasSettings && hasMediaStudio && hasDiskCache
+}
+val hasWave2StandaloneUniFfiBindings = hasStandaloneUniFfiBindings &&
+    hasWave2AndWave3UniFfiExports(standaloneBindingsFile)
 
 // Emulator + physical device ABI matrix: `x86_64` is required for the `goat-dev` Android
 // emulator alongside `arm64-v8a` for physical devices.
@@ -125,9 +138,7 @@ android {
     } else {
         null
     }
-    val hasWave2SharedUniFfiBindings = sharedPenCoreBindingsFile?.useLines { lines ->
-        lines.any { it.contains("open class SettingsSuiteStoreHandle") }
-    } == true
+    val hasWave2SharedUniFfiBindings = hasWave2AndWave3UniFfiExports(sharedPenCoreBindingsFile)
     val useDirectUniFfiBindings = if (hasSharedPenCoreModule) {
         hasWave2SharedUniFfiBindings
     } else {

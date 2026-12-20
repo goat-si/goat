@@ -391,6 +391,7 @@ async fn zero_window_macos_fallback_and_liveness_and_reattach_recovery() {
                 pending_file_chooser: None,
                 screenshot_scale: None,
                 op_lock: Arc::new(tokio::sync::Mutex::new(())),
+                paint_state: Default::default(),
                 changed: Arc::new(Notify::new()),
                 load_fired: true,
             },

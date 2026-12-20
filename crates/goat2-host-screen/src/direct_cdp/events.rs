@@ -532,6 +532,7 @@ fn on_frame_navigated(browser: &Arc<Browser>, session: Option<&str>, params: &Va
         entry.pierced_closed_nodes.clear();
         entry.pending_file_chooser = None;
         entry.screenshot_scale = None;
+        entry.paint_state.mark_unpainted();
     }
     entry.changed.notify_waiters();
 }
@@ -549,12 +550,19 @@ fn on_lifecycle(browser: &Arc<Browser>, session: Option<&str>, method: &str, par
             ("Page.frameStartedLoading", _) => {
                 entry.nav_phase = "loading";
                 entry.load_fired = false;
+                entry.paint_state.mark_unpainted();
             }
             ("Page.frameStoppedLoading", _)
             | ("Page.loadEventFired", _)
             | ("Page.lifecycleEvent", Some("load")) => {
                 entry.nav_phase = "loaded";
                 entry.load_fired = true;
+            }
+            (
+                "Page.lifecycleEvent",
+                Some("firstPaint" | "firstContentfulPaint" | "firstMeaningfulPaint"),
+            ) => {
+                entry.paint_state.mark_painted();
             }
             _ => return,
         }

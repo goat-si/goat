@@ -237,7 +237,11 @@
         "webhookSignature": { "type": ["string", "null"] },
         "webhookSignatureSecretRef": { "type": ["string", "null"] },
         "gateScript": { "type": ["string", "null"] },
-        "gateTimeoutMs": { "type": ["integer", "null"] }
+        "gateTimeoutMs": { "type": ["integer", "null"] },
+        "webhookAuth": { "type": ["string", "null"] },
+        "captureMode": { "type": ["boolean", "null"] },
+        "timing": { "type": ["object", "null"] },
+        "webhookRouting": { "type": ["object", "null"] }
       },
       "required": [
         "scheduledTaskId",
@@ -249,7 +253,8 @@
         "schedule",
         "nextRunAt",
         "lastRunStatus"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -264,19 +269,6 @@
           },
           "notificationPolicy": "important_updates",
           "clientRequestId": "sched-ci-morning-1"
-        }
-      },
-      {
-        "title": "Create an hourly interval health check",
-        "args": {
-          "title": "Hourly CI health check",
-          "prompt": "Check build status and summarize any regressions.",
-          "schedule": {
-            "type": "interval",
-            "everyMs": 3600000
-          },
-          "bindToCurrentThread": false,
-          "clientRequestId": "sched-hourly-health-1"
         }
       }
     ]
@@ -318,7 +310,8 @@
           "items": { "type": "object" }
         }
       },
-      "required": ["tasks"]
+      "required": ["tasks"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -350,7 +343,7 @@
     },
     "summary": "Update a scheduled task",
     "description": "Update a scheduled task, pause it with enabled=false, or change its schedule, prompt, or thread binding. Omitted top-level fields stay unchanged. Retry with the same clientRequestId.",
-    "guide": "Pass scheduledTaskId from schedule.list. Omit top-level fields to keep stored values. Set enabled=false to pause without deleting. Set bindToCurrentThread=true to bind to this thread, or false to unbind (when unbinding an important_updates task, explicitly set notificationPolicy to all_runs or failed_runs_only). Updating prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's effective runtime mode. freshSession:true keeps runs in one thread, each later run in a new provider session. A webhook schedule keeps its stored signature scheme and secret unless signature changes; changing the scheme needs the secret again (signature.secretRef). Webhook schedules cannot be changed with host. mcp_event and thread_event: filter:null clears the filter and omitting filter keeps it. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer of the mesh changes a task on that machine in any project (a worker member is refused, not_authorized); changing what or when it runs is refused (not_allowed) when the task runs above this thread's runtime mode, and bindToCurrentThread cannot be true. A machine running an older GOAT 2 answers remote_outdated and is not touched; if the answer is lost, the outcome is unknown_outcome: read schedule.list with host before trying again.",
+    "guide": "Pass scheduledTaskId from schedule.list; omit top-level fields to keep stored values. enabled=false pauses without deleting. bindToCurrentThread=true binds here; false unbinds (with important_updates, also set notificationPolicy to all_runs or failed_runs_only). Changing prompt, schedule, binding, or re-enabling requires caller runtime mode >= the task's mode. freshSession:true reuses one thread with a fresh session per run. Webhook schedules keep stored signature/secret unless signature changes (changing scheme requires signature.secretRef); not supported with host. mcp_event/thread_event: filter:null clears filter; omitting keeps it. Pass clientRequestId for idempotent retries; reconcile with schedule.list. With host, a full peer updates a task on that machine (workers: not_authorized; above caller mode: not_allowed; bindToCurrentThread cannot be true). Older GOAT 2 answers remote_outdated untouched; lost reply is unknown_outcome (check schedule.list with host before retrying).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -583,7 +576,11 @@
         "webhookSignature": { "type": ["string", "null"] },
         "webhookSignatureSecretRef": { "type": ["string", "null"] },
         "gateScript": { "type": ["string", "null"] },
-        "gateTimeoutMs": { "type": ["integer", "null"] }
+        "gateTimeoutMs": { "type": ["integer", "null"] },
+        "webhookAuth": { "type": ["string", "null"] },
+        "captureMode": { "type": ["boolean", "null"] },
+        "timing": { "type": ["object", "null"] },
+        "webhookRouting": { "type": ["object", "null"] }
       },
       "required": [
         "scheduledTaskId",
@@ -595,7 +592,8 @@
         "schedule",
         "nextRunAt",
         "lastRunStatus"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -645,7 +643,8 @@
         "scheduledTaskId": { "type": "string" },
         "deleted": { "type": "boolean" }
       },
-      "required": ["scheduledTaskId", "deleted"]
+      "required": ["scheduledTaskId", "deleted"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -697,6 +696,7 @@
       "type": "object",
       "properties": {
         "taskId": { "type": "string" },
+        "firingId": { "type": "string" },
         "threadId": { "type": ["string", "null"] },
         "link": { "type": ["string", "null"] },
         "lastRunStatus": {
@@ -708,7 +708,8 @@
         "runCount": { "type": "integer" },
         "nextRunAt": { "type": ["string", "null"] }
       },
-      "required": ["taskId", "threadId", "lastRunStatus", "runCount", "nextRunAt"]
+      "required": ["taskId", "threadId", "lastRunStatus", "runCount", "nextRunAt"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -780,11 +781,13 @@
               "signatureVerified",
               "missingFields",
               "error"
-            ]
+            ],
+            "additionalProperties": false
           }
         }
       },
-      "required": ["deliveries"]
+      "required": ["deliveries"],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -853,7 +856,8 @@
               "allowGoals",
               "quotas",
               "refusals"
-            ]
+            ],
+            "additionalProperties": false
           }
         },
         "cooldowns": { "type": "array" },
@@ -866,7 +870,8 @@
         "hosts",
         "cooldowns",
         "decisions"
-      ]
+      ],
+      "additionalProperties": false
     },
     "examples": [
       {
@@ -1037,7 +1042,7 @@
                   "exists"
                 ]
               },
-              "value": {},
+              "value": { "type": ["string", "number", "boolean", "array", "object", "null"] },
               "passed": {
                 "type": "boolean"
               }

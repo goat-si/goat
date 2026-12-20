@@ -572,9 +572,20 @@ pub fn rewind_input_text(
     new_text: Option<&str>,
     attachments: &[goat2_contracts::ChatAttachment],
 ) -> Option<String> {
+    rewind_input_text_with_context(new_text, attachments, false)
+}
+
+/// Resolves whether a rewind request carries a new user input (non-blank text, attachment, or
+/// composer context record) to append atomically.
+pub fn rewind_input_text_with_context(
+    new_text: Option<&str>,
+    attachments: &[goat2_contracts::ChatAttachment],
+    has_context_records: bool,
+) -> Option<String> {
+    let has_extra = !attachments.is_empty() || has_context_records;
     match new_text {
-        Some(t) if !t.trim().is_empty() || !attachments.is_empty() => Some(t.to_owned()),
-        None if !attachments.is_empty() => Some(String::new()),
+        Some(t) if !t.trim().is_empty() || has_extra => Some(t.to_owned()),
+        None if has_extra => Some(String::new()),
         _ => None,
     }
 }
@@ -582,7 +593,11 @@ pub fn rewind_input_text(
 /// Validates that any `InputAccepted` line produced by `req` fits within the store's 64 KiB line
 /// limit BEFORE session retirement or workspace file restoration (matches `actor/accept.rs`).
 pub fn validate_rewind_request_input_size(req: &RewindBranchReq) -> Result<(), &'static str> {
-    let Some(text) = rewind_input_text(req.new_text.as_deref(), &req.attachments) else {
+    let Some(text) = rewind_input_text_with_context(
+        req.new_text.as_deref(),
+        &req.attachments,
+        !req.context_records.is_empty(),
+    ) else {
         return Ok(());
     };
     let ev = LogEvent::InputAccepted(goat2_contracts::InputAccepted {
@@ -695,7 +710,12 @@ pub fn build_rewind_events(
             restored_checkpoint_turn: req.restore_checkpoint_turn,
         },
     ))];
-    let input_id = rewind_input_text(req.new_text.as_deref(), &req.attachments).map(|text| {
+    let input_id = rewind_input_text_with_context(
+        req.new_text.as_deref(),
+        &req.attachments,
+        !req.context_records.is_empty(),
+    )
+    .map(|text| {
         let id = new_input_id();
         events.push(LogEvent::InputAccepted(goat2_contracts::InputAccepted {
             input_id: id.clone(),

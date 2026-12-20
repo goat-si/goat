@@ -1,6 +1,7 @@
 //! Actor methods: Accepting new input: message policy, durable acceptance and the capability ceiling.
 
 use super::*;
+use goat2_host_kit::media_turn::input_summary;
 use goat2_host_ports::bot::hub_files;
 
 impl Actor {
@@ -258,10 +259,7 @@ impl Actor {
                     *title_started.borrow_mut() = None;
                     if let (Some(_), Some((request_id, now))) = (&title_jobs, &title_request)
                         && let Some(change) = crate::thread_actions::title::initial_title_request(
-                            card,
-                            &accepted.text,
-                            request_id,
-                            now,
+                            card, accepted, request_id, now,
                         )
                     {
                         *title_started.borrow_mut() = change
@@ -307,7 +305,7 @@ impl Actor {
                 &self.id,
                 request_id,
                 start_title,
-                accepted.text.clone(),
+                input_summary(accepted),
                 start_seq,
             );
         }
@@ -715,7 +713,7 @@ impl Actor {
                             })),
                             LogEvent::ChildStarted(goat2_contracts::ChildStarted {
                                 child_thread_id: self.id.clone(),
-                                task: accepted.text.clone(),
+                                task: input_summary(&accepted),
                                 by_item_id: ItemId::new(format!(
                                     "human:{}:{}",
                                     self.id, accepted.input_id
