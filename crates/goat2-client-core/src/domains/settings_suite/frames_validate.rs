@@ -21,7 +21,7 @@ pub(super) fn is_plain_line(s: &str) -> bool {
 }
 
 fn is_ecmascript_ws(c: char) -> bool {
-    c.is_whitespace() || c == '\u{feff}'
+    c != '\u{0085}' && (c.is_whitespace() || c == '\u{feff}')
 }
 
 pub(super) fn validate_client_frame_id(
@@ -49,10 +49,10 @@ pub(super) fn validate_entity_id(
     value: &str,
 ) -> Result<String, SettingsSuiteDomainError> {
     let utf16 = value.encode_utf16().count();
-    if utf16 == 0 || utf16 > MAX_TASK_OR_ENTITY_ID_UTF16 {
+    if utf16 == 0 || utf16 > MAX_TASK_OR_ENTITY_ID_UTF16 || value.trim().is_empty() {
         return Err(SettingsSuiteDomainError::invalid(
             field,
-            format!("must be 1..={MAX_TASK_OR_ENTITY_ID_UTF16} UTF-16 code units"),
+            format!("must be 1..={MAX_TASK_OR_ENTITY_ID_UTF16} non-blank UTF-16 code units"),
         ));
     }
     if !is_plain_line(value) {

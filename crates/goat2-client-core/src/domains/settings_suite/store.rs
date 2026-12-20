@@ -9,9 +9,12 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::domains::settings_suite::hydrators::{
+    hydrate_mcp_servers, hydrate_provider_accounts, hydrate_scheduled_tasks, hydrate_skills,
+    hydrate_webhooks,
+};
+use crate::domains::settings_suite::hydrators_secondary::{
     hydrate_app_events, hydrate_appearance, hydrate_bot_notes, hydrate_computer_use,
-    hydrate_fleet_update, hydrate_mcp_servers, hydrate_proactive, hydrate_provider_accounts,
-    hydrate_scheduled_tasks, hydrate_skills, hydrate_webhooks,
+    hydrate_fleet_update, hydrate_proactive,
 };
 use crate::domains::settings_suite::notifications::merge_notification_patch;
 use crate::domains::settings_suite::types::{

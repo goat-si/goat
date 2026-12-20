@@ -7,12 +7,15 @@
 pub mod frames;
 mod frames_validate;
 mod hydrators;
+mod hydrators_secondary;
 mod notifications;
 pub mod store;
 pub mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_regressions;
 
 pub use frames::{
     BuiltClientFrame, build_computer_use_permissions_frame, build_fleet_update_check_frame,

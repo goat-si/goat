@@ -4,6 +4,8 @@
 //! constraints and emits canonical camelCase JSON with `skip_serializing_if = "Option::is_none"`
 //! so closed / `present_nonnull` host deserializers accept every produced frame without drift.
 
+use std::fmt;
+
 use serde::Serialize;
 
 use crate::domains::settings_suite::frames_validate::{
@@ -18,13 +20,28 @@ use crate::domains::settings_suite::types::{
 };
 
 /// Built and validated `ClientFrame` wire payload with envelope metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct BuiltClientFrame {
     pub schema_version: i32,
     pub frame_type: &'static str,
     pub req_id: String,
     pub client_request_id: String,
     pub frame_json: String,
+}
+
+impl fmt::Debug for BuiltClientFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BuiltClientFrame")
+            .field("schema_version", &self.schema_version)
+            .field("frame_type", &self.frame_type)
+            .field("req_id", &self.req_id)
+            .field("client_request_id", &self.client_request_id)
+            .field(
+                "frame_json",
+                &format!("[REDACTED {} bytes]", self.frame_json.len()),
+            )
+            .finish()
+    }
 }
 
 fn serialize_frame<T: Serialize>(

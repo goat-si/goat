@@ -7,6 +7,7 @@
 //! - Compact versioned JSON envelopes (`schema_version = 1`) for snapshots & wire builders.
 //! - Zero production `.unwrap()`/`.expect()`; poisoned locks fail closed with `Poisoned`.
 
+use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use goat2_client_core::domains::settings_suite::{
@@ -111,13 +112,28 @@ pub struct FfiSettingsSnapshotEnvelope {
     pub payload_json: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiSettingsFrameEnvelope {
     pub schema_version: i32,
     pub frame_type: String,
     pub req_id: String,
     pub client_request_id: String,
     pub frame_json: String,
+}
+
+impl fmt::Debug for FfiSettingsFrameEnvelope {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FfiSettingsFrameEnvelope")
+            .field("schema_version", &self.schema_version)
+            .field("frame_type", &self.frame_type)
+            .field("req_id", &self.req_id)
+            .field("client_request_id", &self.client_request_id)
+            .field(
+                "frame_json",
+                &format!("[REDACTED {} bytes]", self.frame_json.len()),
+            )
+            .finish()
+    }
 }
 
 impl From<BuiltClientFrame> for FfiSettingsFrameEnvelope {
@@ -718,6 +734,7 @@ mod tests {
         ];
         for (env, ty) in &frames {
             let _ = assert_client_frame(env, ty);
+            assert!(format!("{env:?}").contains("[REDACTED"));
         }
 
         assert_eq!(h.list_environments().expect("list"), vec!["env-1"]);
