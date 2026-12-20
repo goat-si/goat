@@ -147,7 +147,15 @@ internal class LiveCloudAuthAndQrController(
 
     private fun ensureHydrated() {
         synchronized(lock) { if (hydrated) return; hydrated = true }
-        runCatching { cloudAuthManager.restoreSession(clockMs()) }
+        val vaultConflict = try {
+            cloudAuthManager.restoreSession(clockMs())
+            false
+        } catch (_: FfiCloudAuthException.Conflict) {
+            true
+        } catch (_: Throwable) {
+            false
+        }
+        if (vaultConflict) return
         val rawMeta = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_META_SECRET_KEY) }.getOrNull()
         val rawTokens = runCatching { secretStore?.getString(MobileOAuthContract.CLOUD_TOKENS_SECRET_KEY) }.getOrNull()
         val rawPending = runCatching { secretStore?.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY) }.getOrNull()
@@ -285,7 +293,7 @@ internal class LiveCloudAuthAndQrController(
         val handoffCode = try {
             cloudAuthManager.verifyOAuthCallback(callbackUrl, redirectUri, active.pkce.state).code()
         } catch (err: FfiCloudAuthException.InvalidCallback) {
-            val msg = err.providerError?.let { sanitizeAccountError(IllegalStateException(it)) } ?: err.message.orEmpty().ifBlank { "Invalid OAuth callback URL." }
+            val msg = err.providerError ?: err.message.orEmpty().ifBlank { "Invalid OAuth callback URL." }
             _accountSession.update { it.copy(browserFlow = AccountBrowserFlow.NONE, error = msg) }
             return CoreValueResult.Failure(msg)
         }

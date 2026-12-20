@@ -119,11 +119,11 @@ internal object MobileOAuthContract {
     fun isOAuthCallbackUrl(raw: String): Boolean {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
         return uri.scheme?.lowercase() in ALLOWED_OAUTH_SCHEMES &&
-            uri.rawUserInfo.isNullOrEmpty() &&
+            uri.rawUserInfo == null &&
             uri.port == -1 &&
             uri.host?.lowercase() == OAUTH_CALLBACK_HOST &&
             uri.path == OAUTH_CALLBACK_PATH &&
-            uri.rawFragment.isNullOrEmpty()
+            uri.rawFragment == null
     }
 
     fun sanitizeLoginBaseUrl(raw: String?, allowLoopbackHttp: Boolean = false): String {
@@ -193,8 +193,7 @@ internal object MobileOAuthContract {
         )
         OAuthCallbackResult.Ok(code = verified.code(), state = verified.state())
     } catch (err: FfiCloudAuthException.InvalidCallback) {
-        val msg = err.providerError?.let { sanitizeAccountError(IllegalStateException(it)) }
-            ?: err.message.orEmpty().ifBlank { "Invalid OAuth callback URL." }
+        val msg = err.providerError ?: err.message.orEmpty().ifBlank { "Invalid OAuth callback URL." }
         OAuthCallbackResult.Error(msg)
     }
 
