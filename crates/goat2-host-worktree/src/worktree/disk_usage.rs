@@ -287,7 +287,11 @@ pub fn measure_and_remember(root: &Path, limits: &Limits) -> Result<Usage, Incom
             && at.elapsed() < CACHE_FOR
         {
             if waited_for_another_walk && let CachedResult::Complete(usage) = result {
-                return Ok(usage);
+                return if usage.files <= limits.max_entries {
+                    Ok(usage)
+                } else {
+                    Err(Incomplete::TooManyEntries)
+                };
             }
             if at.elapsed() < CACHE_FOR
                 && let Some(reason) = incomplete_is_sufficient(result, limits, Instant::now())
