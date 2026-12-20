@@ -5,6 +5,7 @@ import Foundation
 final class LivePreviewRelayBroker: @unchecked Sendable {
     private struct EnvState {
         var phoneHelloReceived = false
+        var helloEnvelopePresent = false
         var capabilities: Set<String> = []
         var canOperate = false
         var liveAccessCapable = false
@@ -39,18 +40,32 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
     private var frameSubscribersBySubID: [String: FrameSubscriber] = [:]
     private var controlSubscribersByKey: [String: [UUID: ControlSubscriber]] = [:]
     private var cachedDevicesByEnv: [String: [String: DeviceSummaryRecord]] = [:]
+    private var touchSynthesizer = DeviceTouchGestureSynthesizer()
+    private var orientationByEnvDevice: [String: String] = [:]
 
-    private static func envThreadKey(_ environmentID: String, _ rawThreadID: String) -> String {
-        "\(environmentID)::\(rawThreadID)"
+    private static func envThreadKey(_ environmentID: String, _ rawThreadID: String, remoteNodeID: String? = nil) -> String {
+        let remote = remoteNodeID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(environmentID)::\(remote)::\(rawThreadID)"
     }
 
     private static func controlKey(
         _ environmentID: String,
         _ rawThreadID: String,
-        _ surface: RemoteBrowserSurface
+        _ surface: RemoteBrowserSurface,
+        remoteNodeID: String? = nil
     ) -> String {
         let surfaceWire = surface == .browser ? "browser" : "desktop"
-        return "\(environmentID)::\(rawThreadID)::\(surfaceWire)"
+        let remote = remoteNodeID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "\(environmentID)::\(remote)::\(rawThreadID)::\(surfaceWire)"
+    }
+
+    private static func parseRemoteNodeID(from root: [String: Any]) -> String? {
+        guard let machine = root["machine"] as? [String: Any],
+              let nodeID = (machine["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !nodeID.isEmpty else {
+            return nil
+        }
+        return nodeID
     }
 
     // MARK: - Inbound Host Frames
@@ -73,6 +88,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let (gen, subs): (UInt64, [AsyncStream<RemoteBrowserSessionState>.Continuation]) = lock.withLock {
                 var st = envStates[environmentID] ?? EnvState()
                 st.phoneHelloReceived = true
+                st.helloEnvelopePresent = (helloObj != nil)
                 st.capabilities = caps
                 st.canOperate = canOperate
                 st.liveAccessCapable = caps.contains("live_access/1")
@@ -110,8 +126,10 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             }
 
         case "browser_tab_owner":
-            // Strict per-host isolation: ignore relayed remote-machine owner frames on this transport.
-            if let machine = root["machine"], !(machine is NSNull) { return }
+            // Scope both direct frames (machine == nil) and relayed remote-machine frames (machine.nodeId)
+            // strictly by (transportEnvironmentID, remoteNodeID, rawThreadID) (`P1-26`).
+            let remoteNodeID = Self.parseRemoteNodeID(from: root)
+            if root["machine"] != nil, !(root["machine"] is NSNull), remoteNodeID == nil { return }
             guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawThreadID.isEmpty,
                   let tabID = (root["tabId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -120,7 +138,7 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let seq = LiveGoatCoreClientProjections.uint64Value(root["sequence"]) ?? 0
             let ownerWire = ((root["owner"] as? String) ?? "").lowercased()
             let owner: RemoteBrowserTabOwner = (ownerWire == "agent") ? .agent : .person
-            let key = Self.envThreadKey(environmentID, rawThreadID)
+            let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
             let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
                 var map = browserTabsByEnvThread[key] ?? [:]
                 if let existing = map[tabID], seq < existing.sequence {
@@ -140,9 +158,11 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             }
 
         case "browser_tab_owners_caught_up":
+            let remoteNodeID = Self.parseRemoteNodeID(from: root)
+            if root["machine"] != nil, !(root["machine"] is NSNull), remoteNodeID == nil { return }
             guard let rawThreadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawThreadID.isEmpty else { return }
-            let key = Self.envThreadKey(environmentID, rawThreadID)
+            let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
             let (tabs, subs): ([RemoteBrowserTab], [AsyncStream<[RemoteBrowserTab]>.Continuation]) = lock.withLock {
                 let sorted = Self.sortedTabsLocked(browserTabsByEnvThread[key] ?? [:])
                 return (sorted, Array((tabSubscribersByEnvThread[key] ?? [:]).values))
@@ -161,14 +181,15 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             }
 
         case "live_view_control_changed":
-            if let machine = root["machine"], !(machine is NSNull) { return }
+            let remoteNodeID = Self.parseRemoteNodeID(from: root)
+            if root["machine"] != nil, !(root["machine"] is NSNull), remoteNodeID == nil { return }
             guard let controlObj = root["control"] as? [String: Any],
                   let rawThreadID = (controlObj["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !rawThreadID.isEmpty,
                   let parsed = Self.parseControlState(controlObj) else { return }
             let surface: RemoteBrowserSurface = ((controlObj["surface"] as? String)?.lowercased() == "desktop")
                 ? .desktop : .browser
-            let key = Self.controlKey(environmentID, rawThreadID, surface)
+            let key = Self.controlKey(environmentID, rawThreadID, surface, remoteNodeID: remoteNodeID)
             let targets: [AsyncStream<RemoteBrowserControlState?>.Continuation] = lock.withLock {
                 (controlSubscribersByKey[key] ?? [:]).values.compactMap { sub in
                     if let subTab = sub.tabID, let stateTab = parsed.tabId, subTab != stateTab {
@@ -224,9 +245,42 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
 
     func clearEnvironment(_ environmentID: String) {
         handleDisconnected(environmentID: environmentID)
+        let prefix = "\(environmentID)::"
         lock.withLock {
             envStates.removeValue(forKey: environmentID)
             cachedDevicesByEnv.removeValue(forKey: environmentID)
+            touchSynthesizer.clearPrefix(prefix)
+            for key in Array(orientationByEnvDevice.keys) where key.hasPrefix(prefix) {
+                orientationByEnvDevice.removeValue(forKey: key)
+            }
+        }
+    }
+
+    func synthesizeTouch(
+        environmentID: String,
+        deviceKey: String,
+        phase: DeviceTouchPhase,
+        point: DeviceNormalizedPoint,
+        nowMs: UInt64 = UInt64(Date().timeIntervalSince1970 * 1_000)
+    ) -> DeviceInputCommand? {
+        let key = "\(environmentID)::\(deviceKey)"
+        return lock.withLock {
+            touchSynthesizer.ingest(key: key, phase: phase, point: point, nowMs: nowMs)
+        }
+    }
+
+    func nextDeviceOrientation(environmentID: String, deviceKey: String) -> String {
+        let key = "\(environmentID)::\(deviceKey)"
+        return lock.withLock {
+            let current = orientationByEnvDevice[key] ?? DeviceHubWire.iosOrientations[0]
+            return DeviceHubWire.nextOrientation(after: current)
+        }
+    }
+
+    func recordDeviceOrientation(environmentID: String, deviceKey: String, orientation: String) {
+        let key = "\(environmentID)::\(deviceKey)"
+        lock.withLock {
+            orientationByEnvDevice[key] = orientation
         }
     }
 
@@ -272,6 +326,26 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         }
     }
 
+    func hasCapability(_ capability: String, for environmentID: String) -> Bool {
+        lock.withLock {
+            guard let st = envStates[environmentID], st.phoneHelloReceived else { return false }
+            return st.capabilities.contains(capability)
+        }
+    }
+
+    /// True only when a host advertises `"provider_auth"` in its required `MeshHello` capabilities
+    /// (`crates/goat2-host-ws/src/ws/phone_policy.rs:732-748` keeps `ProviderAuth*` `LocalUiOnly`, so
+    /// current GOAT 2 hosts do not advertise it). Minimal legacy fixtures without `hello` stay permitted.
+    func allowsPhoneProviderAuth(for environmentID: String) -> Bool {
+        lock.withLock {
+            guard let st = envStates[environmentID], st.phoneHelloReceived else { return false }
+            if st.helloEnvelopePresent {
+                return st.capabilities.contains("provider_auth")
+            }
+            return true
+        }
+    }
+
     func currentSessionGeneration(for environmentID: String) -> UInt64? {
         lock.withLock {
             guard let st = envStates[environmentID], st.isConnected, st.sessionGeneration > 0 else { return nil }
@@ -279,9 +353,11 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         }
     }
 
-    func browserTabs(environmentID: String, rawThreadID: String) -> [RemoteBrowserTab] {
+    func browserTabs(environmentID: String, rawThreadID: String, remoteNodeID: String? = nil) -> [RemoteBrowserTab] {
         lock.withLock {
-            Self.sortedTabsLocked(browserTabsByEnvThread[Self.envThreadKey(environmentID, rawThreadID)] ?? [:])
+            Self.sortedTabsLocked(
+                browserTabsByEnvThread[Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)] ?? [:]
+            )
         }
     }
 
@@ -325,9 +401,13 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         }
     }
 
-    func subscribeBrowserTabs(environmentID: String, rawThreadID: String) -> AsyncStream<[RemoteBrowserTab]> {
+    func subscribeBrowserTabs(
+        environmentID: String,
+        rawThreadID: String,
+        remoteNodeID: String? = nil
+    ) -> AsyncStream<[RemoteBrowserTab]> {
         let token = UUID()
-        let key = Self.envThreadKey(environmentID, rawThreadID)
+        let key = Self.envThreadKey(environmentID, rawThreadID, remoteNodeID: remoteNodeID)
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
             let initial: [RemoteBrowserTab] = self.lock.withLock {
                 var map = self.tabSubscribersByEnvThread[key] ?? [:]
@@ -367,10 +447,11 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
         environmentID: String,
         rawThreadID: String,
         surface: RemoteBrowserSurface,
-        tabID: String?
+        tabID: String?,
+        remoteNodeID: String? = nil
     ) -> AsyncStream<RemoteBrowserControlState?> {
         let token = UUID()
-        let key = Self.controlKey(environmentID, rawThreadID, surface)
+        let key = Self.controlKey(environmentID, rawThreadID, surface, remoteNodeID: remoteNodeID)
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
             self.lock.withLock {
                 var map = self.controlSubscribersByKey[key] ?? [:]
@@ -438,18 +519,41 @@ final class LivePreviewRelayBroker: @unchecked Sendable {
             let capturedAt = LiveGoatCoreClientProjections.uint64Value(eventObj["capturedAt"]).map(Int64.init)
             var cursorPoint: RemoteBrowserNormalizedPoint?
             var cursorPhase: String?
+            // Parse canonical Rust `AgentCursorSnapshot` (`cursorState.point.{fx,fy}`) and
+            // `PreviewFrameCursor` (`cursor.point.{fx,fy}`) (`crates/goat2-contracts/src/cursor.rs:66-75,218-224`,
+            // `preview_frames.rs:68-75,130-150`), falling back to legacy `position.{x,y}` / `{x,y}` (`P1-26`).
+            let extractPoint: ([String: Any]?) -> RemoteBrowserNormalizedPoint? = { obj in
+                guard let obj else { return nil }
+                if let fx = (obj["fx"] as? NSNumber)?.doubleValue,
+                   let fy = (obj["fy"] as? NSNumber)?.doubleValue,
+                   fx.isFinite, fy.isFinite {
+                    return RemoteBrowserNormalizedPoint(x: min(1, max(0, fx)), y: min(1, max(0, fy)))
+                }
+                if let x = (obj["x"] as? NSNumber)?.doubleValue,
+                   let y = (obj["y"] as? NSNumber)?.doubleValue,
+                   x.isFinite, y.isFinite {
+                    return RemoteBrowserNormalizedPoint(x: min(1, max(0, x)), y: min(1, max(0, y)))
+                }
+                return nil
+            }
             if let cursorState = eventObj["cursorState"] as? [String: Any] {
                 cursorPhase = cursorState["phase"] as? String
-                if let pos = cursorState["position"] as? [String: Any],
-                   let x = (pos["x"] as? NSNumber)?.doubleValue,
-                   let y = (pos["y"] as? NSNumber)?.doubleValue {
-                    cursorPoint = RemoteBrowserNormalizedPoint(x: x, y: y)
+                cursorPoint = extractPoint(cursorState["point"] as? [String: Any])
+                    ?? extractPoint(cursorState["position"] as? [String: Any])
+                    ?? extractPoint(cursorState)
+            }
+            if let cursor = eventObj["cursor"] as? [String: Any] {
+                if cursorPhase == nil {
+                    cursorPhase = cursor["phase"] as? String
+                }
+                if cursorPoint == nil {
+                    cursorPoint = extractPoint(cursor["point"] as? [String: Any])
+                        ?? extractPoint(cursor["position"] as? [String: Any])
+                        ?? extractPoint(cursor)
                 }
             }
-            if cursorPoint == nil, let cursor = eventObj["cursor"] as? [String: Any],
-               let x = (cursor["x"] as? NSNumber)?.doubleValue,
-               let y = (cursor["y"] as? NSNumber)?.doubleValue {
-                cursorPoint = RemoteBrowserNormalizedPoint(x: x, y: y)
+            if let phaseLower = cursorPhase?.lowercased(), phaseLower == "hidden" || phaseLower == "yielded" {
+                cursorPoint = nil
             }
             return .frame(RemoteBrowserFrame(
                 tabId: (eventObj["tabId"] as? String) ?? tabID,
@@ -483,7 +587,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     // MARK: - Browser & Desktop Live View
 
     public func liveViewCapabilities(environmentID: String?) async throws -> RemoteBrowserCapabilities {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         guard (try? requireAttachedSocket(for: envID)) != nil else {
             throw RemoteBrowserServiceError.disconnected
         }
@@ -494,7 +598,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         environmentID: String?,
         surface: RemoteBrowserSurface
     ) async throws -> RemoteBrowserLiveAccess {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         guard (try? requireAttachedSocket(for: envID)) != nil else {
             throw RemoteBrowserServiceError.disconnected
         }
@@ -502,7 +606,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func liveViewSessionStates(environmentID: String?) -> AsyncStream<RemoteBrowserSessionState> {
-        guard let envID = try? resolveEnvironmentID(explicit: environmentID) else {
+        guard let envID = try? resolveLivePreviewTransportEnvironmentID(explicit: environmentID) else {
             return AsyncStream { continuation in
                 continuation.yield(.disconnected)
                 continuation.finish()
@@ -512,18 +616,26 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func liveViewListBrowserTabs(environmentID: String?, threadID: String) async throws -> [RemoteBrowserTab] {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
-        _ = try requireLiveViewSocket(for: envID)
-        ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
-        return frames.livePreview.browserTabs(environmentID: envID, rawThreadID: rawThreadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        _ = try requireLiveViewSocket(for: target.transportEnvironmentID)
+        ensureLivePreviewThreadSubscribed(target: target)
+        return frames.livePreview.browserTabs(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            remoteNodeID: target.remoteMachine?.nodeID
+        )
     }
 
     public func liveViewBrowserTabUpdates(environmentID: String?, threadID: String) -> AsyncStream<[RemoteBrowserTab]> {
-        guard let (envID, rawThreadID) = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
+        guard let target = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
             return AsyncStream { $0.finish() }
         }
-        ensureThreadSubscribed(environmentID: envID, rawThreadID: rawThreadID)
-        return frames.livePreview.subscribeBrowserTabs(environmentID: envID, rawThreadID: rawThreadID)
+        ensureLivePreviewThreadSubscribed(target: target)
+        return frames.livePreview.subscribeBrowserTabs(
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
+            remoteNodeID: target.remoteMachine?.nodeID
+        )
     }
 
     public func liveViewSubscribePreviewFrames(
@@ -532,12 +644,15 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         threadID: String,
         tabID: String?
     ) -> AsyncStream<RemoteBrowserFrameEvent> {
-        guard let (envID, rawThreadID) = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
+        guard let target = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
             return AsyncStream { continuation in
                 continuation.yield(.unavailable(reason: "disconnected"))
                 continuation.finish()
             }
         }
+        let envID = target.transportEnvironmentID
+        let rawThreadID = target.rawThreadID
+        let remoteMachine = target.remoteMachine
         let surfaceWire = surface == .browser ? "browser" : "desktop"
         let trimmedTab = tabID?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeTab = (trimmedTab?.isEmpty == false) ? trimmedTab : nil
@@ -609,6 +724,9 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                     "maxWidth": 960,
                     "frameIntervalMs": 200,
                 ]
+                if let remoteMachine {
+                    frame["machine"] = remoteMachine.wireObject
+                }
                 if surface == .browser, let activeTab {
                     frame["tabId"] = activeTab
                 }
@@ -656,14 +774,15 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         threadID: String,
         tabID: String?
     ) -> AsyncStream<RemoteBrowserControlState?> {
-        guard let (envID, rawThreadID) = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
+        guard let target = try? resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID) else {
             return AsyncStream { $0.finish() }
         }
         return frames.livePreview.subscribeControlUpdates(
-            environmentID: envID,
-            rawThreadID: rawThreadID,
+            environmentID: target.transportEnvironmentID,
+            rawThreadID: target.rawThreadID,
             surface: surface,
-            tabID: tabID
+            tabID: tabID,
+            remoteNodeID: target.remoteMachine?.nodeID
         )
     }
 
@@ -673,17 +792,20 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         threadID: String,
         tabID: String?
     ) async throws -> RemoteBrowserControlState? {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
         var params: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.rawThreadID,
             "surface": surface == .browser ? "browser" : "desktop",
         ]
+        if let machineWire = target.remoteMachine?.wireObject {
+            params["machine"] = machineWire
+        }
         if surface == .browser, let tabID, !tabID.isEmpty {
             params["tabId"] = tabID
         }
         do {
             let raw = try await performCanonicalRPCWithStructuredError(
-                environmentID: envID,
+                environmentID: target.transportEnvironmentID,
                 method: "live_view_take_control",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
@@ -700,17 +822,20 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         threadID: String,
         tabID: String?
     ) async throws -> RemoteBrowserControlState? {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
         var params: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.rawThreadID,
             "surface": surface == .browser ? "browser" : "desktop",
         ]
+        if let machineWire = target.remoteMachine?.wireObject {
+            params["machine"] = machineWire
+        }
         if surface == .browser, let tabID, !tabID.isEmpty {
             params["tabId"] = tabID
         }
         do {
             let raw = try await performCanonicalRPCWithStructuredError(
-                environmentID: envID,
+                environmentID: target.transportEnvironmentID,
                 method: "live_view_release_control",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
@@ -730,7 +855,8 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         event: RemoteBrowserInputEvent,
         session: UInt64?
     ) async throws -> UInt64 {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let envID = target.transportEnvironmentID
         let socketID = try requireLiveViewSocket(for: envID)
         let currentGen = frames.livePreview.currentSessionGeneration(for: envID)
             ?? lock.withLock { socketGenerationByEnv[envID] ?? 1 }
@@ -738,10 +864,13 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             throw RemoteBrowserServiceError.disconnected
         }
         var params: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.rawThreadID,
             "surface": surface == .browser ? "browser" : "desktop",
             "event": Self.encodeLiveViewInputEvent(event),
         ]
+        if let machineWire = target.remoteMachine?.wireObject {
+            params["machine"] = machineWire
+        }
         if surface == .browser, let tabID, !tabID.isEmpty {
             params["tabId"] = tabID
         }
@@ -766,18 +895,21 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         tabID: String?,
         url: String
     ) async throws -> RemoteBrowserControlState? {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
         var params: [String: Any] = [
-            "threadId": rawThreadID,
+            "threadId": target.rawThreadID,
             "url": url,
             "openNewTab": false,
         ]
+        if let machineWire = target.remoteMachine?.wireObject {
+            params["machine"] = machineWire
+        }
         if let tabID, !tabID.isEmpty {
             params["tabId"] = tabID
         }
         do {
             let raw = try await performCanonicalRPCWithStructuredError(
-                environmentID: envID,
+                environmentID: target.transportEnvironmentID,
                 method: "live_view_navigate",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
@@ -793,16 +925,43 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         surface: RemoteBrowserSurface,
         reason: String
     ) async throws {
+        try await liveViewStopComputerUse(
+            environmentID: environmentID,
+            surface: surface,
+            threadID: nil,
+            reason: reason
+        )
+    }
+
+    public func liveViewStopComputerUse(
+        environmentID: String?,
+        surface: RemoteBrowserSurface,
+        threadID: String?,
+        reason: String
+    ) async throws {
         _ = surface
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let transportEnvID: String
+        let remoteMachineWire: [String: Any]?
+        if let threadID, !threadID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+            transportEnvID = target.transportEnvironmentID
+            remoteMachineWire = target.remoteMachine?.wireObject
+        } else {
+            let resolved = try resolveLivePreviewEnvironmentOnly(explicit: environmentID)
+            transportEnvID = resolved.transportEnvironmentID
+            remoteMachineWire = resolved.remoteMachine?.wireObject
+        }
         let cleaned = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         var params: [String: Any] = [:]
         if !cleaned.isEmpty {
             params["reason"] = String(cleaned.prefix(512))
         }
+        if let remoteMachineWire {
+            params["machine"] = remoteMachineWire
+        }
         do {
             _ = try await performCanonicalRPCWithStructuredError(
-                environmentID: envID,
+                environmentID: transportEnvID,
                 method: "stop_computer_use",
                 paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
                 clientRequestID: UUID().uuidString
@@ -818,17 +977,19 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         environmentID: String?,
         threadID: String
     ) async throws -> DeviceServiceSnapshot {
-        let (envID, rawThreadID) = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let target = try resolveLivePreviewTarget(explicitEnvironmentID: environmentID, threadID: threadID)
+        let envID = target.transportEnvironmentID
+        let rawThreadID = target.rawThreadID
         _ = try requireDeviceSocket(for: envID)
 
-        // 1. Prefer Pen HTTP `/api/device/state` (RN `deviceMethods.ts:384`).
+        // 1. Prefer Pen HTTP `/api/device/state` (RN `deviceMethods.ts:384`; `device_settings` is `LocalUiOnly` on phones).
         if let httpObj = try await performDeviceHttpJSON(environmentID: envID, method: "GET", path: "/api/device/state") {
             let snap = Self.parseDeviceServiceSnapshot(httpObj, requestedThreadID: threadID, rawThreadID: rawThreadID)
             frames.livePreview.recordDeviceSnapshot(environmentID: envID, devices: snap.devices)
             return snap
         }
 
-        // 2. Fallback to canonical WS `device_settings { request: { kind: "state" } }`.
+        // 2. Fallback to canonical WS `device_settings { request: { kind: "state" } }` when HTTP is unmounted.
         do {
             let raw = try await performCanonicalRPC(
                 environmentID: envID,
@@ -847,7 +1008,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
     }
 
     public func devicePreviewLiveAccess(environmentID: String?) async -> DeviceLiveAccessReading {
-        guard let envID = try? resolveEnvironmentID(explicit: environmentID) else {
+        guard let envID = try? resolveLivePreviewTransportEnvironmentID(explicit: environmentID) else {
             return .unavailable
         }
         let connected = (try? requireAttachedSocket(for: envID)) != nil
@@ -858,13 +1019,14 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         environmentID: String?,
         deviceKey: String
     ) async throws -> AsyncStream<DeviceStreamEvent> {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         _ = try requireDeviceSocket(for: envID)
         guard let (hostID, deviceID) = Self.parseDeviceKey(deviceKey) else {
             throw DevicePreviewError.deviceNotFound(key: deviceKey)
         }
         let cached = frames.livePreview.cachedDevice(environmentID: envID, deviceKey: deviceKey)
         let isPhysicalIos = (cached?.physical == true && cached?.platform == .ios)
+        let platform = cached?.platform ?? .ios
 
         return AsyncStream(bufferingPolicy: .bufferingNewest(16)) { continuation in
             let pollTask = Task { [weak self] in
@@ -883,6 +1045,16 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
                                 deviceID: deviceID,
                                 nextSeq: seq &+ 1
                             )
+                        } else if let hubFrame = try await self.fetchDeviceHubProxyFrame(
+                            environmentID: envID,
+                            hostID: hostID,
+                            deviceID: deviceID,
+                            platform: platform,
+                            nextSeq: seq &+ 1
+                        ) {
+                            // Prefer allowlisted `/api/device-hub/vendor/{serve-sim,serve-emu}/api/screenshot`
+                            // (`crates/goat2-host-device/src/device/hub_proxy.rs:265`) over `LocalUiOnly` `device_settings` (`P0-18`).
+                            frame = hubFrame
                         } else {
                             frame = try await self.fetchRelayDeviceFrame(
                                 environmentID: envID,
@@ -933,7 +1105,7 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         command: DeviceInputCommand,
         deviceKey: String
     ) async throws {
-        let envID = try resolveEnvironmentID(explicit: environmentID)
+        let envID = try resolveLivePreviewTransportEnvironmentID(explicit: environmentID)
         _ = try requireDeviceSocket(for: envID)
         guard let (hostID, deviceID) = Self.parseDeviceKey(deviceKey) else {
             throw DevicePreviewError.deviceNotFound(key: deviceKey)
@@ -963,8 +1135,48 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
             return
         }
 
-        guard let relayInput = Self.encodePhoneRelayInput(command) else {
-            switch command {
+        // Rotate: try canonical `POST /api/device/action` (`setOrientation`, `device/types.rs:489`) first (`P0-18`).
+        if case .button(.rotate) = command {
+            let nextOrientation = frames.livePreview.nextDeviceOrientation(environmentID: envID, deviceKey: deviceKey)
+            let body = DeviceHubProxyEndpoints.setOrientationBody(
+                hostId: hostID,
+                deviceId: deviceID,
+                orientation: nextOrientation
+            )
+            if let _ = try await performDeviceHttpJSON(
+                environmentID: envID,
+                method: "POST",
+                path: DeviceHubProxyEndpoints.actionPath,
+                jsonBody: body
+            ) {
+                frames.livePreview.recordDeviceOrientation(
+                    environmentID: envID,
+                    deviceKey: deviceKey,
+                    orientation: nextOrientation
+                )
+                return
+            }
+            throw DevicePreviewError.transport("Device rotation is not supported over remote phone relay.")
+        }
+
+        // Live pointer stream (`.touch(.begin/.move/.end)`): synthesize real `.swipe` gestures when the finger drags (`P0-18`).
+        let effectiveCommand: DeviceInputCommand
+        if case .touch(let phase, let pt) = command {
+            guard let synthesized = frames.livePreview.synthesizeTouch(
+                environmentID: envID,
+                deviceKey: deviceKey,
+                phase: phase,
+                point: pt
+            ) else {
+                return
+            }
+            effectiveCommand = synthesized
+        } else {
+            effectiveCommand = command
+        }
+
+        guard let relayInput = Self.encodePhoneRelayInput(effectiveCommand) else {
+            switch effectiveCommand {
             case .touch(.begin, _), .touch(.move, _):
                 return
             case .key(_, isDown: false):
@@ -1072,17 +1284,167 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
 
     // MARK: - Private Helpers
 
-    private func resolveLivePreviewTarget(
+    struct LivePreviewTarget: Sendable {
+        let transportEnvironmentID: String
+        let rawThreadID: String
+        let remoteMachine: RemoteMachineWireTarget?
+    }
+
+    private func resolveLivePreviewTransportEnvironmentID(explicit: String?) throws -> String {
+        try resolveLivePreviewEnvironmentOnly(explicit: explicit).transportEnvironmentID
+    }
+
+    private func resolveLivePreviewEnvironmentOnly(
+        explicit: String?
+    ) throws -> (transportEnvironmentID: String, remoteMachine: RemoteMachineWireTarget?) {
+        let trimmed = explicit?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty {
+            let isDirect = lock.withLock { pairedMachines[trimmed] != nil }
+            if !isDirect, let peer = frames.catalog.fleetPeer(nodeID: trimmed) {
+                let name = Self.sanitizedMediaMachineName(peer.label, fallback: peer.nodeID)
+                return (
+                    transportEnvironmentID: peer.transportEnvironmentID,
+                    remoteMachine: RemoteMachineWireTarget(nodeID: peer.nodeID, name: name)
+                )
+            }
+        }
+        let envID = try resolveEnvironmentID(explicit: trimmed)
+        return (transportEnvironmentID: envID, remoteMachine: nil)
+    }
+
+    func resolveLivePreviewTarget(
         explicitEnvironmentID: String?,
         threadID: String
-    ) throws -> (environmentID: String, rawThreadID: String) {
+    ) throws -> LivePreviewTarget {
         let trimmedExplicit = explicitEnvironmentID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let parsed = HostScopedThreadID.parse(threadID) {
-            let env = (trimmedExplicit?.isEmpty == false) ? trimmedExplicit! : parsed.environmentID
-            return (env, parsed.threadID)
+
+        // 1. Handle explicit `goat2-remote:<nodeId>:<rawThreadId>` prefix (`P1-26`).
+        if let remoteParsed = LiveSurfaceThreadIds.parseRemoteMachineThread(threadID) {
+            let scopedHint = HostScopedThreadID.parse(threadID)?.environmentID
+            if let peer = frames.catalog.fleetPeer(nodeID: remoteParsed.nodeId) {
+                let name = Self.sanitizedMediaMachineName(peer.label, fallback: peer.nodeID)
+                return LivePreviewTarget(
+                    transportEnvironmentID: peer.transportEnvironmentID,
+                    rawThreadID: remoteParsed.rawThreadId,
+                    remoteMachine: RemoteMachineWireTarget(nodeID: peer.nodeID, name: name)
+                )
+            }
+            let preferredTransport = [trimmedExplicit, scopedHint]
+                .compactMap { $0 }
+                .first { candidate in
+                    !candidate.isEmpty && lock.withLock { pairedMachines[candidate] != nil }
+                }
+            let transportEnv = try resolveEnvironmentID(explicit: preferredTransport)
+            let name = Self.sanitizedMediaMachineName(remoteParsed.nodeId, fallback: remoteParsed.nodeId)
+            return LivePreviewTarget(
+                transportEnvironmentID: transportEnv,
+                rawThreadID: remoteParsed.rawThreadId,
+                remoteMachine: RemoteMachineWireTarget(nodeID: remoteParsed.nodeId, name: name)
+            )
         }
-        let env = try resolveEnvironmentID(explicit: trimmedExplicit)
-        return (env, HostScopedThreadID.rawThreadID(from: threadID))
+
+        // 2. Check cached thread lifecycle records (captures relayed fleet threads even when unprefixed).
+        if let card = frames.threadList.lifecycleRecord(forScopedID: threadID) {
+            if let remoteNode = card.remoteMachineNodeID {
+                let name = Self.sanitizedMediaMachineName(card.remoteMachineName ?? remoteNode, fallback: remoteNode)
+                return LivePreviewTarget(
+                    transportEnvironmentID: card.transportEnvironmentID,
+                    rawThreadID: card.rawThreadID,
+                    remoteMachine: RemoteMachineWireTarget(nodeID: remoteNode, name: name)
+                )
+            }
+            return LivePreviewTarget(
+                transportEnvironmentID: card.transportEnvironmentID,
+                rawThreadID: card.rawThreadID,
+                remoteMachine: nil
+            )
+        }
+
+        // 3. Handle `host:<env>::<rawThreadId>` where `<env>` may be a directly paired host or a fleet peer.
+        if let parsed = HostScopedThreadID.parse(threadID) {
+            let candidateEnv = (trimmedExplicit?.isEmpty == false) ? trimmedExplicit! : parsed.environmentID
+            let resolved = try resolveLivePreviewEnvironmentOnly(explicit: candidateEnv)
+            return LivePreviewTarget(
+                transportEnvironmentID: resolved.transportEnvironmentID,
+                rawThreadID: parsed.threadID,
+                remoteMachine: resolved.remoteMachine
+            )
+        }
+
+        // 4. Plain thread ID with optional explicit environment (direct or fleet peer).
+        let resolved = try resolveLivePreviewEnvironmentOnly(explicit: trimmedExplicit)
+        let raw = HostScopedThreadID.rawThreadID(from: threadID)
+        let scoped = HostScopedThreadID.format(environmentID: resolved.transportEnvironmentID, threadID: raw)
+        if resolved.remoteMachine == nil,
+           let card = frames.threadList.lifecycleRecord(forScopedID: scoped),
+           let remoteNode = card.remoteMachineNodeID {
+            let name = Self.sanitizedMediaMachineName(card.remoteMachineName ?? remoteNode, fallback: remoteNode)
+            return LivePreviewTarget(
+                transportEnvironmentID: card.transportEnvironmentID,
+                rawThreadID: card.rawThreadID,
+                remoteMachine: RemoteMachineWireTarget(nodeID: remoteNode, name: name)
+            )
+        }
+        return LivePreviewTarget(
+            transportEnvironmentID: resolved.transportEnvironmentID,
+            rawThreadID: raw,
+            remoteMachine: resolved.remoteMachine
+        )
+    }
+
+    private func ensureLivePreviewThreadSubscribed(target: LivePreviewTarget) {
+        guard let remoteMachine = target.remoteMachine else {
+            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.rawThreadID)
+            return
+        }
+        guard let socketID = try? requireAttachedSocket(for: target.transportEnvironmentID) else { return }
+        let params = LiveGoatCoreClientProjections.encodeJSON([
+            "threadId": target.rawThreadID,
+            "machine": remoteMachine.wireObject,
+        ])
+        try? bridge.subscribeTopic(
+            socketID: socketID,
+            environmentID: target.transportEnvironmentID,
+            topic: "subscribe_thread",
+            paramsJSON: params,
+            cursor: nil
+        )
+    }
+
+    private func fetchDeviceHubProxyFrame(
+        environmentID: String,
+        hostID: String,
+        deviceID: String,
+        platform: DevicePreviewPlatform,
+        nextSeq: UInt64
+    ) async throws -> DevicePreviewFrame? {
+        let path = DeviceHubProxyEndpoints.screenshotPath(
+            platform: platform,
+            deviceId: deviceID,
+            hostId: hostID
+        )
+        guard let req = try? makePenHttpRequest(
+            environmentID: environmentID,
+            method: "GET",
+            path: path,
+            timeoutMs: UInt64(PhysicalIosDeviceEndpoints.screenshotTimeoutMs)
+        ) else {
+            return nil
+        }
+        guard let resp = try? await bridge.penHttpFetchData(request: req, maxBytes: 10 * 1024 * 1024) else {
+            return nil
+        }
+        if resp.status == 404 || resp.status == 405 || resp.status == 501 {
+            return nil
+        }
+        if resp.status == 401 || resp.status == 403 {
+            throw DevicePreviewError.unauthorized
+        }
+        guard (200..<300).contains(resp.status), !resp.data.isEmpty else {
+            throw DevicePreviewError.transport(Self.extractHttpErrorMessage(resp.data, status: resp.status))
+        }
+        let dims = PhysicalIosDeviceEndpoints.imageDimensions(resp.data) ?? (width: 390, height: 844)
+        return DevicePreviewFrame(seq: nextSeq, width: dims.width, height: dims.height, imageData: resp.data)
     }
 
     private func requireLiveViewSocket(for environmentID: String) throws -> String {
@@ -1461,6 +1823,9 @@ extension LiveGoatCoreClient: GoatCoreLivePreviewProviding, GoatCoreLivePreviewC
         let lower = msg.lowercased()
         if lower.contains("unauthorized") || lower.contains("401") || lower.contains("403") {
             return .unauthorized
+        }
+        if lower.contains("local_ui_only") || lower.contains("local ui only") || lower.contains("not allowed over pen") {
+            return .transport("Device streaming is not available on this paired phone connection.")
         }
         return .transport(msg)
     }

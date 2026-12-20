@@ -5,7 +5,28 @@ enum LiveSurfaceThreadIds {
     static let remoteMachinePrefix = "goat2-remote:"
 
     static func isRemoteMachineThread(_ threadId: String) -> Bool {
-        threadId.hasPrefix(remoteMachinePrefix)
+        if threadId.hasPrefix(remoteMachinePrefix) { return true }
+        if let parsed = HostScopedThreadID.parse(threadId) {
+            return parsed.threadID.hasPrefix(remoteMachinePrefix)
+        }
+        return false
+    }
+
+    /// Parses `goat2-remote:<nodeId>:<rawThreadId>` (including inside a `host:<env>::...` wrapper).
+    static func parseRemoteMachineThread(_ threadId: String) -> (nodeId: String, rawThreadId: String)? {
+        let candidate: String
+        if let parsed = HostScopedThreadID.parse(threadId) {
+            candidate = parsed.threadID
+        } else {
+            candidate = threadId
+        }
+        guard candidate.hasPrefix(remoteMachinePrefix) else { return nil }
+        let remainder = candidate.dropFirst(remoteMachinePrefix.count)
+        guard let colon = remainder.firstIndex(of: ":") else { return nil }
+        let nodeId = String(remainder[..<colon]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawThreadId = String(remainder[remainder.index(after: colon)...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !nodeId.isEmpty, !rawThreadId.isEmpty else { return nil }
+        return (nodeId, rawThreadId)
     }
 }
 

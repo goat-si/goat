@@ -24,20 +24,120 @@ extension LiveGoatCoreClient {
         let todayBucket = (ledger["today"] as? [String: Any]) ?? bucket
         let hourly = Self.parseUsageHourly(todayBucket["byHour"] as? [[String: Any]])
         let hubEnabled = frames.botSettings.snapshot(for: envID).fleetHomeNodeID != nil
+        let providerLimits = frames.providerAccountsStore.usageLimits(for: envID, machineLabel: label)
+        let inlineLimits = Self.parseUsageLimits(
+            (ledger["limits"] as? [[String: Any]])
+                ?? (root["limits"] as? [[String: Any]])
+                ?? (ledger["providerLimits"] as? [[String: Any]]),
+            machineLabel: label
+        )
+        let limits = Self.mergeUsageLimits(primary: inlineLimits, fallback: providerLimits)
         return UsageEnvironmentRecord(
             id: envID,
             label: label,
             enabled: true,
             connected: true,
             hubEnabled: hubEnabled,
-            hasSummary: totals.totalTokens > 0 || !daily.isEmpty || !providers.isEmpty,
+            hasSummary: totals.totalTokens > 0 || !daily.isEmpty || !providers.isEmpty || !limits.isEmpty,
             daily: daily,
             hourly: hourly,
             totals: totals,
             providers: providers,
             models: models,
-            limits: []
+            limits: limits
         )
+    }
+
+    static func mapUsageProviderKind(_ raw: String?) -> UsageProviderKind? {
+        mapProvider(raw)
+    }
+
+    private static func mergeUsageLimits(
+        primary: [UsageLimitAccount],
+        fallback: [UsageLimitAccount]
+    ) -> [UsageLimitAccount] {
+        var result = primary
+        var seen = Set(primary.map(\.id))
+        for item in fallback where seen.insert(item.id).inserted {
+            result.append(item)
+        }
+        return result
+    }
+
+    private static func parseUsageLimits(
+        _ rows: [[String: Any]]?,
+        machineLabel: String
+    ) -> [UsageLimitAccount] {
+        let iso = ISO8601DateFormatter()
+        let isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func parseDate(_ raw: Any?) -> Date? {
+            guard let str = (raw as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty else {
+                return nil
+            }
+            return isoFrac.date(from: str) ?? iso.date(from: str)
+        }
+        return (rows ?? []).compactMap { row -> UsageLimitAccount? in
+            guard let provider = mapProvider((row["provider"] as? String) ?? (row["driver"] as? String) ?? (row["providerInstanceId"] as? String)) else {
+                return nil
+            }
+            let id = (row["accountKey"] as? String)
+                ?? (row["id"] as? String)
+                ?? (row["providerInstanceId"] as? String)
+                ?? provider.rawValue
+            let name = ((row["name"] as? String) ?? (row["displayName"] as? String) ?? provider.label)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawWindows = (row["windows"] as? [[String: Any]]) ?? []
+            let windows: [UsageLimitWindow] = rawWindows.compactMap { w in
+                guard let wid = w["id"] as? String, !wid.isEmpty,
+                      let wlabel = w["label"] as? String, !wlabel.isEmpty else { return nil }
+                let used = min(100, max(0, doubleValue(w["usedPercent"])))
+                return UsageLimitWindow(
+                    id: wid,
+                    label: wlabel,
+                    usedPercent: used,
+                    resetsAt: parseDate(w["resetsAt"]),
+                    windowDurationMins: (w["windowDurationMins"] as? NSNumber)?.doubleValue,
+                    kind: w["kind"] as? String,
+                    restoresPercent: (w["restoresPercent"] as? NSNumber)?.doubleValue,
+                    observedAt: parseDate(w["observedAt"]),
+                    exhausted: w["exhausted"] as? Bool
+                )
+            }
+            let statusRaw = (row["status"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let status: UsageLimitStatus = switch statusRaw {
+            case "ready", "ok", "available":
+                windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready
+            case "blocked", "exhausted", "limited": .blocked
+            case "paused": .paused
+            case "reauth", "unauthenticated": .reauth
+            default:
+                windows.isEmpty ? .unknown : (windows.contains(where: { $0.exhausted == true || $0.usedPercent >= 100 }) ? .blocked : .ready)
+            }
+            let resetCredits: UsageResetCredits? = (row["resetCredits"] as? [String: Any]).map { rc in
+                UsageResetCredits(
+                    availableCount: max(0, intValue(rc["availableCount"])),
+                    expiresIn: rc["expiresIn"] as? String,
+                    canManage: false
+                )
+            }
+            return UsageLimitAccount(
+                id: id,
+                provider: provider,
+                name: name.isEmpty ? provider.label : name,
+                email: (row["accountLabel"] as? String) ?? (row["email"] as? String),
+                plan: row["plan"] as? String,
+                status: status,
+                releaseAt: parseDate(row["releaseAt"]),
+                note: (row["note"] as? String) ?? (row["statusDetail"] as? String),
+                windows: windows,
+                resetCredits: resetCredits,
+                signedInLabels: machineLabel.isEmpty ? [] : [machineLabel],
+                sourceLabel: machineLabel.isEmpty ? nil : machineLabel,
+                zeroSpendCap: row["zeroSpendCap"] as? Bool,
+                checkedAt: parseDate(row["checkedAt"])
+            )
+        }
     }
 
     private static func selectUsageBucket(from ledger: [String: Any], window: UsageWindow) -> [String: Any] {

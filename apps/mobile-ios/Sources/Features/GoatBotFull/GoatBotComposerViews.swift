@@ -18,6 +18,7 @@ struct GoatBotComposerBar: View {
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
+    @State private var voiceDraftRevision = 0
     @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     private var title: String { viewModel.bot?.name ?? "" }
@@ -32,6 +33,9 @@ struct GoatBotComposerBar: View {
             composerCapsule
                 // The box keeps its height; the menu above it gives way (P11O-06).
                 .fixedSize(horizontal: false, vertical: true)
+        }
+        .onChange(of: viewModel.composerText) { _, _ in
+            voiceDraftRevision &+= 1
         }
     }
 
@@ -268,7 +272,7 @@ struct GoatBotComposerBar: View {
             text: viewModel.composerText,
             selectionStart: count,
             selectionEnd: count,
-            revision: 0
+            revision: voiceDraftRevision
         )
     }
 

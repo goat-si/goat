@@ -16,7 +16,8 @@ import Observation
 public final class VoiceInputViewModel {
     private let permissionAuthorizer: any VoicePermissionAuthorizing
     private let recorder: any VoiceAudioRecording
-    private let transcriber: (any VoiceAudioTranscribing)?
+    private let staticTranscriber: (any VoiceAudioTranscribing)?
+    private let transcriberResolver: (@MainActor () -> (any VoiceAudioTranscribing)?)?
     private let defaultDraftReader: (@MainActor () -> VoiceDraftSnapshot?)?
     private let defaultCommitHandler: (@MainActor (String, Int) -> Void)?
     private let maxDurationSeconds: Int
@@ -33,6 +34,7 @@ public final class VoiceInputViewModel {
     private var pendingTeardownTask: Task<Void, Never>?
     private var recordingSessionTask: Task<Void, Never>?
     private var activeTranscriptionTask: Task<String, any Error>?
+    private var activeSessionTranscriber: (any VoiceAudioTranscribing)?
     private var activeDraftReader: (@MainActor () -> VoiceDraftSnapshot?)?
     private var activeCommitHandler: (@MainActor (String, Int) -> Void)?
     private var capturedDraft: VoiceDraftSnapshot?
@@ -42,6 +44,7 @@ public final class VoiceInputViewModel {
         permissionAuthorizer: any VoicePermissionAuthorizing = SystemVoicePermissionAuthorizer(),
         recorder: any VoiceAudioRecording = AVFoundationVoiceRecorder(),
         transcriber: (any VoiceAudioTranscribing)? = nil,
+        transcriberResolver: (@MainActor () -> (any VoiceAudioTranscribing)?)? = nil,
         draftReader: (@MainActor () -> VoiceDraftSnapshot?)? = nil,
         onCommitTranscript: (@MainActor (String, Int) -> Void)? = nil,
         maxDurationSeconds: Int = VoiceInputMetering.recordingLimitSeconds,
@@ -53,7 +56,8 @@ public final class VoiceInputViewModel {
     ) {
         self.permissionAuthorizer = permissionAuthorizer
         self.recorder = recorder
-        self.transcriber = transcriber
+        self.staticTranscriber = transcriber
+        self.transcriberResolver = transcriberResolver
         self.defaultDraftReader = draftReader
         self.defaultCommitHandler = onCommitTranscript
         self.maxDurationSeconds = max(1, maxDurationSeconds)
@@ -72,9 +76,13 @@ public final class VoiceInputViewModel {
         self.elapsedSeconds = max(0, initialElapsedSeconds)
     }
 
-    /// True only when explicitly enabled AND a real transcriber is wired.
+    private func resolveCurrentTranscriber() -> (any VoiceAudioTranscribing)? {
+        transcriberResolver?() ?? staticTranscriber
+    }
+
+    /// True only when explicitly enabled AND a real transcriber (on-device or remote host) is available.
     public var isAvailable: Bool {
-        availabilityOverride && transcriber != nil
+        availabilityOverride && (activeSessionTranscriber != nil || resolveCurrentTranscriber() != nil)
     }
 
     public var presentation: VoiceComposerPresentation {
@@ -97,7 +105,7 @@ public final class VoiceInputViewModel {
     ) async {
         guard canStartFromCurrentPhase else { return }
 
-        guard isAvailable, let transcriber else {
+        guard availabilityOverride, let transcriber = resolveCurrentTranscriber() else {
             clearSessionCallbacks()
             state = VoiceInputState(
                 phase: .error,
@@ -134,6 +142,7 @@ public final class VoiceInputViewModel {
         let token = operationToken
         let sessionID = UUID()
         isFinishing = false
+        activeSessionTranscriber = transcriber
         activeDraftReader = sessionDraftReader
         activeCommitHandler = sessionCommitHandler
         capturedDraft = initialDraft
@@ -337,7 +346,7 @@ public final class VoiceInputViewModel {
             captured: draft,
             current: draft,
             transcript: transcript,
-            locale: transcriber?.locale ?? "en-US"
+            locale: resolveCurrentTranscriber()?.locale ?? "en-US"
         )
         guard case .commit(let mergedText, let cursor) = result else {
             return false
@@ -449,7 +458,7 @@ public final class VoiceInputViewModel {
         onCommit: (@MainActor (String, Int) -> Void)?
     ) async -> String? {
         guard state.phase == .recording, !isFinishing else { return nil }
-        guard let transcriber else {
+        guard let transcriber = activeSessionTranscriber ?? resolveCurrentTranscriber() else {
             let previousToken = operationToken
             operationToken &+= 1
             stopRecordingSessionLoop()
@@ -660,6 +669,7 @@ public final class VoiceInputViewModel {
     private func clearSessionCallbacks() {
         activeDraftReader = nil
         activeCommitHandler = nil
+        activeSessionTranscriber = nil
     }
 
     private func resetMetering() {

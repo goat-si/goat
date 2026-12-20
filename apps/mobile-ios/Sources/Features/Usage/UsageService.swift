@@ -84,7 +84,9 @@ public final class ClientUsageService: UsageServiceProtocol, @unchecked Sendable
 
     public func consumeResetCredit(accountID: String) async throws -> UsageResetCreditOutcome {
         _ = accountID
-        throw GoatCoreError.coreBindingNotAttached(operation: "consumeResetCredit")
+        throw GoatCoreError.rpcFailure(
+            message: "Reset credits can only be redeemed from GOAT on desktop."
+        )
     }
 }
 

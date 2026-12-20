@@ -4,13 +4,78 @@ import AVFoundation
 import Speech
 #endif
 
-/// Builds the composer's dictation model. RN transcribes on this device with Apple's iOS 26 speech analyzer first
-/// (`voiceTranscription.ios.ts:58-79`); without it (pre-iOS 26, macOS, unsupported locale) there is no
-/// transcriber, `VoiceInputViewModel.isAvailable` is false and the mic is hidden (`ComposerDictationControl.tsx:446`).
+/// Builds the composer's dictation model with Settings > Microphone environment selection,
+/// on-device Apple iOS 26 `SpeechTranscriber`, and Pen HTTP `/api/voice/transcribe` fallback (`P1-09`).
 @MainActor
 enum ComposerDictationEngine {
-    static func makeVoiceInput(locale: Locale = .current) -> VoiceInputViewModel {
-        VoiceInputViewModel(transcriber: onDeviceTranscriber(locale: locale))
+    /// Lazily registered workspace client so composers outside Settings can resolve connected
+    /// remote voice transcription targets without touching SQLite/Keychain pre-cutover.
+    private static var sharedClientProvider: (@MainActor () -> (any GoatCoreClientProtocol)?)?
+
+    static func registerClientProvider(_ provider: (@MainActor () -> (any GoatCoreClientProtocol)?)?) {
+        sharedClientProvider = provider
+    }
+
+    static func makeVoiceInput(
+        client: (any GoatCoreClientProtocol)? = nil,
+        preferences: SettingsPreferences = .app,
+        locale: Locale = .current,
+        onDeviceFactory: @escaping @MainActor (Locale) -> (any VoiceAudioTranscribing)? = { onDeviceTranscriber(locale: $0) }
+    ) -> VoiceInputViewModel {
+        VoiceInputViewModel(
+            recorder: AVFoundationVoiceRecorder(preferredMicrophoneOrder: {
+                await MainActor.run { preferences.document.resolvedMicrophones }
+            }),
+            transcriberResolver: {
+                resolveTranscriber(
+                    client: client ?? sharedClientProvider?(),
+                    preferences: preferences,
+                    locale: locale,
+                    onDeviceFactory: onDeviceFactory
+                )
+            }
+        )
+    }
+
+    /// Resolves the active transcriber in RN priority order (`SettingsMicrophonePageModel.swift:41-47`,
+    /// `voiceTranscription.ios.ts`, `mobileSpeechRequest.ts`):
+    /// 1. Explicit Settings > Microphone `voiceTranscriptionEnvironmentId` when connected.
+    /// 2. On-device iOS 26 `SpeechTranscriber` when available.
+    /// 3. Connected host advertising `"speech"` via Pen HTTP `/api/voice/transcribe`.
+    static func resolveTranscriber(
+        client: (any GoatCoreClientProtocol)?,
+        preferences: SettingsPreferences = .app,
+        locale: Locale = .current,
+        onDeviceFactory: @MainActor (Locale) -> (any VoiceAudioTranscribing)? = { onDeviceTranscriber(locale: $0) }
+    ) -> (any VoiceAudioTranscribing)? {
+        let voiceClient = client as? any GoatCoreVoiceTranscribing
+        let targets = voiceClient?.availableVoiceTranscriptionTargets() ?? []
+        let selectedEnvID = preferences.document.voiceTranscriptionEnvironmentId?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if let voiceClient, let selectedEnvID, !selectedEnvID.isEmpty,
+           let matched = targets.first(where: { $0.id == selectedEnvID }) {
+            return RemoteEnvironmentVoiceTranscriber(
+                environmentID: matched.id,
+                label: matched.label,
+                locale: locale.identifier,
+                client: voiceClient
+            )
+        }
+
+        if let onDevice = onDeviceFactory(locale) {
+            return onDevice
+        }
+
+        if let voiceClient, let fallback = targets.first(where: \.speechAvailable) {
+            return RemoteEnvironmentVoiceTranscriber(
+                environmentID: fallback.id,
+                label: fallback.label,
+                locale: locale.identifier,
+                client: voiceClient
+            )
+        }
+        return nil
     }
 
     static func onDeviceTranscriber(locale: Locale) -> (any VoiceAudioTranscribing)? {
