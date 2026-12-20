@@ -259,7 +259,7 @@ impl MegazordInner {
     ) -> Result<(), FfiNativeClientError> {
         let key = (environment_id.to_owned(), thread_id.to_owned());
 
-        let (drained_tagged, removed_slot) = match item_filter {
+        let (drained_tagged, removed_slot, item_completion_epoch) = match item_filter {
             None => {
                 let fence = self.next_stream_epoch();
                 {
@@ -278,7 +278,7 @@ impl MegazordInner {
                         .map_err(|_| FfiNativeClientError::Poisoned)?;
                     md.fence_key(&key, fence)
                 };
-                (drained, removed)
+                (drained, removed, None)
             }
             Some((item_id, is_assistant)) => {
                 let current_epoch = {
@@ -302,7 +302,7 @@ impl MegazordInner {
                         .map_err(|_| FfiNativeClientError::Poisoned)?;
                     md.finish_item(&key, item_id, is_assistant, current_epoch)
                 };
-                (drained, removed)
+                (drained, removed, Some((item_id, current_epoch)))
             }
         };
 
@@ -330,11 +330,39 @@ impl MegazordInner {
             let _ = slot.session.append_and_maybe_finish(append_text, true);
         }
 
+        // Atomically record item-scoped completion fences in `RuntimeState` AND emit any final
+        // `VisibleThreadDelta`(s) under the single Level-5 runtime lock so a racing
+        // `flush_coalesced` that already passed `active_markdown` can NEVER push a stale
+        // `is_final: false` delta after `FinishItem`'s `is_final: true` delta.
+        let slot_info = removed_slot.map(|slot| {
+            let slot_item_id = slot.item_id.unwrap_or_else(|| {
+                item_filter
+                    .map(|(id, _)| id.to_owned())
+                    .unwrap_or_else(|| "item-stream".to_owned())
+            });
+            (slot_item_id, slot.next_offset_utf16, slot.stream_epoch)
+        });
+
+        let mut guard = self.lock_runtime()?;
+        if let Some((completed_item_id, completed_epoch)) = item_completion_epoch {
+            guard.record_completed_item(&key, completed_item_id, completed_epoch);
+            if let Some((ref meta, _)) = drained_merged
+                && meta.item_id != completed_item_id
+            {
+                guard.record_completed_item(&key, &meta.item_id, meta.stream_epoch);
+            }
+            if let Some((ref slot_item_id, _, slot_epoch)) = slot_info
+                && slot_item_id != completed_item_id
+            {
+                guard.record_completed_item(&key, slot_item_id, slot_epoch);
+            }
+        }
+
+        let is_visible = guard.runtime.is_thread_visible(environment_id, thread_id);
         let mut emitted_final_item_id: Option<String> = None;
         if let Some((meta, merged)) = drained_merged {
             emitted_final_item_id = Some(meta.item_id.clone());
-            let mut guard = self.lock_runtime()?;
-            if guard.runtime.is_thread_visible(environment_id, thread_id) {
+            if is_visible {
                 guard.runtime.push_visible_delta(
                     environment_id.to_owned(),
                     thread_id.to_owned(),
@@ -349,29 +377,21 @@ impl MegazordInner {
         // Independently emit a terminal `is_final: true` delta for an unfinished assistant
         // `active_markdown` slot whenever it was NOT already finalized by the drained item above
         // (e.g., `command_output` was buffered when `run.finished` arrived).
-        if let Some(slot) = removed_slot
+        if let Some((slot_item_id, next_offset_utf16, _)) = slot_info
             && was_unfinished
         {
-            let slot_item_id = slot.item_id.unwrap_or_else(|| {
-                item_filter
-                    .map(|(id, _)| id.to_owned())
-                    .unwrap_or_else(|| "item-stream".to_owned())
-            });
             let already_emitted = emitted_final_item_id
                 .as_deref()
                 .is_some_and(|emitted| emitted == slot_item_id);
-            if !already_emitted {
-                let mut guard = self.lock_runtime()?;
-                if guard.runtime.is_thread_visible(environment_id, thread_id) {
-                    guard.runtime.push_visible_delta(
-                        environment_id.to_owned(),
-                        thread_id.to_owned(),
-                        slot_item_id,
-                        slot.next_offset_utf16,
-                        String::new(),
-                        true,
-                    );
-                }
+            if !already_emitted && is_visible {
+                guard.runtime.push_visible_delta(
+                    environment_id.to_owned(),
+                    thread_id.to_owned(),
+                    slot_item_id,
+                    next_offset_utf16,
+                    String::new(),
+                    true,
+                );
             }
         }
 
@@ -554,13 +574,15 @@ impl MegazordInner {
             return Ok(());
         }
         let key = (chunk.environment_id.to_owned(), chunk.thread_id.to_owned());
-        // Re-verify visibility and stream epoch under the runtime lock before touching markdown.
+        // Re-verify visibility, stream epoch, and item completion fence under the runtime lock
+        // before touching markdown.
         let still_current = {
             let guard = self.lock_runtime()?;
             guard
                 .runtime
                 .is_thread_visible(chunk.environment_id, chunk.thread_id)
                 && guard.current_stream_epoch(&key) == chunk.stream_epoch
+                && !guard.is_item_completed(&key, chunk.item_id, chunk.stream_epoch)
         };
         if !still_current {
             return Ok(());
@@ -609,6 +631,7 @@ impl MegazordInner {
             .runtime
             .is_thread_visible(chunk.environment_id, chunk.thread_id)
             && guard.current_stream_epoch(&key) == chunk.stream_epoch
+            && !guard.is_item_completed(&key, chunk.item_id, chunk.stream_epoch)
         {
             guard.runtime.push_visible_delta(
                 chunk.environment_id.to_owned(),

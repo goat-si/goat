@@ -68,6 +68,7 @@ pub(crate) struct RuntimeState {
     stream_epochs: BTreeMap<(String, String), (u64, u64)>,
     env_min_epochs: BTreeMap<String, (u64, u64)>,
     global_min_epoch: u64,
+    completed_items: BTreeMap<(String, String, String), (u64, u64)>,
     pub(crate) deferred_supervisor_commands: VecDeque<FfiSupervisorCommand>,
 }
 
@@ -85,6 +86,7 @@ impl RuntimeState {
             stream_epochs: BTreeMap::new(),
             env_min_epochs: BTreeMap::new(),
             global_min_epoch: 0,
+            completed_items: BTreeMap::new(),
             deferred_supervisor_commands: VecDeque::new(),
         }
     }
@@ -148,8 +150,48 @@ impl RuntimeState {
         key_epoch.max(env_epoch).max(self.global_min_epoch)
     }
 
+    pub(crate) fn is_item_completed(
+        &self,
+        key: &(String, String),
+        item_id: &str,
+        stream_epoch: u64,
+    ) -> bool {
+        self.completed_items
+            .get(&(key.0.clone(), key.1.clone(), item_id.to_owned()))
+            .is_some_and(|(_, completed_epoch)| *completed_epoch >= stream_epoch)
+    }
+
+    pub(crate) fn record_completed_item(
+        &mut self,
+        key: &(String, String),
+        item_id: &str,
+        stream_epoch: u64,
+    ) {
+        let item_key = (key.0.clone(), key.1.clone(), item_id.to_owned());
+        let touch = self.next_touch();
+        if let Some((entry_touch, existing)) = self.completed_items.get_mut(&item_key) {
+            *entry_touch = touch;
+            if stream_epoch > *existing {
+                *existing = stream_epoch;
+            }
+            return;
+        }
+        if self.completed_items.len() >= MAX_KNOWN_SHELL_CARDS
+            && let Some(oldest) = self
+                .completed_items
+                .iter()
+                .min_by_key(|(_, (t, _))| *t)
+                .map(|(k, _)| k.clone())
+        {
+            self.completed_items.remove(&oldest);
+        }
+        self.completed_items.insert(item_key, (touch, stream_epoch));
+    }
+
     pub(crate) fn advance_stream_epoch(&mut self, key: (String, String), epoch: u64) {
         let touch = self.next_touch();
+        self.completed_items
+            .retain(|(env, thr, _), (_, e)| !(env == &key.0 && thr == &key.1 && *e < epoch));
         if let Some((entry_touch, existing)) = self.stream_epochs.get_mut(&key) {
             *entry_touch = touch;
             if epoch > *existing {
@@ -191,6 +233,8 @@ impl RuntimeState {
         }
         self.stream_epochs
             .retain(|(env, _), (_, e)| !(env == environment_id && *e < epoch));
+        self.completed_items
+            .retain(|(env, _, _), (_, e)| !(env == environment_id && *e < epoch));
     }
 
     pub(crate) fn advance_global_epoch(&mut self, epoch: u64) {
@@ -199,11 +243,17 @@ impl RuntimeState {
         }
         self.stream_epochs.retain(|_, (_, e)| *e >= epoch);
         self.env_min_epochs.retain(|_, (_, e)| *e >= epoch);
+        self.completed_items.retain(|_, (_, e)| *e >= epoch);
     }
 
     #[cfg(test)]
     pub(crate) fn stream_epochs_len(&self) -> usize {
         self.stream_epochs.len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn completed_items_len(&self) -> usize {
+        self.completed_items.len()
     }
 
     pub(crate) fn push_deferred_supervisor_command(&mut self, cmd: FfiSupervisorCommand) {

@@ -35,6 +35,17 @@ fn runtime_state_maps_enforce_hard_caps() {
     }
     assert_eq!(st.stream_epochs_len(), MAX_KNOWN_SHELL_CARDS);
 
+    for i in 0..(MAX_KNOWN_SHELL_CARDS + 50) {
+        st.record_completed_item(&("e".into(), "t-cap".into()), &format!("ci-{i}"), 1);
+    }
+    assert_eq!(st.completed_items_len(), MAX_KNOWN_SHELL_CARDS);
+    let rt_key = ("e".to_owned(), "t-rt".to_owned());
+    st.record_completed_item(&rt_key, "item-done", 2);
+    assert!(st.is_item_completed(&rt_key, "item-done", 2));
+    assert!(!st.is_item_completed(&rt_key, "item-other", 2));
+    st.advance_stream_epoch(rt_key.clone(), 3);
+    assert!(!st.is_item_completed(&rt_key, "item-done", 3));
+
     let mut md = ActiveMarkdownMap::new();
     for i in 0..(MAX_ACTIVE_MARKDOWN_SLOTS + 25) {
         assert!(
