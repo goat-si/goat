@@ -270,7 +270,7 @@ struct UsageHeatmapGrid: View {
                     Color.clear.frame(width: CGFloat(heatmapLabelWidth), height: 14)
                     ForEach(0..<7, id: \.self) { row in
                         Text(row % 2 == 1 ? weekday(row) : "")
-                            .font(.system(size: 9))
+                            .goatFont(.badge)
                             .foregroundStyle(palette.foregroundMuted.color)
                             .frame(width: CGFloat(heatmapLabelWidth), height: CGFloat(layout.step), alignment: .leading)
                     }
@@ -314,7 +314,7 @@ struct UsageHeatmapGrid: View {
                     .foregroundStyle(palette.foregroundMuted.color)
                 Spacer()
                 Text("Less")
-                    .font(.system(size: 9))
+                    .goatFont(.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
                 ForEach(0..<5, id: \.self) { grade in
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -322,7 +322,7 @@ struct UsageHeatmapGrid: View {
                         .frame(width: 11, height: 11)
                 }
                 Text("More")
-                    .font(.system(size: 9))
+                    .goatFont(.badge)
                     .foregroundStyle(palette.foregroundMuted.color)
             }
         }
@@ -337,7 +337,7 @@ struct UsageHeatmapGrid: View {
                 Color.clear.frame(width: CGFloat(layout.width), height: 14)
                 ForEach(heatmap.months) { month in
                     Text(monthName(month))
-                        .font(.system(size: 9))
+                        .goatFont(.badge)
                         .foregroundStyle(palette.foregroundMuted.color)
                         .lineLimit(1)
                         .offset(x: CGFloat(month.week) * CGFloat(layout.step))
@@ -377,11 +377,13 @@ struct UsageHeatmapGrid: View {
     }
 
     private func weekday(_ row: Int) -> String {
-        ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][row]
+        let symbols = GoatDateFormatters.shortWeekdaySymbols()
+        guard symbols.indices.contains(row) else { return "" }
+        return symbols[row]
     }
 
     private func monthName(_ month: UsageHeatmapMonth) -> String {
-        let names = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+        let names = GoatDateFormatters.shortMonthSymbols()
         guard names.indices.contains(month.month) else { return "" }
         return names[month.month]
     }

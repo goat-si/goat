@@ -25,25 +25,10 @@ public struct GoatBotClock: Sendable {
         return date.formatted(style)
     }
 
-    /// RN goatBotDayLabel (client-runtime goatBot/labels.ts): "Today", "Yesterday", a weekday within the week, else the date.
+    /// RN goatBotDayLabel (client-runtime goatBot/labels.ts): localized "Today"/"Yesterday" ("오늘"/"어제"),
+    /// a weekday within the week, else the localized date.
     public func dayLabel(_ date: Date, now: Date) -> String {
-        let days = calendar.dateComponents(
-            [.day],
-            from: calendar.startOfDay(for: date),
-            to: calendar.startOfDay(for: now)
-        ).day ?? 0
-        if days == 0 { return "Today" }
-        if days == 1 { return "Yesterday" }
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.locale = locale
-        if days > 1 && days <= 6 {
-            formatter.setLocalizedDateFormatFromTemplate("EEEE")
-        } else {
-            formatter.setLocalizedDateFormatFromTemplate("EEEMMMd")
-        }
-        return formatter.string(from: date)
+        GoatDateFormatters.dayLabel(date, now: now, calendar: calendar, locale: locale)
     }
 }
 

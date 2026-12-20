@@ -196,11 +196,17 @@ public struct PullRequestActivityContentView: View {
 
             let trimmed = comment.body.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty {
-                Text(LocalizedStringKey(trimmed))
-                    .font(GoatTokens.Typography.body)
-                    .foregroundStyle(palette.foreground.color)
-                    .lineLimit(isLong && !isExpanded ? 6 : nil)
-                    .fixedSize(horizontal: false, vertical: true)
+                let displayedMarkdown: String = {
+                    guard isLong && !isExpanded else { return trimmed }
+                    let previewLines = trimmed.components(separatedBy: "\n").prefix(6).joined(separator: "\n")
+                    return previewLines.count > 360 ? String(previewLines.prefix(360)) + "…" : previewLines
+                }()
+                ThreadMarkdownRendererView(
+                    markdown: displayedMarkdown,
+                    isMutedProse: false,
+                    insideBorderedSurface: true
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if isLong {
                     Button(isExpanded ? "Show less" : "Show more") {
@@ -284,7 +290,7 @@ public struct PullRequestActivityContentView: View {
                             .lineLimit(1)
                         Spacer(minLength: 4)
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(palette.iconMuted.color)
                     }
                     if !firstBody.isEmpty {
@@ -494,7 +500,7 @@ public struct PullRequestActivityFilters: View {
                 .font(GoatTokens.Typography.pill)
                 .lineLimit(1)
             Image(systemName: trailingSymbol)
-                .font(.system(size: 10, weight: .semibold))
+                .font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(palette.foreground.color)
         .padding(.horizontal, 12)
