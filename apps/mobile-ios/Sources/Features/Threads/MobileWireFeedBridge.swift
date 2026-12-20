@@ -337,7 +337,7 @@ enum MobileWireFeedBridge {
         case "user.notified":
             let kind = ((entry["kind"] as? String) ?? "").lowercased()
             let source = ((entry["source"] as? String) ?? "").lowercased()
-            let hasStall = entry["stall"].map { !($0 is NSNull) } ?? false
+            let hasStall = (entry["stall"] as? [String: Any]) != nil
             let isNotice = kind == "notice" || source == "watchdog" || source == "routine" || hasStall
             let text = (entry["text"] as? String) ?? ""
             return WireClassifiedLogLine(

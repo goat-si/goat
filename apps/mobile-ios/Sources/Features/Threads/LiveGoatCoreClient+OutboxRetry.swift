@@ -141,11 +141,7 @@ extension LiveGoatCoreClient {
         let persisted = try persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: tracked?.environmentID)
 
         if persisted == nil && tracked == nil {
-            let retried = try bridge.retryOutbox(entryID: entryID)
-            guard retried else {
-                throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
-            }
-            throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' is no longer available.")
+            throw GoatCoreError.rpcFailure(message: "Queued message '\(entryID)' could not be retried.")
         }
 
         let persistedStatus = persisted?.status.lowercased()
@@ -171,33 +167,13 @@ extension LiveGoatCoreClient {
         invalidateOutboxEmptyCache(for: envID)
         let payloadObj = LiveGoatCoreClientProjections.parseJSONObject(payloadJSON) ?? [:]
         let body = (payloadObj["text"] as? String) ?? ""
-        let createdAt = (persisted?.createdAtMs).flatMap { $0 > 0 ? Date(timeIntervalSince1970: Double($0) / 1000.0) : nil } ?? Date()
 
         let isConnected = lock.withLock {
             socketIDByEnv[envID] != nil && !revokedEnvIDs.contains(envID)
         }
         guard isConnected else {
             notifyPendingOutboxChanged(environmentID: envID, threadID: threadID, isNewThreadCreation: false)
-            let queuedAttachments = LiveGoatCoreClientProjections.decodeOutboxAttachments(payloadObj["attachments"])
-            let queued = OutboxMessageEntry(
-                id: entryID,
-                threadID: HostScopedThreadID.format(environmentID: envID, threadID: threadID),
-                text: body,
-                attachments: queuedAttachments,
-                createdAt: createdAt,
-                status: .queued
-            )
-            return ThreadMessageItem(
-                id: entryID,
-                role: .user,
-                authorLabel: "You",
-                body: body,
-                timestampLabel: "",
-                isStreaming: false,
-                createdAt: createdAt,
-                updatedAt: createdAt,
-                localTime: .queued(queued)
-            )
+            throw GoatCoreError.environmentOffline(environmentID: envID)
         }
 
         let (sendParamsJSON, sentAttachments) = try await prepareOutboxPayloadForSend(
@@ -241,6 +217,10 @@ extension LiveGoatCoreClient {
     }
 
     public func cancelOutboxMessage(entryID: String) async throws {
+        let trackedBeforeCancel = lock.withLock { outboxScopeByEntryID[entryID] }
+        let persistedBeforeCancel: NativeOutboxEntryRecord? = trackedBeforeCancel == nil && Self.newThreadMessageID(entryID: entryID) == nil
+            ? (try? persistedOutboxRecord(entryID: entryID, preferredEnvironmentID: nil))
+            : nil
         guard try bridge.cancelOutbox(entryID: entryID) else {
             throw GoatCoreError.rpcFailure(message: "The queued message could not be removed.")
         }
@@ -251,20 +231,24 @@ extension LiveGoatCoreClient {
             return
         }
         let tracked = lock.withLock { outboxScopeByEntryID.removeValue(forKey: entryID) }
-        if let tracked {
-            notifyPendingOutboxChanged(environmentID: tracked.environmentID, threadID: tracked.threadID, isNewThreadCreation: false)
-            if lock.withLock({ socketIDByEnv[tracked.environmentID] != nil }) {
+        let envID = tracked?.environmentID ?? persistedBeforeCancel?.environmentID
+        let threadID = tracked?.threadID ?? persistedBeforeCancel?.scopeID
+        let payloadJSON = tracked?.payloadJSON ?? persistedBeforeCancel?.payloadJSON
+        if let envID, let threadID {
+            notifyPendingOutboxChanged(environmentID: envID, threadID: threadID, isNewThreadCreation: false)
+            if lock.withLock({ socketIDByEnv[envID] != nil }) {
                 var cancelPayload: [String: Any] = [
-                    "threadId": tracked.threadID,
+                    "threadId": threadID,
                     "inputId": entryID,
                 ]
-                if let parsed = LiveGoatCoreClientProjections.parseJSONObject(tracked.payloadJSON),
+                if let payloadJSON,
+                   let parsed = LiveGoatCoreClientProjections.parseJSONObject(payloadJSON),
                    let machine = parsed["machine"] as? [String: Any] {
                     cancelPayload["machine"] = machine
                 }
                 let params = LiveGoatCoreClientProjections.encodeJSON(cancelPayload)
                 _ = try? await performCanonicalRPC(
-                    environmentID: tracked.environmentID,
+                    environmentID: envID,
                     method: "cancel_queued",
                     paramsJSON: params,
                     clientRequestID: UUID().uuidString
@@ -293,7 +277,10 @@ extension LiveGoatCoreClient {
         return nil
     }
 
-    private func prepareOutboxPayloadForSend(
+    /// Resolves and uploads any unstaged local attachment dictionaries inside an outbox `send_input` payload
+    /// into canonical wire `ChatAttachment` metadata, preserving already-uploaded wire attachments verbatim.
+    /// Exposed `internal` so both `retryOutboxMessage` and reconnect auto-drain (`drainPendingOutbox`) share one path.
+    func prepareOutboxPayloadForSend(
         environmentID envID: String,
         threadID: String,
         payloadObj: [String: Any],
@@ -305,19 +292,32 @@ extension LiveGoatCoreClient {
         var alreadyWire: [[String: Any]] = []
         var sentAttachments: [ThreadMessageAttachment] = []
         var localToUpload: [ComposerAttachmentItem] = []
+        var totalUploadedImageBytes: UInt64 = 0
 
         for entry in rawList {
             let localURI = (entry["localURI"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let hasWireType = (entry["type"] as? String)?.isEmpty == false
-            if hasWireType && localURI.isEmpty {
+            if hasWireType && localURI.isEmpty,
+               let decodedWire = LiveGoatCoreClientProjections.decodeMessageAttachments([entry]).first {
+                if decodedWire.kind == .image {
+                    let wireBytes = UInt64(max(0, decodedWire.sizeBytes))
+                    let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(wireBytes)
+                    guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
+                        throw GoatCoreError.rpcFailure(
+                            message: "Attached images exceed the 80 MB per-message limit."
+                        )
+                    }
+                    totalUploadedImageBytes = nextTotal
+                }
                 alreadyWire.append(entry)
-                sentAttachments.append(contentsOf: LiveGoatCoreClientProjections.decodeMessageAttachments([entry]))
+                sentAttachments.append(decodedWire)
             } else if let decoded = LiveGoatCoreClientProjections.decodeOutboxAttachments([entry]).first,
                       !decoded.localURI.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 localToUpload.append(decoded)
             } else {
-                alreadyWire.append(entry)
-                sentAttachments.append(contentsOf: LiveGoatCoreClientProjections.decodeMessageAttachments([entry]))
+                throw GoatCoreError.rpcFailure(
+                    message: "Queued attachment metadata is invalid or missing its local file path."
+                )
             }
         }
 
@@ -329,7 +329,6 @@ extension LiveGoatCoreClient {
         let uploadThreadID: String? = payloadObj["machine"] == nil ? threadID : nil
         var wireAttachments = alreadyWire
         wireAttachments.reserveCapacity(alreadyWire.count + localToUpload.count)
-        var totalUploadedImageBytes: UInt64 = 0
 
         for item in localToUpload {
             let uploaded = try await uploadComposerAttachment(

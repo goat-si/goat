@@ -304,6 +304,12 @@ extension ThreadDetailViewModel {
         do {
             let sent = try await client.retryOutboxMessage(entryID: id)
             silentRefreshGeneration &+= 1
+            if case .queued(let requeued) = sent.localTime {
+                if let idx = outboxEntries.firstIndex(where: { $0.id == id }) {
+                    outboxEntries[idx] = requeued
+                }
+                return
+            }
             recordRecentlyConfirmed(sent)
             locallyQueuedOutboxEntries.removeAll { $0.entry.id == id }
             outboxEntries.removeAll { $0.id == id }

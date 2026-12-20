@@ -158,7 +158,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             postErrorChange()
         }
         for key in hydratedKeys {
-            postDraftChange(for: key)
+            postDraftChange(for: key, hydrated: true)
         }
         if shouldFlushNow {
             performFlushOnIOQueue()
@@ -183,16 +183,21 @@ public final class ComposerDraftStore: @unchecked Sendable {
     /// (such as Terminal's "Attach output") appends to a thread's draft.
     public static let draftDidChangeNotification = Notification.Name("ComposerDraftStoreDraftDidChange")
     public static let draftKeyUserInfoKey = "draftKey"
+    public static let draftHydratedUserInfoKey = "draftHydrated"
 
     private func postErrorChange() {
         notificationCenter.post(name: Self.errorDidChangeNotification, object: self)
     }
 
-    func postDraftChange(for key: String) {
+    func postDraftChange(for key: String, hydrated: Bool = false) {
+        var userInfo: [AnyHashable: Any] = [Self.draftKeyUserInfoKey: key]
+        if hydrated {
+            userInfo[Self.draftHydratedUserInfoKey] = true
+        }
         notificationCenter.post(
             name: Self.draftDidChangeNotification,
             object: self,
-            userInfo: [Self.draftKeyUserInfoKey: key]
+            userInfo: userInfo
         )
     }
 
@@ -259,7 +264,7 @@ public final class ComposerDraftStore: @unchecked Sendable {
             }
             if text.isEmpty && attachments.isEmpty {
                 let removed = drafts.removeValue(forKey: key) != nil
-                guard removed else { return (false, [], pruneUnlisted) }
+                guard removed || !isHydrated else { return (false, [], pruneUnlisted) }
                 let schedule: Bool
                 if !writeScheduled {
                     writeScheduled = true
@@ -272,7 +277,13 @@ public final class ComposerDraftStore: @unchecked Sendable {
             let previous = drafts[key]?.attachments ?? []
             _attachmentError = nil
             var pendingCopies: [PendingCopy] = []
+            let durablePrefix = keyDirectory(key).standardizedFileURL.path + "/"
             let nextAttachments: [ComposerDraftRecord.Attachment] = attachments.map { item in
+                if let prior = previous.first(where: { $0.id == item.id }),
+                   let priorURL = URL(string: prior.localURI), priorURL.isFileURL,
+                   priorURL.standardizedFileURL.path.hasPrefix(durablePrefix) {
+                    return prior
+                }
                 if let prior = previous.first(where: { $0.id == item.id && $0.localURI == item.localURI }) {
                     return prior
                 }
@@ -375,6 +386,9 @@ public final class ComposerDraftStore: @unchecked Sendable {
         now: Date
     ) throws -> ComposerAttachmentItem {
         let (item, shouldSchedule) = try lock.withLock { () -> (ComposerAttachmentItem, Bool) in
+            if !isHydrated {
+                touchedKeysBeforeHydration.insert(key)
+            }
             let existing = drafts[key]
             let existingAttachments = existing?.attachments ?? []
             guard existingAttachments.count < ComposerAttachmentMenuModel.maxAttachments else {

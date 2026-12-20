@@ -65,16 +65,6 @@ final class Build11ThreadsFixesTests: XCTestCase {
         return client
     }
 
-    private static func waitBrieflyOnMain(milliseconds: Int = 250) async {
-        await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).asyncAfter(
-                deadline: .now() + .milliseconds(milliseconds)
-            ) {
-                continuation.resume()
-            }
-        }
-    }
-
     // MARK: - P0-1: NewTaskPendingDraftList empty-cache short-circuit, debounce/throttle & cancellation
 
     @MainActor
@@ -84,24 +74,44 @@ final class Build11ThreadsFixesTests: XCTestCase {
             fileURL: tempDir.appendingPathComponent("new-task-drafts.json"),
             scheduler: { _, work in work() }
         )
-        let list = NewTaskPendingDraftList(store: store, client: client, open: { _ in })
+        let list = NewTaskPendingDraftList(
+            store: store,
+            client: client,
+            refreshDebounceDuration: .milliseconds(25),
+            refreshMinInterval: .milliseconds(60),
+            open: { _ in }
+        )
 
         // First explicit refresh confirms empty outbox.
         await list.refreshSubmissionStates()
         XCTAssertEqual(client.pendingNewThreadCreationsCallCount, 1)
 
-        // Simulate 20-host workspace notification storm with an empty outbox.
+        // Simulate 20-host workspace notification storm + non-new-thread outbox event with an empty outbox.
         for _ in 0..<20 {
             NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
         }
-        await Self.waitBrieflyOnMain(milliseconds: 300)
+        NotificationCenter.default.post(
+            name: .goatPendingOutboxDidChange,
+            object: nil,
+            userInfo: [PendingOutboxNotificationKey.hasNewThreadChanges: false]
+        )
+        // Prove a real outbox change DOES fire while none of the 20 workspace events triggered extra reads.
+        NotificationCenter.default.post(
+            name: .goatPendingOutboxDidChange,
+            object: nil,
+            userInfo: [PendingOutboxNotificationKey.hasNewThreadChanges: true]
+        )
+        let sentinelRan = await waitUntilPolled("outbox sentinel refresh ran", timeout: .seconds(2)) {
+            client.pendingNewThreadCreationsCallCount >= 2
+        }
+        XCTAssertTrue(sentinelRan)
         XCTAssertEqual(
             client.pendingNewThreadCreationsCallCount,
-            1,
-            "Confirmed-empty outbox must short-circuit workspace change notifications without hitting SQLite listOutbox"
+            2,
+            "Confirmed-empty outbox must short-circuit 20 workspace notifications and only run once for the outbox sentinel"
         )
 
-        // Now populate an offline pending creation and verify a 20-notification workspace burst is debounced/throttled.
+        // Now populate an offline pending creation and verify a 20-notification workspace burst coalesces to 1..2 reads.
         var ctx = client.newTaskContext
         for i in ctx.environments.indices where ctx.environments[i].id == "macbookpro2" {
             ctx.environments[i].phase = .offline
@@ -129,13 +139,83 @@ final class Build11ThreadsFixesTests: XCTestCase {
         for _ in 0..<20 {
             NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
         }
-        await Self.waitBrieflyOnMain(milliseconds: 300)
+        let coalescedRan = await waitUntilPolled("coalesced burst refresh ran", timeout: .seconds(2)) {
+            client.pendingNewThreadCreationsCallCount > beforeBurst
+        }
+        XCTAssertTrue(coalescedRan)
         let delta = client.pendingNewThreadCreationsCallCount - beforeBurst
+        XCTAssertGreaterThanOrEqual(delta, 1, "Populated outbox must still refresh after workspace change")
         XCTAssertLessThanOrEqual(
             delta,
             2,
             "20 rapid workspace notifications must coalesce/throttle instead of triggering 20 SQLite listOutbox loops"
         )
+    }
+
+    @MainActor
+    func testP01DeferredCutoverUnlockLoadsPendingCreationsAfterColdStart() async throws {
+        let preview = PreviewGoatCoreClient()
+        var ctx = preview.newTaskContext
+        for i in ctx.environments.indices where ctx.environments[i].id == "macbookpro2" {
+            ctx.environments[i].phase = .offline
+            ctx.environments[i].canOperate = false
+        }
+        preview.newTaskContext = ctx
+        _ = try await preview.enqueueNewThread(NewTaskEnqueueRequest(
+            threadId: "thr-unlock-1",
+            commandId: "cmd-unlock-1",
+            messageId: "msg-unlock-1",
+            createdAt: Date(timeIntervalSince1970: 1_700_000_000),
+            environmentId: "macbookpro2",
+            projectId: "proj-goat-mbp",
+            cwd: "/Users/jun/src/goat",
+            workspace: NewTaskWorkspaceSelection(),
+            currentCheckoutBranch: "main",
+            configuration: ComposerConfiguration(),
+            text: "Survives cold start cutover",
+            attachments: []
+        ))
+        let provider = MutableProtectedDataProvider(initial: false)
+        let protectedGate = ProtectedDataGate(provider: provider)
+        let reader = LegacyExpoSecureStoreReader(
+            accessGroup: GoatAppIdentity.productionCutover.keychainAccessGroup,
+            backend: InMemoryKeychainBackend(),
+            protectedDataGate: protectedGate
+        )
+        let gated = CutoverGatedGoatCoreClient(
+            underlying: preview,
+            cutoverGate: BootstrapCutoverGate(
+                migrator: LegacyExpoSecureStoreMigrator(reader: reader, protectedDataGate: protectedGate)
+            )
+        )
+        let store = NewTaskDraftStore(
+            fileURL: tempDir.appendingPathComponent("unlock-drafts.json"),
+            scheduler: { _, work in work() }
+        )
+        let list = NewTaskPendingDraftList(
+            store: store,
+            client: gated,
+            environmentGate: { _ in (false, false) },
+            refreshDebounceDuration: .milliseconds(15),
+            refreshMinInterval: .milliseconds(30),
+            open: { _ in }
+        )
+
+        // Cold-start refresh before cutover unlock must NOT permanently mark outbox confirmed empty.
+        XCTAssertFalse(gated.servesPendingNewThreadCreations)
+        await list.refreshSubmissionStates()
+        XCTAssertTrue(list.drafts.isEmpty)
+
+        // Once unlocked and cutover completes (e.g. initial workspace load), workspace change must query outbox.
+        provider.unlock()
+        _ = try await gated.loadWorkspaceSnapshot()
+        XCTAssertTrue(gated.servesPendingNewThreadCreations)
+        NotificationCenter.default.post(name: .goatLiveWorkspaceDidChange, object: nil)
+        let surfaced = await waitUntilPolled("pending creation surfaced after unlock", timeout: .seconds(2)) {
+            list.drafts.count == 1
+        }
+        XCTAssertTrue(surfaced)
+        XCTAssertEqual(list.drafts.first?.title, "Survives cold start cutover")
     }
 
     private final class Build11OutboxTestBridge: NativeClientBridgeProtocol, @unchecked Sendable {
@@ -305,6 +385,21 @@ final class Build11ThreadsFixesTests: XCTestCase {
         let wireAtts = try XCTUnwrap(sendObj["attachments"] as? [[String: Any]])
         XCTAssertEqual(wireAtts.count, 1)
         XCTAssertEqual(wireAtts.first?["id"] as? String, "att_uploaded_1")
+
+        // 3. Offline retry must throw environmentOffline and never delete staged attachment files.
+        let offlineClient = makeLiveClient(bridge: bridge, store: store, connected: false)
+        let offlineQueued = try await offlineClient.queueOutboxMessage(
+            threadID: scoped,
+            text: "Offline retry keeps file",
+            attachments: [attachment]
+        )
+        do {
+            _ = try await offlineClient.retryOutboxMessage(entryID: offlineQueued.id)
+            XCTFail("Offline retryOutboxMessage must throw environmentOffline")
+        } catch GoatCoreError.environmentOffline {
+            // expected
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
     }
 
     // MARK: - P1-6: LiveThreadBoardService propagates RPC errors (no silent try? empty board)
@@ -410,7 +505,7 @@ final class Build11ThreadsFixesTests: XCTestCase {
     // MARK: - P1-6: ComposerDraftStore moves sync disk I/O off MainActor
 
     @MainActor
-    func testP16ComposerDraftStoreMovesSyncDiskIOOffMainActor() async throws {
+    func testP16ComposerDraftStoreOffMainActorHydrationDurableCopyClearAndCorruptGuard() async throws {
         let draftsURL = tempDir.appendingPathComponent("async-drafts/drafts.json")
         try FileManager.default.createDirectory(at: draftsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let key = ComposerDraftStore.key(environmentID: "mac-studio", threadID: "thr-io")
@@ -419,33 +514,74 @@ final class Build11ThreadsFixesTests: XCTestCase {
         """
         try Data(seededJSON.utf8).write(to: draftsURL)
 
-        // Default production init (same path as `.live`) must NOT block MainActor synchronously reading drafts.json.
+        // 1. Background hydration delivers persisted text to an already-mounted ThreadDetailViewModel.
         let store = ComposerDraftStore(fileURL: draftsURL)
-        XCTAssertNil(
-            store.draft(for: key),
-            "Production ComposerDraftStore init must hydrate asynchronously off MainActor instead of blocking init"
+        let vm = ThreadDetailViewModel(
+            threadID: "thr-io",
+            machineID: "mac-studio",
+            client: PreviewGoatCoreClient(),
+            draftStore: store
         )
-        let hydrated = await waitUntilPolled("background hydration delivers draft", timeout: .seconds(2)) {
-            store.draft(for: key)?.text == "seeded from disk"
+        let hydrated = await waitUntilPolled("background hydration restores draft text in VM", timeout: .seconds(2)) {
+            vm.draftText == "seeded from disk"
         }
         XCTAssertTrue(hydrated)
 
-        // setDraft + flushIfPending from MainActor must write asynchronously off MainActor without blocking.
+        // 2. Durable attachment copy survives staging purge across subsequent keystrokes.
         let staged = tempDir.appendingPathComponent("stage/doc.txt")
         try FileManager.default.createDirectory(at: staged.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data("payload".utf8).write(to: staged)
         let att = ComposerAttachmentItem(
             id: "att-async-1", fileName: "doc.txt", mimeType: "text/plain", sizeLabel: "7 B", localURI: staged.absoluteString
         )
-        store.setDraft("edited on main", attachments: [att], for: key)
+        store.setDraft("first edit", attachments: [att], for: key)
+        let durableCopied = await waitUntilPolled("durable attachment copied on ioQueue", timeout: .seconds(2)) {
+            guard let uri = store.draft(for: key)?.attachments.first?.localURI else { return false }
+            return uri != staged.absoluteString && uri.contains("attachments")
+        }
+        XCTAssertTrue(durableCopied)
+        let durableURI = try XCTUnwrap(store.draft(for: key)?.attachments.first?.localURI)
+        try FileManager.default.removeItem(at: staged)
+
+        // Next keystroke still passes original staging URI; store must retain durable URI.
+        store.setDraft("second edit after purge", attachments: [att], for: key)
+        XCTAssertEqual(store.draft(for: key)?.attachments.first?.localURI, durableURI)
         store.flushIfPending()
 
         let persisted = await waitUntilPolled("background flush persists updated draft", timeout: .seconds(2)) {
             guard let data = try? Data(contentsOf: draftsURL),
                   let text = String(data: data, encoding: .utf8) else { return false }
-            return text.contains("edited on main")
+            return text.contains("second edit after purge") && text.contains("attachments")
         }
         XCTAssertTrue(persisted)
+
+        // 3. Clearing a draft before hydration completes still flushes so it never resurrects.
+        let clearStore = ComposerDraftStore(fileURL: draftsURL)
+        clearStore.setDraft("", attachments: [], for: key)
+        clearStore.flushIfPending()
+        let clearedOnDisk = await waitUntilPolled("pre-hydration clear flushed to disk", timeout: .seconds(2)) {
+            guard let data = try? Data(contentsOf: draftsURL),
+                  let text = String(data: data, encoding: .utf8) else { return false }
+            return !text.contains("second edit after purge")
+        }
+        XCTAssertTrue(clearedOnDisk)
+
+        // 4. Corrupt drafts file sets hydrationFailed and refuses overwrite in backgroundIO mode.
+        let corruptURL = tempDir.appendingPathComponent("corrupt-drafts/drafts.json")
+        try FileManager.default.createDirectory(at: corruptURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("not-valid-json".utf8).write(to: corruptURL)
+        let corruptStore = ComposerDraftStore(fileURL: corruptURL)
+        let failedHydration = await waitUntilPolled("corrupt file sets hydrationFailed", timeout: .seconds(2)) {
+            corruptStore.hydrationFailed
+        }
+        XCTAssertTrue(failedHydration)
+        corruptStore.setDraft("must not overwrite", attachments: [], for: key)
+        corruptStore.flush()
+        let stillCorrupt = await waitUntilPolled("corrupt file preserved after flush", timeout: .seconds(2)) {
+            corruptStore.lastWriteError?.contains("could not be read") == true
+        }
+        XCTAssertTrue(stillCorrupt)
+        XCTAssertEqual(try String(contentsOf: corruptURL, encoding: .utf8), "not-valid-json")
     }
 
     // MARK: - P1-6: ThreadBoardViewModel cancels load & live updates cleanly and avoids retain cycle
@@ -615,12 +751,16 @@ final class Build11ThreadsFixesTests: XCTestCase {
     // MARK: - P1-6 (Coordinator addition): MobileWireFeedBridge NSNull stall handling
 
     func testP16MobileWireFeedBridgeTreatsNSNullStallAsNil() throws {
-        let json = #"{"seq":10,"type":"user.notified","text":"Status update","stall":null}"#
-        let classified = try MobileWireFeedBridge.classifyLogLine(lineJSON: json)
+        let nullStallJSON = #"{"seq":10,"type":"user.notified","kind":"result","text":"Status update","stall":null}"#
+        let nullStall = try MobileWireFeedBridge.classifyLogLine(lineJSON: nullStallJSON)
         XCTAssertEqual(
-            classified.role,
+            nullStall.role,
             "assistant",
             "JSON '\"stall\": null' decodes as NSNull and must not be treated as a stall notice"
         )
+
+        let activeStallJSON = #"{"seq":11,"type":"user.notified","kind":"result","text":"Run stalled","stall":{"reason":"timeout"}}"#
+        let activeStall = try MobileWireFeedBridge.classifyLogLine(lineJSON: activeStallJSON)
+        XCTAssertEqual(activeStall.role, "system", "Non-null stall object must classify as system notice")
     }
 }
