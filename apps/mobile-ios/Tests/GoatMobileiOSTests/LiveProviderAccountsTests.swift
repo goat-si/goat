@@ -240,6 +240,24 @@ struct LiveProviderAccountsTests: Sendable {
 
 @Suite("Provider account frame integration")
 struct ProviderAccountFrameIntegrationTests {
+    @Test func clearingOneEnvironmentRequiresAFreshProviderFrameEvenWithReusedSocketID() async throws {
+        let tests = LiveProviderAccountsTests()
+        let (live, bridge) = tests.connected()
+        let hello = #"{"type":"phone_hello","scopes":["orchestration:read","providers:manage"]}"#
+        bridge.emitInboundFrame(environmentID: "other", socketID: "t", rawJSON: hello)
+        bridge.emitInboundFrame(environmentID: "other", socketID: "t", rawJSON: tests.snapshot)
+        bridge.emitInboundFrame(environmentID: "mac", socketID: "s", rawJSON: tests.snapshot)
+        #expect(try await live.loadProviderAccounts(environmentID: "mac").id == "mac")
+        live.frames.clearEnvironment("mac")
+        bridge.emitInboundFrame(environmentID: "mac", socketID: "s", rawJSON: hello)
+        await #expect(throws: GoatCoreError.self) {
+            try await live.loadProviderAccounts(environmentID: "mac")
+        }
+        #expect(try await live.loadProviderAccounts(environmentID: "other").id == "other")
+        bridge.emitInboundFrame(environmentID: "mac", socketID: "s", rawJSON: tests.snapshot)
+        #expect(try await live.loadProviderAccounts(environmentID: "mac").id == "mac")
+    }
+
     @Test func subscribedProviderFrameReachesLiveClient() async throws {
         let tests = LiveProviderAccountsTests()
         let (live, bridge) = tests.connected()

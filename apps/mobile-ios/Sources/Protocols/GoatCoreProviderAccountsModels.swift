@@ -18,7 +18,7 @@ public struct SettingsProviderAccount: Identifiable, Equatable, Sendable {
     public let routeHomeLabel: String?
     public let routeReason: String?
     public let routeEndpoint: String?
-    public let status: String?
+    public var status: String?
     public let freshness: String?
     public let authSourceInstanceID: String?
     public var id: String { instanceID }
