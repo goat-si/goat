@@ -69,12 +69,16 @@ internal class LiveGoatCoreClientRuntime(
     private val latestEpochByEnv = ConcurrentHashMap<String, Long>()
     private val connectedSocketIdsByEnv = ConcurrentHashMap<String, String>()
     private val subscribedThreads = ConcurrentHashMap.newKeySet<String>()
+    private val threadSubIdsByScopedId = ConcurrentHashMap<String, Pair<String, String>>()
+    private val threadFlowLruLock = Any()
+    private val threadFlowLru = LinkedHashMap<String, Long>(32, 0.75f, true)
     private val latestSeqByThread = ConcurrentHashMap<String, Long>()
     private val oldestLoadedSeqByThread = ConcurrentHashMap<String, Long>()
     private val lastRefusalReasonByEnv = ConcurrentHashMap<String, String>()
     private val lastInboundFrameMsByEnv = ConcurrentHashMap<String, Long>()
     private val pageSubCounter = AtomicLong(1L)
     private val zombieProbeCounter = AtomicLong(1L)
+    internal val streamingSnapshotCopyCount = AtomicLong(0L)
     @Volatile private var wasBackgrounded = false
 
     internal val reconnect = LiveGoatCoreClientReconnect(
@@ -105,9 +109,11 @@ internal class LiveGoatCoreClientRuntime(
         onFleetUpdated = ::rebuildHostList,
         onThreadReset = { scopedId -> oldestLoadedSeqByThread.remove(scopedId) },
         clockMs = clockMs,
+        coalesceScope = scope,
+        coalesceYieldOnly = isTestDispatcher(ioDispatcher),
     )
 
-    private val outboxSync = LiveGoatCoreClientOutboxSync(
+    internal val outboxSync = LiveGoatCoreClientOutboxSync(
         bridge = bridge,
         workspaceFlow = workspaceFlow,
         threadFlows = threadFlows,
@@ -128,8 +134,10 @@ internal class LiveGoatCoreClientRuntime(
         bridge.setInboundFrameListener { envId, socketId, rawJson ->
             if (isCurrentOrPendingSocket(envId, socketId)) {
                 lastInboundFrameMsByEnv[envId] = clockMs()
-                frames.handleInboundFrame(envId, socketId, rawJson)
-                onAlertFrame?.invoke(envId, rawJson)
+                val frameType = frames.handleInboundFrame(envId, socketId, rawJson)
+                if (frameType == null || frameType == "phone_alert" || frameType == "notification_dismissed") {
+                    onAlertFrame?.invoke(envId, rawJson)
+                }
             }
         }
         bridge.setSocketCloseDetailListener { envId, socketId, code, _, refusalReason ->
@@ -196,6 +204,8 @@ internal class LiveGoatCoreClientRuntime(
         }
         return null
     }
+
+    fun hasPendingSocket(environmentId: String): Boolean = pendingSockets.containsKey(environmentId)
 
     fun connectedEnvironmentIds(): List<String> = attachedSockets.keys.toList()
 
@@ -365,8 +375,62 @@ internal class LiveGoatCoreClientRuntime(
         return true
     }
 
+    fun touchThreadFlow(scopedId: String) {
+        if (scopedId.isBlank()) return
+        synchronized(threadFlowLruLock) {
+            threadFlowLru[scopedId] = clockMs()
+        }
+    }
+
+    fun evictIdleThreadFlowsIfNeeded(maxEntries: Int = MAX_CACHED_THREAD_FLOWS) {
+        val cap = maxEntries.coerceAtLeast(0)
+        if (threadFlows.size <= cap) return
+        val candidates = synchronized(threadFlowLruLock) {
+            val ordered = ArrayList<String>(threadFlowLru.size + threadFlows.size)
+            for (k in threadFlowLru.keys) ordered.add(k)
+            for (k in threadFlows.keys) {
+                if (!threadFlowLru.containsKey(k)) ordered.add(k)
+            }
+            ordered
+        }
+        var currentSize = threadFlows.size
+        for (scopedId in candidates) {
+            if (currentSize <= cap) break
+            val flow = threadFlows[scopedId] ?: run {
+                synchronized(threadFlowLruLock) { threadFlowLru.remove(scopedId) }
+                continue
+            }
+            if (isThreadProtectedFromEviction(scopedId, flow)) continue
+            unsubscribeThreadScoped(scopedId)
+            if (threadFlows.remove(scopedId, flow)) {
+                currentSize -= 1
+                streamingDeltaFlows.remove(scopedId)
+                latestSeqByThread.remove(scopedId)
+                oldestLoadedSeqByThread.remove(scopedId)
+                outboxSync.evictThread(scopedId)
+                frames.evictThread(scopedId)
+                synchronized(threadFlowLruLock) { threadFlowLru.remove(scopedId) }
+            }
+        }
+    }
+
+    private fun isThreadProtectedFromEviction(
+        scopedId: String,
+        flow: MutableStateFlow<ThreadDetailSnapshot?>,
+    ): Boolean {
+        if (flow.subscriptionCount.value > 0) return true
+        val parsed = HostScopedThreadId.parse(scopedId, activeEnvironmentId.orEmpty())
+        if (parsed.environmentId.isNotEmpty() && activeThreadIdsByEnv[parsed.environmentId] == parsed.threadId) {
+            return true
+        }
+        val snap = flow.value
+        if (snap != null && (snap.isStreaming || snap.outbox.isNotEmpty())) return true
+        return false
+    }
+
     fun ensureThreadSubscribed(scoped: HostScopedThreadId, loadInitialPage: Boolean = true) {
         if (scoped.environmentId.isEmpty() || scoped.threadId.isEmpty()) return
+        touchThreadFlow(scoped.compositeId)
         val (transportEnv, machineRef) = resolveTransportAndMachine(scoped.environmentId)
         val targetEnv = transportEnv ?: return
         if (!attachedSockets.containsKey(targetEnv)) return
@@ -376,17 +440,33 @@ internal class LiveGoatCoreClientRuntime(
                 put("threadId", scoped.threadId)
                 machineRef?.let { put("machine", it) }
             }
-            subscribeOnHost(
+            val subId = subscribeOnHostWithSubId(
                 scopeId = "thread:${scoped.compositeId}",
                 environmentId = targetEnv,
                 topic = LiveGoatCoreClient.TOPIC_SUBSCRIBE_THREAD,
                 params = params,
                 cursor = savedCursor,
             )
-            if (loadInitialPage) {
-                scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
+            if (subId != null) {
+                threadSubIdsByScopedId[scoped.compositeId] = targetEnv to subId
+                if (loadInitialPage) {
+                    scope.launch { outboxSync.loadThreadPage(scoped.compositeId) }
+                }
+            } else {
+                subscribedThreads.remove(scoped.compositeId)
             }
         }
+    }
+
+    fun unsubscribeThread(environmentId: String, rawThreadId: String) {
+        if (environmentId.isBlank() || rawThreadId.isBlank()) return
+        unsubscribeThreadScoped(HostScopedThreadId.format(environmentId, rawThreadId))
+    }
+
+    private fun unsubscribeThreadScoped(scopedId: String) {
+        subscribedThreads.remove(scopedId)
+        val subEntry = threadSubIdsByScopedId.remove(scopedId) ?: return
+        unsubscribeOnHost(subEntry.first, subEntry.second)
     }
 
     fun sendFireAndForgetFrame(explicitEnvironmentId: String?, frame: JSONObject): Boolean {
@@ -628,13 +708,21 @@ internal class LiveGoatCoreClientRuntime(
             return parsedEnv == envId || resolveRouteTarget(parsedEnv)?.transportEnvironmentId == envId
         }
         subscribedThreads.removeAll { key -> belongsToHub(key) }
+        threadSubIdsByScopedId.keys.removeAll { key -> belongsToHub(key) }
         for ((scopedKey, flow) in threadFlows) {
             if (belongsToHub(scopedKey)) {
                 streamingDeltaFlows[scopedKey]?.value = ""
-                flow.update { current -> current?.copy(isStreaming = false, isOffline = true) }
+                flow.update { current ->
+                    if (current == null || (!current.isStreaming && current.isOffline)) {
+                        current
+                    } else {
+                        current.copy(isStreaming = false, isOffline = true)
+                    }
+                }
             }
         }
         rpc.failPendingRpcsForEnvironment(envId, "Host connection closed (${closeCode ?: 1006}).")
+        frames.onEnvironmentDisconnected(envId)
         frames.fleetState.markHubDisconnected(envId)
         frames.notifyPreviewEnvironmentDisconnected(envId)
 
@@ -684,17 +772,33 @@ internal class LiveGoatCoreClientRuntime(
     fun clearActiveThreadPresence(environmentId: String? = null, rawThreadId: String? = null) {
         if (environmentId == null) {
             if (activeThreadIdsByEnv.isEmpty()) return
+            val cleared = activeThreadIdsByEnv.entries.map { it.key to it.value }
             activeThreadIdsByEnv.clear()
             attachedSockets.values.forEach(::reportPresence)
+            for ((env, tid) in cleared) {
+                unsubscribeThread(env, tid)
+            }
+            evictIdleThreadFlowsIfNeeded()
             return
         }
-        val removed = if (rawThreadId == null) {
-            activeThreadIdsByEnv.remove(environmentId) != null
-        } else {
-            activeThreadIdsByEnv.remove(environmentId, rawThreadId)
+        if (rawThreadId == null) {
+            val clearedThreadId = activeThreadIdsByEnv.remove(environmentId)
+            if (clearedThreadId != null) {
+                attachedSockets[environmentId]?.let(::reportPresence)
+                unsubscribeThread(environmentId, clearedThreadId)
+                evictIdleThreadFlowsIfNeeded()
+            }
+            return
         }
-        if (removed) {
+        val removedFromPresence = activeThreadIdsByEnv.remove(environmentId, rawThreadId)
+        if (removedFromPresence) {
             attachedSockets[environmentId]?.let(::reportPresence)
+        }
+        // Always unsubscribe the navigated-away thread even if presence was cleared on background
+        // or overwritten by direct thread-to-thread navigation on the same host.
+        if (activeThreadIdsByEnv[environmentId] != rawThreadId) {
+            unsubscribeThread(environmentId, rawThreadId)
+            evictIdleThreadFlowsIfNeeded()
         }
     }
 
@@ -738,8 +842,11 @@ internal class LiveGoatCoreClientRuntime(
         subscribeOnHost("ws:fleet_summary:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_FLEET_SUMMARY, null)
         subscribeOnHost("ws:settings:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_SETTINGS, null)
         subscribeOnHost("ws:status:$id", id, LiveGoatCoreClient.TOPIC_SUBSCRIBE_HOST_STATUS, null)
-        for (scopedKey in threadFlows.keys) {
+        for ((scopedKey, flow) in threadFlows) {
             val parsed = HostScopedThreadId.parse(scopedKey, activeEnvironmentId.orEmpty())
+            val isActive = (parsed.environmentId.isNotEmpty() && activeThreadIdsByEnv[parsed.environmentId] == parsed.threadId) ||
+                flow.subscriptionCount.value > 0
+            if (!isActive) continue
             val routesThroughHub = parsed.environmentId == attached.environmentId ||
                 resolveRouteTarget(parsed.environmentId)?.transportEnvironmentId == attached.environmentId
             if (routesThroughHub && parsed.threadId.isNotEmpty()) {
@@ -799,13 +906,22 @@ internal class LiveGoatCoreClientRuntime(
                     base.copy(isStreaming = false, items = nextItems)
                 }
             } else {
-                threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = false) }
+                threadFlows[scopedId]?.update { current ->
+                    if (current == null || !current.isStreaming) current else current.copy(isStreaming = false)
+                }
             }
         } else {
             if (change.text.isNotEmpty()) {
                 deltaFlow.update { it + change.text }
             }
-            threadFlows[scopedId]?.update { current -> current?.copy(isStreaming = true) }
+            threadFlows[scopedId]?.update { current ->
+                if (current == null || current.isStreaming) {
+                    current
+                } else {
+                    streamingSnapshotCopyCount.incrementAndGet()
+                    current.copy(isStreaming = true)
+                }
+            }
         }
     }
 
@@ -1039,5 +1155,9 @@ internal class LiveGoatCoreClientRuntime(
         private const val WS_CLOSE_REVOKED: Int = 4401
         private const val MAX_DRAIN_BATCHES_PER_PASS: Int = 64
         const val DEFAULT_ZOMBIE_PROBE_TIMEOUT_MS: Long = 5_000L
+        const val MAX_CACHED_THREAD_FLOWS: Int = 16
+
+        private fun isTestDispatcher(dispatcher: CoroutineDispatcher): Boolean =
+            dispatcher.javaClass.name.contains("TestDispatcher")
     }
 }

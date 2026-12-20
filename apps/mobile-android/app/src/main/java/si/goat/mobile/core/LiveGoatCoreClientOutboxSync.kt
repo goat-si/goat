@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Thread page loading, send-first Rust outbox dispatch, and hot-shell cache painting extracted from [LiveGoatCoreClientRuntime] to keep every Kotlin file <= 600 lines.
@@ -28,6 +29,14 @@ internal class LiveGoatCoreClientOutboxSync(
     private val oldestSeqByThread = ConcurrentHashMap<String, Long>()
     private val hasMoreHistoryByThread = ConcurrentHashMap<String, Boolean>()
     private val loadingOlderThreads = ConcurrentHashMap.newKeySet<String>()
+
+    /** Diagnostic counter for full `read_page` JSON parses performed by [loadThreadPage]. */
+    internal val readPageFullParseCount = AtomicLong(0L)
+
+    fun evictThread(scopedThreadId: String) {
+        oldestSeqByThread.remove(scopedThreadId)
+        hasMoreHistoryByThread.remove(scopedThreadId)
+    }
 
     fun resolveScopedThreadId(rawThreadId: String): HostScopedThreadId {
         val parsed = HostScopedThreadId.parse(rawThreadId)
@@ -117,12 +126,11 @@ internal class LiveGoatCoreClientOutboxSync(
         }
         val res = performCanonicalRpc(transportEnv, LiveGoatCoreClient.METHOD_READ_PAGE, params, null)
         if (res is CoreValueResult.Success) {
+            readPageFullParseCount.incrementAndGet()
             val page = LiveGoatCoreClientProjections.parseThreadPage(res.value)
             if (frames.threadModels.current(scoped.compositeId).modelId.isEmpty()) {
-                val root = runCatching { JSONObject(res.value) }.getOrNull()
-                val lines = root?.optJSONArray("lines") ?: root?.optJSONObject("page")?.optJSONArray("lines")
-                if (lines != null) for (i in 0 until lines.length()) {
-                    lines.optJSONObject(i)?.let { frames.threadModels.line(scoped.compositeId, it) }
+                extractModelLifecycleLines(res.value).forEach { lineObj ->
+                    frames.threadModels.line(scoped.compositeId, lineObj)
                 }
             }
             for (item in page.items) {
@@ -169,9 +177,6 @@ internal class LiveGoatCoreClientOutboxSync(
             if (!nextIsStreaming) {
                 streamingDeltaFlows[scoped.compositeId]?.value = ""
             }
-            val pageRoot = runCatching { JSONObject(res.value) }.getOrNull()
-            val pageObj = pageRoot?.optJSONObject("page") ?: pageRoot
-            val hasMoreHistory = pageObj?.optBoolean("hasMore", page.items.size >= 50) ?: (page.items.size >= 50)
             val models = frames.usageAndCatalog.availableModels(scoped.environmentId)
                 .ifEmpty { frames.usageAndCatalog.availableModels(transportEnv.orEmpty()) }
             threadFlows.getOrPut(scoped.compositeId) {
@@ -349,5 +354,150 @@ internal class LiveGoatCoreClientOutboxSync(
     companion object {
         private const val MAX_SAFE_WIRE_INTEGER: Long = 9_007_199_254_740_991L
         private const val DEFAULT_PAGE_LIMIT: Int = 100
+        private val MODEL_LINE_MARKERS = arrayOf("\"thread.created\"", "\"thread.changed\"", "\"provider.switched\"")
+
+        /**
+         * Extracts only top-level `"lines"` array elements (at root `"lines"` or `"page"."lines"`)
+         * matching model-lifecycle tags (`thread.created`, `thread.changed`, `provider.switched`)
+         * using a single forward, string- and escape-aware JSON scanner without re-parsing the
+         * entire `read_page` response into a second full `JSONObject` tree.
+         */
+        internal fun extractModelLifecycleLines(rawJson: String): List<JSONObject> {
+            val hasMarker = MODEL_LINE_MARKERS.any { rawJson.contains(it) }
+            if (!hasMarker) return emptyList()
+            val arrayStart = findLinesArrayStart(rawJson) ?: return emptyList()
+            val extracted = ArrayList<JSONObject>(2)
+            val len = rawJson.length
+            var i = arrayStart + 1
+            while (i < len) {
+                i = skipWhitespace(rawJson, i)
+                if (i >= len || rawJson[i] == ']') break
+                if (rawJson[i] == ',') {
+                    i++
+                    continue
+                }
+                val elemStart = i
+                val elemEnd = skipJsonValueEnd(rawJson, elemStart)
+                if (elemEnd < 0) break
+                if (rawJson[elemStart] == '{' && containsAnyMarkerInRange(rawJson, elemStart, elemEnd)) {
+                    val slice = rawJson.substring(elemStart, elemEnd)
+                    val obj = runCatching { JSONObject(slice) }.getOrNull()
+                    val tag = obj?.optString("type", "")
+                    if (obj != null && (tag == "thread.created" || tag == "thread.changed" || tag == "provider.switched")) {
+                        extracted.add(obj)
+                    }
+                }
+                i = elemEnd
+            }
+            extracted.sortBy { it.optLong("seq", 0L) }
+            return extracted
+        }
+
+        private fun findLinesArrayStart(raw: String): Int? {
+            val len = raw.length
+            var i = skipWhitespace(raw, 0)
+            if (i >= len || raw[i] != '{') return null
+            return findLinesArrayInObject(raw, i, allowNestedPage = true)
+        }
+
+        private fun findLinesArrayInObject(raw: String, objStart: Int, allowNestedPage: Boolean): Int? {
+            val len = raw.length
+            var i = objStart + 1
+            while (i < len) {
+                i = skipWhitespace(raw, i)
+                if (i >= len || raw[i] == '}') return null
+                if (raw[i] == ',') {
+                    i++
+                    continue
+                }
+                if (raw[i] != '"') return null
+                val keyStart = i + 1
+                val keyEnd = scanStringClosingQuote(raw, keyStart)
+                if (keyEnd < 0) return null
+                val keyLen = keyEnd - keyStart
+                val isLinesKey = keyLen == 5 && raw.regionMatches(keyStart, "lines", 0, 5)
+                val isPageKey = allowNestedPage && keyLen == 4 && raw.regionMatches(keyStart, "page", 0, 4)
+                i = skipWhitespace(raw, keyEnd + 1)
+                if (i >= len || raw[i] != ':') return null
+                i = skipWhitespace(raw, i + 1)
+                if (i >= len) return null
+                if (isLinesKey && raw[i] == '[') return i
+                if (isPageKey && raw[i] == '{') {
+                    findLinesArrayInObject(raw, i, allowNestedPage = false)?.let { return it }
+                }
+                val next = skipJsonValueEnd(raw, i)
+                if (next < 0) return null
+                i = next
+            }
+            return null
+        }
+
+        private fun containsAnyMarkerInRange(raw: String, start: Int, endExclusive: Int): Boolean {
+            for (marker in MODEL_LINE_MARKERS) {
+                val idx = raw.indexOf(marker, start)
+                if (idx in start until (endExclusive - marker.length + 1)) return true
+            }
+            return false
+        }
+
+        private fun skipWhitespace(raw: String, start: Int): Int {
+            var i = start
+            while (i < raw.length && raw[i] <= ' ') i++
+            return i
+        }
+
+        private fun scanStringClosingQuote(raw: String, startAfterQuote: Int): Int {
+            val len = raw.length
+            var i = startAfterQuote
+            while (i < len) {
+                val ch = raw[i]
+                if (ch == '\\') {
+                    i += 2
+                    continue
+                }
+                if (ch == '"') return i
+                i++
+            }
+            return -1
+        }
+
+        private fun skipJsonValueEnd(raw: String, start: Int): Int {
+            val len = raw.length
+            if (start >= len) return -1
+            return when (raw[start]) {
+                '"' -> {
+                    val end = scanStringClosingQuote(raw, start + 1)
+                    if (end < 0) -1 else end + 1
+                }
+                '{', '[' -> {
+                    var depth = 1
+                    var i = start + 1
+                    while (i < len && depth > 0) {
+                        when (raw[i]) {
+                            '"' -> {
+                                val end = scanStringClosingQuote(raw, i + 1)
+                                if (end < 0) return -1
+                                i = end + 1
+                            }
+                            '{', '[' -> {
+                                depth++
+                                i++
+                            }
+                            '}', ']' -> {
+                                depth--
+                                i++
+                            }
+                            else -> i++
+                        }
+                    }
+                    if (depth == 0) i else -1
+                }
+                else -> {
+                    var i = start
+                    while (i < len && raw[i] != ',' && raw[i] != '}' && raw[i] != ']' && raw[i] > ' ') i++
+                    if (i == start) -1 else i
+                }
+            }
+        }
     }
 }
