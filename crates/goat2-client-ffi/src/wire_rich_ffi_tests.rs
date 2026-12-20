@@ -83,6 +83,49 @@ fn wire_sort_priority_threads_round_trip_and_errors() {
     ));
     assert_eq!(neg_count["ok"], false);
     assert_eq!(neg_count["error"]["code"], "invalid_input");
+
+    let missing_env = parse_env(&wire_sort_priority_threads_json(
+        json!({ "nowMs": 0, "candidates": [{ "threadId": "t1" }] }).to_string(),
+    ));
+    assert_eq!(missing_env["ok"], false);
+    assert_eq!(missing_env["error"]["code"], "invalid_input");
+
+    // Tri-state Option<Option<i64>> parity: omitted vs explicit null vs present value.
+    let tristate = parse_env(&wire_sort_priority_threads_json(
+        json!({
+            "nowMs": 10_000,
+            "candidates": [
+                {
+                    "environmentId": "e1",
+                    "threadId": "t_omitted_server_visited",
+                    "createdAtMs": 1_000,
+                    "wokeAtMs": 5_000,
+                    "localLastVisitedAtMs": 2_000
+                },
+                {
+                    "environmentId": "e1",
+                    "threadId": "t_null_server_visited",
+                    "createdAtMs": 1_000,
+                    "wokeAtMs": 5_000,
+                    "serverLastVisitedAtMs": null,
+                    "localLastVisitedAtMs": 9_000
+                },
+                {
+                    "environmentId": "e1",
+                    "threadId": "t_present_server_visited",
+                    "createdAtMs": 1_000,
+                    "wokeAtMs": 5_000,
+                    "serverLastVisitedAtMs": 9_000,
+                    "localLastVisitedAtMs": 1_000
+                }
+            ]
+        })
+        .to_string(),
+    ));
+    assert_eq!(tristate["ok"], true);
+    let prio = tristate["data"]["priority"].as_array().expect("priority");
+    assert_eq!(prio.len(), 1);
+    assert_eq!(prio[0]["threadId"], "t_null_server_visited");
 }
 
 #[test]
@@ -112,6 +155,12 @@ fn wire_classify_rpc_error_round_trip_and_errors() {
     ));
     assert_eq!(bad_status["ok"], false);
     assert_eq!(bad_status["error"]["code"], "invalid_input");
+
+    let high_status = parse_env(&wire_classify_rpc_error_json(
+        json!({ "httpStatus": 70_000 }).to_string(),
+    ));
+    assert_eq!(high_status["ok"], false);
+    assert_eq!(high_status["error"]["code"], "invalid_input");
 
     let bad_json = parse_env(&wire_classify_rpc_error_json("[]".to_owned()));
     assert_eq!(bad_json["ok"], false);
@@ -186,6 +235,24 @@ fn wire_parse_host_scoped_id_handles_scoped_escaped_remote_fleet_and_empty() {
     assert_eq!(fleet["data"]["isScoped"], false);
     assert_eq!(fleet["data"]["fleetRemoteKey"]["environmentId"], "env-1");
     assert_eq!(fleet["data"]["fleetRemoteKey"]["nodeId"], "node-2");
+
+    let scoped_fleet = parse_env(&wire_parse_host_scoped_id_json(
+        "goat2-fleet-remote:env-1:node-2::thr_9".to_owned(),
+    ));
+    assert_eq!(scoped_fleet["ok"], true);
+    assert_eq!(scoped_fleet["data"]["isScoped"], true);
+    assert_eq!(
+        scoped_fleet["data"]["fleetRemoteKey"]["environmentId"],
+        "env-1"
+    );
+    assert_eq!(scoped_fleet["data"]["fleetRemoteKey"]["nodeId"], "node-2");
+    assert_eq!(scoped_fleet["data"]["threadId"], "thr_9");
+
+    let ctrl_char = parse_env(&wire_parse_host_scoped_id_json(
+        "env-1\n::thr_1\0".to_owned(),
+    ));
+    assert_eq!(ctrl_char["ok"], false);
+    assert_eq!(ctrl_char["error"]["code"], "invalid_input");
 
     let empty = parse_env(&wire_parse_host_scoped_id_json("   ".to_owned()));
     assert_eq!(empty["ok"], false);
@@ -337,6 +404,31 @@ fn rich_build_live_html_document_supports_android_and_ios_isolated_modes_and_err
         .as_str()
         .expect("isolated bridge script");
     assert!(isolated_script.contains("nonce-ios-secret"));
+
+    // SVG mode stays script-free even if includeIsolatedBridgeScript and bridgeNonce are set.
+    let svg_opts = json!({
+        "mode": "svg",
+        "bridgeNonce": "nonce-svg-ignored",
+        "includeIsolatedBridgeScript": true
+    });
+    let svg_out = parse_env(&rich_build_live_html_document_json(
+        "<svg><circle r=\"4\"/></svg>".to_owned(),
+        svg_opts.to_string(),
+    ));
+    assert_eq!(svg_out["ok"], true);
+    assert!(svg_out["data"]["isolatedBridgeScript"].is_null());
+    assert!(
+        svg_out["data"]["csp"]
+            .as_str()
+            .expect("csp")
+            .contains("script-src 'none'")
+    );
+    assert!(
+        !svg_out["data"]["html"]
+            .as_str()
+            .expect("svg html")
+            .contains("nonce-svg-ignored")
+    );
 
     let bad_opts = parse_env(&rich_build_live_html_document_json(
         "<p>x</p>".to_owned(),

@@ -36,7 +36,8 @@ use goat2_client_wire::time::{
 };
 use serde::{Deserialize, Serialize};
 
-/// Canonical envelope version for all `wire_*_json` and `rich_*_json` FFI calls.
+/// Canonical envelope version for structured `wire_*_json` and `rich_*_json` FFI calls
+/// (excluding `wire_redact_diagnostics_json`, which returns the scrubbed JSON/text directly).
 pub const WIRE_RICH_SCHEMA_VERSION: i32 = 1;
 
 const FALLBACK_SERIALIZATION_ERROR_JSON: &str = r#"{"schemaVersion":1,"ok":false,"error":{"code":"serialization_failed","message":"failed to encode JSON envelope"}}"#;
@@ -98,14 +99,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_font_scale() -> f32 {
-    1.0
-}
-
-fn default_theme_mode() -> LiveHtmlThemeMode {
-    LiveHtmlThemeMode::Dark
-}
-
 fn default_live_html_mode() -> LiveHtmlRenderMode {
     LiveHtmlRenderMode::LiveHtml
 }
@@ -148,15 +141,6 @@ where
 struct PriorityHoldStateInput {
     held_settled_override: SettledOverride,
     released: bool,
-}
-
-impl From<PriorityHoldStateInput> for PriorityHoldState {
-    fn from(value: PriorityHoldStateInput) -> Self {
-        Self {
-            held_settled_override: value.held_settled_override,
-            released: value.released,
-        }
-    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -315,21 +299,18 @@ struct RichFenceRouteData {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 struct LiveHtmlThemeTokensInput {
-    #[serde(default = "default_theme_mode")]
     mode: LiveHtmlThemeMode,
-    #[serde(default = "default_font_scale")]
     font_scale: f32,
-    #[serde(default)]
     tokens: BTreeMap<String, String>,
 }
 
 impl Default for LiveHtmlThemeTokensInput {
     fn default() -> Self {
         Self {
-            mode: default_theme_mode(),
-            font_scale: default_font_scale(),
+            mode: LiveHtmlThemeMode::Dark,
+            font_scale: 1.0,
             tokens: BTreeMap::new(),
         }
     }
@@ -407,7 +388,15 @@ pub fn wire_sort_priority_threads_json(input_json: String) -> String {
     let holds: BTreeMap<String, PriorityHoldState> = input
         .holds
         .into_iter()
-        .map(|(k, v)| (k, v.into()))
+        .map(|(k, v)| {
+            (
+                k,
+                PriorityHoldState {
+                    held_settled_override: v.held_settled_override,
+                    released: v.released,
+                },
+            )
+        })
         .collect();
     let result = sort_and_bucket_priority_threads(&candidates, input.now_ms, &holds);
     encode_ok(result)
@@ -455,6 +444,7 @@ pub fn wire_redact_diagnostics_text(text: String) -> String {
 }
 
 /// Scrubs credentials structurally from a diagnostic JSON string (falling back to text scrubbing).
+/// Returns the scrubbed JSON/text string directly (not wrapped in a `schemaVersion` envelope).
 #[uniffi::export]
 pub fn wire_redact_diagnostics_json(json_str: String) -> String {
     redact_diagnostics_json_str(&json_str)
@@ -467,17 +457,28 @@ pub fn wire_parse_host_scoped_id_json(raw: String) -> String {
     if trimmed.is_empty() {
         return encode_err("invalid_input", "raw id must not be empty", None);
     }
+    if trimmed.chars().any(|c| {
+        let cp = c as u32;
+        cp <= 0x1F || (0x7F..=0x9F).contains(&cp) || matches!(c, '\u{2028}' | '\u{2029}')
+    }) {
+        return encode_err(
+            "invalid_input",
+            "raw id must not contain control characters",
+            None,
+        );
+    }
 
     let data = if let Some(scoped) = parse_host_scoped_thread_id_strict(trimmed) {
         let canonical_id = scoped.composite_id();
         let remote_machine = parse_remote_machine_thread_id(&scoped.thread_id);
+        let fleet_remote_key = parse_fleet_remote_machine_key(&scoped.environment_id);
         ParsedHostScopedIdData {
             is_scoped: true,
             environment_id: Some(scoped.environment_id),
             thread_id: scoped.thread_id,
             canonical_id,
             remote_machine,
-            fleet_remote_key: None,
+            fleet_remote_key,
         }
     } else {
         ParsedHostScopedIdData {
@@ -588,7 +589,9 @@ pub fn rich_build_live_html_document_json(fragment: String, options_json: String
             font_scale: input.theme.font_scale,
             tokens: input.theme.tokens,
         },
-        bridge_nonce: if use_isolated_bridge {
+        bridge_nonce: if input.include_isolated_bridge_script
+            || input.mode == LiveHtmlRenderMode::Svg
+        {
             String::new()
         } else {
             input.bridge_nonce
