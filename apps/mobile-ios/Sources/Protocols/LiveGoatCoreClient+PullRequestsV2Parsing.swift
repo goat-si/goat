@@ -138,7 +138,8 @@ extension LiveGoatCoreClient {
         target: GoatPullRequestTarget,
         environmentLabel: String,
         capabilitiesRoot: [String: Any]? = nil,
-        scopeCanWrite: Bool = true
+        scopeCanWrite: Bool = true,
+        scopeCanWatch: Bool = true
     ) -> PullRequestDetailRecord {
         let detailObj = (root["pullRequestDetail"] as? [String: Any])
             ?? (root["pullRequest"] as? [String: Any])
@@ -150,7 +151,8 @@ extension LiveGoatCoreClient {
         let parsedCaps = parsePullRequestCapabilities(
             capabilitiesRoot,
             fallbackEntryCanWrite: rawEntryCanWrite,
-            scopeCanWrite: scopeCanWrite
+            scopeCanWrite: scopeCanWrite,
+            scopeCanWatch: scopeCanWatch
         )
         let entry = parsePullRequestEntry(
             summaryObj,
@@ -247,7 +249,8 @@ extension LiveGoatCoreClient {
     static func parsePullRequestCapabilities(
         _ root: [String: Any]?,
         fallbackEntryCanWrite: Bool,
-        scopeCanWrite: Bool
+        scopeCanWrite: Bool,
+        scopeCanWatch: Bool = true
     ) -> (capabilities: PullRequestCapabilities, autoMergeMethod: PrMergeMethod?) {
         let baseWrite = scopeCanWrite && fallbackEntryCanWrite
         guard let root,
@@ -267,6 +270,7 @@ extension LiveGoatCoreClient {
                     reviewGuidesEnabled: false,
                     canGenerateReviewGuide: false,
                     canWrite: baseWrite,
+                    canWatch: scopeCanWatch,
                     supportsStackActions: false,
                     canApproveWorkflows: false,
                     waitingWorkflowsCount: 0,
@@ -378,7 +382,7 @@ extension LiveGoatCoreClient {
             canEditMaintainerEdits: canEditMaintainer,
             canReact: scopeCanWrite && ((capsObj["reactions"] as? Bool) ?? false),
             canWrite: effectiveCanWrite,
-            canWatch: true,
+            canWatch: scopeCanWatch,
             supportsStackActions: false,
             canApproveWorkflows: canApproveWorkflows,
             waitingWorkflowsCount: max(0, waitingWorkflows),

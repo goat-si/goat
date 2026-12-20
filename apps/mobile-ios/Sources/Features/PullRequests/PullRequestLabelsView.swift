@@ -246,7 +246,7 @@ public struct PullRequestLabelsView: View {
     }
 
     /// Reconciles local label candidates with the host's applied label set without wiping sibling
-    /// applied labels if a response only reflects an empty payload (`P1-21`).
+    /// applied labels if a response omits `labels` or returns an empty payload (`P1-21`).
     static func reconciledCandidates(
         current: [PullRequestLabelItem],
         toggledName: String,
@@ -254,13 +254,17 @@ public struct PullRequestLabelsView: View {
         returnedApplied: [PullRequestLabelItem]
     ) -> [PullRequestLabelItem] {
         let appliedNames = Set(returnedApplied.map(\.name))
-        if nextApplied && !appliedNames.contains(toggledName) {
+        let missingAddedToggle = nextApplied && !appliedNames.contains(toggledName)
+        let emptyRemovalWithSiblings = !nextApplied
+            && returnedApplied.isEmpty
+            && current.contains(where: { $0.isApplied && $0.name != toggledName })
+        if missingAddedToggle || emptyRemovalWithSiblings {
             return current.map { entry in
                 PullRequestLabelItem(
                     name: entry.name,
                     color: entry.color,
                     description: entry.description,
-                    isApplied: entry.name == toggledName ? true : entry.isApplied
+                    isApplied: entry.name == toggledName ? nextApplied : entry.isApplied
                 )
             }
         }

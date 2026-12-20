@@ -44,7 +44,7 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
 
     private static func makeLiveStack(
         registerProjects: Bool = true,
-        scopes: [String] = ["orchestration:read", "orchestration:operate", "vcs:write", "filesystem:read"]
+        scopes: [String] = ["orchestration:read", "orchestration:operate", "source-control:write", "filesystem:read"]
     ) async throws -> LiveStack {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("tf5f-prs-git-notes-\(UUID().uuidString)", isDirectory: true)
@@ -247,6 +247,36 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         XCTAssertEqual(sentCwds, Set(["/Users/jun/Developer/goat", "/Users/jun/Developer/pen"]))
         XCTAssertEqual(Set(page.items.map(\.number)), Set([101, 202]))
 
+        // Default All-Environments list (`environmentId == nil`) must NOT fan out threadless
+        // `pull_request_list` with `machine` to unpaired fleet peers (no errors in `page.errors`).
+        let allEnvPage = try await stack.gated.loadPullRequestList(
+            request: PullRequestListRequest(environmentId: nil, controls: .defaultControls)
+        )
+        XCTAssertTrue(allEnvPage.errors.isEmpty, "Default All-Environments PR list must not fail on online unpaired fleet peers")
+        for call in stack.bridge.recordedRPCs where call.method == "pull_request_list" {
+            let p = LiveGoatCoreClientProjections.parseJSONObject(call.paramsJSON) ?? [:]
+            XCTAssertNil(p["machine"], "Threadless pull_request_list must never send machine to unpaired peer")
+        }
+
+        // Strict project filter (`projectId: "proj-goat"`) queries ONLY that project and preserves pagination.
+        let filteredControls = PullRequestListControls(projectId: "proj-goat", projectEnvironmentId: Self.hubEnvID)
+        let beforeFilteredCount = stack.bridge.recordedRPCs.count
+        let filteredPage = try await stack.gated.loadPullRequestList(
+            request: PullRequestListRequest(environmentId: nil, controls: filteredControls)
+        )
+        let filteredCalls = stack.bridge.recordedRPCs.dropFirst(beforeFilteredCount).filter { $0.method == "pull_request_list" }
+        XCTAssertEqual(filteredCalls.count, 1)
+        XCTAssertEqual(filteredPage.items.map(\.number), [101])
+
+        // Filter for a non-existent projectId must return empty, never leak all projects.
+        let missingProjectControls = PullRequestListControls(projectId: "proj-does-not-exist")
+        let beforeMissingCount = stack.bridge.recordedRPCs.count
+        let missingPage = try await stack.gated.loadPullRequestList(
+            request: PullRequestListRequest(environmentId: nil, controls: missingProjectControls)
+        )
+        XCTAssertTrue(stack.bridge.recordedRPCs.dropFirst(beforeMissingCount).filter { $0.method == "pull_request_list" }.isEmpty)
+        XCTAssertTrue(missingPage.items.isEmpty)
+
         // Filter search without projectId must also resolve an absolute project root, never `"."`.
         _ = try await stack.gated.searchPullRequestFilterOptions(
             request: PullRequestFilterOptionsRequest(kind: .authors, environmentIds: [Self.hubEnvID], projectId: nil, query: "jun")
@@ -357,13 +387,14 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
             }
         }
 
-        // PR detail on remote fleet peer must route via hub transport with `machine` wire object.
+        // Thread-bound PR detail on remote fleet peer must route via hub transport with BOTH `machine` AND `threadId`.
         let remotePRTarget = GoatPullRequestTarget(
             environmentId: Self.remotePeerID,
             projectId: "proj-remote-api",
             repository: "goat-si/remote-api",
             number: 7,
-            host: "github.com"
+            host: "github.com",
+            threadId: Self.remoteThreadID
         )
         _ = try await stack.gated.loadPullRequestDetailV2(target: remotePRTarget)
         let prCall = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "pull_request_get" })
@@ -372,24 +403,55 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         let prMachine = try XCTUnwrap(prParams["machine"] as? [String: Any])
         XCTAssertEqual(prMachine["nodeId"] as? String, Self.remotePeerID)
         XCTAssertEqual(prMachine["name"] as? String, Self.remotePeerLabel)
+        XCTAssertEqual(prParams["threadId"] as? String, Self.remoteThreadID)
         XCTAssertEqual(prParams["cwd"] as? String, "/srv/work/remote-api")
 
-        // Git status & Review on remote peer thread must forward `machine`.
+        // Threadless remote PR target must fail closed locally without sending invalid threadless `machine` frame.
+        let threadlessRemoteTarget = GoatPullRequestTarget(
+            environmentId: Self.remotePeerID,
+            projectId: "proj-remote-api",
+            repository: "goat-si/remote-api",
+            number: 7,
+            host: "github.com",
+            threadId: nil
+        )
+        let beforeThreadlessCount = stack.bridge.recordedRPCs.count
+        do {
+            _ = try await stack.gated.loadPullRequestDetailV2(target: threadlessRemoteTarget)
+            XCTFail("Expected threadless remote PR target to fail closed")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.lowercased().contains("thread"))
+        }
+        XCTAssertEqual(stack.bridge.recordedRPCs.count, beforeThreadlessCount)
+
+        // Threadless remote `forge_providers` routing probes must return nil without sending LocalUiOnly frame.
+        let routingOrigin = try await stack.live.loadPullRequestRoutingOrigin(target: threadlessRemoteTarget)
+        XCTAssertNil(routingOrigin)
+        let routingIdentity = try await stack.live.loadPullRequestRoutingIdentity(environmentID: Self.remotePeerID, host: "github.com")
+        XCTAssertNil(routingIdentity)
+        XCTAssertEqual(stack.bridge.recordedRPCs.count, beforeThreadlessCount)
+
+        // Git status & Review on remote peer thread must forward BOTH `machine` and `threadId`.
         let remoteThread = GoatThreadRef(environmentId: Self.remotePeerID, threadId: Self.remoteThreadID)
         _ = try await stack.gated.loadThreadReview(thread: remoteThread)
         let gitCall = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "git_status" })
         let gitParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(gitCall.paramsJSON))
         XCTAssertEqual((gitParams["machine"] as? [String: Any])?["nodeId"] as? String, Self.remotePeerID)
+        XCTAssertEqual(gitParams["threadId"] as? String, Self.remoteThreadID)
         let vcsCall = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "vcs_diff" })
         let vcsParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(vcsCall.paramsJSON))
         XCTAssertEqual((vcsParams["machine"] as? [String: Any])?["nodeId"] as? String, Self.remotePeerID)
+        XCTAssertEqual(vcsParams["threadId"] as? String, Self.remoteThreadID)
 
-        // Notes feed on remote peer must also forward `machine`.
-        let feed = try await stack.gated.loadNotesFeed(environmentID: Self.remotePeerID)
-        XCTAssertEqual(feed.notes.map(\.path), ["remote.md"])
-        let notesCall = try XCTUnwrap(stack.bridge.recordedRPCs.last { $0.method == "workspace_list_entries" })
-        let notesParams = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(notesCall.paramsJSON))
-        XCTAssertEqual((notesParams["machine"] as? [String: Any])?["nodeId"] as? String, Self.remotePeerID)
+        // Standalone Notes on an unpaired remote peer must fail closed without sending threadless `machine`.
+        let beforeNotesCount = stack.bridge.recordedRPCs.count
+        do {
+            _ = try await stack.gated.loadNotesFeed(environmentID: Self.remotePeerID)
+            XCTFail("Expected standalone Notes on unpaired remote peer to fail closed")
+        } catch {
+            // Expected environmentOffline
+        }
+        XCTAssertEqual(stack.bridge.recordedRPCs.count, beforeNotesCount)
     }
 
     // MARK: - P1-21: Empty CommandValue {} PR mutations preserve comments, labels & real comment IDs
@@ -399,6 +461,7 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         defer { _ = stack.bootstrap; try? FileManager.default.removeItem(at: stack.tempDir) }
 
         let appliedLabelsBox = Box<[(String, String)]>([("bug", "d73a4a"), ("ios", "007aff")])
+        let omitSummaryLabelsBox = Box<Bool>(false)
         let threadResolvedBox = Box<Bool>(false)
         let replyAddedBox = Box<Bool>(false)
 
@@ -420,23 +483,33 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
                 }
                 return (true, "{}", nil) // Real Rust host returns empty CommandValue {}!
             case "pull_request_get":
-                let labelDicts: [[String: Any]] = appliedLabelsBox.value.map { ["name": $0.0, "color": $0.1] }
+                var summary: [String: Any] = [
+                    "repository": "goat-si/goat",
+                    "number": 99,
+                    "host": "github.com",
+                    "title": "PR #99",
+                    "url": "https://github.com/goat-si/goat/pull/99",
+                    "state": "open",
+                    "headBranch": "feat",
+                    "baseBranch": "main",
+                ]
+                if !omitSummaryLabelsBox.value {
+                    summary["labels"] = appliedLabelsBox.value.map { ["name": $0.0, "color": $0.1] }
+                }
                 return (true, LiveGoatCoreClientProjections.encodeJSON([
                     "pullRequestDetail": [
-                        "summary": [
-                            "repository": "goat-si/goat",
-                            "number": 99,
-                            "host": "github.com",
-                            "title": "PR #99",
-                            "url": "https://github.com/goat-si/goat/pull/99",
-                            "state": "open",
-                            "headBranch": "feat",
-                            "baseBranch": "main",
-                            "labels": labelDicts,
-                        ],
+                        "summary": summary,
                         "headSha": "deadbeef",
                         "body": "",
                     ],
+                ]), nil)
+            case "pull_request_label_candidates":
+                let appliedSet = Set(appliedLabelsBox.value.map(\.0))
+                let candidates: [[String: Any]] = ["bug", "ios", "docs"].map { name in
+                    ["name": name, "color": "007aff", "isApplied": appliedSet.contains(name)]
+                }
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "pullRequestLabelCandidates": ["candidates": candidates, "truncated": false],
                 ]), nil)
             case "pull_request_set_thread_resolution":
                 let input = params["input"] as? [String: Any] ?? [:]
@@ -480,6 +553,12 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         // Adding ONE label (`docs`) must preserve `bug` AND include `docs`!
         let afterAdd = try await stack.gated.setPullRequestLabels(target: target, labels: ["docs"], applied: true)
         XCTAssertEqual(Set(afterAdd.map(\.name)), Set(["bug", "docs"]))
+
+        // When `PullRequestSummary.labels` is omitted (`skip_serializing_if = "Option::is_none"`),
+        // `setPullRequestLabels` must fall back to `pull_request_label_candidates` and preserve `bug`.
+        omitSummaryLabelsBox.value = true
+        let afterOmittedRemove = try await stack.gated.setPullRequestLabels(target: target, labels: ["docs"], applied: false)
+        XCTAssertEqual(afterOmittedRemove.map(\.name), ["bug"])
 
         // 2. Resolving thread when host returns {} must preserve comments, path, and line!
         let resolvedThread = try await stack.gated.setPullRequestThreadResolution(target: target, threadID: "rt-1", resolved: true)
@@ -653,9 +732,15 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
 
         let thread = GoatThreadRef(environmentId: Self.hubEnvID, threadId: Self.hubThreadID)
 
-        // 1. `canLinkPullRequests` must be true when write scope is granted (NOT hardcoded false).
+        // 1. Source-control & operate capabilities align with Rust `phone_policy.rs`:
+        // - `source-control:write` enables `canWriteSourceControl` / branch management.
+        // - `orchestration:operate` enables `canCreateWorktree` / `canWatchPullRequests`.
+        // - `canLinkPullRequests` stays `false` (`LinkThreadPullRequest`/`UnlinkThreadPullRequest` are `LocalUiOnly`).
         let status = try await stack.gated.loadThreadGitStatus(thread: thread)
-        XCTAssertTrue(status.capabilities.canLinkPullRequests, "canLinkPullRequests must be enabled when write scope is present")
+        XCTAssertTrue(status.capabilities.canWriteSourceControl)
+        XCTAssertTrue(status.capabilities.canCreateWorktree)
+        XCTAssertTrue(status.capabilities.canWatchPullRequests)
+        XCTAssertFalse(status.capabilities.canLinkPullRequests, "Link/Unlink PR frames are LocalUiOnly on paired phone sockets")
 
         // 2. When files > 50 (capped at 50 for vcs_patch), `section.truncated` MUST be true!
         let review = try await stack.gated.loadThreadReview(thread: thread)
@@ -788,7 +873,8 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
             projectId: "proj-remote-api",
             repository: "goat-si/remote-api",
             number: 77,
-            host: "github.com"
+            host: "github.com",
+            threadId: Self.remoteThreadID
         )
         let router = PullRequestRoutingClient(underlying: stack.gated)
         let checkLog = try await router.loadPullRequestCheckLog(
@@ -803,6 +889,7 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
         let params = try XCTUnwrap(LiveGoatCoreClientProjections.parseJSONObject(rpc.paramsJSON))
         XCTAssertEqual(params["cwd"] as? String, "/srv/work/remote-api")
         XCTAssertEqual(params["checkUrl"] as? String, "https://github.com/goat-si/remote-api/actions/runs/901")
+        XCTAssertEqual(params["threadId"] as? String, Self.remoteThreadID)
         XCTAssertEqual((params["machine"] as? [String: Any])?["nodeId"] as? String, Self.remotePeerID)
     }
 
@@ -837,20 +924,84 @@ final class LiveTF5FPrsGitNotesTests: XCTestCase {
             returnedApplied: []
         )
         XCTAssertEqual(guarded.filter(\.isApplied).map(\.name), ["bug", "ios"])
+
+        // Defensive guard if removing 1 of 2 applied labels returns empty `[]`: preserves sibling `bug`.
+        let twoApplied = [
+            PullRequestLabelItem(name: "bug", isApplied: true),
+            PullRequestLabelItem(name: "ios", isApplied: true),
+        ]
+        let guardedRemoval = PullRequestLabelsView.reconciledCandidates(
+            current: twoApplied,
+            toggledName: "ios",
+            nextApplied: false,
+            returnedApplied: []
+        )
+        XCTAssertEqual(guardedRemoval.filter(\.isApplied).map(\.name), ["bug"])
+
+        // Removing the ONLY applied label with `[]` legitimately clears it.
+        let oneApplied = [
+            PullRequestLabelItem(name: "bug", isApplied: false),
+            PullRequestLabelItem(name: "ios", isApplied: true),
+        ]
+        let lastRemoval = PullRequestLabelsView.reconciledCandidates(
+            current: oneApplied,
+            toggledName: "ios",
+            nextApplied: false,
+            returnedApplied: []
+        )
+        XCTAssertTrue(lastRemoval.filter(\.isApplied).isEmpty)
     }
 
-    func testP1_24_ReadOnlyScopeDisablesCanLinkPullRequests() async throws {
-        let stack = try await Self.makeLiveStack(scopes: ["orchestration:read"])
-        defer { _ = stack.bootstrap; try? FileManager.default.removeItem(at: stack.tempDir) }
-
-        stack.bridge.rpcResponder = { method, _ in
-            guard method == "git_status" else { return (true, "{}", nil) }
-            return (true, LiveGoatCoreClientProjections.encodeJSON(["gitStatus": ["isRepo": true, "refName": "main"]]), nil)
+    func testP1_24_PhoneScopesDistinguishSourceControlWriteAndOrchestrationOperate() async throws {
+        // 1. `orchestration:operate` without `source-control:write`: worktree/watch allowed, git/PR writes denied.
+        let operateOnly = try await Self.makeLiveStack(scopes: ["orchestration:read", "orchestration:operate"])
+        defer { _ = operateOnly.bootstrap; try? FileManager.default.removeItem(at: operateOnly.tempDir) }
+        operateOnly.bridge.rpcResponder = { method, _ in
+            switch method {
+            case "git_status":
+                return (true, LiveGoatCoreClientProjections.encodeJSON(["gitStatus": ["isRepo": true, "refName": "main"]]), nil)
+            case "pull_request_get":
+                return (true, LiveGoatCoreClientProjections.encodeJSON([
+                    "pullRequestDetail": [
+                        "summary": ["repository": "goat-si/goat", "number": 1, "host": "github.com", "title": "T", "url": "https://github.com/goat-si/goat/pull/1", "state": "open", "headBranch": "a", "baseBranch": "b"],
+                        "headSha": "abc",
+                        "body": "",
+                    ],
+                ]), nil)
+            default:
+                return (true, "{}", nil)
+            }
         }
-        let status = try await stack.gated.loadThreadGitStatus(
+        let opStatus = try await operateOnly.gated.loadThreadGitStatus(
             thread: GoatThreadRef(environmentId: Self.hubEnvID, threadId: Self.hubThreadID)
         )
-        XCTAssertFalse(status.capabilities.canLinkPullRequests)
-        XCTAssertFalse(status.capabilities.canWatchPullRequests)
+        XCTAssertFalse(opStatus.capabilities.canWriteSourceControl)
+        XCTAssertTrue(opStatus.capabilities.canCreateWorktree)
+        XCTAssertTrue(opStatus.capabilities.canWatchPullRequests)
+        XCTAssertFalse(opStatus.capabilities.canLinkPullRequests)
+
+        let opDetail = try await operateOnly.gated.loadPullRequestDetailV2(
+            target: GoatPullRequestTarget(environmentId: Self.hubEnvID, projectId: "proj-goat", repository: "goat-si/goat", number: 1, host: "github.com")
+        )
+        XCTAssertFalse(opDetail.capabilities.canWrite)
+        XCTAssertTrue(opDetail.capabilities.canWatch)
+
+        // 2. `source-control:write` without `orchestration:operate`: git/PR writes allowed, worktree/watch denied.
+        let scWriteOnly = try await Self.makeLiveStack(scopes: ["orchestration:read", "source-control:write"])
+        defer { _ = scWriteOnly.bootstrap; try? FileManager.default.removeItem(at: scWriteOnly.tempDir) }
+        scWriteOnly.bridge.rpcResponder = operateOnly.bridge.rpcResponder
+        let scStatus = try await scWriteOnly.gated.loadThreadGitStatus(
+            thread: GoatThreadRef(environmentId: Self.hubEnvID, threadId: Self.hubThreadID)
+        )
+        XCTAssertTrue(scStatus.capabilities.canWriteSourceControl)
+        XCTAssertFalse(scStatus.capabilities.canCreateWorktree)
+        XCTAssertFalse(scStatus.capabilities.canWatchPullRequests)
+        XCTAssertFalse(scStatus.capabilities.canLinkPullRequests)
+
+        let scDetail = try await scWriteOnly.gated.loadPullRequestDetailV2(
+            target: GoatPullRequestTarget(environmentId: Self.hubEnvID, projectId: "proj-goat", repository: "goat-si/goat", number: 1, host: "github.com")
+        )
+        XCTAssertTrue(scDetail.capabilities.canWrite)
+        XCTAssertFalse(scDetail.capabilities.canWatch)
     }
 }

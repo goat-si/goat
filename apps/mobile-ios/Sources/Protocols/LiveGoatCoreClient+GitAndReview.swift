@@ -629,16 +629,22 @@ extension LiveGoatCoreClient {
         ).lowercased()
         let providerKind = ThreadGitProviderKind(rawValue: providerRaw) ?? .github
         let scopes = frames.botSettings.snapshot(for: transportEnvID).scopes
-        let canWrite = scopes.map { $0.contains("vcs:write") || $0.contains("orchestration:operate") } ?? true
+        // Rust phone policy (`crates/goat2-host-ws/src/ws/phone_policy.rs:331,367,420-445,832-833`):
+        // - Git/PR source-control mutations require `"source-control:write"`.
+        // - `HandoffWorktree` and `WatchThreadPullRequest` require `"orchestration:operate"`.
+        // - `LinkThreadPullRequest` and `UnlinkThreadPullRequest` are `PhoneFramePolicy::LocalUiOnly`
+        //   on paired phone sockets, so `canLinkPullRequests` stays false until host policy admits them.
+        let canWriteSourceControl = scopes.map { $0.contains("source-control:write") } ?? false
+        let canOperate = scopes.map { $0.contains("orchestration:operate") } ?? false
         let capabilities = ThreadGitCapabilities(
-            canWriteSourceControl: canWrite,
-            canChangeThreadBranch: canWrite,
-            canManageBranchRefs: canWrite,
-            canCreateWorktree: canWrite,
+            canWriteSourceControl: canWriteSourceControl,
+            canChangeThreadBranch: canWriteSourceControl,
+            canManageBranchRefs: canWriteSourceControl,
+            canCreateWorktree: canOperate,
             gitPullSupported: true,
             gitTextGenerationAvailable: true,
-            canLinkPullRequests: canWrite,
-            canWatchPullRequests: canWrite
+            canLinkPullRequests: false,
+            canWatchPullRequests: canOperate
         )
         return ThreadGitStatusSnapshot(
             isRepo: (gs["isRepo"] as? Bool) ?? true,

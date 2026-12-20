@@ -295,10 +295,12 @@ extension LiveGoatCoreClient {
     public var canEditNotes: Bool { false }
 
     public func loadNotesFeed(environmentID: String) async throws -> GoatNoteFeedSnapshot {
-        let panel = try resolvePanelTransport(for: environmentID)
-        _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
+        // Standalone `~/.goat/notes` reads are paired-hub only: `remote_panel` requires `threadId`
+        // and confines peer `workspace_list_entries` to a thread's workspace (`unary.rs:33-46`).
+        let envID = try resolveEnvironmentID(explicit: environmentID)
+        _ = try requireAttachedSocket(for: envID)
 
-        let rootListing = try await listNotesDirectory(panel: panel, directoryPath: "")
+        let rootListing = try await listNotesDirectory(environmentID: envID, directoryPath: "")
         var rows: [NotesListRow] = []
         var seenPaths = Set<String>()
         var subfolders: [String] = []
@@ -327,7 +329,7 @@ extension LiveGoatCoreClient {
         }
         for folder in subfolders.prefix(Self.maxNoteSubfolders) {
             do {
-                let subListing = try await listNotesDirectory(panel: panel, directoryPath: folder)
+                let subListing = try await listNotesDirectory(environmentID: envID, directoryPath: folder)
                 if subListing.truncated { truncated = true }
                 for item in subListing.entries {
                     let rawPath = Self.rawNoteEntryPath(item)
@@ -345,7 +347,7 @@ extension LiveGoatCoreClient {
             }
         }
 
-        let botSnap = frames.botSettings.snapshot(for: panel.transportEnvironmentID)
+        let botSnap = frames.botSettings.snapshot(for: envID)
         let canOperate = botSnap.canOperate(connected: true)
         return GoatNoteFeedSnapshot(
             notes: rows,
@@ -356,18 +358,15 @@ extension LiveGoatCoreClient {
     }
 
     private func listNotesDirectory(
-        panel: PanelTransportContext,
+        environmentID: String,
         directoryPath: String
     ) async throws -> (entries: [[String: Any]], truncated: Bool) {
-        var payload: [String: Any] = [
+        let payload: [String: Any] = [
             "cwd": Self.notesRootCwd,
             "directoryPath": directoryPath,
         ]
-        if let remoteMachine = panel.remoteMachine {
-            payload["machine"] = remoteMachine.wireObject
-        }
         let raw = try await performCanonicalRPC(
-            environmentID: panel.transportEnvironmentID,
+            environmentID: environmentID,
             method: "workspace_list_entries",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
@@ -420,22 +419,19 @@ extension LiveGoatCoreClient {
     }
 
     public func readNote(environmentID: String, path: String) async throws -> GoatNoteDocument {
-        let panel = try resolvePanelTransport(for: environmentID)
-        _ = try requireAttachedSocket(for: panel.transportEnvironmentID)
-        var payload: [String: Any] = [
+        let envID = try resolveEnvironmentID(explicit: environmentID)
+        _ = try requireAttachedSocket(for: envID)
+        let payload: [String: Any] = [
             "cwd": Self.notesRootCwd,
             "relativePath": path,
         ]
-        if let remoteMachine = panel.remoteMachine {
-            payload["machine"] = remoteMachine.wireObject
-        }
         let raw = try await performCanonicalRPC(
-            environmentID: panel.transportEnvironmentID,
+            environmentID: envID,
             method: "workspace_read_file",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
             clientRequestID: UUID().uuidString
         )
-        return Self.parseNoteDocument(environmentID: panel.logicalEnvironmentID, path: path, rawJSON: raw)
+        return Self.parseNoteDocument(environmentID: envID, path: path, rawJSON: raw)
     }
 
     public func writeNote(
@@ -506,8 +502,7 @@ extension LiveGoatCoreClient {
         modelID: String?,
         clientRequestID: String
     ) async throws -> GoatThreadRef {
-        let hubPanel = try resolvePanelTransport(for: environmentID)
-        let hubEnvID = hubPanel.logicalEnvironmentID
+        let hubEnvID = try resolveEnvironmentID(explicit: environmentID)
         let targetEnvID = targetEnvironmentID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? hubEnvID : targetEnvironmentID
         let noteBody: String
