@@ -47,6 +47,12 @@ public struct GoatBotRouteScreen: View {
         )
         Self.request(route, on: model)
         model.triggerSources = Self.triggerSources(workspace.snapshot)
+        model.loadAvatar = { [client = workspace.client] env, path in
+            if let botCalls = client as? any GoatBotClientCalls {
+                return try await botCalls.goatBotLoadAvatar(environmentID: env, path: path)
+            }
+            return try await client.loadSettingsBotAvatar(environmentID: env, path: path)
+        }
         _viewModel = State(initialValue: model)
     }
 

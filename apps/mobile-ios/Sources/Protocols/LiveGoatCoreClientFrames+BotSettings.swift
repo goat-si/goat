@@ -1,6 +1,75 @@
 import Foundation
 import CoreFoundation
 
+/// Complete Pool Owner snapshot parsed from `HostFrame::HostStatus.poolOwner` (`crates/goat2-contracts/src/pool_owner.rs`).
+/// Preserves exact decimal counter strings for `ExpectedPoolOwner` on `send_input` and `update_bot`.
+struct LiveBotPoolOwner: Equatable, Sendable {
+    let clusterID: String
+    let nodeID: String
+    let generation: String
+    let rosterRevision: String
+    let roster: [String: String]
+    let poolMainNodeID: String?
+    let poolMainBotID: String?
+
+    var isRemoteHub: Bool { poolMainNodeID != nil }
+
+    var wireExpectedPoolOwner: [String: Any] {
+        [
+            "clusterId": clusterID,
+            "nodeId": nodeID,
+            "generation": generation,
+            "rosterRevision": rosterRevision,
+        ]
+    }
+
+    func contains(botID: String) -> Bool {
+        roster.values.contains(botID)
+    }
+
+    static func parse(from hostStatusRoot: [String: Any]) -> LiveBotPoolOwner? {
+        guard let ownerObj = hostStatusRoot["poolOwner"] as? [String: Any],
+              let phase = (ownerObj["phase"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              phase == "ready",
+              let clusterID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["clusterId"]),
+              let nodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(ownerObj["nodeId"]),
+              let generation = parsePositiveCounterString(ownerObj["generation"]),
+              let rosterRevision = parsePositiveCounterString(ownerObj["rosterRevision"]) else {
+            return nil
+        }
+        if let vNum = ownerObj["v"] as? NSNumber, vNum.intValue != 1 { return nil }
+        let roster = (ownerObj["roster"] as? [String: String]) ?? [:]
+        let mainObj = hostStatusRoot["poolMain"] as? [String: Any]
+        let poolMainNodeID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["nodeId"])
+        let poolMainBotID = LiveGoatCoreClientBotSettingsStore.nonEmpty(mainObj?["botId"])
+        if let poolMainNodeID, poolMainNodeID != nodeID {
+            return nil
+        }
+        return LiveBotPoolOwner(
+            clusterID: clusterID,
+            nodeID: nodeID,
+            generation: generation,
+            rosterRevision: rosterRevision,
+            roster: roster,
+            poolMainNodeID: poolMainNodeID,
+            poolMainBotID: poolMainBotID
+        )
+    }
+
+    private static func parsePositiveCounterString(_ raw: Any?) -> String? {
+        if let str = raw as? String {
+            let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let val = UInt64(trimmed), val > 0, String(val) == trimmed else { return nil }
+            return trimmed
+        }
+        if let num = raw as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID() {
+            let val = num.uint64Value
+            return val > 0 ? String(val) : nil
+        }
+        return nil
+    }
+}
+
 /// Logical-clock home claim matching `packages/contracts/src/settings.ts` (`GoatBotHomeClaim`).
 struct GoatBotHomeClaim: Equatable, Sendable {
     let environmentID: String
@@ -67,6 +136,12 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         var poolBrainPrimarySetNodeID: String?
         var poolBrainPrimaryNodeID: String?
         var poolBrainAnsweringNodeID: String?
+        /// Complete `host_status.poolOwner` (+ optional `poolMain`) for Pool-managed `send_input` & `update_bot`.
+        var poolOwner: LiveBotPoolOwner?
+        /// Cached remote Pool Hub bot profiles indexed by `(hubNodeID -> botID -> JSON)` when relaying via a secondary.
+        var remoteHubBotsByNodeID: [String: [String: String]] = [:]
+        /// Uploaded wire attachment JSON cached per `clientKey` so retries reuse identical attachment IDs.
+        var uploadedBotAttachmentsByClientKey: [String: String] = [:]
         var goatBotHomeClaim: GoatBotHomeClaim?
         var settingsReadIssuePresent = false
         var goatBotAlerts: SettingsBotAlertChoice = .needsYou
@@ -371,6 +446,69 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
         for waiter in waiters { waiter.resume(returning: true) }
     }
 
+    func replaceRemoteHubBotProfiles(
+        transportEnvironmentID: String,
+        hubNodeID: String,
+        botObjects: [[String: Any]]
+    ) {
+        var mapped: [String: String] = [:]
+        mapped.reserveCapacity(botObjects.count)
+        for botObj in botObjects {
+            guard let botID = Self.nonEmpty(botObj["botId"]) else { continue }
+            mapped[botID] = LiveGoatCoreClientProjections.encodeJSON(botObj)
+        }
+        lock.withLock {
+            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
+            entry.remoteHubBotsByNodeID[hubNodeID] = mapped
+            byEnv[transportEnvironmentID] = entry
+        }
+    }
+
+    func cachedUploadedBotAttachments(environmentID: String, clientKey: String) -> [[String: Any]]? {
+        guard let raw = lock.withLock({ byEnv[environmentID]?.uploadedBotAttachmentsByClientKey[clientKey] }) else {
+            return nil
+        }
+        return LiveGoatCoreClientProjections.parseJSONArray(raw)
+    }
+
+    func saveUploadedBotAttachments(environmentID: String, clientKey: String, attachments: [[String: Any]]) {
+        guard JSONSerialization.isValidJSONObject(attachments),
+              let data = try? JSONSerialization.data(withJSONObject: attachments, options: [.sortedKeys]),
+              let encoded = String(data: data, encoding: .utf8) else {
+            return
+        }
+        lock.withLock {
+            var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
+            if entry.uploadedBotAttachmentsByClientKey.count >= 64 {
+                entry.uploadedBotAttachmentsByClientKey.removeAll()
+            }
+            entry.uploadedBotAttachmentsByClientKey[clientKey] = encoded
+            byEnv[environmentID] = entry
+        }
+    }
+
+    func clearUploadedBotAttachments(environmentID: String, clientKey: String) {
+        lock.withLock {
+            _ = byEnv[environmentID]?.uploadedBotAttachmentsByClientKey.removeValue(forKey: clientKey)
+        }
+    }
+
+    func upsertRemoteHubBotProfile(
+        transportEnvironmentID: String,
+        hubNodeID: String,
+        botObject: [String: Any]
+    ) {
+        guard let botID = Self.nonEmpty(botObject["botId"]) else { return }
+        let json = LiveGoatCoreClientProjections.encodeJSON(botObject)
+        lock.withLock {
+            var entry = byEnv[transportEnvironmentID] ?? EnvironmentSnapshot()
+            var hubMap = entry.remoteHubBotsByNodeID[hubNodeID] ?? [:]
+            hubMap[botID] = json
+            entry.remoteHubBotsByNodeID[hubNodeID] = hubMap
+            byEnv[transportEnvironmentID] = entry
+        }
+    }
+
     func currentObservedMaxHomeClaim() -> GoatBotHomeClaim? {
         lock.withLock { observedMaxHomeClaim }
     }
@@ -639,6 +777,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
             let poolBrainPrimarySetNodeID = Self.parseNodeID(poolObj?["primarySet"])
             let poolBrainPrimaryNodeID = Self.parseNodeID(poolObj?["primary"])
             let poolBrainAnsweringNodeID = Self.parseNodeID(poolObj?["answering"])
+            let parsedPoolOwner = LiveBotPoolOwner.parse(from: root)
             let (waiters, tasks): ([CheckedContinuation<Bool, Never>], [Task<Void, Never>]) = lock.withLock {
                 var entry = byEnv[environmentID] ?? EnvironmentSnapshot()
                 entry.hostStatusReceived = true
@@ -651,6 +790,7 @@ final class LiveGoatCoreClientBotSettingsStore: @unchecked Sendable {
                 entry.poolBrainPrimarySetNodeID = poolBrainPrimarySetNodeID
                 entry.poolBrainPrimaryNodeID = poolBrainPrimaryNodeID
                 entry.poolBrainAnsweringNodeID = poolBrainAnsweringNodeID
+                entry.poolOwner = parsedPoolOwner
                 byEnv[environmentID] = entry
                 return drainWaitersLocked(from: &hostStatusWaitersByEnv, environmentID: environmentID)
             }

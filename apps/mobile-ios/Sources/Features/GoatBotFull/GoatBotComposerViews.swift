@@ -209,14 +209,17 @@ struct GoatBotComposerBar: View {
         }
     }
 
-    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): provider glyph + chevron.down.
+    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): real active provider glyph + chevron.down.
+    /// Opens the Model/Effort Picker sheet (NEVER Bot Home / Routines).
     private var modelPillButton: some View {
-        Button {
-            viewModel.navigation.openHome()
+        let enabled = viewModel.canOpenModelPicker
+        let label = viewModel.activeModelLabel.map { "Choose model, \($0)" } ?? "Choose model"
+        return Button {
+            viewModel.presentModelPicker()
         } label: {
             HStack(spacing: 4) {
                 GoatProviderGlyph(
-                    provider: nil,
+                    provider: viewModel.activeProviderID,
                     size: 16,
                     renderingMode: .monochrome,
                     decorative: true
@@ -232,9 +235,10 @@ struct GoatBotComposerBar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!viewModel.chatCanSend)
-        .opacity(viewModel.chatCanSend ? 1 : 0.45)
-        .accessibilityLabel("Bot model and settings")
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.45)
+        .accessibilityLabel(label)
+        .accessibilityHint("Chooses the model")
     }
 
     @ViewBuilder

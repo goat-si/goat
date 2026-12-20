@@ -1,109 +1,353 @@
 import Foundation
 
 extension LiveGoatCoreClient: GoatBotClientCalls {
-    /// RN ensureGoat2Bot resolves the main session from the host's cards snapshot.
+    struct ConfirmedBotTarget {
+        let botEnvironmentID: String
+        let transportEnvironmentID: String
+        let rawBotID: String
+        let sessionThreadID: String
+        let threadID: String
+        let projectID: String
+        let remoteMachine: RemoteMachineWireTarget?
+        let expectedPoolOwner: [String: Any]?
+        let profile: [String: Any]
+
+        var asSettingsRef: SettingsGoatBotRef {
+            SettingsGoatBotRef(environmentId: botEnvironmentID, projectId: projectID, threadId: threadID)
+        }
+    }
+
+    /// RN ensureGoat2Bot + multi-host / remote Pool Hub bot discovery.
     public func goatBotList() async throws -> [GoatBotFullBot] {
         let home = resolveBotSettingsHomeState()
-        guard home.resolutionKnown, let env = home.channelsTargetID else { return [] }
-        _ = try requireConnectedBotSettingsEnvironment(env)
-        let socket = try requireAttachedSocket(for: env)
+        guard home.resolutionKnown else { return [] }
+        let machineState = botSettingsMachineSnapshot()
         let saved = goatBotSelection()
-        let profiles = try await fetchRawBotProfiles(environmentID: env)
-        try Task.checkCancellation()
-        guard try requireAttachedSocket(for: env) == socket, resolveBotSettingsHomeState().channelsTargetID == env,
-              saved == goatBotSelection() else { throw CancellationError() }
-        let liveThreadsByRawID = Dictionary(
-            frames.liveThreads(environmentID: env).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
-            uniquingKeysWith: { first, _ in first }
-        )
-        let hostSupportsChatTabs = frames.catalog.botChatTabsSupported(for: env)
-        let bots: [GoatBotFullBot] = profiles.compactMap { profile in
-            guard let raw = profile["botId"] as? String, !raw.isEmpty, !raw.contains("::"),
-                  let thread = profile["sessionThreadId"] as? String, !thread.isEmpty, !thread.contains("::"),
-                  profile["archivedAt"] == nil || profile["archivedAt"] is NSNull else { return nil }
-            let name = profile["name"] as? String ?? raw
-            let chats = Self.decodeOpenChats(
-                profile: profile,
-                sessionThreadID: thread,
-                botName: name,
-                liveThreadsByRawID: liveThreadsByRawID
-            )
-            let supportsTabs = hostSupportsChatTabs || chats.count > 1
-            return GoatBotFullBot(id: HostScopedThreadID.format(environmentID: env, threadID: raw),
-                name: name, machineName: home.targets.first { $0.id == env }?.label ?? env,
-                machineID: env, isConnected: true, chats: chats,
-                chatTabsSupported: supportsTabs, isMain: profile["role"] as? String == "main" || raw == "goat",
-                acceptsAttachments: false, maxUploadBytes: nil)
+
+        var collected: [GoatBotFullBot] = []
+        var seenBotIDs: Set<String> = []
+        var coveredHubNodeIDs: Set<String> = []
+
+        var orderedPairedEnvs: [String] = []
+        if let primary = home.channelsTargetID, machineState.statuses[primary] == .online {
+            orderedPairedEnvs.append(primary)
         }
-        guard let main = bots.first(where: \.isMain), let thread = main.chats.first?.id else { return bots }
-        let snapshot = frames.botSettings.snapshot(for: env)
-        if !snapshot.poolBrainSupported {
-            let prior = saved.botRef.flatMap { $0.environmentId == env && $0.threadId == thread ? $0 : nil }
-            let project = frames.threadCardMetadata(environmentID: env, rawThreadID: thread)?.projectID
+        for envID in machineState.order where machineState.statuses[envID] == .online && !orderedPairedEnvs.contains(envID) {
+            orderedPairedEnvs.append(envID)
+        }
+
+        guard let primaryEnv = orderedPairedEnvs.first else {
+            if let env = home.channelsTargetID {
+                _ = try requireConnectedBotSettingsEnvironment(env)
+            }
+            return []
+        }
+
+        let primarySocket = try requireAttachedSocket(for: primaryEnv)
+
+        for env in orderedPairedEnvs {
+            let envSnap = frames.botSettings.snapshot(for: env)
+
+            // 1. Remote Pool Hub relayed through this connected secondary host (`host_status.poolOwner` + `poolMain`).
+            if let poolOwner = envSnap.poolOwner, poolOwner.isRemoteHub,
+               !coveredHubNodeIDs.contains(poolOwner.nodeID) {
+                let hubNodeID = poolOwner.nodeID
+                let hubLabel = botSettingsMachineLabel(for: hubNodeID, home: home, state: machineState)
+                let remoteProfiles = try await fetchRemotePoolHubProfiles(
+                    transportEnvironmentID: env,
+                    hubNodeID: hubNodeID,
+                    hubLabel: hubLabel
+                )
+                try Task.checkCancellation()
+                coveredHubNodeIDs.insert(hubNodeID)
+                let built = buildFullBots(
+                    profiles: remoteProfiles,
+                    botEnvironmentID: hubNodeID,
+                    transportEnvironmentID: env,
+                    machineLabel: hubLabel,
+                    isRemoteHub: true
+                )
+                for bot in built where seenBotIDs.insert(bot.id).inserted {
+                    collected.append(bot)
+                }
+            }
+
+            // 2. Local bots on this connected paired host.
+            let localProfiles: [[String: Any]]
+            if env == primaryEnv {
+                if envSnap.poolOwner?.isRemoteHub == true {
+                    localProfiles = envSnap.botsByID.values.compactMap {
+                        LiveGoatCoreClientProjections.parseJSONObject($0)
+                    }
+                } else {
+                    localProfiles = try await fetchRawBotProfiles(environmentID: env)
+                }
+            } else {
+                localProfiles = envSnap.botsByID.values.compactMap {
+                    LiveGoatCoreClientProjections.parseJSONObject($0)
+                }
+            }
+            try Task.checkCancellation()
+            guard !localProfiles.isEmpty else { continue }
+            let machineLabel = botSettingsMachineLabel(for: env, home: home, state: machineState)
+            let built = buildFullBots(
+                profiles: localProfiles,
+                botEnvironmentID: env,
+                transportEnvironmentID: env,
+                machineLabel: machineLabel,
+                isRemoteHub: false
+            )
+            for bot in built where seenBotIDs.insert(bot.id).inserted {
+                collected.append(bot)
+            }
+        }
+
+        guard try requireAttachedSocket(for: primaryEnv) == primarySocket,
+              saved == goatBotSelection() else {
+            throw CancellationError()
+        }
+
+        guard let main = collected.first(where: \.isMain), let thread = main.chats.first?.id else {
+            return collected
+        }
+        let primarySnap = frames.botSettings.snapshot(for: primaryEnv)
+        if !primarySnap.poolBrainSupported,
+           let mainMachineID = main.machineID,
+           mainMachineID == primaryEnv {
+            let prior = saved.botRef.flatMap { $0.environmentId == primaryEnv && $0.threadId == thread ? $0 : nil }
+            let project = frames.threadCardMetadata(environmentID: primaryEnv, rawThreadID: thread)?.projectID
                 ?? prior?.projectId ?? "goat2-folder:/"
-            let ref = SettingsGoatBotRef(environmentId: env, projectId: project, threadId: thread)
+            let ref = SettingsGoatBotRef(environmentId: primaryEnv, projectId: project, threadId: thread)
             try await MainActor.run {
-                guard !Task.isCancelled, saved == goatBotSelection(), resolveBotSettingsHomeState().channelsTargetID == env,
-                      try requireAttachedSocket(for: env) == socket else { throw CancellationError() }
+                guard !Task.isCancelled, saved == goatBotSelection(),
+                      try requireAttachedSocket(for: primaryEnv) == primarySocket else {
+                    throw CancellationError()
+                }
                 if ref != prior { botPreferences()?.saveGoatBot(ref) }
             }
         }
-        return [main] + bots.filter { $0.id != main.id }
+        return [main] + collected.filter { $0.id != main.id }
     }
 
     func confirmedBot(_ id: String, thread: String? = nil) throws -> SettingsGoatBotRef {
+        try confirmedBotTarget(id, thread: thread).asSettingsRef
+    }
+
+    func confirmedBotTarget(_ id: String, thread: String? = nil) throws -> ConfirmedBotTarget {
         let env = try liveBotEnvironmentID(botID: id)
         let raw = HostScopedThreadID.rawThreadID(from: id)
-        let state = resolveBotSettingsHomeState()
-        guard state.resolutionKnown, state.channelsTargetID == env,
-              let json = frames.botSettings.snapshot(for: env).botsByID[raw],
-              let profile = LiveGoatCoreClientProjections.parseJSONObject(json),
-              profile["archivedAt"] == nil || profile["archivedAt"] is NSNull,
-              let current = profile["sessionThreadId"] as? String, !current.isEmpty, !current.contains("::") else {
-            throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
-        }
-        let openChatIDs = Self.openChatThreadIDs(profile: profile, sessionThreadID: current)
-        let resolvedThread: String
-        if let thread {
-            guard openChatIDs.contains(thread) else {
+        let machineState = botSettingsMachineSnapshot()
+
+        // Path A: directly paired connected machine holds this bot.
+        if machineState.records[env] != nil {
+            _ = try requireConnectedBotSettingsEnvironment(env)
+            let envSnap = frames.botSettings.snapshot(for: env)
+            let profile: [String: Any]?
+            if let json = envSnap.botsByID[raw] {
+                profile = LiveGoatCoreClientProjections.parseJSONObject(json)
+            } else if let cachedRaw = lock.withLock({ cachedBotsRawJSONByEnv[env] }),
+                      let root = LiveGoatCoreClientProjections.parseJSONObject(cachedRaw),
+                      let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) {
+                profile = bots.first(where: { ($0["botId"] as? String) == raw })
+            } else {
+                profile = nil
+            }
+            guard let profile,
+                  profile["archivedAt"] == nil || profile["archivedAt"] is NSNull,
+                  let sessionThread = profile["sessionThreadId"] as? String,
+                  !sessionThread.isEmpty, !sessionThread.contains("::") else {
                 throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
             }
-            resolvedThread = thread
-        } else {
-            resolvedThread = current
+            let openChatIDs = Self.openChatThreadIDs(profile: profile, sessionThreadID: sessionThread)
+            let resolvedThread: String
+            if let thread {
+                guard openChatIDs.contains(thread) else {
+                    throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
+                }
+                resolvedThread = thread
+            } else {
+                resolvedThread = sessionThread
+            }
+            let saved = goatBotSelection().botRef
+            let matching = saved?.environmentId == env && saved?.threadId == resolvedThread
+            let project = frames.threadCardMetadata(environmentID: env, rawThreadID: resolvedThread)?.projectID
+                ?? (matching ? saved?.projectId : nil) ?? "goat2-folder:/"
+
+            let localNodeID = machineState.records[env]?.nodeID
+            let expectedPoolOwner: [String: Any]? = {
+                guard let owner = envSnap.poolOwner, !owner.isRemoteHub else { return nil }
+                if let localNodeID, !localNodeID.isEmpty, owner.nodeID != localNodeID {
+                    return nil
+                }
+                guard owner.roster.isEmpty || owner.contains(botID: raw) else { return nil }
+                return owner.wireExpectedPoolOwner
+            }()
+
+            return ConfirmedBotTarget(
+                botEnvironmentID: env,
+                transportEnvironmentID: env,
+                rawBotID: raw,
+                sessionThreadID: sessionThread,
+                threadID: resolvedThread,
+                projectID: project,
+                remoteMachine: nil,
+                expectedPoolOwner: expectedPoolOwner,
+                profile: profile
+            )
         }
-        _ = try requireConnectedBotSettingsEnvironment(env)
-        let saved = goatBotSelection().botRef
-        let matching = saved?.environmentId == env && saved?.threadId == resolvedThread
-        let project = frames.threadCardMetadata(environmentID: env, rawThreadID: resolvedThread)?.projectID
-            ?? (matching ? saved?.projectId : nil) ?? "goat2-folder:/"
-        return SettingsGoatBotRef(environmentId: env, projectId: project, threadId: resolvedThread)
+
+        // Path B: remote Pool Hub bot relayed through a connected paired secondary host.
+        for transportEnv in machineState.order where machineState.statuses[transportEnv] == .online {
+            let envSnap = frames.botSettings.snapshot(for: transportEnv)
+            guard let owner = envSnap.poolOwner, owner.isRemoteHub, owner.nodeID == env else { continue }
+            guard owner.roster.isEmpty || owner.contains(botID: raw) else { continue }
+            let profile: [String: Any]?
+            if let json = envSnap.remoteHubBotsByNodeID[env]?[raw] {
+                profile = LiveGoatCoreClientProjections.parseJSONObject(json)
+            } else if let cached = lock.withLock({ cachedRemotePoolBotsByHub[env] }),
+                      let root = LiveGoatCoreClientProjections.parseJSONObject(cached.rawJSON),
+                      let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) {
+                profile = bots.first(where: { ($0["botId"] as? String) == raw })
+            } else {
+                profile = nil
+            }
+            guard let profile,
+                  profile["archivedAt"] == nil || profile["archivedAt"] is NSNull,
+                  let sessionThread = profile["sessionThreadId"] as? String,
+                  !sessionThread.isEmpty, !sessionThread.contains("::") else {
+                continue
+            }
+            let openChatIDs = Self.openChatThreadIDs(profile: profile, sessionThreadID: sessionThread)
+            let resolvedThread: String
+            if let thread {
+                guard openChatIDs.contains(thread) else {
+                    throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
+                }
+                resolvedThread = thread
+            } else {
+                resolvedThread = sessionThread
+            }
+            let hubName = Self.sanitizedMediaMachineName(
+                frames.catalog.fleetPeer(nodeID: env)?.label ?? env,
+                fallback: env
+            )
+            return ConfirmedBotTarget(
+                botEnvironmentID: env,
+                transportEnvironmentID: transportEnv,
+                rawBotID: raw,
+                sessionThreadID: sessionThread,
+                threadID: resolvedThread,
+                projectID: "goat2-folder:/",
+                remoteMachine: RemoteMachineWireTarget(nodeID: env, name: hubName),
+                expectedPoolOwner: owner.wireExpectedPoolOwner,
+                profile: profile
+            )
+        }
+
+        throw GoatCoreError.rpcFailure(message: "This bot is no longer available on that computer.")
     }
 
     public func goatBotLoadChat(botID: String, chatID: String) async throws -> GoatBotChatSnapshot {
-        let target = try confirmedBot(botID, thread: chatID)
-        let scoped = HostScopedThreadID.format(environmentID: target.environmentId, threadID: chatID)
-        let detail = try await loadThreadDetail(threadID: scoped, machineID: target.environmentId)
-        _ = try confirmedBot(botID, thread: chatID)
-        let rows: [GoatBotChatRow] = detail.messages.compactMap { message in
-            guard message.role == .user || message.role == .assistant,
-                  let date = message.createdAt ?? message.updatedAt else { return nil }
-            return GoatBotChatRow(id: message.id, kind: message.role == .user ? .user : .bot,
-                text: message.body, createdAt: date, isStreaming: message.isStreaming)
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        ensureBotThreadSubscribed(target: target)
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "before": UInt64(LiveGoatCoreClientProjections.maxSafeWireInteger),
+            "limit": ThreadHistoryPageMerger.defaultPageLimit,
+        ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
         }
-        return GoatBotChatSnapshot(botID: botID, chatID: chatID, rows: rows, turnRunning: detail.isStreamingActive)
+        let pageJSON = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "read_page",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params)
+        )
+        let confirmed = try confirmedBotTarget(botID, thread: chatID)
+        let activeMarkdown = bridge.activeMarkdownSnapshot(environmentID: confirmed.transportEnvironmentID, threadID: chatID)
+            ?? (confirmed.botEnvironmentID != confirmed.transportEnvironmentID
+                ? bridge.activeMarkdownSnapshot(environmentID: confirmed.botEnvironmentID, threadID: chatID)
+                : nil)
+        let envSnap = frames.botSettings.snapshot(for: confirmed.transportEnvironmentID)
+        let canOperate = envSnap.canOperate(connected: true)
+        let projected = GoatBotPageProjection.project(
+            pageJSON: pageJSON,
+            activeMarkdownOverride: activeMarkdown,
+            botID: botID,
+            chatID: chatID,
+            canOperate: canOperate
+        )
+        let catalogModels = resolvedBotModels(for: confirmed.transportEnvironmentID)
+        let isRemote = confirmed.remoteMachine != nil
+        let canChange = isRemote ? envSnap.canManageAccount : canOperate
+        let chatModelState = buildModelState(
+            profile: confirmed.profile,
+            chatThreadID: chatID,
+            sessionThreadID: confirmed.sessionThreadID,
+            transportEnvironmentID: confirmed.transportEnvironmentID,
+            catalogModels: catalogModels,
+            modelChoices: envSnap.modelChoices,
+            canChange: canChange,
+            canUpdateRuntime: !isRemote && canChange
+        )
+        return GoatBotChatSnapshot(
+            botID: projected.botID,
+            chatID: projected.chatID,
+            rows: projected.rows,
+            approvals: projected.approvals,
+            liveStatus: projected.liveStatus,
+            turnRunning: projected.turnRunning,
+            briefing: projected.briefing,
+            modelState: chatModelState
+        )
+    }
+
+    private func ensureBotThreadSubscribed(target: ConfirmedBotTarget) {
+        guard let remote = target.remoteMachine else {
+            ensureThreadSubscribed(environmentID: target.transportEnvironmentID, rawThreadID: target.threadID)
+            return
+        }
+        let subKey = "\(remote.nodeID)::\(target.threadID)"
+        let socketID: String? = lock.withLock {
+            guard let sock = socketIDByEnv[target.transportEnvironmentID] else { return nil }
+            var set = subscribedThreadsByEnv[target.transportEnvironmentID] ?? []
+            guard set.insert(subKey).inserted else { return nil }
+            subscribedThreadsByEnv[target.transportEnvironmentID] = set
+            return sock
+        }
+        if let socketID {
+            let params = LiveGoatCoreClientProjections.encodeJSON([
+                "threadId": target.threadID,
+                "machine": remote.wireObject,
+            ])
+            try? bridge.subscribeTopic(
+                socketID: socketID,
+                environmentID: target.transportEnvironmentID,
+                topic: "subscribe_thread",
+                paramsJSON: params,
+                cursor: nil
+            )
+        }
     }
 
     public func goatBotChatEvents(botID: String, chatID: String) -> AsyncThrowingStream<GoatBotStreamEvent, any Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
-                    let env = try confirmedBot(botID, thread: chatID).environmentId
-                    let scoped = HostScopedThreadID.format(environmentID: env, threadID: chatID)
-                    let changes = NotificationCenter.default.notifications(named: .goatLiveThreadDidChange)
-                        .compactMap { $0.userInfo?["threadId"] as? String }
-                    for await id in changes where id == scoped {
+                    let target = try confirmedBotTarget(botID, thread: chatID)
+                    let transportScoped = HostScopedThreadID.format(environmentID: target.transportEnvironmentID, threadID: chatID)
+                    let botScoped = HostScopedThreadID.format(environmentID: target.botEnvironmentID, threadID: chatID)
+                    let notifications = NotificationCenter.default.notifications(named: .goatLiveThreadDidChange)
+                    for await note in notifications {
                         try Task.checkCancellation()
+                        let info = note.userInfo
+                        let postedThreadID = info?["threadId"] as? String
+                        let postedRawID = info?["rawThreadId"] as? String
+                        let postedEnvID = info?["environmentId"] as? String
+                        let matchesScoped = postedThreadID == transportScoped || postedThreadID == botScoped
+                        let matchesRaw = postedRawID == chatID
+                            && (postedEnvID == target.transportEnvironmentID || postedEnvID == target.botEnvironmentID)
+                        guard matchesScoped || matchesRaw else { continue }
                         continuation.yield(.snapshot(try await goatBotLoadChat(botID: botID, chatID: chatID)))
                     }
                     continuation.finish()
@@ -113,43 +357,378 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         }
     }
 
-    public func goatBotSend(botID: String, chatID: String, text: String, attachments: [ComposerAttachmentItem], clientKey: String) async throws {
-        let target = try confirmedBot(botID, thread: chatID)
-        _ = try await sendMessage(threadID: HostScopedThreadID.format(environmentID: target.environmentId, threadID: chatID),
-                                  text: text, attachments: attachments, configuration: nil)
+    public func goatBotSend(
+        botID: String,
+        chatID: String,
+        text: String,
+        attachments: [ComposerAttachmentItem],
+        clientKey: String
+    ) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty || !attachments.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Message text cannot be empty.")
+        }
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        let transportEnv = target.transportEnvironmentID
+        _ = try requireAttachedSocket(for: transportEnv)
+
+        let trimmedKey = clientKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestID = trimmedKey.isEmpty ? UUID().uuidString : trimmedKey
+
+        var uploadedWire: [[String: Any]] = []
+        if !attachments.isEmpty {
+            if !trimmedKey.isEmpty,
+               let cached = frames.botSettings.cachedUploadedBotAttachments(environmentID: transportEnv, clientKey: trimmedKey),
+               cached.count == attachments.count {
+                uploadedWire = cached
+            } else {
+                try Self.prevalidateAttachmentsForInput(attachments)
+                uploadedWire.reserveCapacity(attachments.count)
+                let uploadThreadID: String? = target.remoteMachine == nil ? chatID : nil
+                var totalUploadedImageBytes: UInt64 = 0
+                for item in attachments {
+                    let uploaded = try await uploadComposerAttachment(
+                        transportEnvironmentID: transportEnv,
+                        threadID: uploadThreadID,
+                        attachment: item,
+                        progress: { _ in }
+                    )
+                    if uploaded.metadata.type == "image" {
+                        let (nextTotal, overflow) = totalUploadedImageBytes.addingReportingOverflow(uploaded.metadata.sizeBytes)
+                        guard !overflow, nextTotal <= Self.maxImageBytesPerInput else {
+                            throw GoatCoreError.rpcFailure(
+                                message: "Attached images exceed the 80 MB per-message limit."
+                            )
+                        }
+                        totalUploadedImageBytes = nextTotal
+                    }
+                    uploadedWire.append(uploaded.metadata.wireDictionary())
+                }
+                if !trimmedKey.isEmpty {
+                    frames.botSettings.saveUploadedBotAttachments(
+                        environmentID: transportEnv,
+                        clientKey: trimmedKey,
+                        attachments: uploadedWire
+                    )
+                }
+            }
+        }
+
+        // Re-verify bot ownership & socket after multi-second uploads.
+        let confirmed = try confirmedBotTarget(botID, thread: chatID)
+        _ = try requireAttachedSocket(for: confirmed.transportEnvironmentID)
+
+        var payload: [String: Any] = [
+            "threadId": chatID,
+            "text": trimmed,
+            "mode": "followup",
+        ]
+        if let machine = confirmed.remoteMachine?.wireObject {
+            payload["machine"] = machine
+        }
+        if let expectedOwner = confirmed.expectedPoolOwner {
+            payload["expectedPoolOwner"] = expectedOwner
+        }
+        if !uploadedWire.isEmpty {
+            payload["attachments"] = uploadedWire
+        }
+
+        _ = try await performCanonicalRPC(
+            environmentID: confirmed.transportEnvironmentID,
+            method: "send_input",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(payload),
+            clientRequestID: requestID
+        )
+        if !trimmedKey.isEmpty {
+            frames.botSettings.clearUploadedBotAttachments(environmentID: confirmed.transportEnvironmentID, clientKey: trimmedKey)
+        }
+        notifyThreadChanged(environmentID: confirmed.transportEnvironmentID, rawThreadID: chatID)
     }
 
     public func goatBotStopTurn(botID: String, chatID: String) async throws {
-        let target = try confirmedBot(botID, thread: chatID)
-        _ = try await stopThreadRun(threadID: HostScopedThreadID.format(environmentID: target.environmentId, threadID: chatID))
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        var params: [String: Any] = ["threadId": chatID]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "stop_thread",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    public func goatBotResetSession(botID: String, chatID: String) async throws {
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to reset bot session."
+        )
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "reason": "bot_session_reset",
+        ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "clear_session",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        notifyThreadChanged(environmentID: target.transportEnvironmentID, rawThreadID: chatID)
+    }
+
+    public func goatBotResetMemory(botID: String) async throws {
+        let target = try confirmedBotTarget(botID, thread: nil)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to reset bot memory."
+        )
+        var params: [String: Any] = ["botId": target.rawBotID]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        if let expectedOwner = target.expectedPoolOwner, target.remoteMachine != nil {
+            params["expectedPoolOwner"] = expectedOwner
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "reset_bot_memory",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+    }
+
+    public func goatBotRespondToApproval(
+        botID: String,
+        chatID: String,
+        requestID: String,
+        decision: GoatBotApprovalDecision
+    ) async throws {
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        let outcome: String = switch decision {
+        case .accept: "accept"
+        case .acceptForSession: "acceptForSession"
+        case .decline: "decline"
+        case .cancel: "cancel"
+        }
+        var params: [String: Any] = [
+            "threadId": chatID,
+            "requestId": requestID,
+            "outcome": outcome,
+        ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+        }
+        _ = try await performCanonicalRPC(
+            environmentID: target.transportEnvironmentID,
+            method: "resolve_request",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString
+        )
+        notifyThreadChanged(environmentID: target.transportEnvironmentID, rawThreadID: chatID)
+    }
+
+    public func goatBotUpdateModel(
+        botID: String,
+        chatID: String,
+        configuration: ComposerConfiguration
+    ) async throws -> GoatBotModelState {
+        let target = try confirmedBotTarget(botID, thread: chatID)
+        let transportEnv = target.transportEnvironmentID
+        let envSnap = frames.botSettings.snapshot(for: transportEnv)
+        if target.remoteMachine != nil {
+            guard envSnap.canManageAccount else {
+                throw GoatCoreError.rpcFailure(message: "Permission required to change Hub bot model.")
+            }
+        } else {
+            _ = try requireOperableBotSettingsEnvironment(
+                transportEnv,
+                message: "Permission required to change bot model."
+            )
+        }
+
+        let catalogModels = resolvedBotModels(for: transportEnv)
+        let matchedModel = catalogModels.first(where: { $0.id == configuration.modelID })
+        let existingSelection = target.profile["defaultModelSelection"] as? [String: Any]
+        let existingInstanceID = (existingSelection?["instanceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+        let instanceID = frames.catalog.providerInstanceID(forModelID: configuration.modelID, environmentID: transportEnv)
+            ?? envSnap.modelChoices.first(where: { $0.model == configuration.modelID })?.instanceID
+            ?? existingInstanceID
+            ?? matchedModel?.providerLabel.lowercased()
+            ?? "default"
+
+        let enriched = LiveThreadEngineConfig.enrichLabel(for: configuration, availableModels: catalogModels)
+        var selection: [String: Any] = [
+            "instanceId": instanceID,
+            "model": enriched.modelID,
+        ]
+        let wireOpts = LiveThreadEngineConfig.wireOptions(for: enriched, matchedModel: matchedModel)
+        if !wireOpts.isEmpty {
+            selection["options"] = wireOpts
+        }
+
+        // Secondary chat tabs on local hosts have their own per-thread engine (`change_thread`), while the main
+        // session thread and remote Pool Hub bots update via `update_bot` (`phone_roster.rs:70-81`).
+        if target.remoteMachine == nil && chatID != target.sessionThreadID {
+            let params: [String: Any] = [
+                "threadId": chatID,
+                "runtimeMode": enriched.runtimeMode.rawValue,
+                "interactionMode": enriched.interactionMode.rawValue,
+                "modelSelection": selection,
+            ]
+            _ = try await performCanonicalRPC(
+                environmentID: transportEnv,
+                method: "change_thread",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                clientRequestID: UUID().uuidString
+            )
+            let scoped = HostScopedThreadID.format(environmentID: transportEnv, threadID: chatID)
+            let priorEngine = frames.threadCardMetadata(environmentID: transportEnv, rawThreadID: chatID)?.engine
+            lock.withLock { composerConfigByScopedThread[scoped] = enriched }
+            frames.catalog.setComposerConfigBaseline(priorEngine, forScopedThread: scoped)
+        } else {
+            var params: [String: Any] = [
+                "botId": target.rawBotID,
+                "defaultModelSelection": selection,
+            ]
+            if let machine = target.remoteMachine?.wireObject {
+                params["machine"] = machine
+                if let expectedOwner = target.expectedPoolOwner {
+                    params["expectedPoolOwner"] = expectedOwner
+                }
+            } else {
+                params["runtimeMode"] = enriched.runtimeMode.rawValue
+            }
+            let raw = try await performCanonicalRPC(
+                environmentID: transportEnv,
+                method: "update_bot",
+                paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+                clientRequestID: UUID().uuidString
+            )
+            if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+               let updatedBot = root["bot"] as? [String: Any],
+               (updatedBot["botId"] as? String) == target.rawBotID {
+                if target.remoteMachine != nil {
+                    frames.botSettings.upsertRemoteHubBotProfile(
+                        transportEnvironmentID: transportEnv,
+                        hubNodeID: target.botEnvironmentID,
+                        botObject: updatedBot
+                    )
+                } else {
+                    frames.botSettings.upsertBotProfileObject(environmentID: transportEnv, botObject: updatedBot)
+                }
+            }
+            notifyWorkspaceChanged()
+        }
+
+        let providerID = Self.resolveProviderID(
+            modelID: enriched.modelID,
+            instanceID: instanceID,
+            matchedModel: matchedModel,
+            modelChoices: envSnap.modelChoices
+        )
+        return GoatBotModelState(
+            providerID: providerID,
+            configuration: enriched,
+            availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
+            canChange: true,
+            canUpdateRuntime: target.remoteMachine == nil
+        )
+    }
+
+    public func goatBotLoadAvatar(environmentID: String, path: String) async throws -> Data {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard BotFaceResolvedPresentation.isSafeAvatarSource(trimmedPath),
+              trimmedPath.hasPrefix("/api/bots/avatars/") || trimmedPath.hasPrefix("/api/media-gen/file/") else {
+            throw GoatCoreError.rpcFailure(message: "Refused non-host avatar path.")
+        }
+        let state = botSettingsMachineSnapshot()
+        if state.records[environmentID] != nil {
+            return try await loadSettingsBotAvatar(environmentID: environmentID, path: trimmedPath)
+        }
+        // Remote Pool Hub / fleet-relayed bot avatar: proxy through online secondary with `?machine=<hubNodeID>`.
+        var relayEnvID: String?
+        for envID in state.order where state.statuses[envID] == .online {
+            if let owner = frames.botSettings.snapshot(for: envID).poolOwner,
+               owner.isRemoteHub, owner.nodeID == environmentID {
+                relayEnvID = envID
+                break
+            }
+        }
+        if relayEnvID == nil,
+           let peer = frames.catalog.fleetPeer(nodeID: environmentID),
+           state.statuses[peer.transportEnvironmentID] == .online {
+            relayEnvID = peer.transportEnvironmentID
+        }
+        guard let transportEnv = relayEnvID else {
+            throw GoatCoreError.environmentOffline(environmentID: environmentID)
+        }
+        let allowed = CharacterSet.urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=?#+"))
+        let encodedMachine = environmentID.addingPercentEncoding(withAllowedCharacters: allowed) ?? environmentID
+        let sep = trimmedPath.contains("?") ? "&" : "?"
+        let proxyPath = "\(trimmedPath)\(sep)machine=\(encodedMachine)"
+        let req = try makePenHttpRequest(
+            environmentID: transportEnv,
+            method: "GET",
+            path: proxyPath,
+            headers: [:],
+            bodyText: nil,
+            timeoutMs: 30_000
+        )
+        let resp = try await bridge.penHttpFetchData(request: req, maxBytes: 10 * 1024 * 1024)
+        guard (200..<300).contains(resp.status), !resp.data.isEmpty else {
+            throw GoatCoreError.rpcFailure(message: "Could not load remote bot avatar (\(resp.status)).")
+        }
+        return resp.data
     }
 
     public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
-        let env = try liveBotEnvironmentID(botID: botID)
-        _ = try requireOperableBotSettingsEnvironment(env, message: "Permission required to open a bot chat tab.")
-        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
-        _ = try confirmedBot(botID, thread: nil)
-        let params: [String: Any] = [
-            "botId": rawBotID,
+        let target = try confirmedBotTarget(botID, thread: nil)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to open a bot chat tab."
+        )
+        var params: [String: Any] = [
+            "botId": target.rawBotID,
             "action": ["op": "open"],
         ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+            if let expectedOwner = target.expectedPoolOwner {
+                params["expectedPoolOwner"] = expectedOwner
+            }
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: env,
+            environmentID: target.transportEnvironmentID,
             method: "bot_chat_tab",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
         if let updatedBot = root?["bot"] as? [String: Any],
-           (updatedBot["botId"] as? String) == rawBotID {
-            frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
+           (updatedBot["botId"] as? String) == target.rawBotID {
+            if target.remoteMachine != nil {
+                frames.botSettings.upsertRemoteHubBotProfile(
+                    transportEnvironmentID: target.transportEnvironmentID,
+                    hubNodeID: target.botEnvironmentID,
+                    botObject: updatedBot
+                )
+            } else {
+                frames.botSettings.upsertBotProfileObject(environmentID: target.transportEnvironmentID, botObject: updatedBot)
+            }
             notifyWorkspaceChanged()
         }
         guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the new bot chat tab.")
         }
-        let title = frames.liveThreads(environmentID: env)
+        let title = frames.liveThreads(environmentID: target.botEnvironmentID)
             .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
             ?? "New chat"
@@ -161,37 +740,52 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
         guard !trimmedChatID.isEmpty, !trimmedChatID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Invalid bot chat tab ID.")
         }
-        let target = try confirmedBot(botID, thread: trimmedChatID)
-        _ = try requireOperableBotSettingsEnvironment(target.environmentId, message: "Permission required to close a bot chat tab.")
-        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
-        let sessionThreadID = frames.botSettings.snapshot(for: target.environmentId).botsByID[rawBotID]
-            .flatMap { LiveGoatCoreClientProjections.parseJSONObject($0)?["sessionThreadId"] as? String }
-        if sessionThreadID == trimmedChatID {
+        let target = try confirmedBotTarget(botID, thread: trimmedChatID)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to close a bot chat tab."
+        )
+        if target.sessionThreadID == trimmedChatID {
             throw GoatCoreError.rpcFailure(message: "The bot's main session thread cannot be closed.")
         }
-        let params: [String: Any] = [
-            "botId": rawBotID,
+        var params: [String: Any] = [
+            "botId": target.rawBotID,
             "action": ["op": "close", "threadId": trimmedChatID],
         ]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+            if let expectedOwner = target.expectedPoolOwner {
+                params["expectedPoolOwner"] = expectedOwner
+            }
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: target.environmentId,
+            environmentID: target.transportEnvironmentID,
             method: "bot_chat_tab",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
         if let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
            let updatedBot = root["bot"] as? [String: Any],
-           (updatedBot["botId"] as? String) == rawBotID {
-            frames.botSettings.upsertBotProfileObject(environmentID: target.environmentId, botObject: updatedBot)
+           (updatedBot["botId"] as? String) == target.rawBotID {
+            if target.remoteMachine != nil {
+                frames.botSettings.upsertRemoteHubBotProfile(
+                    transportEnvironmentID: target.transportEnvironmentID,
+                    hubNodeID: target.botEnvironmentID,
+                    botObject: updatedBot
+                )
+            } else {
+                frames.botSettings.upsertBotProfileObject(environmentID: target.transportEnvironmentID, botObject: updatedBot)
+            }
             notifyWorkspaceChanged()
         }
     }
 
     func goatBotReopenChat(botID: String, chatID: String? = nil) async throws -> GoatBotChat {
-        let env = try liveBotEnvironmentID(botID: botID)
-        _ = try requireOperableBotSettingsEnvironment(env, message: "Permission required to reopen a bot chat tab.")
-        let rawBotID = HostScopedThreadID.rawThreadID(from: botID)
-        _ = try confirmedBot(botID, thread: nil)
+        let target = try confirmedBotTarget(botID, thread: nil)
+        _ = try requireOperableBotSettingsEnvironment(
+            target.transportEnvironmentID,
+            message: "Permission required to reopen a bot chat tab."
+        )
         var action: [String: Any] = ["op": "reopen"]
         if let chatID {
             let trimmed = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -200,28 +794,305 @@ extension LiveGoatCoreClient: GoatBotClientCalls {
             }
             action["threadId"] = trimmed
         }
-        let params: [String: Any] = ["botId": rawBotID, "action": action]
+        var params: [String: Any] = ["botId": target.rawBotID, "action": action]
+        if let machine = target.remoteMachine?.wireObject {
+            params["machine"] = machine
+            if let expectedOwner = target.expectedPoolOwner {
+                params["expectedPoolOwner"] = expectedOwner
+            }
+        }
         let raw = try await performCanonicalRPC(
-            environmentID: env,
+            environmentID: target.transportEnvironmentID,
             method: "bot_chat_tab",
             paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
             clientRequestID: UUID().uuidString
         )
         let root = LiveGoatCoreClientProjections.parseJSONObject(raw)
         if let updatedBot = root?["bot"] as? [String: Any],
-           (updatedBot["botId"] as? String) == rawBotID {
-            frames.botSettings.upsertBotProfileObject(environmentID: env, botObject: updatedBot)
+           (updatedBot["botId"] as? String) == target.rawBotID {
+            if target.remoteMachine != nil {
+                frames.botSettings.upsertRemoteHubBotProfile(
+                    transportEnvironmentID: target.transportEnvironmentID,
+                    hubNodeID: target.botEnvironmentID,
+                    botObject: updatedBot
+                )
+            } else {
+                frames.botSettings.upsertBotProfileObject(environmentID: target.transportEnvironmentID, botObject: updatedBot)
+            }
             notifyWorkspaceChanged()
         }
         guard let threadID = (root?["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !threadID.isEmpty, !threadID.contains("::") else {
             throw GoatCoreError.rpcFailure(message: "Host did not return a valid thread ID for the reopened bot chat tab.")
         }
-        let title = frames.liveThreads(environmentID: env)
+        let title = frames.liveThreads(environmentID: target.botEnvironmentID)
             .first(where: { HostScopedThreadID.rawThreadID(from: $0.id) == threadID })?.title
             ?? ((root?["bot"] as? [String: Any])?["name"] as? String)
             ?? threadID
         return GoatBotChat(id: threadID, title: title)
+    }
+
+    // MARK: - Private Helpers
+
+    private func fetchRemotePoolHubProfiles(
+        transportEnvironmentID: String,
+        hubNodeID: String,
+        hubLabel: String
+    ) async throws -> [[String: Any]] {
+        let machineName = Self.sanitizedMediaMachineName(hubLabel, fallback: hubNodeID)
+        let params: [String: Any] = [
+            "machine": ["nodeId": hubNodeID, "name": machineName],
+        ]
+        let raw = try await performCanonicalRPC(
+            environmentID: transportEnvironmentID,
+            method: "list_bots",
+            paramsJSON: LiveGoatCoreClientProjections.encodeJSON(params),
+            clientRequestID: UUID().uuidString,
+            timeoutMs: 5_000
+        )
+        guard let root = LiveGoatCoreClientProjections.parseJSONObject(raw),
+              let bots = (root["bots"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) else {
+            let cached = frames.botSettings.snapshot(for: transportEnvironmentID).remoteHubBotsByNodeID[hubNodeID] ?? [:]
+            return cached.values.compactMap { LiveGoatCoreClientProjections.parseJSONObject($0) }
+        }
+        frames.botSettings.replaceRemoteHubBotProfiles(
+            transportEnvironmentID: transportEnvironmentID,
+            hubNodeID: hubNodeID,
+            botObjects: bots
+        )
+        return bots
+    }
+
+    private func buildFullBots(
+        profiles: [[String: Any]],
+        botEnvironmentID: String,
+        transportEnvironmentID: String,
+        machineLabel: String,
+        isRemoteHub: Bool
+    ) -> [GoatBotFullBot] {
+        let liveThreadsByRawID = Dictionary(
+            frames.liveThreads(environmentID: botEnvironmentID).map { (HostScopedThreadID.rawThreadID(from: $0.id), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let hostSupportsChatTabs = frames.catalog.botChatTabsSupported(for: transportEnvironmentID)
+        let envSnap = frames.botSettings.snapshot(for: transportEnvironmentID)
+        let catalogModels = resolvedBotModels(for: transportEnvironmentID)
+        let canChangeModel = isRemoteHub ? envSnap.canManageAccount : envSnap.canOperate(connected: true)
+
+        return profiles.compactMap { profile in
+            guard let raw = profile["botId"] as? String, !raw.isEmpty, !raw.contains("::"),
+                  let thread = profile["sessionThreadId"] as? String, !thread.isEmpty, !thread.contains("::"),
+                  profile["archivedAt"] == nil || profile["archivedAt"] is NSNull else {
+                return nil
+            }
+            let name = (profile["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? raw
+            let isMain = LiveGoatCoreClientProjections.isMainBotProfile(profile)
+            let chats = Self.decodeOpenChats(
+                profile: profile,
+                sessionThreadID: thread,
+                botName: name,
+                liveThreadsByRawID: liveThreadsByRawID
+            )
+            let supportsTabs = hostSupportsChatTabs || chats.count > 1
+            let face = BotFaceDescriptor.decode(from: profile["face"] as? [String: Any], isMain: isMain)
+            let modelState = buildModelState(
+                profile: profile,
+                chatThreadID: thread,
+                sessionThreadID: thread,
+                transportEnvironmentID: transportEnvironmentID,
+                catalogModels: catalogModels,
+                modelChoices: envSnap.modelChoices,
+                canChange: canChangeModel,
+                canUpdateRuntime: !isRemoteHub && canChangeModel
+            )
+            return GoatBotFullBot(
+                id: HostScopedThreadID.format(environmentID: botEnvironmentID, threadID: raw),
+                name: name,
+                machineName: machineLabel,
+                machineID: botEnvironmentID,
+                isConnected: true,
+                chats: chats,
+                chatTabsSupported: supportsTabs,
+                isMain: isMain,
+                acceptsAttachments: true,
+                maxUploadBytes: Int(Self.maxSentAttachmentBytes),
+                face: face,
+                modelState: modelState
+            )
+        }
+    }
+
+    private func resolvedBotModels(for transportEnvironmentID: String) -> [ComposerModelOption] {
+        var models = frames.catalog.liveModelsByEnvironment()[transportEnvironmentID]?.models ?? []
+        var seen = Set(models.map(\.id))
+        let choices = frames.botSettings.snapshot(for: transportEnvironmentID).modelChoices
+        for choice in choices where seen.insert(choice.model).inserted {
+            models.append(ComposerModelOption(
+                id: choice.model,
+                displayName: choice.label,
+                providerLabel: choice.providerLabel
+            ))
+        }
+        return models
+    }
+
+    private func buildModelState(
+        profile: [String: Any],
+        chatThreadID: String,
+        sessionThreadID: String,
+        transportEnvironmentID: String,
+        catalogModels: [ComposerModelOption],
+        modelChoices: [SettingsBotModelChoice],
+        canChange: Bool,
+        canUpdateRuntime: Bool
+    ) -> GoatBotModelState {
+        let isSecondaryTab = chatThreadID != sessionThreadID
+        let scoped = HostScopedThreadID.format(environmentID: transportEnvironmentID, threadID: chatThreadID)
+        let cardEngine = frames.threadCardMetadata(environmentID: transportEnvironmentID, rawThreadID: chatThreadID)?.engine
+
+        if isSecondaryTab {
+            if let stored = lock.withLock({ composerConfigByScopedThread[scoped] }) {
+                let enriched = LiveThreadEngineConfig.enrichLabel(for: stored, availableModels: catalogModels)
+                let matched = catalogModels.first(where: { $0.id == enriched.modelID })
+                let providerID = Self.resolveProviderID(
+                    modelID: enriched.modelID,
+                    instanceID: cardEngine?.providerInstanceID,
+                    matchedModel: matched,
+                    modelChoices: modelChoices
+                )
+                return GoatBotModelState(
+                    providerID: providerID,
+                    configuration: enriched,
+                    availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
+                    canChange: canChange,
+                    canUpdateRuntime: canUpdateRuntime
+                )
+            }
+            if let cardEngine {
+                let cfg = cardEngine.toComposerConfiguration(availableModels: catalogModels)
+                let matched = catalogModels.first(where: { $0.id == cfg.modelID })
+                let providerID = Self.resolveProviderID(
+                    modelID: cfg.modelID,
+                    instanceID: cardEngine.providerInstanceID,
+                    matchedModel: matched,
+                    modelChoices: modelChoices
+                )
+                return GoatBotModelState(
+                    providerID: providerID,
+                    configuration: cfg,
+                    availableModels: Self.ensuringSelectedModel(cfg, providerID: providerID, in: catalogModels),
+                    canChange: canChange,
+                    canUpdateRuntime: canUpdateRuntime
+                )
+            }
+        }
+
+        let sel = profile["defaultModelSelection"] as? [String: Any]
+        let instanceID = (sel?["instanceId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let rawModelID = (sel?["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let runtimeModeRaw = (profile["runtimeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let runtimeMode = runtimeModeRaw.flatMap(ComposerRuntimeMode.init(rawValue:)) ?? .fullAccess
+
+        let modelID = rawModelID ?? cardEngine?.modelID ?? catalogModels.first?.id ?? "default"
+        let matchedModel = catalogModels.first(where: { $0.id == modelID })
+        let providerID = Self.resolveProviderID(
+            modelID: modelID,
+            instanceID: instanceID ?? cardEngine?.providerInstanceID,
+            matchedModel: matchedModel,
+            modelChoices: modelChoices
+        )
+
+        var optionSelections: [ProviderOptionSelection] = []
+        if let rawOptions = sel?["options"] as? [[String: Any]] {
+            for entry in rawOptions {
+                guard let optID = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !optID.isEmpty,
+                      let rawVal = entry["value"] else { continue }
+                if let num = rawVal as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+                    optionSelections.append(ProviderOptionSelection(id: optID, value: .bool(num.boolValue)))
+                } else if let strVal = (rawVal as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !strVal.isEmpty {
+                    optionSelections.append(ProviderOptionSelection(id: optID, value: .string(strVal)))
+                }
+            }
+        }
+        let effort = LiveThreadEngineConfig.resolveEffort(from: optionSelections) ?? .high
+
+        let baseConfig = ComposerConfiguration(
+            modelID: modelID,
+            modelLabel: matchedModel?.displayName ?? modelID,
+            effort: effort,
+            runtimeMode: runtimeMode,
+            interactionMode: .build,
+            optionSelections: optionSelections
+        )
+        let enriched = LiveThreadEngineConfig.enrichLabel(for: baseConfig, availableModels: catalogModels)
+        return GoatBotModelState(
+            providerID: providerID,
+            configuration: enriched,
+            availableModels: Self.ensuringSelectedModel(enriched, providerID: providerID, in: catalogModels),
+            canChange: canChange,
+            canUpdateRuntime: canUpdateRuntime
+        )
+    }
+
+    private static func resolveProviderID(
+        modelID: String,
+        instanceID: String?,
+        matchedModel: ComposerModelOption?,
+        modelChoices: [SettingsBotModelChoice]
+    ) -> String? {
+        if let matched = matchedModel?.providerLabel.trimmingCharacters(in: .whitespacesAndNewlines), !matched.isEmpty {
+            return matched
+        }
+        if let choice = modelChoices.first(where: { $0.model == modelID || ($0.instanceID == instanceID && instanceID != nil) }),
+           !choice.providerLabel.isEmpty {
+            return choice.providerLabel
+        }
+        if let instanceID, !instanceID.isEmpty {
+            let kind = GoatProviderKind.resolve(instanceID)
+            if kind != .generic { return kind.rawValue }
+        }
+        let fromModel = GoatProviderKind.resolve(modelID)
+        if fromModel != .generic { return fromModel.rawValue }
+        let lowerModel = modelID.lowercased()
+        if lowerModel.contains("claude") || lowerModel.contains("sonnet") || lowerModel.contains("opus") || lowerModel.contains("haiku") {
+            return "claude"
+        }
+        if lowerModel.contains("gpt") || lowerModel.contains("o1") || lowerModel.contains("o3") || lowerModel.contains("o4") || lowerModel.contains("codex") {
+            return "codex"
+        }
+        if lowerModel.contains("gemini") {
+            return "gemini"
+        }
+        if lowerModel.contains("grok") {
+            return "grok"
+        }
+        return instanceID
+    }
+
+    private static func ensuringSelectedModel(
+        _ config: ComposerConfiguration,
+        providerID: String?,
+        in models: [ComposerModelOption]
+    ) -> [ComposerModelOption] {
+        guard !config.modelID.isEmpty, config.modelID != "default" else { return models }
+        if models.contains(where: { $0.id == config.modelID }) { return models }
+        let fallbackProvider = providerID.map { GoatProviderKind.resolve($0).displayName } ?? "Provider"
+        return [ComposerModelOption(id: config.modelID, displayName: config.modelLabel, providerLabel: fallbackProvider)] + models
+    }
+
+    private func botSettingsMachineLabel(
+        for envID: String,
+        home: ResolvedBotSettingsHomeState,
+        state: (order: [String], records: [String: PersistedPairedMachineRecord], activeID: String?, statuses: [String: MachineConnectionStatus])
+    ) -> String {
+        if let target = home.targets.first(where: { $0.id == envID }) {
+            return target.label
+        }
+        if let peer = frames.catalog.fleetPeer(nodeID: envID) {
+            return peer.label
+        }
+        return botSettingsDisplayName(for: envID, record: state.records[envID])
     }
 
     /// Decodes the session thread plus ALL open `chatTabs` in wire order with zero client-side cap.

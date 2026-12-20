@@ -25,6 +25,14 @@ public protocol GoatBotFullServicing: Sendable {
     func upsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws
     /// RN scheduledTasks.delete (MobileBotRoutines.tsx:269-284).
     func deleteRoutine(botID: String, routineID: String) async throws
+    /// Updates the bot's (or chat tab's) active model / effort / runtime selection via `update_bot` or `change_thread`.
+    func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
+}
+
+public extension GoatBotFullServicing {
+    func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        throw GoatCoreError.coreBindingNotAttached(operation: "updateModel")
+    }
 }
 
 // MARK: - Preview service
@@ -86,7 +94,8 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
                     machineName: machine?.name ?? bot.machineID,
                     machineID: bot.machineID,
                     isConnected: machine.map { $0.status != .offline } ?? false,
-                    chats: [GoatBotChat(id: "chat-\(bot.id)", title: bot.name)]
+                    chats: [GoatBotChat(id: "chat-\(bot.id)", title: bot.name)],
+                    face: bot.face
                 )
             }
         rosterMembers = Dictionary(members.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -240,6 +249,21 @@ public actor PreviewGoatBotFullService: GoatBotFullServicing {
             throw GoatBotServiceError.failed("Routine not found")
         }
         store(current, routines: current.routines.filter { $0.id != routineID })
+    }
+
+    public func updateModel(
+        botID: String,
+        chatID: String,
+        configuration: ComposerConfiguration
+    ) async throws -> GoatBotModelState {
+        let models = PreviewGoatCoreFixtures.sampleModels
+        let matched = models.first { $0.id == configuration.modelID }
+        return GoatBotModelState(
+            providerID: matched?.providerLabel,
+            configuration: configuration,
+            availableModels: models,
+            canChange: true
+        )
     }
 
     private func store(_ current: GoatBotHomeSnapshot, routines: [GoatBotRoutine]) {
