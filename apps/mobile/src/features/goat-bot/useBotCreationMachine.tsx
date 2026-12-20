@@ -54,7 +54,7 @@ export function useBotCreationMachine(locked?: EnvironmentId | null) {
     environmentId !== null
       ? null
       : poolTarget.kind === "waiting"
-        ? gt("Checking your default machine...")
+        ? gt("Finding your default machine…")
         : poolTarget.kind === "offline"
           ? gt("{machine} is offline.", { machine: poolTarget.name })
           : poolTarget.kind === "unpaired"
