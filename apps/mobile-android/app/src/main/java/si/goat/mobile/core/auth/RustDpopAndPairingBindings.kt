@@ -64,12 +64,20 @@ class AndroidSecretStoreBridge(private val secretStore: SecureSecretStore?) : Ru
 
     override fun setSecret(key: String, value: String) {
         if (key.isEmpty()) throw FfiSecretStoreError.InvalidKey()
-        runCatching { secretStore?.putString(key, value) }.getOrElse { throw mapError(it) }
+        val store = secretStore ?: return
+        val ok = runCatching { store.putString(key, value) }.getOrElse { throw mapError(it) }
+        if (!ok) throw FfiSecretStoreError.Storage()
     }
 
     override fun deleteSecret(key: String) {
         if (key.isEmpty()) throw FfiSecretStoreError.InvalidKey()
-        runCatching { secretStore?.remove(key) }.getOrElse { throw mapError(it) }
+        val store = secretStore ?: return
+        runCatching {
+            store.remove(key)
+            if (store.contains(key)) throw FfiSecretStoreError.Storage()
+        }.getOrElse { err ->
+            if (err is FfiSecretStoreError) throw err else throw mapError(err)
+        }
     }
 
     private fun mapError(err: Throwable): FfiSecretStoreError =
@@ -127,7 +135,9 @@ class AndroidDpopSigner(
             }
         }
         if (!stored.isNullOrBlank()) {
-            decodeStoredKeyPair(stored)?.let { cachedKeyPair = it; return it }
+            val decoded = decodeStoredKeyPair(stored) ?: throw FfiDpopSignerError.InvalidPublicKey()
+            cachedKeyPair = decoded
+            return decoded
         }
         val generated = KeyPairGenerator.getInstance("EC").run {
             initialize(ECGenParameterSpec("secp256r1"), SecureRandom())
@@ -138,9 +148,10 @@ class AndroidDpopSigner(
             .put("pub", Base64.getEncoder().encodeToString(generated.public.encoded))
             .toString()
         secretStore?.let { store ->
-            runCatching { store.putString(keyStorageKey, encoded) }.getOrElse {
+            val persisted = runCatching { store.putString(keyStorageKey, encoded) }.getOrElse {
                 throw if (it is SecurityException) FfiDpopSignerError.Locked() else FfiDpopSignerError.Unavailable()
             }
+            if (!persisted) throw FfiDpopSignerError.Unavailable()
         }
         cachedKeyPair = generated
         generated
@@ -188,7 +199,7 @@ class AndroidDpopSigner(
             if (start + 2 > der.size || der[start] != 0x02.toByte()) return null
             val len = der[start + 1].toInt() and 0xFF
             val end = start + 2 + len
-            if (len == 0 || end > der.size) return null
+            if (len == 0 || end > der.size || (der[start + 2].toInt() and 0x80) != 0) return null
             var off = start + 2
             var rem = len
             while (rem > 1 && der[off] == 0.toByte()) { off++; rem-- }
