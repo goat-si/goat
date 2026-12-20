@@ -5,6 +5,7 @@ import SwiftUI
 public struct SettingsAppearancePage: View {
     @Environment(\.goatPalette) private var palette
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Bindable private var model: SettingsAppearancePageModel
     private let onOpen: (SettingsRouteRequest) -> Void
 
@@ -23,8 +24,12 @@ public struct SettingsAppearancePage: View {
         }
     }
 
+    private var effectiveLocale: Locale {
+        GoatL10n.effectiveTypographyLocale(environmentLocale: locale)
+    }
+
     public var body: some View {
-        SettingsInsetList(title: SettingsRouteName.settingsAppearance.title) {
+        SettingsInsetList(title: SettingsRouteName.settingsAppearance.localizedTitle(locale: effectiveLocale)) {
             Section {
                 HStack(spacing: 8) {
                     ForEach(SettingsThemeMode.allCases, id: \.self) { mode in
@@ -83,19 +88,23 @@ public struct SettingsAppearancePage: View {
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
-            .font(.footnote.weight(.medium))
+            .goatFont(.caption, emphasized: true)
             .foregroundStyle(palette.foregroundMuted.color)
             .textCase(nil)
     }
 
     private func modeCard(_ mode: SettingsThemeMode) -> some View {
         let selected = model.themeMode == mode
-        let label = mode == .system ? "System" : (mode == .light ? "Light" : "Dark")
+        let label: String = switch mode {
+        case .system: GoatL10n.string(.settingsThemeSystem, locale: effectiveLocale)
+        case .light: GoatL10n.string(.settingsThemeLight, locale: effectiveLocale)
+        case .dark: GoatL10n.string(.settingsThemeDark, locale: effectiveLocale)
+        }
         return Button { model.setThemeMode(mode) } label: {
             VStack(spacing: 8) {
                 SettingsSchemePreview(mode: mode, light: model.lightThemeID, dark: model.darkThemeID)
                 Text(label)
-                    .font(selected ? .body.weight(.semibold) : .body)
+                    .goatFont(.body, emphasized: selected)
                     .foregroundStyle(selected ? palette.foreground.color : palette.foregroundMuted.color)
             }
             .frame(maxWidth: .infinity)
