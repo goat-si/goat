@@ -173,7 +173,8 @@ fun PairingRouteScreen(
             title = state.copy.title,
             // Back asks first while a Pen pairing runs, like the system Back (usePairingLifecycleGuards.ts).
             onBack = { if (!vm.requestLeave()) onClose() },
-            bottomBorder = isFormSheet,
+            bottomBorder = false,
+            centered = isFormSheet,
             actions = if (state.advancedExpanded) {
                 listOf(
                     PairingHeaderAction(

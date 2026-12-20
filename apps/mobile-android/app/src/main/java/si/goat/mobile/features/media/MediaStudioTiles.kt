@@ -162,6 +162,8 @@ internal fun MediaLibraryEmptyView(
     onSelectStarter: (String) -> Unit,
 ) {
     val colors = GoatTheme.colors
+    val iconSurface = if (colors.isDark) colors.groupedCard else colors.screen
+    val chipSurface = if (colors.isDark) colors.groupedCard else colors.card
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -172,9 +174,9 @@ internal fun MediaLibraryEmptyView(
         Box(
             modifier = Modifier
                 .size(48.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(colors.groupedCard)
-                .border(1.dp, colors.border, RoundedCornerShape(16.dp)),
+                .clip(RoundedCornerShape(14.dp))
+                .background(iconSurface)
+                .border(1.dp, colors.border, RoundedCornerShape(14.dp)),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -186,7 +188,7 @@ internal fun MediaLibraryEmptyView(
         }
         Text(
             text = stringResource(if (isFiltered) R.string.a8_media_empty_filtered_title else R.string.a8_media_empty_title),
-            style = MaterialTheme.typography.titleMedium,
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
             color = colors.foreground,
         )
         Text(
@@ -201,7 +203,7 @@ internal fun MediaLibraryEmptyView(
         if (isFiltered) {
             Surface(
                 shape = CircleShape,
-                color = colors.groupedCard,
+                color = chipSurface,
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier
                     .clip(CircleShape)
@@ -226,7 +228,7 @@ internal fun MediaLibraryEmptyView(
                 ).forEach { prompt ->
                     Surface(
                         shape = CircleShape,
-                        color = colors.groupedCard,
+                        color = chipSurface,
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier
                             .clip(CircleShape)
@@ -236,7 +238,7 @@ internal fun MediaLibraryEmptyView(
                             text = prompt,
                             style = MaterialTheme.typography.labelMedium,
                             color = colors.foreground,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         )
                     }
                 }

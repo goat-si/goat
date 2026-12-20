@@ -148,8 +148,8 @@ fun MediaPromptCapsule(
             .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = colors.card,
+            shape = RoundedCornerShape(20.dp),
+            color = if (colors.isDark) colors.card else colors.screen,
             border = BorderStroke(1.dp, colors.border),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -382,7 +382,7 @@ private fun CapsuleOptionPill(
     val colors = GoatTheme.colors
     Surface(
         shape = CircleShape,
-        color = colors.groupedCard,
+        color = if (colors.isDark) colors.groupedCard else colors.card,
         border = BorderStroke(1.dp, colors.border),
         modifier = Modifier
             .clip(CircleShape)

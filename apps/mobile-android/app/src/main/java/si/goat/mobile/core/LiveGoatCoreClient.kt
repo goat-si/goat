@@ -372,7 +372,9 @@ class LiveGoatCoreClient(
     override suspend fun snoozeInboxItem(itemId: String, durationLabel: String): CoreActionResult {
         val scoped = _workspace.value.inboxItems.firstOrNull { it.id == itemId }?.threadId?.let(runtime::resolveScopedThreadId)
         val rawThreadId = scoped?.threadId?.takeIf { it.isNotEmpty() } ?: itemId
-        val snoozedUntil = LiveGoatCoreClientProjections.formatRfc3339Utc(
+        val snoozedUntil = LiveGoatCoreClientProjections.parseRfc3339Ms(durationLabel)?.let {
+            LiveGoatCoreClientProjections.formatRfc3339Utc(it)
+        } ?: LiveGoatCoreClientProjections.formatRfc3339Utc(
             clockMs() + LiveGoatCoreClientProjections.parseSnoozeDurationMs(durationLabel),
         )
         val params = JSONObject().apply {
