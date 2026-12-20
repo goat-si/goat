@@ -74,13 +74,28 @@ public struct ArtifactsBrowserView: View {
             ArtifactSourceBadge(source: source)
             LibraryFlowLayout(spacing: 8) {
                 ForEach(ArtifactsModel.kindFilters, id: \.value) { filter in
+                    let isSelected = model.kind == filter.value
                     Button {
                         model.kind = filter.value
                     } label: {
-                        RNCompactChip(label: filter.label, isSelected: model.kind == filter.value)
+                        // RN `ArtifactsBrowser.tsx:890-896` (Screenshot 8): rounded-full capsule pills (px-3 py-2, 14pt).
+                        Text(filter.label)
+                            .font(.system(size: 14, weight: .regular))
+                            .foregroundStyle(isSelected ? palette.primaryForeground.color : palette.foreground.color)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(isSelected ? palette.primary.color : palette.card.color, in: Capsule())
+                            .overlay(
+                                Capsule().strokeBorder(
+                                    isSelected ? Color.clear : palette.border.color,
+                                    lineWidth: GoatTokens.Layout.borderWidth
+                                )
+                            )
+                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityAddTraits(model.kind == filter.value ? .isSelected : [])
+                    .accessibilityIdentifier("artifact-filter-\(filter.value)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
             if let groups, groups.isEmpty {
@@ -237,7 +252,8 @@ struct LibraryFlowLayout: Layout {
             var x = bounds.minX
             for index in row.indices {
                 let size = subviews[index].sizeThatFits(.unspecified)
-                subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+                let yOffset = y + (row.height - size.height) / 2
+                subviews[index].place(at: CGPoint(x: x, y: yOffset), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
             y += row.height + spacing
