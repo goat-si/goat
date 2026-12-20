@@ -426,13 +426,14 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
         XCTAssertEqual(updatedSnap.posts.last?.id, "ev_3")
         XCTAssertEqual(updatedSnap.posts.last?.authorName, "@builder")
 
-        // 3. projectThreadCaughtUp handles object ACP EngineDriver and foldedTurns cleanly.
+        // 3. projectThreadCaughtUp handles canonical object cursor, string cursor fallback,
+        //    and fold.nativeAgents + prompt/progress fields cleanly.
         let caughtUpJSON = #"""
         {
           "type": "thread_caught_up",
           "subId": "sub-1",
           "threadId": "thr-cu-1",
-          "cursor": "ep-1:12",
+          "cursor": {"epoch": "ep-1", "seq": 12},
           "foldedTurns": [{"turnIndex":0,"runId":"run-1","fromSeq":1,"toSeq":8,"omittedItems":4,"omittedBytes":1024}],
           "nativeAgents": [
             {"subagentId":"sub-a","driver":{"acpRegistry":{"agentId":"neon-reviewer"}},"runId":"run-1","status":"running","title":"Review PR","task":"Check FFI"}
@@ -445,6 +446,52 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
         XCTAssertEqual(caughtUp.foldedTurns.first?.runID, "run-1")
         XCTAssertEqual(caughtUp.nativeAgents.first?.driverDisplayID, "neon-reviewer")
         XCTAssertEqual(caughtUp.nativeAgents.first?.subagentID, "sub-a")
+
+        // Fallback on legacy string cursor + fold.nativeAgents with prompt/progress.
+        let foldAgentsJSON = #"""
+        {
+          "type": "thread_caught_up",
+          "subId": "sub-2",
+          "threadId": "thr-cu-2",
+          "cursor": "ep-1:7",
+          "fold": {
+            "activeRunId": "run-fold-1",
+            "nativeAgents": [
+              {"subagentId":"sub-fold","driver":"codex","runId":"run-fold-1","status":"running","prompt":"Inspect board","progress":"50%"}
+            ]
+          }
+        }
+        """#
+        let foldCaughtUp = try XCTUnwrap(MobileWireFeedBridge.projectThreadCaughtUp(rawJSON: foldAgentsJSON))
+        XCTAssertEqual(foldCaughtUp.activeRunID, "run-fold-1")
+        XCTAssertEqual(foldCaughtUp.nativeAgents.first?.subagentID, "sub-fold")
+        XCTAssertEqual(foldCaughtUp.nativeAgents.first?.title, "Inspect board")
+        XCTAssertEqual(foldCaughtUp.nativeAgents.first?.task, "50%")
+
+        // P0-2: MobileWireBoardProjector decodes Rust snake_case ProjectedBoardUpdateKind fields
+        // (`requires_full_reload: false`, `high_water`, `board_id`) and preserves untrusted provenance.
+        let snakeResyncJSON = #"{"update":{"updateType":"resync","board_id":"brd_rs9","code":"lag","requires_full_reload":false}}"#
+        let parsedResync = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: snakeResyncJSON))
+        XCTAssertEqual(parsedResync.boardID, "brd_rs9")
+        XCTAssertEqual(parsedResync.update, .resync(boardID: "brd_rs9", requiresFullReload: false))
+
+        let snakeSummaryJSON = #"{"update":{"updateType":"summary","board_id":"brd_rs9","high_water":42}}"#
+        let parsedSummary = try XCTUnwrap(MobileWireBoardProjector.projectBoardUpdate(rawJSON: snakeSummaryJSON))
+        XCTAssertEqual(parsedSummary.boardID, "brd_rs9")
+        XCTAssertEqual(parsedSummary.update, .summary(ownerThreadID: nil, title: nil, highWater: 42))
+
+        let untrustedReadJSON = #"""
+        {
+          "boardId": "brd_untrusted",
+          "epoch": "ep-u1",
+          "highWater": 1,
+          "events": [
+            {"eventId":"ev_u1","seq":1,"author":{"kind":"system"},"kind":"system","text":"Webhook payload","channel":"main","provenance":{"kind":"untrusted_data","source":"webhook"}}
+          ]
+        }
+        """#
+        let untrustedRead = try XCTUnwrap(MobileWireBoardProjector.projectBoardReadResult(rawJSON: untrustedReadJSON, threadID: "thr-u"))
+        XCTAssertEqual(untrustedRead.snapshot.posts.first?.isExternalUntrusted, true)
     }
 
     func testRS6_Close4401RevokesRetainedSubscriptionsAndRS9_DirectOnlyDialKeepsEmptyRelays() async throws {
@@ -471,10 +518,52 @@ final class LiveWaveWireIOS5Tests: XCTestCase {
             )
         )
 
-        // Direct-only LAN/Tailscale machine must dial with empty relays via RS-9 `wireResolvePenRelays`.
+        // P1-1: Re-attaching a fresh authenticated socket clears revocation and restores RPC capability.
+        _ = try coordinator.attachSocket(environmentID: Self.hubEnvID, socketID: "sock-b")
+        _ = try coordinator.registerSubscription(
+            scopeID: "host-init::\(Self.hubEnvID)",
+            environmentID: Self.hubEnvID,
+            socketID: "sock-b",
+            topic: "subscribe_cards",
+            paramsJSON: #"{"includeRemote":true}"#
+        )
+
+        // P1-2: Stale superseded 4401 close from sock-a must NOT revoke sock-b or wipe its subscriptions!
+        coordinator.onSocketClosed(environmentID: Self.hubEnvID, socketID: "sock-a", closeCode: 4401)
+        XCTAssertTrue(coordinator.hasRetainedSubscriptions(for: Self.hubEnvID))
+        let reqID = try coordinator.beginPendingRequest(
+            environmentID: Self.hubEnvID,
+            socketID: "sock-b",
+            method: "read_page",
+            paramsJSON: "{}"
+        )
+        XCTAssertFalse(reqID.isEmpty)
+
+        // P1-3: Retained `subscribe_thread` scopes stay bounded to `maxRetainedThreadSubscriptionsPerEnv` (4).
+        for idx in 1...6 {
+            _ = try coordinator.registerSubscription(
+                scopeID: "\(LiveHostRpcSessionCoordinator.threadScopePrefix)\(Self.hubEnvID)::thr-\(idx)",
+                environmentID: Self.hubEnvID,
+                socketID: "sock-b",
+                topic: "subscribe_thread",
+                paramsJSON: #"{"threadId":"thr-\#(idx)"}"#
+            )
+        }
+        let replayed = try coordinator.replaySubscriptionsForEnvironment(environmentID: Self.hubEnvID, socketID: "sock-c")
+        let threadSubs = replayed.filter { $0.topic == "subscribe_thread" }
+        XCTAssertEqual(threadSubs.count, LiveHostRpcSessionCoordinator.maxRetainedThreadSubscriptionsPerEnv)
+        XCTAssertFalse(threadSubs.contains(where: { $0.paramsJSON?.contains(#""thr-1""#) == true }))
+        XCTAssertTrue(threadSubs.contains(where: { $0.paramsJSON?.contains(#""thr-6""#) == true }))
+
+        // P1-4 & RS-9: Direct-only LAN/Tailscale machine dials with empty relays and records host envID (never Pen nodeID).
         let (directClient, directBridge) = makeClient(relays: [], direct: ["10.0.0.2:4433"])
         _ = try await directClient.loadWorkspaceSnapshot()
         let opened = try XCTUnwrap(directBridge.openedSockets.first)
         XCTAssertEqual(opened.relays, [], "Direct-only LAN pairing must never inject default relays")
+        XCTAssertEqual(
+            directClient.frames.catalog.localNodeID(forTransport: Self.hubEnvID),
+            Self.hubEnvID,
+            "connectMachineSocket must record host environmentID, never 26-char Pen nodeID"
+        )
     }
 }

@@ -305,13 +305,20 @@ enum MobileWireBoardProjector {
         initialHighWater: Int = 0,
         existingMembers: [ThreadBoardMember] = []
     ) -> (snapshot: ThreadBoardSnapshot, epoch: String?)? {
+        let rawOrig = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
+        let untrustedIDs = extractUntrustedEventIDs(from: rawOrig?["events"] as? [[String: Any]])
         #if canImport(GoatClientCore)
-        guard let projectedJSON = try? GoatClientCore.wireProjectBoardReadResultJson(json: rawJSON),
-              let root = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON) else {
+        let root: [String: Any]
+        if let projectedJSON = try? GoatClientCore.wireProjectBoardReadResultJson(json: rawJSON),
+           let parsed = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON) {
+            root = parsed
+        } else if let rawOrig {
+            root = rawOrig
+        } else {
             return nil
         }
         #else
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
+        guard let root = rawOrig else { return nil }
         #endif
         let boardID = (root["boardId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !boardID.isEmpty else { return nil }
@@ -327,7 +334,7 @@ enum MobileWireBoardProjector {
             }
         )
         let posts = ((root["events"] as? [[String: Any]]) ?? []).compactMap {
-            decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs)
+            decodeEvent($0, membersByID: membersByID, resolvedEventIDs: resolvedIDs, untrustedEventIDs: untrustedIDs)
         }
         let hw = max(
             initialHighWater,
@@ -352,24 +359,26 @@ enum MobileWireBoardProjector {
         rawJSON: String,
         membersByID: [String: ThreadBoardMember] = [:]
     ) -> (boardID: String, update: MobileWireProjectedBoardUpdate)? {
+        let rawOrig = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
         #if canImport(GoatClientCore)
         if let projectedJSON = try? GoatClientCore.wireProjectBoardUpdateJson(json: rawJSON),
            let root = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON) {
-            return decodeProjectedUpdateRoot(root, rawFallbackJSON: rawJSON, membersByID: membersByID)
+            return decodeProjectedUpdateRoot(root, rawFallbackRoot: rawOrig, membersByID: membersByID)
         }
         #endif
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
-        return decodeProjectedUpdateRoot(root, rawFallbackJSON: nil, membersByID: membersByID)
+        guard let rawOrig else { return nil }
+        return decodeProjectedUpdateRoot(rawOrig, rawFallbackRoot: nil, membersByID: membersByID)
     }
 
     private static func decodeProjectedUpdateRoot(
         _ root: [String: Any],
-        rawFallbackJSON: String?,
+        rawFallbackRoot: [String: Any]?,
         membersByID: [String: ThreadBoardMember]
     ) -> (boardID: String, update: MobileWireProjectedBoardUpdate)? {
         guard let update = root["update"] as? [String: Any] else { return nil }
         let kind = ((update["updateType"] as? String) ?? (update["type"] as? String) ?? "").lowercased()
         let boardID = (root["boardId"] as? String)
+            ?? (update["board_id"] as? String)
             ?? (update["boardId"] as? String)
             ?? ((update["event"] as? [String: Any])?["boardId"] as? String)
             ?? ((update["plan"] as? [String: Any])?["boardId"] as? String)
@@ -378,8 +387,15 @@ enum MobileWireBoardProjector {
 
         switch kind {
         case "event":
-            guard let eventObj = update["event"] as? [String: Any],
-                  let post = decodeEvent(eventObj, membersByID: membersByID, resolvedEventIDs: []) else { return nil }
+            guard let eventObj = update["event"] as? [String: Any] else { return nil }
+            let rawEvent = ((rawFallbackRoot?["update"] as? [String: Any])?["event"] as? [String: Any])
+            let untrustedIDs = extractUntrustedEventIDs(from: rawEvent.map { [$0] })
+            guard let post = decodeEvent(
+                eventObj,
+                membersByID: membersByID,
+                resolvedEventIDs: [],
+                untrustedEventIDs: untrustedIDs
+            ) else { return nil }
             return (boardID, .event(post))
         case "member":
             guard let membershipObj = update["membership"] as? [String: Any],
@@ -401,17 +417,29 @@ enum MobileWireBoardProjector {
             return (boardID, .channels(names))
         case "summary":
             let rawSummary = (update["summary"] as? [String: Any])
-                ?? (rawFallbackJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject)?["update"] as? [String: Any])?["summary"] as? [String: Any]
+                ?? ((rawFallbackRoot?["update"] as? [String: Any])?["summary"] as? [String: Any])
             let ownerThread = (rawSummary?["ownerThreadId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let title = (rawSummary?["title"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let hw = LiveGoatCoreClientProjections.uint64Value(update["highWater"] ?? rawSummary?["highWater"]).map(Int.init) ?? 0
+            let hw = LiveGoatCoreClientProjections.uint64Value(
+                update["high_water"] ?? update["highWater"] ?? rawSummary?["highWater"]
+            ).map(Int.init) ?? 0
             return (boardID, .summary(ownerThreadID: ownerThread, title: title, highWater: hw))
         case "resync":
-            let requiresReload = (update["requiresFullReload"] as? Bool) ?? true
+            let requiresReload = (update["requires_full_reload"] as? Bool)
+                ?? (update["requiresFullReload"] as? Bool)
+                ?? true
             return (boardID, .resync(boardID: boardID, requiresFullReload: requiresReload))
         default:
             return nil
         }
+    }
+
+    private static func extractUntrustedEventIDs(from rawEvents: [[String: Any]]?) -> Set<String> {
+        Set((rawEvents ?? []).compactMap { ev -> String? in
+            guard ((ev["provenance"] as? [String: Any])?["kind"] as? String)?.lowercased() == "untrusted_data",
+                  let id = (ev["eventId"] as? String) ?? (ev["id"] as? String), !id.isEmpty else { return nil }
+            return id
+        })
     }
 
     static func decodePlan(_ planObj: [String: Any]) -> (goal: ThreadBoardGoal?, outcomes: [ThreadBoardOutcome]) {
@@ -436,7 +464,8 @@ enum MobileWireBoardProjector {
     static func decodeEvent(
         _ ev: [String: Any],
         membersByID: [String: ThreadBoardMember],
-        resolvedEventIDs: Set<String>
+        resolvedEventIDs: Set<String>,
+        untrustedEventIDs: Set<String> = []
     ) -> ThreadBoardPost? {
         guard let id = (ev["eventId"] as? String) ?? (ev["id"] as? String), !id.isEmpty else { return nil }
         let rawKind = ((ev["kind"] as? String) ?? "progress").lowercased()
@@ -478,7 +507,8 @@ enum MobileWireBoardProjector {
             }
         }
         let isResolved = (ev["isResolved"] as? Bool) == true || resolvedEventIDs.contains(id) || (ev["resolved"] as? Bool) == true
-        let isExternalUntrusted = ((ev["provenance"] as? [String: Any])?["kind"] as? String)?.lowercased() == "untrusted_data"
+        let isExternalUntrusted = untrustedEventIDs.contains(id)
+            || ((ev["provenance"] as? [String: Any])?["kind"] as? String)?.lowercased() == "untrusted_data"
         return ThreadBoardPost(
             id: id,
             seq: seq,

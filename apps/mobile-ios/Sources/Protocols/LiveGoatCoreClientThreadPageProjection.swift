@@ -206,21 +206,19 @@ enum MobileWireFeedBridge {
     }
 
     static func projectThreadCaughtUp(rawJSON: String) -> WireProjectedThreadCaughtUp? {
+        guard let rawOrig = LiveGoatCoreClientProjections.parseJSONObject(rawJSON) else { return nil }
         #if canImport(GoatClientCore)
-        guard let projectedJSON = try? GoatClientCore.wireProjectThreadCaughtUpJson(json: rawJSON),
-              let root = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON),
-              let threadID = (root["threadId"] as? String), !threadID.isEmpty else {
-            return nil
+        if let projectedJSON = try? GoatClientCore.wireProjectThreadCaughtUpJson(json: rawJSON),
+           let root = LiveGoatCoreClientProjections.parseJSONObject(projectedJSON),
+           let threadID = (root["threadId"] as? String), !threadID.isEmpty {
+            return decodeProjectedThreadCaughtUp(root: root, rawOrig: rawOrig)
         }
-        let rawOrig = LiveGoatCoreClientProjections.parseJSONObject(rawJSON)
-        let fold = rawOrig?["fold"] as? [String: Any]
-        let card = rawOrig?["card"] as? [String: Any]
-        let activeRunID = (fold?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            ?? (card?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-        return decodeProjectedThreadCaughtUp(root: root, activeRunID: activeRunID)
-        #else
-        guard let root = LiveGoatCoreClientProjections.parseJSONObject(rawJSON),
-              let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+        #endif
+        return projectThreadCaughtUpDictionary(rawOrig)
+    }
+
+    private static func projectThreadCaughtUpDictionary(_ root: [String: Any]) -> WireProjectedThreadCaughtUp? {
+        guard let threadID = (root["threadId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
               !threadID.isEmpty else {
             return nil
         }
@@ -229,31 +227,9 @@ enum MobileWireFeedBridge {
         let activeRunID = (fold?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             ?? (card?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let machineNodeID = ((root["machine"] as? [String: Any])?["nodeId"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let foldedTurns: [WireProjectedFoldedTurn] = ((root["foldedTurns"] as? [[String: Any]]) ?? []).compactMap { obj in
-            guard let runID = obj["runId"] as? String else { return nil }
-            return WireProjectedFoldedTurn(
-                turnIndex: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]) ?? 0),
-                runID: runID,
-                fromSeq: LiveGoatCoreClientProjections.uint64Value(obj["fromSeq"]) ?? 0,
-                toSeq: LiveGoatCoreClientProjections.uint64Value(obj["toSeq"]) ?? 0,
-                omittedItems: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["omittedItems"]) ?? 0),
-                omittedBytes: LiveGoatCoreClientProjections.uint64Value(obj["omittedBytes"]) ?? 0,
-                durationMs: LiveGoatCoreClientProjections.uint64Value(obj["durationMs"])
-            )
-        }
+        let foldedTurns = decodeFoldedTurns(root["foldedTurns"] as? [[String: Any]])
         let rawAgents = (root["nativeAgents"] as? [[String: Any]]) ?? (fold?["nativeAgents"] as? [[String: Any]]) ?? []
-        let nativeAgents: [WireProjectedNativeAgent] = rawAgents.compactMap { obj in
-            guard let subID = obj["subagentId"] as? String, !subID.isEmpty,
-                  let driver = LiveThreadRuntimeStore.parseDriverString(obj["driver"]) else { return nil }
-            return WireProjectedNativeAgent(
-                subagentID: subID,
-                driverDisplayID: driver,
-                runID: (obj["runId"] as? String) ?? "",
-                status: (obj["status"] as? String) ?? "running",
-                title: (obj["title"] as? String) ?? (obj["prompt"] as? String),
-                task: (obj["task"] as? String) ?? (obj["progress"] as? String) ?? (obj["result"] as? String) ?? (obj["prompt"] as? String)
-            )
-        }
+        let nativeAgents = decodeRawNativeAgents(rawAgents)
         return WireProjectedThreadCaughtUp(
             machineNodeID: (machineNodeID?.isEmpty == false) ? machineNodeID : nil,
             threadID: threadID,
@@ -262,13 +238,10 @@ enum MobileWireFeedBridge {
             nativeAgents: nativeAgents,
             hasFold: fold != nil
         )
-        #endif
     }
 
-    #if canImport(GoatClientCore)
-    private static func decodeProjectedThreadCaughtUp(root: [String: Any], activeRunID: String?) -> WireProjectedThreadCaughtUp {
-        let machineNodeID = ((root["machine"] as? [String: Any])?["nodeId"] as? String)
-        let foldedTurns: [WireProjectedFoldedTurn] = ((root["foldedTurns"] as? [[String: Any]]) ?? []).compactMap { obj in
+    private static func decodeFoldedTurns(_ rawList: [[String: Any]]?) -> [WireProjectedFoldedTurn] {
+        (rawList ?? []).compactMap { obj in
             guard let runID = obj["runId"] as? String else { return nil }
             return WireProjectedFoldedTurn(
                 turnIndex: UInt32(LiveGoatCoreClientProjections.uint64Value(obj["turnIndex"]) ?? 0),
@@ -280,27 +253,66 @@ enum MobileWireFeedBridge {
                 durationMs: LiveGoatCoreClientProjections.uint64Value(obj["durationMs"])
             )
         }
-        let nativeAgents: [WireProjectedNativeAgent] = ((root["nativeAgents"] as? [[String: Any]]) ?? []).compactMap { obj in
-            guard let subID = obj["subagentId"] as? String, !subID.isEmpty else { return nil }
-            let driverObj = obj["driver"] as? [String: Any]
-            let acpID = (driverObj?["acpAgentId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-            let driver = acpID ?? (driverObj?["displayId"] as? String) ?? (driverObj?["driverKind"] as? String) ?? "antigravity"
+    }
+
+    private static func decodeRawNativeAgents(_ rawAgents: [[String: Any]]) -> [WireProjectedNativeAgent] {
+        rawAgents.compactMap { obj in
+            guard let subID = obj["subagentId"] as? String, !subID.isEmpty,
+                  let driver = LiveThreadRuntimeStore.parseDriverString(obj["driver"]) else { return nil }
+            let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (obj["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+            let task = (obj["task"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (obj["progress"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (obj["result"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
+                ?? (obj["prompt"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
             return WireProjectedNativeAgent(
                 subagentID: subID,
                 driverDisplayID: driver,
                 runID: (obj["runId"] as? String) ?? "",
                 status: (obj["status"] as? String) ?? "running",
-                title: obj["title"] as? String,
-                task: obj["task"] as? String
+                title: title,
+                task: task
             )
         }
+    }
+
+    #if canImport(GoatClientCore)
+    private static func decodeProjectedThreadCaughtUp(root: [String: Any], rawOrig: [String: Any]) -> WireProjectedThreadCaughtUp {
+        let fold = rawOrig["fold"] as? [String: Any]
+        let card = rawOrig["card"] as? [String: Any]
+        let activeRunID = (fold?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (card?["activeRunId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        let machineNodeID = ((root["machine"] as? [String: Any])?["nodeId"] as? String)
+        let foldedTurns = decodeFoldedTurns(root["foldedTurns"] as? [[String: Any]])
+        let rawFallbackAgents = decodeRawNativeAgents(
+            (rawOrig["nativeAgents"] as? [[String: Any]]) ?? (fold?["nativeAgents"] as? [[String: Any]]) ?? []
+        )
+        let rawByID = Dictionary(rawFallbackAgents.map { ($0.subagentID, $0) }, uniquingKeysWith: { first, _ in first })
+        let rustAgents: [WireProjectedNativeAgent] = ((root["nativeAgents"] as? [[String: Any]]) ?? []).compactMap { obj in
+            guard let subID = obj["subagentId"] as? String, !subID.isEmpty else { return nil }
+            let driverObj = obj["driver"] as? [String: Any]
+            let acpID = (driverObj?["acpAgentId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            let driver = acpID ?? (driverObj?["displayId"] as? String) ?? (driverObj?["driverKind"] as? String) ?? "antigravity"
+            let rawMatch = rawByID[subID]
+            let title = (obj["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? rawMatch?.title
+            let task = (obj["task"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty ?? rawMatch?.task
+            return WireProjectedNativeAgent(
+                subagentID: subID,
+                driverDisplayID: driver,
+                runID: (obj["runId"] as? String) ?? rawMatch?.runID ?? "",
+                status: (obj["status"] as? String) ?? rawMatch?.status ?? "running",
+                title: title,
+                task: task
+            )
+        }
+        let mergedAgents = rustAgents.isEmpty ? rawFallbackAgents : rustAgents
         return WireProjectedThreadCaughtUp(
             machineNodeID: machineNodeID,
             threadID: (root["threadId"] as? String) ?? "",
             activeRunID: activeRunID,
             foldedTurns: foldedTurns,
-            nativeAgents: nativeAgents,
-            hasFold: (root["hasFold"] as? Bool) ?? false
+            nativeAgents: mergedAgents,
+            hasFold: (root["hasFold"] as? Bool) ?? (fold != nil)
         )
     }
     #endif

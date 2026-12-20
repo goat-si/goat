@@ -30,6 +30,7 @@ struct ReplayedHostSubscription: Equatable, Sendable {
 /// subscription replay (`replaySubscriptionsForEnvironment`), and redacted `FfiRpcError` mapping.
 final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     static let defaultMaxPendingPerEnv: UInt32 = 128
+    static let maxRetainedThreadSubscriptionsPerEnv = 4
     static let initialHostScopePrefix = "host-init::"
     static let threadScopePrefix = "thread::"
 
@@ -87,6 +88,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             let previousSocket = activeSocketByEnv[environmentID]
             #if canImport(GoatClientCore)
             do {
+                _ = try? ffiHandle.clearRevocation(environmentId: environmentID)
                 let outcome = try ffiHandle.attachSocket(environmentId: environmentID, socketId: socketID)
                 attachmentEpochByEnv[environmentID] = outcome.attachmentEpoch
                 activeSocketByEnv[environmentID] = socketID
@@ -216,8 +218,21 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
             )
             var list = desiredSubscriptionsByEnv[environmentID] ?? []
             if let idx = list.firstIndex(where: { $0.scopeID == scopeID && $0.topic == topic && $0.paramsJSON == paramsJSON }) {
-                list[idx].cursor = cursor ?? list[idx].cursor
+                var existing = list.remove(at: idx)
+                existing.cursor = cursor ?? existing.cursor
+                list.append(existing)
             } else {
+                if scopeID.hasPrefix(Self.threadScopePrefix) {
+                    var threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }
+                    while threadIndices.count >= Self.maxRetainedThreadSubscriptionsPerEnv, let oldestIdx = threadIndices.first {
+                        let evicted = list.remove(at: oldestIdx)
+                        desiredBySubID = desiredBySubID.filter { $0.value.scopeID != evicted.scopeID }
+                        #if canImport(GoatClientCore)
+                        _ = try? ffiHandle.removeScope(scopeId: evicted.scopeID)
+                        #endif
+                        threadIndices = list.indices.filter { list[$0].scopeID.hasPrefix(Self.threadScopePrefix) }
+                    }
+                }
                 list.append(desired)
             }
             desiredSubscriptionsByEnv[environmentID] = list
@@ -287,11 +302,18 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     let parsedRoot = LiveGoatCoreClientProjections.parseJSONObject(frame.payloadJson)
                     let wireTopic = (parsedRoot?["type"] as? String) ?? ""
                     let wireThreadID = parsedRoot?["threadId"] as? String
+                    let wireMachineNodeID = (parsedRoot?["machine"] as? [String: Any])?["nodeId"] as? String
                     let meta = frame.subscriptionId.flatMap { desiredBySubID[$0] }
                         ?? retained.first(where: { item in
                             guard item.topic == wireTopic else { return false }
-                            if wireTopic == "subscribe_thread", let wireThreadID {
-                                return item.paramsJSON?.contains(wireThreadID) == true
+                            if wireTopic == "subscribe_thread" {
+                                guard let wireThreadID,
+                                      let itemParams = item.paramsJSON.flatMap(LiveGoatCoreClientProjections.parseJSONObject),
+                                      (itemParams["threadId"] as? String) == wireThreadID else {
+                                    return false
+                                }
+                                let itemNodeID = (itemParams["machine"] as? [String: Any])?["nodeId"] as? String
+                                return itemNodeID == wireMachineNodeID
                             }
                             return true
                         })
@@ -333,20 +355,22 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
 
     func onSocketClosed(environmentID: String, socketID: String, closeCode: UInt16?) {
         lock.withLock {
+            let activeSocket = activeSocketByEnv[environmentID]
+            let matchesActive = (activeSocket == socketID || (socketID.isEmpty && activeSocket != nil))
+            guard matchesActive else { return }
             let epoch = attachmentEpochByEnv[environmentID] ?? 0
             if closeCode == 4401 {
                 revokedEnvs.insert(environmentID)
                 desiredSubscriptionsByEnv.removeValue(forKey: environmentID)
+                desiredBySubID = desiredBySubID.filter { $0.value.environmentID != environmentID }
             }
-            if activeSocketByEnv[environmentID] == socketID || socketID.isEmpty {
-                activeSocketByEnv.removeValue(forKey: environmentID)
-                clearPendingLocked(for: environmentID)
-            }
+            activeSocketByEnv.removeValue(forKey: environmentID)
+            clearPendingLocked(for: environmentID)
             #if canImport(GoatClientCore)
             if epoch > 0 {
                 _ = try? ffiHandle.onSocketClosed(
                     environmentId: environmentID,
-                    socketId: socketID,
+                    socketId: activeSocket ?? socketID,
                     attachmentEpoch: epoch,
                     closeCode: closeCode
                 )
@@ -377,6 +401,7 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
                     closeCode: nil
                 )
             }
+            _ = try? ffiHandle.clearRevocation(environmentId: environmentID)
             #else
             _ = (previousSocket, epoch, scopes)
             #endif
@@ -453,11 +478,16 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
     #endif
 
     private func attachSocketLocked(environmentID: String, socketID: String) throws -> UInt64 {
+        let previousSocket = activeSocketByEnv[environmentID]
         #if canImport(GoatClientCore)
         do {
+            _ = try? ffiHandle.clearRevocation(environmentId: environmentID)
             let outcome = try ffiHandle.attachSocket(environmentId: environmentID, socketId: socketID)
             attachmentEpochByEnv[environmentID] = outcome.attachmentEpoch
             activeSocketByEnv[environmentID] = socketID
+            if previousSocket != socketID {
+                clearPendingLocked(for: environmentID)
+            }
             return outcome.attachmentEpoch
         } catch let ffiError as FfiRpcError {
             throw Self.mapFfiRpcError(ffiError)
@@ -466,6 +496,9 @@ final class LiveHostRpcSessionCoordinator: @unchecked Sendable {
         let nextEpoch = (attachmentEpochByEnv[environmentID] ?? 0) &+ 1
         attachmentEpochByEnv[environmentID] = nextEpoch
         activeSocketByEnv[environmentID] = socketID
+        if previousSocket != socketID {
+            clearPendingLocked(for: environmentID)
+        }
         return nextEpoch
         #endif
     }
@@ -1257,7 +1290,9 @@ extension LiveGoatCoreClient {
     }
 
     func connectMachineSocket(_ machine: PersistedPairedMachineRecord) throws {
-        frames.catalog.recordLocalNodeID(machine.nodeID, forTransport: machine.environmentID)
+        if MobileWireRoutingBridge.isValidHostEnvironmentID(machine.environmentID) {
+            frames.catalog.recordLocalNodeID(machine.environmentID, forTransport: machine.environmentID)
+        }
         frames.memory.clear(machine.environmentID)
         let phoneIdentity = try LiveGoatCoreClientPairing.loadPhoneIdentity(
             for: machine,
@@ -1722,7 +1757,9 @@ extension LiveGoatCoreClient {
                     }
                     return (activeMatch, pendingMatch, pairedMachines[envID] != nil)
                 }
-                frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
+                if wasActive || wasPending {
+                    frames.rpcSession.onSocketClosed(environmentID: envID, socketID: socketID, closeCode: closeCode)
+                }
                 if wasActive {
                     lock.withLock {
                         _ = cachedUsageLedgerByEnv.removeValue(forKey: envID)
