@@ -8,6 +8,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -45,6 +46,7 @@ import si.goat.mobile.features.media.UniFFIPenMediaDiskCacheBackend
 import si.goat.mobile.features.media.UnifiedMediaStore
 import si.goat.mobile.features.media.VideoViewResourceHolder
 import si.goat.mobile.features.media.attachmentMediaCacheKey
+import si.goat.mobile.features.media.extractFleetRoutedFields
 import si.goat.mobile.features.media.parseMediaDiskScope
 import si.goat.mobile.features.media.resolveStreamingVideoSource
 import java.io.File
@@ -629,6 +631,53 @@ class WaveWireAndroid3Test {
         )
         assertTrue("Preview host calls must not hijack global LivePenHttp", previewRes.isFailure)
         assertEquals(1, registeredRequests.size)
+
+        // R8 obfuscation resilience: private fields renamed to a/b/c still extract (peerEnv, wireTarget, delegate).
+        class ObfuscatedFleetWrapper(
+            private val a: si.goat.mobile.core.MediaHostCalls,
+            private val b: String,
+            private val c: String,
+        )
+        val obfuscated = ObfuscatedFleetWrapper(liveMediaCalls, "peer-gpu-9", wireTarget)
+        val (extractedPeer, extractedWire, extractedDelegate) = extractFleetRoutedFields(obfuscated)
+        assertEquals("peer-gpu-9", extractedPeer)
+        assertEquals(wireTarget, extractedWire)
+        assertEquals(liveMediaCalls, extractedDelegate)
+
+        // Rebinding the same deduplicated URL on VideoViewResourceHolder releases the prior refcount.
+        val rebindUnregistered = CopyOnWriteArrayList<String>()
+        val rebindClient = object : PenMediaProxyClient {
+            override suspend fun registerMediaProxyRoute(environmentId: String, path: String): String =
+                "http://127.0.0.1:42111/m/tok/r1/same.mp4"
+            override fun unregisterMediaProxyRoute(routeUrl: String) {
+                rebindUnregistered.add(routeUrl)
+            }
+        }
+        val rebindHolder = VideoViewResourceHolder()
+        assertTrue(rebindHolder.bindProxyRoute(rebindClient, "http://127.0.0.1:42111/m/tok/r1/same.mp4"))
+        assertTrue(rebindHolder.bindProxyRoute(rebindClient, "http://127.0.0.1:42111/m/tok/r1/same.mp4"))
+        assertEquals(listOf("http://127.0.0.1:42111/m/tok/r1/same.mp4"), rebindUnregistered.toList())
+        rebindHolder.releaseAll()
+        assertEquals(2, rebindUnregistered.size)
+
+        // URL rotation preserves existing holder refcount AND purgeEnvironment cleans both rotated URLs.
+        var rotatedUrl = "http://127.0.0.1:42201/m/tok/r1/v.mp4"
+        val rotationUnregistered = CopyOnWriteArrayList<String>()
+        val rotatingHttp = LivePenHttp.withMediaProxyHooksForTest(
+            channel = PenChannel.DEV,
+            hostFor = { id -> if (id == "env-hub") hubHost else null },
+            identityFor = { testIdentity() },
+            socketFor = { id -> if (id == "env-hub") "sock-hub" else null },
+            ioDispatcher = Dispatchers.Unconfined,
+            registerProxyRoute = { rotatedUrl },
+            unregisterProxyRoute = { rotationUnregistered.add(it) },
+        )
+        val firstUrl = rotatingHttp.registerMediaProxyRoute("env-hub", "/api/media-gen/file/rot")
+        rotatedUrl = "http://127.0.0.1:42202/m/tok/r2/v.mp4"
+        val secondUrl = rotatingHttp.registerMediaProxyRoute("env-hub", "/api/media-gen/file/rot")
+        assertTrue("URL rotation must not prematurely kill first holder", rotationUnregistered.isEmpty())
+        assertEquals(2, rotatingHttp.purgeEnvironmentMediaProxyRoutes("env-hub"))
+        assertEquals(setOf(firstUrl, secondUrl), rotationUnregistered.toSet())
     }
 
     @Test
@@ -685,6 +734,26 @@ class WaveWireAndroid3Test {
             store.removeDisk("avatar-bytes:ns:env-dedup|/api/bots/avatars/a.png")
             store.removeDisk("avatar-bytes:ns:env-dedup|/api/bots/avatars/b.png")
             assertEquals(1, backend.purgedEnvs.count { it == "env-dedup" })
+
+            // R2 P1-2: MediaStudioScreen cross-key pattern (withSingleFlight(memKey) -> putDiskBytes(diskKey) on IO)
+            // is fenced by concurrent purgeEnvironment(env) via ThreadLocal asContextElement.
+            val studioMemKey = "live:studio:env-studio:/api/media-gen/thumb/m1@384"
+            val studioDiskKey = "live:studio-raw:env-studio:/api/media-gen/thumb/m1"
+            val studioGate = CompletableDeferred<Unit>()
+            val studioFlight = launch {
+                store.withSingleFlight(studioMemKey) {
+                    studioGate.await()
+                    val saved = withContext(Dispatchers.IO) {
+                        store.putDiskBytes(studioDiskKey, byteArrayOf(9, 8, 7), mimeType = "image/png")
+                    }
+                    assertNull("Cross-key disk write after purge must be fenced", saved)
+                }
+            }
+            runCurrent()
+            store.purgeEnvironment("env-studio")
+            studioGate.complete(Unit)
+            studioFlight.join()
+            assertNull("Purged studio environment must not be repopulated on disk", store.getDisk(studioDiskKey))
         } finally {
             dir.deleteRecursively()
         }

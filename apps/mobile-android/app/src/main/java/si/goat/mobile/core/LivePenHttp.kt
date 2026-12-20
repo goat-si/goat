@@ -11,6 +11,7 @@ import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -257,7 +258,7 @@ internal class LivePenHttp private constructor(
                 requestPath = routedPath,
                 routeUrl = validUrl,
                 expectedEnvGeneration = envGen,
-            ) { replacedUrl -> invokeUnregisterProxy(replacedUrl) }
+            )
             if (!recorded) {
                 rawUrl = null
                 unregisterIfUntracked(validUrl)
@@ -519,6 +520,7 @@ private class PenMediaProxyRouteRegistry {
     private val lock = Any()
     private var tick = 0L
     private val routesByKey = LinkedHashMap<RouteKey, TrackedRoute>()
+    private val urlsByEnv = HashMap<String, MutableSet<String>>()
     private val refCountByUrl = HashMap<String, Int>()
     private val envPurgeGeneration = HashMap<String, Long>()
 
@@ -530,38 +532,21 @@ private class PenMediaProxyRouteRegistry {
         requestPath: String,
         routeUrl: String,
         expectedEnvGeneration: Long,
-        onReplacedUrl: (String) -> Unit,
-    ): Boolean {
-        var replacedToUnregister: String? = null
-        val accepted = synchronized(lock) {
-            if ((envPurgeGeneration[environmentId] ?: 0L) != expectedEnvGeneration) {
-                return@synchronized false
-            }
-            tick++
-            val key = RouteKey(environmentId, requestPath)
-            val prevUrl = routesByKey[key]?.routeUrl
-            routesByKey[key] = TrackedRoute(key, routeUrl, tick)
-            refCountByUrl[routeUrl] = (refCountByUrl[routeUrl] ?: 0) + 1
-
-            // If Rust rotated the capability URL for the same key, decrement the old URL's refcount.
-            if (prevUrl != null && prevUrl != routeUrl) {
-                val remaining = (refCountByUrl[prevUrl] ?: 1) - 1
-                if (remaining <= 0) {
-                    refCountByUrl.remove(prevUrl)
-                    replacedToUnregister = prevUrl
-                } else {
-                    refCountByUrl[prevUrl] = remaining
-                }
-            }
-            // Keep metadata map bounded without dropping active refCountByUrl entries.
-            while (routesByKey.size > MAX_PROXY_ROUTES) {
-                val oldestKey = routesByKey.values.minByOrNull { it.tick }?.key ?: break
-                routesByKey.remove(oldestKey)
-            }
-            true
+    ): Boolean = synchronized(lock) {
+        if ((envPurgeGeneration[environmentId] ?: 0L) != expectedEnvGeneration) {
+            return@synchronized false
         }
-        replacedToUnregister?.let(onReplacedUrl)
-        return accepted
+        tick++
+        val key = RouteKey(environmentId, requestPath)
+        routesByKey[key] = TrackedRoute(key, routeUrl, tick)
+        urlsByEnv.getOrPut(environmentId) { HashSet() }.add(routeUrl)
+        refCountByUrl[routeUrl] = (refCountByUrl[routeUrl] ?: 0) + 1
+        // Keep metadata map bounded without dropping active refCountByUrl or urlsByEnv entries.
+        while (routesByKey.size > MAX_PROXY_ROUTES) {
+            val oldestKey = routesByKey.values.minByOrNull { it.tick }?.key ?: break
+            routesByKey.remove(oldestKey)
+        }
+        true
     }
 
     /** True only when [routeUrl] currently has zero live holders in this registry. */
@@ -578,23 +563,22 @@ private class PenMediaProxyRouteRegistry {
         }
         refCountByUrl.remove(routeUrl)
         routesByKey.entries.removeAll { it.value.routeUrl == routeUrl }
+        val envIter = urlsByEnv.entries.iterator()
+        while (envIter.hasNext()) {
+            val entry = envIter.next()
+            entry.value.remove(routeUrl)
+            if (entry.value.isEmpty()) envIter.remove()
+        }
         true
     }
 
     fun purgeEnvironment(environmentId: String): List<String> = synchronized(lock) {
         envPurgeGeneration[environmentId] = (envPurgeGeneration[environmentId] ?: 0L) + 1L
-        val removed = ArrayList<String>()
-        val iter = routesByKey.entries.iterator()
-        while (iter.hasNext()) {
-            val entry = iter.next()
-            if (entry.key.environmentId == environmentId) {
-                removed.add(entry.value.routeUrl)
-                iter.remove()
-            }
-        }
+        val removedUrls = urlsByEnv.remove(environmentId)?.toList().orEmpty()
+        routesByKey.entries.removeAll { it.key.environmentId == environmentId }
         val toUnregister = ArrayList<String>()
-        for (url in removed.distinct()) {
-            if (routesByKey.values.none { it.routeUrl == url }) {
+        for (url in removedUrls) {
+            if (urlsByEnv.values.none { url in it }) {
                 refCountByUrl.remove(url)
                 toUnregister.add(url)
             }
@@ -605,6 +589,7 @@ private class PenMediaProxyRouteRegistry {
     fun clearAll(): List<String> = synchronized(lock) {
         val urls = (refCountByUrl.keys + routesByKey.values.map { it.routeUrl }).distinct()
         routesByKey.clear()
+        urlsByEnv.clear()
         refCountByUrl.clear()
         urls
     }
@@ -655,6 +640,7 @@ private class PenMediaService(private val channel: PenChannel) {
         return JSONObject(json)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     suspend fun registerMediaProxyRoute(
         request: JSONObject,
         onCanceledLateUrl: (String) -> Unit,
@@ -674,7 +660,9 @@ private class PenMediaService(private val channel: PenChannel) {
                         }.getOrDefault("")
                         if (finished.compareAndSet(false, true)) {
                             if (rawUrl.isNotBlank()) {
-                                continuation.resume(rawUrl)
+                                continuation.resume(rawUrl) { _, _, _ ->
+                                    runCatching { onCanceledLateUrl(rawUrl) }
+                                }
                             } else {
                                 continuation.resumeWithException(
                                     IllegalStateException("Malformed Pen media proxy route response."),

@@ -84,9 +84,7 @@ internal fun resolveMediaProxyTarget(
     var currentEnv = environmentId
     var currentHost = hostCalls
     while (currentHost is FleetRoutedMediaHostCalls) {
-        val peerEnv = UniFFIReflectionSupport.readNullableString(currentHost, "peerEnvironmentId")
-        val wireTarget = UniFFIReflectionSupport.readNullableString(currentHost, "wireTarget")
-        val delegate = UniFFIReflectionSupport.readProperty(currentHost, "delegate") as? MediaHostCalls
+        val (peerEnv, wireTarget, delegate) = extractFleetRoutedFields(currentHost)
         if (peerEnv != null && wireTarget != null && currentEnv == peerEnv) {
             currentEnv = wireTarget
         }
@@ -94,6 +92,41 @@ internal fun resolveMediaProxyTarget(
         currentHost = delegate
     }
     return currentEnv to currentHost
+}
+
+/**
+ * Extracts `(peerEnvironmentId, wireTarget, delegate)` from [FleetRoutedMediaHostCalls] safely
+ * across both unminified Debug and R8-obfuscated Release builds (falls back to field-type &
+ * fleet-target value-shape scanning when R8 renames private fields).
+ */
+internal fun extractFleetRoutedFields(
+    host: Any,
+): Triple<String?, String?, MediaHostCalls?> {
+    var peerEnv = UniFFIReflectionSupport.readNullableString(host, "peerEnvironmentId")
+    var wireTarget = UniFFIReflectionSupport.readNullableString(host, "wireTarget")
+    var delegate = UniFFIReflectionSupport.readProperty(host, "delegate") as? MediaHostCalls
+    if (peerEnv != null && wireTarget != null && delegate != null) {
+        return Triple(peerEnv, wireTarget, delegate)
+    }
+    val stringValues = ArrayList<String>(2)
+    for (field in host.javaClass.declaredFields) {
+        val value = runCatching {
+            field.isAccessible = true
+            field.get(host)
+        }.getOrNull() ?: continue
+        when {
+            delegate == null && value is MediaHostCalls -> delegate = value
+            value is String -> stringValues.add(value)
+        }
+    }
+    if (wireTarget == null) {
+        wireTarget = stringValues.firstOrNull { LiveMediaHostCalls.parseFleetTarget(it).second != null }
+    }
+    if (peerEnv == null) {
+        peerEnv = stringValues.firstOrNull { it != wireTarget }
+            ?: wireTarget?.let { LiveMediaHostCalls.parseFleetTarget(it).second }
+    }
+    return Triple(peerEnv, wireTarget, delegate)
 }
 
 private fun isLiveMediaHost(hostCalls: MediaHostCalls): Boolean =
@@ -169,17 +202,17 @@ internal fun MediaVideoPlayerView(
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentActive by rememberUpdatedState(active)
 
-    var state by remember(item.id, url) {
+    var state by remember(item.id, url, environmentId) {
         mutableStateOf(MediaVideoPlaybackState.initial(item.durationMs))
     }
-    var hasBeenActive by remember(item.id, url) { mutableStateOf(active) }
+    var hasBeenActive by remember(item.id, url, environmentId) { mutableStateOf(active) }
     if (active && !hasBeenActive) {
         hasBeenActive = true
     }
-    var videoAspect by remember(item.id, url) {
+    var videoAspect by remember(item.id, url, environmentId) {
         mutableFloatStateOf(mediaAspect(item.aspectRatio, item.width, item.height))
     }
-    var resolvedSource by remember(item.id, url) { mutableStateOf<ResolvedVideoSource?>(null) }
+    var resolvedSource by remember(item.id, url, environmentId) { mutableStateOf<ResolvedVideoSource?>(null) }
 
     val holder = remember(item.id, url, environmentId) { VideoViewResourceHolder() }
 
@@ -482,7 +515,7 @@ internal class VideoViewResourceHolder {
             } else {
                 val prevClient = activeProxyClient
                 val prevUrl = activeProxyUrl
-                if (prevClient != null && prevUrl != null && (prevClient !== client || prevUrl != routeUrl)) {
+                if (prevClient != null && prevUrl != null) {
                     previous = prevClient to prevUrl
                 }
                 activeProxyClient = client

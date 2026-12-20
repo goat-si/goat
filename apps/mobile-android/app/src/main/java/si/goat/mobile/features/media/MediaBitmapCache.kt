@@ -13,8 +13,10 @@ import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.UniFFINativeClientBridge
 import si.goat.mobile.core.UniFFIReflectionSupport.constructRecord
 import si.goat.mobile.core.UniFFIReflectionSupport.enumConstant
@@ -852,6 +854,7 @@ internal class UnifiedMediaStore(
     private val envPurgeGeneration = HashMap<String, Long>()
     private val activeFlightGenByKey = HashMap<String, Pair<String, Long>>()
     private val stagingGenByPath = HashMap<String, Pair<String, Long>>()
+    private val activeFlightScopeLocal = ThreadLocal<Pair<String, Long>?>()
     private val memory = MediaByteLruCache<CachedDecodedMedia>(
         maxBytes = maxMemoryBytes,
         onEntryRemoved = { removedKey ->
@@ -902,8 +905,22 @@ internal class UnifiedMediaStore(
         oldAdapter?.close()
     }
 
-    private fun isWriteFencedByPurge(key: String, stagingPath: String? = null): Boolean =
-        synchronized(memoryEnvLock) {
+    private fun currentEnvGeneration(envId: String): Long =
+        synchronized(memoryEnvLock) { envPurgeGeneration[envId] ?: 0L }
+
+    private fun isWriteFencedByPurge(
+        key: String,
+        targetEnvId: String,
+        stagingPath: String? = null,
+    ): Boolean {
+        val scopedFlight = activeFlightScopeLocal.get()
+        return synchronized(memoryEnvLock) {
+            if (scopedFlight != null &&
+                scopedFlight.first == targetEnvId &&
+                (envPurgeGeneration[targetEnvId] ?: 0L) != scopedFlight.second
+            ) {
+                return@synchronized true
+            }
             val flight = activeFlightGenByKey[key]
             if (flight != null && (envPurgeGeneration[flight.first] ?: 0L) != flight.second) {
                 return@synchronized true
@@ -916,6 +933,7 @@ internal class UnifiedMediaStore(
             }
             false
         }
+    }
 
     fun getMemory(key: String): CachedDecodedMedia? {
         val hit = memory.get(key) ?: return null
@@ -927,15 +945,24 @@ internal class UnifiedMediaStore(
     }
 
     fun putMemory(key: String, entry: CachedDecodedMedia): Boolean {
-        if (isWriteFencedByPurge(key)) return false
+        val (envId, _) = parseMediaDiskScope(key)
+        val preGen = currentEnvGeneration(envId)
+        if (isWriteFencedByPurge(key, envId)) return false
         val stored = memory.put(key, entry)
-        if (stored) {
-            val (envId, _) = parseMediaDiskScope(key)
-            synchronized(memoryEnvLock) {
+        if (!stored) return false
+        val racedWithPurge = synchronized(memoryEnvLock) {
+            if ((envPurgeGeneration[envId] ?: 0L) != preGen) {
+                true
+            } else {
                 memoryKeysByEnv.getOrPut(envId) { HashSet() }.add(key)
+                false
             }
         }
-        return stored
+        if (racedWithPurge) {
+            memory.remove(key)
+            return false
+        }
+        return true
     }
 
     fun removeMemory(key: String) {
@@ -950,8 +977,15 @@ internal class UnifiedMediaStore(
     fun getDisk(key: String): DiskCacheEntry? = currentDisk().get(key)
 
     fun putDiskBytes(key: String, bytes: ByteArray, mimeType: String = "", name: String = ""): File? {
-        if (isWriteFencedByPurge(key)) return null
-        return currentDisk().putBytes(key, bytes, mimeType = mimeType, name = name)
+        val (envId, _) = parseMediaDiskScope(key)
+        val preGen = currentEnvGeneration(envId)
+        if (isWriteFencedByPurge(key, envId)) return null
+        val saved = currentDisk().putBytes(key, bytes, mimeType = mimeType, name = name) ?: return null
+        if (currentEnvGeneration(envId) != preGen) {
+            currentDisk().purgeEnvironment(envId)
+            return null
+        }
+        return saved
     }
 
     fun prepareDiskStagingFile(key: String): File {
@@ -974,11 +1008,19 @@ internal class UnifiedMediaStore(
         mimeType: String = "",
         name: String = "",
     ): File? {
-        if (isWriteFencedByPurge(key, stagingFile.absolutePath)) {
+        val (envId, _) = parseMediaDiskScope(key)
+        val preGen = currentEnvGeneration(envId)
+        if (isWriteFencedByPurge(key, envId, stagingFile.absolutePath)) {
             abortDiskStagingFile(stagingFile)
             return null
         }
-        return currentDisk().commitStagingFile(key, stagingFile, mimeType = mimeType, name = name)
+        val committed = currentDisk().commitStagingFile(key, stagingFile, mimeType = mimeType, name = name)
+            ?: return null
+        if (currentEnvGeneration(envId) != preGen) {
+            currentDisk().purgeEnvironment(envId)
+            return null
+        }
+        return committed
     }
 
     fun removeDisk(key: String) = currentDisk().remove(key)
@@ -1003,11 +1045,15 @@ internal class UnifiedMediaStore(
         return try {
             mutex.withLock {
                 val (envId, _) = parseMediaDiskScope(key)
-                synchronized(memoryEnvLock) {
-                    activeFlightGenByKey[key] = envId to (envPurgeGeneration[envId] ?: 0L)
+                val startGen = synchronized(memoryEnvLock) {
+                    val g = envPurgeGeneration[envId] ?: 0L
+                    activeFlightGenByKey[key] = envId to g
+                    g
                 }
                 try {
-                    block()
+                    withContext(activeFlightScopeLocal.asContextElement(envId to startGen)) {
+                        block()
+                    }
                 } finally {
                     synchronized(memoryEnvLock) { activeFlightGenByKey.remove(key) }
                 }
