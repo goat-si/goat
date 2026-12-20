@@ -701,6 +701,13 @@ impl SearchIndex {
         match version.as_deref() {
             Some(SCHEMA_VERSION) => {
                 ensure_cjk_bigrams_column(&write)?;
+                if existing && !pair_table_exists {
+                    write.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
+                    write.execute(
+                        "UPDATE messages SET cjk_bigrams = NULL WHERE cjk_bigrams IS NOT NULL",
+                        [],
+                    )?;
+                }
                 write.execute_batch(PAIR_TRIGGER_SCHEMA)?;
             }
             Some("5") | Some("7") => {

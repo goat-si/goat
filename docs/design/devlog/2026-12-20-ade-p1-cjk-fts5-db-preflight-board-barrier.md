@@ -37,7 +37,7 @@ Work Class: C4 (shared wire contracts + SQLite schema migrations & storage prefl
     - `cargo test --locked -p goat2-client-ffi --lib cache_shell_ffi::tests` — 4 passed, 0 failed
     - `cargo test --locked -p goat2-thread-store --lib sqlite_space` — 17 passed, 0 failed
     - `cargo test --locked -p goat2-thread-store --lib find::tests::two_char_cjk` — 1 passed, 0 failed
-    - `cargo test --locked -p goat2-host-search --lib substring_tests` — 23 passed, 0 failed
+    - `cargo test --locked -p goat2-host-search --lib substring_tests` — 24 passed, 0 failed (includes `conditional_cjk_bigram_triggers_index_korean_japanese_chinese_and_skip_ascii_rows`, `search_index_open_fails_closed_before_destructive_recreate_above_preflight_threshold`, and fail-first RED->GREEN `missing_pair_search_recovery_on_schema_v8_repopulates_cjk_bigrams`)
     - `cargo test --locked -p goat2-host-search --lib cjk_pair_migration_resumes_and_preserves_writes_and_rebuild` — 1 passed, 0 failed
     - `cargo test --locked -p goat2-host-search --lib cjk_upgrade_migrates_cached_messages_when_thread_backfill_stalls` — 1 passed, 0 failed
     - `cargo test --locked -p goat2-contracts --test generated` — 7 passed, 0 failed (zero drift without bless)
@@ -51,9 +51,14 @@ Work Class: C4 (shared wire contracts + SQLite schema migrations & storage prefl
     - `cargo test --locked -p goat2-host --no-default-features --test board_actor_wake an_urgent_board_wake_does_not_race_ahead_of_a_pending_followup` — 1 passed, 0 failed
     - `cargo test --locked -p goat2-host --no-default-features --test board_actor_wake an_urgent_board_wake_steers_into_a_normal_turn` — 1 passed, 0 failed
     - `cargo test --locked -p goat2-host --no-default-features --test board_actor_wake routine_board_wakes_wait_for_a_normal_turn_to_end_in_one_row_per_board` — 1 passed, 0 failed
+- **Phase C Independent Review (`antigravity/gemini-4-neon`, `thought_level: "high"`)**:
+  - Round 1 (`CHANGES_REQUIRED`): Surfaced 1 P1 bug in `goat2-host-search` (`Some(SCHEMA_VERSION)` reopening a schema v8 index with a missing `pair_search` table failed to reset `messages.cjk_bigrams = NULL` before trigger-driven `migrate_pairs_batch` repopulation) and 1 non-blocking P2 (remote peer-RPC integration test for `thread.list(clientRequestId)`).
+  - Fixed P1 with fail-first RED (`left: 0, right: 3`) -> GREEN regression test `missing_pair_search_recovery_on_schema_v8_repopulates_cjk_bigrams` and re-verified `goat2-host-search` tests + clippy + ratchets + discipline.
+  - Round 2 Verdict: **`APPROVE`** (0 P0 / 0 P1 open, strict clean-room PASS, `discipline: 0 finding(s)`).
 - **Static & Ratchet Gates**:
   - `cargo fmt --check` — exit 0
   - `cargo clippy --locked -p goat2-thread-store -p goat2-client-cache -p goat2-client-ffi -p goat2-host-search -p goat2-contracts -p goat2-host-api -p goat2-host-peer -p goat2-host-mcp-catalog -p goat2-host-ports -p goat2-host-core -p goat2-host-mcp -p goat2-host-mcp-dispatch --all-targets -- -D warnings` + `cargo clippy --locked -p goat2-host --no-default-features --test board_actor_wake -- -D warnings` — exit 0
   - `pnpm check:ratchets` — exit 0 (ZERO ceiling raises; `host-core-src-lines: 91491/91495`, `goat2-host-src-lines: 14326/14339`, `rust-file-lines-over-1000: 133/134`, `prompt-budget: 15119/15129`)
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` — `discipline: 0 finding(s)`
 - **NOT RUN (owned by remote PR CI per focused-local-tests directive)**:
   - Full-workspace Rust test sweep (`cargo test --workspace`), full `goat2-host` binary link with default `semantic-onnx` feature (this Linux host omits `-lstdc++` from default linker path), and unrelated web/mobile Vitest suites.
