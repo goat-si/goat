@@ -121,6 +121,9 @@ public struct BotsTabView: View {
                         showAll: viewModel.showAllUnpinned,
                         now: context.date,
                         machines: workspace.snapshot?.machines ?? [],
+                        loadAvatar: { [client = workspace.client] env, path in
+                            try await client.loadSettingsBotAvatar(environmentID: env, path: path)
+                        },
                         onOpen: { open($0) },
                         onPin: { viewModel.pin(botID: $0.id, in: bots) },
                         onUnpin: { viewModel.unpin(botID: $0.id, in: bots) },

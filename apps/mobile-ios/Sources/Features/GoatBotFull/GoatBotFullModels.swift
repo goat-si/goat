@@ -255,6 +255,25 @@ public struct GoatBotChat: Identifiable, Sendable, Equatable, Hashable {
     }
 }
 
+public struct GoatBotModelState: Sendable, Equatable, Hashable {
+    public let providerID: String?
+    public let configuration: ComposerConfiguration
+    public let availableModels: [ComposerModelOption]
+    public let canChange: Bool
+
+    public init(
+        providerID: String?,
+        configuration: ComposerConfiguration,
+        availableModels: [ComposerModelOption] = [],
+        canChange: Bool = true
+    ) {
+        self.providerID = providerID
+        self.configuration = configuration
+        self.availableModels = availableModels
+        self.canChange = canChange
+    }
+}
+
 public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let id: String
     public let name: String
@@ -272,6 +291,10 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
     public let maxUploadBytes: Int?
     /// The chat's machine (RN `environmentId`): the stable identity artifacts open on. Nil when the host did not say.
     public let machineID: String?
+    /// Custom face preset, color, emoji, or uploaded avatar image (`BotProfile.face`).
+    public let face: BotFaceDescriptor?
+    /// Active provider/model/effort configuration and selectable catalog for the bot composer picker.
+    public let modelState: GoatBotModelState?
 
     public init(
         id: String,
@@ -283,7 +306,9 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         chatTabsSupported: Bool = true,
         isMain: Bool = false,
         acceptsAttachments: Bool = true,
-        maxUploadBytes: Int? = 50_000_000
+        maxUploadBytes: Int? = 50_000_000,
+        face: BotFaceDescriptor? = nil,
+        modelState: GoatBotModelState? = nil
     ) {
         self.id = id
         self.name = name
@@ -295,6 +320,8 @@ public struct GoatBotFullBot: Identifiable, Sendable, Equatable, Hashable {
         self.isMain = isMain
         self.acceptsAttachments = acceptsAttachments
         self.maxUploadBytes = maxUploadBytes
+        self.face = face
+        self.modelState = modelState
     }
 }
 

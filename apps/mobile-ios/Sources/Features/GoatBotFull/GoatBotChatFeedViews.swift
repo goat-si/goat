@@ -98,7 +98,15 @@ struct GoatBotBotReplyView: View {
         VStack(alignment: .leading, spacing: 6) {
             if row.isProactive && (position == .first || position == .single) {
                 HStack(spacing: 8) {
-                    GoatBotGlyphView(size: 20, inkColor: palette.icon.color, eyeColor: palette.card.color)
+                    BotFaceAvatarView(
+                        face: viewModel.bot?.face,
+                        botID: viewModel.bot?.id ?? "goat",
+                        isMain: viewModel.bot?.isMain ?? true,
+                        machineID: viewModel.bot?.machineID,
+                        size: 20,
+                        eyeColor: palette.screen.color,
+                        loadAvatar: viewModel.loadAvatar
+                    )
                     Text("\(botName) · Update · \(clock.time(row.createdAt))")
                         .font(.caption)
                         .foregroundStyle(palette.foregroundMuted.color)
@@ -129,14 +137,30 @@ struct GoatBotBotReplyView: View {
 
     @ViewBuilder
     private func prose(ink: Color) -> some View {
-        if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
-            GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+        if row.isFailure {
+            if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+                GoatBotMarkdownBlocksView(blocks: blocks, ink: ink)
+            } else {
+                Text(row.text)
+                    .font(.callout)
+                    .lineSpacing(7)
+                    .foregroundStyle(ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } else if let blocks = viewModel.markdownByRowID[row.id], !row.isStreaming {
+            ThreadMarkdownRendererView(
+                blocks: blocks,
+                onOpenThreadReference: { viewModel.navigation.openThread($0) }
+            )
         } else {
-            Text(row.text)
-                .font(.callout)
-                .lineSpacing(7)
-                .foregroundStyle(ink)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(ThreadInlineMarkdownRenderer.attributedString(
+                for: row.text,
+                palette: palette,
+                baseFont: .callout,
+                baseColor: ink
+            ))
+            .lineSpacing(7)
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

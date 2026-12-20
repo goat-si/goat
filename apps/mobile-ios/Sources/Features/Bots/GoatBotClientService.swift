@@ -22,6 +22,7 @@ public protocol GoatBotClientCalls: Sendable {
     func goatBotRunRoutineNow(botID: String, routineID: String) async throws
     func goatBotUpsertCheckIn(botID: String, botThreadID: String, timeOfDay: String, weekdays: [Int]) async throws
     func goatBotDeleteRoutine(botID: String, routineID: String) async throws
+    func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState
 }
 
 private func unattached(_ operation: String) -> GoatCoreError { .coreBindingNotAttached(operation: operation) }
@@ -57,6 +58,9 @@ public extension GoatBotClientCalls {
         throw unattached("upsertScheduledTask")
     }
     func goatBotDeleteRoutine(botID: String, routineID: String) async throws { throw unattached("deleteScheduledTask") }
+    func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        throw unattached("updateModel")
+    }
 }
 
 /// Stands in for a client that has no bot calls: every call takes the failing default.
@@ -112,5 +116,8 @@ public struct ClientGoatBotFullService: GoatBotFullServicing {
     }
     public func deleteRoutine(botID: String, routineID: String) async throws {
         try await calls.goatBotDeleteRoutine(botID: botID, routineID: routineID)
+    }
+    public func updateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        try await calls.goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
     }
 }

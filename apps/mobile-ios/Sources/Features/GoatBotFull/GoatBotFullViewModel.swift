@@ -84,6 +84,11 @@ public final class GoatBotFullViewModel {
     public internal(set) var alert: GoatBotAlertMessage?
     public internal(set) var pendingMemoryReset = false
     public internal(set) var resetBusy = false
+    /// Active provider/model/effort configuration for the bot's composer model picker.
+    public internal(set) var activeModelState: GoatBotModelState?
+    public var isModelPickerPresented = false
+    /// Optional Pen HTTP loader for host-managed custom bot avatar images (`/api/bots/avatars/...`).
+    public var loadAvatar: BotAvatarImageLoader?
 
     // MARK: Approvals
 
@@ -230,6 +235,8 @@ public final class GoatBotFullViewModel {
     func open(bot target: GoatBotFullBot) {
         bot = target
         chats = target.chats
+        activeModelState = target.modelState
+        isModelPickerPresented = false
         homeGeneration += 1
         machineLabel = target.machineName
         routines = []
@@ -286,6 +293,7 @@ public final class GoatBotFullViewModel {
         attachmentAlert = nil
         alert = nil
         pendingMemoryReset = false
+        isModelPickerPresented = false
         guard id != nil else {
             loadPhase = .loaded
             return
@@ -334,7 +342,8 @@ public final class GoatBotFullViewModel {
     }
 
     func apply(snapshot: GoatBotChatSnapshot) {
-        replaceRows(snapshot.rows)
+        let reconciled = Self.reconcileOptimisticRows(existing: rows, incoming: snapshot.rows)
+        replaceRows(reconciled)
         approvals = snapshot.approvals
         approvalsInFlight = approvalsInFlight.filter { id in snapshot.approvals.contains { $0.requestID == id } }
         closedApprovalIDs = closedApprovalIDs.filter { id in snapshot.approvals.contains { $0.requestID == id } }

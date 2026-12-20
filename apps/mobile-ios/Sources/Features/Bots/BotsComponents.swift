@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Pinned faces and rows from BotsTabScreen.tsx PinnedBotFace and BotRow.
-/// Roster profiles have no face shape on BotRosterItem, so the shared goat glyph stands in.
+/// Pinned faces and rows from BotsTabScreen.tsx PinnedBotFace and BotRow, rendering each bot's
+/// real custom face preset, color, emoji, or uploaded avatar image (`BotFaceAvatarView`).
 struct BotsRosterColumn: View {
     @Environment(\.goatPalette) private var palette
     let botsByID: [String: BotRosterItem]
@@ -12,6 +12,7 @@ struct BotsRosterColumn: View {
     let now: Date
     /// The workspace's machines; a bot's machine is named from them by id.
     let machines: [MachineSummary]
+    var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: (BotRosterEntry) -> Void
     let onPin: (BotRosterEntry) -> Void
     let onUnpin: (BotRosterEntry) -> Void
@@ -35,9 +36,11 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         BotRosterRow(
                             bot: bot,
+                            isMain: entry.kind == .main,
                             status: status(bot, isMain: entry.kind == .main),
                             canPin: sections.canPinMore && entry.kind == .member,
                             showsPin: entry.kind == .member,
+                            loadAvatar: loadAvatar,
                             onOpen: { onOpen(entry) },
                             onPin: { onPin(entry) }
                         )
@@ -64,8 +67,10 @@ struct BotsRosterColumn: View {
                 Spacer(minLength: 0)
                 PinnedBotFace(
                     bot: bot,
+                    isMain: true,
                     status: status(bot, isMain: true),
                     showsStatus: true,
+                    loadAvatar: loadAvatar,
                     onUnpin: nil,
                     onOpen: { onOpen(entry) }
                 )
@@ -79,8 +84,10 @@ struct BotsRosterColumn: View {
                     if let bot = botsByID[entry.id] {
                         PinnedBotFace(
                             bot: bot,
+                            isMain: entry.kind == .main,
                             status: status(bot, isMain: entry.kind == .main),
                             showsStatus: false,
+                            loadAvatar: loadAvatar,
                             onUnpin: entry.kind == .member ? { onUnpin(entry) } : nil,
                             onOpen: { onOpen(entry) }
                         )
@@ -94,8 +101,10 @@ struct BotsRosterColumn: View {
 struct PinnedBotFace: View {
     @Environment(\.goatPalette) private var palette
     let bot: BotRosterItem
+    var isMain: Bool = false
     let status: BotStatusLine
     let showsStatus: Bool
+    var loadAvatar: BotAvatarImageLoader? = nil
     let onUnpin: (() -> Void)?
     let onOpen: () -> Void
 
@@ -103,7 +112,7 @@ struct PinnedBotFace: View {
         VStack(spacing: 0) {
             Button(action: onOpen) {
                 VStack(spacing: 10) {
-                    BotFaceMark(bot: bot, status: status, size: 66, dot: 12)
+                    BotFaceMark(bot: bot, isMain: isMain, status: status, size: 66, dot: 12, loadAvatar: loadAvatar)
                     VStack(spacing: 3) {
                         Text(bot.name)
                             .font(.system(size: showsStatus ? 15 : 14, weight: showsStatus ? .semibold : .medium))
@@ -159,9 +168,11 @@ struct PinnedBotFace: View {
 struct BotRosterRow: View {
     @Environment(\.goatPalette) private var palette
     let bot: BotRosterItem
+    var isMain: Bool = false
     let status: BotStatusLine
     let canPin: Bool
     let showsPin: Bool
+    var loadAvatar: BotAvatarImageLoader? = nil
     let onOpen: () -> Void
     let onPin: () -> Void
 
@@ -169,7 +180,7 @@ struct BotRosterRow: View {
         HStack(spacing: 0) {
             Button(action: onOpen) {
                 HStack(spacing: 14) {
-                    BotFaceMark(bot: bot, status: status, size: 34, dot: 10)
+                    BotFaceMark(bot: bot, isMain: isMain, status: status, size: 34, dot: 10, loadAvatar: loadAvatar)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(bot.name)
                             .font(.system(size: 16, weight: .semibold))
@@ -266,13 +277,23 @@ struct ShowMoreChip: View {
 struct BotFaceMark: View {
     @Environment(\.goatPalette) private var palette
     let bot: BotRosterItem
+    var isMain: Bool = false
     let status: BotStatusLine
     let size: CGFloat
     let dot: CGFloat
+    var loadAvatar: BotAvatarImageLoader? = nil
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            GoatBotGlyphView(size: size, inkColor: palette.icon.color, eyeColor: palette.screen.color)
+            BotFaceAvatarView(
+                face: bot.face,
+                botID: bot.id,
+                isMain: isMain,
+                machineID: bot.machineID,
+                size: size,
+                eyeColor: palette.screen.color,
+                loadAvatar: loadAvatar
+            )
             if status.needsYou {
                 Circle()
                     .fill(palette.attention.color)

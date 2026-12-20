@@ -63,6 +63,64 @@ extension GoatBotFullViewModel {
     /// RN canSend: the chat can take messages now (the bot's computer is connected).
     public var chatCanSend: Bool { bot?.isConnected == true && chatID != nil }
 
+    /// Active provider ID for the composer model pill glyph (e.g. `"codex"`, `"claude"`, `"gemini"`).
+    public var activeProviderID: String? {
+        activeModelState?.providerID ?? bot?.modelState?.providerID
+    }
+
+    public var activeModelLabel: String? {
+        let label = (activeModelState ?? bot?.modelState)?.configuration.modelLabel
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return label?.isEmpty == false ? label : nil
+    }
+
+    public var canOpenModelPicker: Bool {
+        guard chatCanSend else { return false }
+        if let state = activeModelState ?? bot?.modelState {
+            return state.canChange
+        }
+        return true
+    }
+
+    public func presentModelPicker() {
+        guard canOpenModelPicker else { return }
+        isModelPickerPresented = true
+    }
+
+    public func dismissModelPicker() {
+        isModelPickerPresented = false
+    }
+
+    public func updateModel(_ configuration: ComposerConfiguration) {
+        guard let bot, let chatID else { return }
+        let previous = activeModelState ?? bot.modelState
+        let models = previous?.availableModels ?? []
+        let matched = models.first(where: { $0.id == configuration.modelID })
+        activeModelState = GoatBotModelState(
+            providerID: matched?.providerLabel ?? previous?.providerID,
+            configuration: configuration,
+            availableModels: models,
+            canChange: previous?.canChange ?? true
+        )
+        let captured = generation
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let updated = try await self.service.updateModel(
+                    botID: bot.id,
+                    chatID: chatID,
+                    configuration: configuration
+                )
+                guard captured == self.generation else { return }
+                self.activeModelState = updated
+            } catch {
+                guard captured == self.generation, !(error is CancellationError) else { return }
+                self.activeModelState = previous
+                self.banner = Self.message(for: error)
+            }
+        }
+    }
+
     public var hasDraft: Bool {
         !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
     }
@@ -132,12 +190,77 @@ extension GoatBotFullViewModel {
             guard let self else { return }
             do {
                 try await self.service.send(botID: botID, chatID: chatID, text: text, attachments: attachments, clientKey: key)
+                guard captured == self.generation else { return }
+                if let index = self.rowIndexByID[key], self.rows[index].delivery == .sending {
+                    self.rows[index].delivery = .sent
+                    self.refreshFeedRow(at: index)
+                }
             } catch {
                 guard captured == self.generation, let index = self.rowIndexByID[key] else { return }
-                self.rows[index].delivery = .failed(rejection: nil, reason: nil)
+                let (rejection, reason) = Self.classifySendFailure(error)
+                self.rows[index].delivery = .failed(rejection: rejection, reason: reason)
                 self.refreshFeedRow(at: index)
             }
         }
+    }
+
+    static func classifySendFailure(_ error: any Error) -> (GoatBotRejection?, GoatBotFailureReason?) {
+        if case GoatCoreError.environmentOffline = error {
+            return (nil, .connection)
+        }
+        let lowered = Self.message(for: error).lowercased()
+        if lowered.contains("larger than 64 kb") || lowered.contains("payload_too_large") {
+            return (.tooLarge, nil)
+        }
+        if lowered.contains("attachment expired") {
+            return (.attachmentExpired, nil)
+        }
+        if lowered.contains("offline") || lowered.contains("not connected") || lowered.contains("connection") || lowered.contains("socket") || lowered.contains("timed out") {
+            return (nil, .connection)
+        }
+        if lowered.contains("hub") || lowered.contains("pool") || lowered.contains("roster") || lowered.contains("getting ready") || lowered.contains("reopen") || lowered.contains("no longer available") {
+            return (nil, .preparing)
+        }
+        if lowered.contains("provider") {
+            return (nil, .provider)
+        }
+        return (nil, .rejected)
+    }
+
+    /// Preserves local optimistic `local-*` user rows that are still in-flight or failed (so Retry/Edit/Discard
+    /// stays available) while dropping any optimistic row once the server snapshot echoes a matching user message.
+    static func reconcileOptimisticRows(
+        existing: [GoatBotChatRow],
+        incoming: [GoatBotChatRow]
+    ) -> [GoatBotChatRow] {
+        let localOptimistic = existing.filter { row in
+            guard row.kind == .user, row.id.hasPrefix("local-") else { return false }
+            switch row.delivery {
+            case .sending, .queued, .waitingForConnection, .failed:
+                return true
+            case .sent, .delivered, .read:
+                return false
+            }
+        }
+        guard !localOptimistic.isEmpty else { return incoming }
+
+        var remainingIncomingUserTexts = incoming
+            .filter { $0.kind == .user }
+            .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        var preserved: [GoatBotChatRow] = []
+        for row in localOptimistic {
+            let trimmed = row.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if case .failed = row.delivery {
+                preserved.append(row)
+                continue
+            }
+            if !trimmed.isEmpty, let matchIdx = remainingIncomingUserTexts.lastIndex(of: trimmed) {
+                remainingIncomingUserTexts.remove(at: matchIdx)
+                continue
+            }
+            preserved.append(row)
+        }
+        return preserved.isEmpty ? incoming : incoming + preserved
     }
 
     /// RN Retry: the same message again under its key.

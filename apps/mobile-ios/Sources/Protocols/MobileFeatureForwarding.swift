@@ -30,6 +30,15 @@ extension MobileBotForwarding {
     public func goatBotStopTurn(botID: String, chatID: String) async throws {
         try await mobileLiveClient(self).goatBotStopTurn(botID: botID, chatID: chatID)
     }
+    public func goatBotResetSession(botID: String, chatID: String) async throws {
+        try await mobileLiveClient(self).goatBotResetSession(botID: botID, chatID: chatID)
+    }
+    public func goatBotResetMemory(botID: String) async throws {
+        try await mobileLiveClient(self).goatBotResetMemory(botID: botID)
+    }
+    public func goatBotRespondToApproval(botID: String, chatID: String, requestID: String, decision: GoatBotApprovalDecision) async throws {
+        try await mobileLiveClient(self).goatBotRespondToApproval(botID: botID, chatID: chatID, requestID: requestID, decision: decision)
+    }
     public func goatBotOpenChat(botID: String) async throws -> GoatBotChat {
         try await mobileLiveClient(self).goatBotOpenChat(botID: botID)
     }
@@ -50,5 +59,8 @@ extension MobileBotForwarding {
     }
     public func goatBotDeleteRoutine(botID: String, routineID: String) async throws {
         try await mobileLiveClient(self).goatBotDeleteRoutine(botID: botID, routineID: routineID)
+    }
+    public func goatBotUpdateModel(botID: String, chatID: String, configuration: ComposerConfiguration) async throws -> GoatBotModelState {
+        try await mobileLiveClient(self).goatBotUpdateModel(botID: botID, chatID: chatID, configuration: configuration)
     }
 }

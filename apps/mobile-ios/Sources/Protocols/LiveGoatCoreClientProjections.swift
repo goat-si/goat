@@ -242,6 +242,10 @@ enum LiveGoatCoreClientProjections {
                 return trimmed.isEmpty ? nil : trimmed
             }
 
+            let face = BotFaceDescriptor.decode(
+                from: dict["face"] as? [String: Any],
+                isMain: isMainBotProfile(dict)
+            )
             return BotRosterItem(
                 id: id,
                 name: name,
@@ -254,7 +258,8 @@ enum LiveGoatCoreClientProjections {
                 isOwnedAgent: (dict["owned"] as? Bool) ?? true,
                 ownedAskCount: ownedAskCount,
                 workingStartedAt: workingStartedAt,
-                latestAnswerExcerpt: latestAnswerExcerpt
+                latestAnswerExcerpt: latestAnswerExcerpt,
+                face: face
             )
         }
     }
