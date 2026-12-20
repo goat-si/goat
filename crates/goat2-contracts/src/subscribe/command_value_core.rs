@@ -14,7 +14,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactListValue")]
-            pub artifact_list: Option<crate::ArtifactListValue>,
+            pub artifact_list: Option<Box<crate::ArtifactListValue>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -22,7 +22,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactDetailValue")]
-            pub artifact_detail: Option<crate::ArtifactDetailValue>,
+            pub artifact_detail: Option<Box<crate::ArtifactDetailValue>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -39,7 +39,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactWriteValue")]
-            pub artifact_write: Option<crate::ArtifactWriteValue>,
+            pub artifact_write: Option<Box<crate::ArtifactWriteValue>>,
             /// `artifact_delete`: the record as it was.
             #[serde(
                 default,
@@ -48,7 +48,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactDeletedValue")]
-            pub artifact_deleted: Option<crate::ArtifactDeletedValue>,
+            pub artifact_deleted: Option<Box<crate::ArtifactDeletedValue>>,
             /// `artifact_save_to_workspace`: the written file.
             #[serde(
                 default,
@@ -57,7 +57,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ArtifactSavedValue")]
-            pub artifact_saved: Option<crate::ArtifactSavedValue>,
+            pub artifact_saved: Option<Box<crate::ArtifactSavedValue>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -132,7 +132,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "MachineNewThreadOptions")]
-            pub machine_new_thread_options: Option<MachineNewThreadOptions>,
+            pub machine_new_thread_options: Option<Box<MachineNewThreadOptions>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -165,7 +165,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::storage_cleanup::StorageCleanupReport")]
-            pub storage_cleanup_report: Option<crate::storage_cleanup::StorageCleanupReport>,
+            pub storage_cleanup_report: Option<Box<crate::storage_cleanup::StorageCleanupReport>>,
             /// `run_storage_cleanup` / `respond_worktree_cleanup_preview`: the run this request started
             /// or joined (lane WC). Absent when the request started nothing.
             #[serde(
@@ -191,7 +191,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::storage_cleanup::ThreadWorkspaceRestoreResult")]
-            pub thread_workspace_restore: Option<crate::storage_cleanup::ThreadWorkspaceRestoreResult>,
+            pub thread_workspace_restore: Option<Box<crate::storage_cleanup::ThreadWorkspaceRestoreResult>>,
             /// Result of revert_checkpoint.
             #[serde(
                 default,
@@ -200,17 +200,17 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::vcs::CheckpointRevertResult")]
-            pub checkpoint_revert: Option<crate::vcs::CheckpointRevertResult>,
+            pub checkpoint_revert: Option<Box<crate::vcs::CheckpointRevertResult>>,
             /// Result of handoff_worktree.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub worktree_handoff: Option<crate::WorktreeMcpHandoffResult>,
+            pub worktree_handoff: Option<Box<crate::WorktreeMcpHandoffResult>>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub install_state: Option<ProviderInstallState>,
+            pub install_state: Option<Box<ProviderInstallState>>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub auth_state: Option<ProviderAuthState>,
+            pub auth_state: Option<Box<ProviderAuthState>>,
             /// True when `provider_auth_start` started a brand-new flow; false when returning an
             /// already-running flow on that instance.
             #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -224,7 +224,7 @@ macro_rules! command_value_core {
             pub registry_search: Option<AcpRegistrySearchResult>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub registry_prepare: Option<AcpRegistryPrepareResult>,
+            pub registry_prepare: Option<Box<AcpRegistryPrepareResult>>,
             /// Result of `uninstall_acp_registry_managed_binary`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -232,10 +232,10 @@ macro_rules! command_value_core {
             /// Result of `list_acp_registry_sessions`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub acp_sessions: Option<crate::AcpRegistryListSessionsResult>,
+            pub acp_sessions: Option<Box<crate::AcpRegistryListSessionsResult>>,
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub notes: Option<ChannelListBotNotesResult>,
+            pub notes: Option<Box<ChannelListBotNotesResult>>,
             /// Result of `list_bot_work`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -267,7 +267,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::PhoneInvite")]
-            pub phone_invite: Option<crate::PhoneInvite>,
+            pub phone_invite: Option<Box<crate::PhoneInvite>>,
             /// `create_attachment_upload_url` (C5-36): where to POST the bytes. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -276,7 +276,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::AttachmentUploadUrl")]
-            pub attachment_upload: Option<crate::AttachmentUploadUrl>,
+            pub attachment_upload: Option<Box<crate::AttachmentUploadUrl>>,
             /// Result of listing or revoking always-allowed apps; absent-only.
             #[serde(
                 default,
@@ -285,7 +285,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ComputerUseApps")]
-            pub computer_use_apps: Option<crate::ComputerUseApps>,
+            pub computer_use_apps: Option<Box<crate::ComputerUseApps>>,
             /// Result of zero-prompt `list_desktop_apps` for the `@` picker; absent-only.
             #[serde(
                 default,
@@ -294,7 +294,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::DesktopAppsListing")]
-            pub desktop_apps: Option<crate::DesktopAppsListing>,
+            pub desktop_apps: Option<Box<crate::DesktopAppsListing>>,
             /// `computer_use_permissions` (C5-38). Absent-only; null is invalid.
             #[serde(
                 default,
@@ -313,7 +313,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ComputerUseDriverInstall")]
-            pub computer_use_driver_install: Option<crate::ComputerUseDriverInstall>,
+            pub computer_use_driver_install: Option<Box<crate::ComputerUseDriverInstall>>,
             /// Result of `stop_computer_use` and `resume_computer_use`. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -322,7 +322,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::ComputerUseControlState")]
-            pub computer_use_state: Option<crate::ComputerUseControlState>,
+            pub computer_use_state: Option<Box<crate::ComputerUseControlState>>,
             /// Result of `handoff_take_over`. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -331,7 +331,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "HandoffTakeOverResult")]
-            pub handoff_take_over: Option<HandoffTakeOverResult>,
+            pub handoff_take_over: Option<Box<HandoffTakeOverResult>>,
 
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -356,7 +356,7 @@ macro_rules! command_value_core {
             /// `terminal_open` / `terminal_open_tui`: the terminal started.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub terminal: Option<crate::terminal::TerminalSummary>,
+            pub terminal: Option<Box<crate::terminal::TerminalSummary>>,
             /// `terminal_list`: the thread's terminals.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -364,7 +364,7 @@ macro_rules! command_value_core {
             /// Result of list_refs.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub list_refs: Option<crate::VcsListRefsResult>,
+            pub list_refs: Option<Box<crate::VcsListRefsResult>>,
             /// Result of `git_status` (P3-G). Absent-only; null is invalid.
             #[serde(
                 default,
@@ -391,7 +391,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::GitPullResult")]
-            pub git_pull: Option<crate::GitPullResult>,
+            pub git_pull: Option<Box<crate::GitPullResult>>,
             /// Result of `git_create_branch`. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -400,7 +400,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::GitCreateBranchResult")]
-            pub git_create_branch: Option<crate::GitCreateBranchResult>,
+            pub git_create_branch: Option<Box<crate::GitCreateBranchResult>>,
             /// Result of `git_checkout_branch`. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -409,7 +409,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::GitCheckoutBranchResult")]
-            pub git_checkout_branch: Option<crate::GitCheckoutBranchResult>,
+            pub git_checkout_branch: Option<Box<crate::GitCheckoutBranchResult>>,
             /// Result of `git_init`. Absent-only; null is invalid.
             #[serde(
                 default,
@@ -453,7 +453,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::GitDeleteBranchResult")]
-            pub git_delete_branch: Option<crate::GitDeleteBranchResult>,
+            pub git_delete_branch: Option<Box<crate::GitDeleteBranchResult>>,
             /// Result of `forge_providers` (P3-G). Absent-only; null is invalid.
             #[serde(
                 default,
@@ -479,7 +479,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::PullRequestListResult")]
-            pub pull_request_list: Option<crate::PullRequestListResult>,
+            pub pull_request_list: Option<Box<crate::PullRequestListResult>>,
             #[serde(
                 default,
                 skip_serializing_if = "Option::is_none",
@@ -531,31 +531,31 @@ macro_rules! command_value_core {
                 deserialize_with = "crate::serde_util::present_nonnull"
             )]
             #[ts(optional)]
-            pub search_threads: Option<crate::ThreadSearchResults>,
+            pub search_threads: Option<Box<crate::ThreadSearchResults>>,
             /// `create_asset_url`: the minted URL.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub asset_url: Option<crate::mcp_app::AssetUrl>,
+            pub asset_url: Option<Box<crate::mcp_app::AssetUrl>>,
             /// `artifact_render_open` (GOAT Artifacts P1-C): the frame URL and any bridge handle.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub artifact_render: Option<crate::ArtifactRender>,
+            pub artifact_render: Option<Box<crate::ArtifactRender>>,
             /// `mcp_app_request` `call_tool`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub mcp_call_tool: Option<crate::mcp_app::McpAppCallToolResult>,
+            pub mcp_call_tool: Option<Box<crate::mcp_app::McpAppCallToolResult>>,
             /// Result of `rescan_global_skills` and `remove_global_skill` (W4-3).
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub global_skills: Option<crate::skills_mcp::GlobalSkillsInventory>,
+            pub global_skills: Option<Box<crate::skills_mcp::GlobalSkillsInventory>>,
             /// Redacted external MCP server config saved by `upsert_mcp_server` (W4-3).
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub mcp_server: Option<crate::skills_mcp::McpServerConfig>,
+            pub mcp_server: Option<Box<crate::skills_mcp::McpServerConfig>>,
             /// `mcp_app_request` `tool_info`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
-            pub mcp_tool_info: Option<crate::mcp_app::McpAppToolInfo>,
+            pub mcp_tool_info: Option<Box<crate::mcp_app::McpAppToolInfo>>,
             /// `mcp_app_request` `read_resource`.
             #[serde(default, skip_serializing_if = "Option::is_none")]
             #[ts(optional)]
@@ -572,7 +572,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::browse::DirectoryBrowse")]
-            pub directory_browse: Option<crate::browse::DirectoryBrowse>,
+            pub directory_browse: Option<Box<crate::browse::DirectoryBrowse>>,
             /// `workspace_read_file`: the file's text (or one page of it).
             #[serde(
                 default,
@@ -581,7 +581,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::workspace_files::WorkspaceFile")]
-            pub workspace_file: Option<crate::workspace_files::WorkspaceFile>,
+            pub workspace_file: Option<Box<crate::workspace_files::WorkspaceFile>>,
             /// `workspace_write_file`: the file was saved.
             #[serde(
                 default,
@@ -590,7 +590,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::workspace_files::WorkspaceFileWritten")]
-            pub workspace_file_written: Option<crate::workspace_files::WorkspaceFileWritten>,
+            pub workspace_file_written: Option<Box<crate::workspace_files::WorkspaceFileWritten>>,
             /// `workspace_create_directory`: the folder was made.
             #[serde(
                 default,
@@ -608,7 +608,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::browse::DirectoryBrowseEntry")]
-            pub directory_created: Option<crate::browse::DirectoryBrowseEntry>,
+            pub directory_created: Option<Box<crate::browse::DirectoryBrowseEntry>>,
             /// `workspace_git_status`: the workspace's changed paths.
             #[serde(
                 default,
@@ -635,7 +635,7 @@ macro_rules! command_value_core {
             )]
             #[ts(optional)]
             #[schemars(with = "crate::project_search::ProjectSearchContentsResult")]
-            pub workspace_search_contents: Option<crate::project_search::ProjectSearchContentsResult>,
+            pub workspace_search_contents: Option<Box<crate::project_search::ProjectSearchContentsResult>>,
             /// `create_project`: the new project (`commitError` when the first commit of a title-only
             /// creation failed; the project exists either way).
             #[serde(

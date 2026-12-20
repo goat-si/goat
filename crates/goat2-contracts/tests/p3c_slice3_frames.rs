@@ -112,7 +112,7 @@ fn asset_url_roundtrips_with_and_without_image_dimensions_and_file_revision() {
     let frame = HostFrame::command_ok(
         "r1",
         CommandValue {
-            asset_url: Some(populated),
+            asset_url: Some(Box::new(populated)),
             ..CommandValue::default()
         },
     );

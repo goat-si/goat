@@ -7,12 +7,25 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.features.pullrequests.data.PullRequestChecksFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestDraftFilter
-import si.goat.mobile.features.pullrequests.data.PullRequestInvolvement
-import si.goat.mobile.features.pullrequests.data.PullRequestListFilters
-import si.goat.mobile.features.pullrequests.data.PullRequestListState
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.data.PullRequestChecksFilter
+import si.goat.mobile.features.prs.data.PullRequestDraftFilter
+import si.goat.mobile.features.prs.data.PullRequestInvolvement
+import si.goat.mobile.features.prs.data.PullRequestListFilters
+import si.goat.mobile.features.prs.data.PullRequestListState
+import si.goat.mobile.features.prs.data.PullRequestReviewFilter
+import si.goat.mobile.features.prs.list.DEFAULT_PR_LIST_CONTROLS
+import si.goat.mobile.features.prs.list.InMemoryPullRequestListPreferencesStore
+import si.goat.mobile.features.prs.list.PULL_REQUEST_SAVED_VIEWS_MAX_COUNT
+import si.goat.mobile.features.prs.list.PULL_REQUEST_VIEW_NAME_MAX_LENGTH
+import si.goat.mobile.features.prs.list.PullRequestListControls
+import si.goat.mobile.features.prs.list.PullRequestListPreferences
+import si.goat.mobile.features.prs.list.PullRequestListPreferencesCodec
+import si.goat.mobile.features.prs.list.PullRequestListSort
+import si.goat.mobile.features.prs.list.PullRequestSavedView
+import si.goat.mobile.features.prs.list.PullRequestSavedViewScope
+import si.goat.mobile.features.prs.list.SavedViewsStatus
+import si.goat.mobile.features.prs.list.pullRequestViewMatches
+import si.goat.mobile.features.prs.list.pullRequestViewNameError
 
 /**
  * Red-first unit tests for saved views naming/matching, versioned preference serialization,
@@ -59,7 +72,7 @@ class PullRequestListPreferencesTest {
                 author = "mina",
             ),
             projectId = "proj-goat",
-            projectEnvironmentId = "env-office",
+            projectEnvironmentId = "host-mac-lan",
             includeUpstream = true,
             sort = PullRequestListSort.CREATED,
         )
@@ -72,22 +85,22 @@ class PullRequestListPreferencesTest {
         val view = PullRequestSavedView(
             id = "v1",
             name = "Needs me",
-            environmentId = "env-office",
+            environmentId = "host-mac-lan",
             controls = controlsA,
             query = "  android  ",
         )
-        assertTrue(pullRequestViewMatches(view, PullRequestSavedViewScope("env-office", controlsB, "android")))
+        assertTrue(pullRequestViewMatches(view, PullRequestSavedViewScope("host-mac-lan", controlsB, "android")))
         assertFalse(pullRequestViewMatches(view, PullRequestSavedViewScope(null, controlsB, "android")))
-        assertFalse(pullRequestViewMatches(view, PullRequestSavedViewScope("env-office", controlsB, "pen")))
+        assertFalse(pullRequestViewMatches(view, PullRequestSavedViewScope("host-mac-lan", controlsB, "pen")))
     }
 
     @Test
     fun roundTripsVersionedCodecAndReportsOverflowAndUnreadableStates() {
         val prefs = PullRequestListPreferences(
-            environmentId = "env-office",
+            environmentId = "host-mac-lan",
             controls = mapOf(
                 "" to DEFAULT_PR_LIST_CONTROLS,
-                "env-office" to PullRequestListControls(
+                "host-mac-lan" to PullRequestListControls(
                     state = PullRequestListState.MERGED,
                     involvement = PullRequestInvolvement.AUTHORED,
                     filters = PullRequestListFilters(
@@ -99,7 +112,7 @@ class PullRequestListPreferencesTest {
                         author = "jun",
                     ),
                     projectId = "proj-goat",
-                    projectEnvironmentId = "env-office",
+                    projectEnvironmentId = "host-mac-lan",
                     includeUpstream = true,
                     sort = PullRequestListSort.OLDEST,
                 ),
@@ -109,8 +122,8 @@ class PullRequestListPreferencesTest {
             PullRequestSavedView(
                 id = "v1",
                 name = "Line\nBreak\t\"Quote\" \\ Slash",
-                environmentId = "env-office",
-                controls = prefs.controls.getValue("env-office"),
+                environmentId = "host-mac-lan",
+                controls = prefs.controls.getValue("host-mac-lan"),
                 query = "label:\"needs review\" fix",
             ),
         )
@@ -155,15 +168,15 @@ class PullRequestListPreferencesTest {
         val view = PullRequestSavedView(
             id = "v1",
             name = "Office open",
-            environmentId = "env-office",
+            environmentId = "host-mac-lan",
             controls = DEFAULT_PR_LIST_CONTROLS.copy(involvement = PullRequestInvolvement.REVIEWING),
             query = "android",
         )
         assertTrue(store.applySavedView(view).isSuccess)
         val updated = store.state.value.preferences
-        assertEquals("env-office", updated.environmentId)
+        assertEquals("host-mac-lan", updated.environmentId)
         assertEquals(PullRequestListState.CLOSED, updated.controls["env-a"]?.state)
-        assertEquals(PullRequestInvolvement.REVIEWING, updated.controls["env-office"]?.involvement)
+        assertEquals(PullRequestInvolvement.REVIEWING, updated.controls["host-mac-lan"]?.involvement)
 
         val unreadableStore = InMemoryPullRequestListPreferencesStore(
             initialStatus = SavedViewsStatus.UNREADABLE,

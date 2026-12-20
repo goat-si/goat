@@ -13,7 +13,15 @@ import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatStackEntry
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.workspace.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.features.adaptive.RailDestination
+import si.goat.mobile.features.adaptive.androidFallbackBackTab
+import si.goat.mobile.features.adaptive.isListPinned
+import si.goat.mobile.features.adaptive.isWorkspacePage
+import si.goat.mobile.features.adaptive.projectSplitStack
+import si.goat.mobile.features.adaptive.resetToRailDestination
+import si.goat.mobile.features.adaptive.selectedRailDestination
+import si.goat.mobile.features.adaptive.splitBackPopCount
 
 /** Pass-2 U6-08, U6-11, U6-12, U6-13; RN createWorkspaceStackNavigator.android.tsx and android-workspace-navigation.ts. */
 class AdaptiveSplitStackTest {

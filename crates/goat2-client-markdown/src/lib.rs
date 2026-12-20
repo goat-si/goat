@@ -25,21 +25,34 @@
 #![forbid(unsafe_code)]
 
 mod block;
+mod details;
 mod entities;
+mod frontmatter;
 mod inline;
 pub mod links;
+mod math;
 mod model;
 mod render;
+mod rich;
 mod span;
 mod stream;
 mod table;
 
 pub use block::MAX_NESTING;
+pub use details::MAX_DETAILS_NESTING;
 pub use entities::decode_html_entity;
+pub use frontmatter::{Frontmatter, find_frontmatter, mask_frontmatter, toggle_task_checkbox};
 pub use links::{BlockedReason, LinkTarget, classify_link};
+pub use math::MathRange;
 pub use model::{
     Alignment, Block, BlockNode, InlineRun, Link, LinkKind, NodeKind, RichText, RunKind,
     STYLE_CODE, STYLE_EMPHASIS, STYLE_STRIKETHROUGH, STYLE_STRONG, TableCell,
 };
+pub use rich::{
+    GithubAlertKind, RichBlock, RichBlockNode, RichDocument, RichInlineRun, RichInlineText,
+    RichNodeKind, RichParseOptions, RichRunKind, RichTableCell, TaskCheckbox, parse_rich,
+    parse_rich_with_options,
+};
 pub use span::Span;
 pub use stream::{BlockPatch, MarkdownStream, ParseStats, PatchBatch, apply_patches, parse};
+pub use table::{MAX_TABLE_CELLS, MAX_TABLE_COLUMNS, MAX_TABLE_ROWS};

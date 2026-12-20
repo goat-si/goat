@@ -201,7 +201,10 @@ impl SiblingShellStore {
     }
 
     pub fn kv_clear_volatile(&self, generation: u64, class: WriteClass) -> Result<u64, CacheError> {
-        self.engine.write(generation, class, kv::clear_volatile)
+        self.engine.write(generation, class, |c| {
+            kv::promote_protected_durable_prefixes(c)?;
+            kv::clear_volatile(c)
+        })
     }
 
     pub fn kv_purge_expired(

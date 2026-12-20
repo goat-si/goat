@@ -8,11 +8,13 @@
 //! (`config::tests::...`, `service::env::tests::...`, `service::systemd::tests::...`) still find
 //! themselves.
 
+pub mod app_host_lifecycle;
 pub mod config;
 pub mod decommission;
 pub mod group_feed;
 pub mod host_process;
 pub(crate) mod lock_retry;
+pub mod offload;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod process_identity;
 pub mod service;

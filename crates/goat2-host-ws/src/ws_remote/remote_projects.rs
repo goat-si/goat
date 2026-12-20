@@ -70,7 +70,7 @@ pub(crate) async fn execute_peer_projects_frame(
             .map_err(|_| command_error(Reason::Internal, "browsing did not finish"))?
             .map_err(|e| e.to_command_error())?;
             CommandValue {
-                directory_browse: Some(listing),
+                directory_browse: Some(Box::new(listing)),
                 ..Default::default()
             }
         }

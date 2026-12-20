@@ -156,3 +156,78 @@ navigator every other lane mounts its screens through. Truth is the React Native
   resigns the popped page's text field). No change made.
 - P10T1-05: `GoatNavigator.openLinkedThread` follows RN `linkedThreadStep` (stay, pop, push). RN's tablet path that
   opens the linked thread in the inspector is not ported: the native inspector shows files only.
+
+## Pass 14 P2 rows, pass 15 rows and the dock tree (trunk eff3c556a8, branch `goat2_nt_ios_s1_pass14_p2`)
+
+- P15B-01: the feed's goat-thread links and child-agent rows (`ThreadFeedNavigation.openThread`) go through
+  `GoatNavigator.openLinkedThread`, so a link to the thread below pops (RN `useOpenLinkedThread.ts:20-34`). The Agents
+  sheet row is the thread-chrome lane's.
+- P14B-02: `navigate` replaces a focused `ThreadFile` with the same file at another line. React Navigation 7.5's
+  `navigate` would also replace a different file; native opens files from a folder screen through `navigate` where RN
+  pushes (`ThreadFilesRouteScreen.tsx:723`), so other files still push.
+- P14B-04: the sidebar rule takes off the horizontal safe area and uses the files column's drawn width
+  (`lib/layout.ts:306-320`); the column reports it with `onGeometryChange`.
+- P15B-02: a project's files without a name or a thread take the project title by id from the workspace's threads.
+  NOT done: the directory subtitle. RN shows the directory for a folder route (`ThreadFilesRouteScreen.tsx:732`); native
+  learns a file route is a folder only when `FileScreenViewModel` loads it, so that needs a Files-lane hook.
+- P14A-03: Preview and Dev use `$(DEVELOPMENT_TEAM).` in `GOAT_KEYCHAIN_ACCESS_GROUP`; `CutoverTargetsIdentityTests`
+  expected the old value.
+- Dock tree (keeper walk of #6721): the tab-bar trait turned each slot's icon and text into tabs of their own in UIKit's
+  automation tree (what Phone Use and UI tests read). VoiceOver's tree already had four tabs. Each slot now represents
+  itself as one Button with RN's label and selected state (`accessibilityRepresentation`). The test walks
+  `automationElements`: eleven elements on the trunk strip, four now. Phone Use on iPhone 17e lists four tabs and a tap
+  through the snapshot selects Library. `.accessibilityElement(children: .ignore)` on a Button left two elements per tab,
+  and `.accessibilityHidden` on the label left the children.
+
+## Thread screen focus effects and demo identity (trunk f355c1609a with #6728's head fcff682322, branch `goat2_nt_ios_s1_thread_focus`)
+
+- P14B-01 with P14B-08: RN's thread screen visits the shown thread (`ThreadDetailScreen.tsx:1227-1233`, tracker in
+  `packages/client-runtime/src/state/threadVisits.ts`), claims the Pen active scope while focused
+  (`ThreadPenFocusScope.tsx`, `connection/penActiveScope.ts`) and lands at the newest message when a return finds the
+  feed changed (`useThreadFeedReturnLanding.ts:52-121,173-178`). Native did none of it: opening a thread never cleared
+  unread or Woke, the live client's active surface stayed on the last loaded thread, and since #6711 a return only
+  refreshed in place.
+- `ThreadScreenFocusEffects` (hook `.threadScreenFocusEffects(viewModel:isDraft:)` in `ThreadDetailView`) holds:
+  - `ThreadVisitTracker`: one visit when the thread shows, later updates at most every 10 s, at once when a run
+    finished, at the later of `updatedAt` and the lifecycle `wokeAt`, through `markThreadRead(threadID:visitedAt:)`
+    (#6728). The workspace then reloads. As in RN the tracker lives with the screen, not with focus. The native shell
+    has no `lastVisitedAt`, so an update counts as new when its time is later than the last one visited.
+  - `ThreadFocusSurfaceClaims`: RN's claim stack, driving `setActiveSurface` on the live client (workspace when no
+    claim is left).
+  - `ThreadFeedReturnTracker`: RN's tracker. The in-place refresh on return moved from the screen's load task into
+    the focus effects and is the catch-up. RN's `jumping` input has no native counterpart.
+- RN `viewLiveThread` (`ThreadComposer.tsx:651-663`, `state/liveCall.ts:117`) moves an open voice call to the focused
+  thread. The native app has no voice call, so nothing was ported.
+- A plain refresh (return, host update) that fails keeps the loaded thread and logs: RN shows a thread with a detail
+  whatever its resync reports (`threadContentPresentation.ts:23-25`). "Saved, but failed to refresh thread" stays for
+  refreshes after a save.
+- P14A-02: the `-goat-preview-demo` launch keeps the build's identity (`GoatPreviewDemoLaunch.identity()`).
+- Red: the new suites failed to compile first. Three mutations fail their tests: the demo identity back to `.preview`,
+  no visit on open, and the return refresh with the after-save message.
+- Review round 1 (Codex gpt-6.1-terra xhigh) FAIL, fixed:
+  - P1: the live client does not serve the Threads lane's read call yet (#6728 lists it), so a live visit never
+    reached the host. The tracker now stops when the client does not report `markRead` in its lifecycle calls, as the
+    Threads tab hides its read actions then. Live visits start once the live client serves the call; that is the
+    Threads lane's work.
+  - P2: a snooze that ends while the thread is shown is visited at the wake at once (RN `threadVisitTracker.ts:8-27`).
+  - P2: a thread load no longer replaces the claimed surface: the live client keeps `focusedThreadSurface`, and
+    `loadThreadDetail` uses it while set (`S1LiveFocusSurfaceTests`, red without the change).
+  - P2: the return signature also follows the last message's tool calls and whether a run is working.
+  - P2, not changed: a visit that only clears Woke leaves the Threads summaries equal, so a mounted list reloads its
+    row data only when the thread screen pops (#6728). On the iPad split view the list stays mounted; for the Threads lane.
+
+## Discarded draft and the iPad Threads tab (trunk f6a8795b88, branch `goat2_nt_ios_s1_draft_memory`)
+
+- P16N-01: in columns, the Threads tab reopens its remembered page (RN `workspace-tab-navigation.ts:148-161`). A
+  discarded draft stayed remembered and came back on the next return to Threads. `GoatNavigator.forgetRemembered(where:)`
+  drops it; the New task lane's discard handler calls it (one line in `NewTaskDestinations.swift`). Sending a draft opens
+  its thread, which replaces the remembered page already. Test: `S1DraftMemoryTests` (red before the change).
+
+## Threads project filter selected state (trunk 57b4a7e21b, branch `goat2_nt_ios_s1_filter_selected`)
+
+- P19Q-02: RN marks the project filter selected while a project filters (`ListFilterMenu.tsx:18`,
+  `ThreadListFilters.tsx:394`). Both native variants (menu up to eight projects, sheet button above) now add
+  `.isSelected` then; the chip's look already followed it. Hook in the Threads lane's `ThreadsFilterRow.swift`.
+- NOT RUN: a check of the trait. A hosted UIKit walk did not expose the control reliably (the menu form showed only its
+  chip text, the sheet form nothing), and Phone Use reports the control's value ("goat") but not its traits. The
+  keeper or the Threads lane can confirm with VoiceOver or Accessibility Inspector.

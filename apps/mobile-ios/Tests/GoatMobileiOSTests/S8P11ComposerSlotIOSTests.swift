@@ -66,7 +66,7 @@ final class S8P11ComposerSlotIOSTests: XCTestCase {
 
     func testTheHiddenSlotsEditorTakesNoFocusTypingOrReturn() async throws {
         #if canImport(UIKit)
-        let viewModel = ThreadDetailViewModel(threadID: "thr-keychain", machineID: "mac-studio", client: PreviewGoatCoreClient())
+        let viewModel = ThreadDetailViewModel(threadID: "thr-ios-scaffold", machineID: "mac-studio", client: PreviewGoatCoreClient())
         await viewModel.load()
         XCTAssertTrue(viewModel.isComposerSlotHidden)
         let root = VStack(spacing: 0) {

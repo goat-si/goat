@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Workspace shell: dock and account menu (RN WorkspaceMuseDock.tsx, AccountMenuPopover.tsx; RN catalog translations) -->
+    <string name="muse_message_goat">给 GOAT 发消息</string>
+    <string name="muse_new_terminal">新建终端</string>
+    <string name="muse_tab_waiting">%1$s，%2$d 项待处理</string>
+    <string name="account_menu">账号菜单</string>
+    <string name="account_menu_close">关闭账号菜单</string>
+    <string name="account_menu_display_name">GOAT</string>
+    <string name="account_menu_no_hosts">未配对主机</string>
+    <string name="account_menu_account">账号</string>
+    <string name="account_menu_paired_hosts">已配对主机</string>
+    <string name="account_menu_pull_requests">拉取请求</string>
+    <string name="account_menu_media_studio">媒体工作室</string>
+    <string name="account_menu_usage">用量</string>
+    <string name="account_menu_settings">设置</string>
+    <string name="account_menu_pair_machine">配对设备</string>
+    <plurals name="account_menu_hosts_online">
+        <item quantity="other">已配对主机 %2$d 台中 %1$d 台在线</item>
+    </plurals>
+</resources>

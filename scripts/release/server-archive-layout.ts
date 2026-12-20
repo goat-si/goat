@@ -6,6 +6,21 @@ export function serverNodeRelPath(platform: ReleasePlatform): string { return pl
 export function serverHcRelPath(platform: ReleasePlatform): string { return platform === "windows" ? "hc.exe" : "hc"; }
 export function serverOrtRelPath(platform: ReleasePlatform): string | null { return platform === "linux" ? "libonnxruntime.so" : platform === "windows" ? "onnxruntime.dll" : null; }
 
+/** The Pen 2 node (Go, the default) beside goat2-host in a server archive and a desktop bundle (goat2-host finds it there before PATH). */
+export const GOAT2_PEN_BINARY = "goat2-pen";
+/**
+ * The Rust Pen 2 node (Phase 4a-2, docs/design/devlog/2026-12-19-pen-rust-phase4a-2-packaging.md): built by
+ * scripts/release/build-pen-rust.sh with the release version stamped and shipped beside goat2-pen in every bundle.
+ * goat2-host runs it only when GOAT_PEN_IMPL=rust or the Labs switch selects Rust; Go goat2-pen stays the default.
+ */
+export const GOAT2_PEN_RUST_BINARY = "goat2-pen-rust";
+/** Both Pen 2 nodes a release bundle ships beside goat2-host, Go first. */
+export const GOAT2_PEN_BINARIES = [GOAT2_PEN_BINARY, GOAT2_PEN_RUST_BINARY] as const;
+export function serverPenRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_BINARY}.exe` : GOAT2_PEN_BINARY; }
+export function serverPenRustRelPath(platform: ReleasePlatform): string { return platform === "windows" ? `${GOAT2_PEN_RUST_BINARY}.exe` : GOAT2_PEN_RUST_BINARY; }
+/** Both Pen 2 nodes as file names for `platform` ([GOAT2_PEN_BINARIES]). */
+export function serverPenRelPaths(platform: ReleasePlatform): readonly string[] { return [serverPenRelPath(platform), serverPenRustRelPath(platform)]; }
+
 /**
  * Platforms whose desktop and server archives bundle the pinned cua-driver files beside goat2-host.
  * Linux is out until goat-cu rebuilds cua-driver-rs for the glibc 2.28 floor (verify-abi-floor.ts

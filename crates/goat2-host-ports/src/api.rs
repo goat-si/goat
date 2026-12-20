@@ -800,6 +800,31 @@ pub trait WsHost: Send + Sync + 'static {
     ) -> Result<Option<Box<dyn Send + Sync>>, String> {
         Err("board write admission unavailable".into())
     }
+    /// True when `thread`'s mailbox is held (Stop hold, UsageLimit, or blocking human request)
+    /// so the 0-token stall monitor should not wake it.
+    fn board_thread_held(&self, _thread: &ThreadId) -> bool {
+        false
+    }
+    /// Live board roster status, unread counts, and deterministic 0-token stall diagnosis.
+    async fn board_status(
+        &self,
+        _board: &goat2_contracts::BoardId,
+    ) -> crate::board::BoardServiceResult<goat2_contracts::BoardStatusResult> {
+        Err(crate::board::BoardServiceError::new(
+            goat2_contracts::BoardErrorCode::NotFound,
+            "board service unavailable",
+        ))
+    }
+    /// Explicit operator/CLI wake doorbell for a board's owner or a named member.
+    async fn board_wake(
+        &self,
+        _input: goat2_contracts::BoardWakeInput,
+    ) -> crate::board::BoardServiceResult<goat2_contracts::BoardWakeResult> {
+        Err(crate::board::BoardServiceError::new(
+            goat2_contracts::BoardErrorCode::Busy,
+            "board wake unavailable on this host",
+        ))
+    }
     /// Whether the thread still works in its folder: a run, a run start, an open ask or resend, a
     /// worktree being prepared, or live subagents after its run ended (host-core `card_is_busy`).
     /// A host without that runtime state answers true, so a checkpoint file restore refuses.
@@ -1422,6 +1447,11 @@ pub trait McpHost: Send + Sync + 'static {
     }
     async fn thread_list(&self, caller: &Caller, args: ThreadListArgs) -> SurfaceResult;
     async fn thread_wait(&self, caller: &Caller, args: ThreadWaitArgs) -> SurfaceResult;
+    /// Returns true when an omitted-`host` `thread.wait` will auto-route to a remote peer launched
+    /// by `caller`, so the MCP edge grants remote timeout headroom.
+    fn thread_wait_uses_remote_host(&self, _caller: &Caller, _thread_id: &ThreadId) -> bool {
+        false
+    }
     /// `thread.replies_inbox` (lane goat2_mcp_reply_delivery S3): the outside MCP client's replies after
     /// its cursor.
     async fn thread_replies_inbox(
@@ -2483,6 +2513,16 @@ pub trait McpHost: Send + Sync + 'static {
             false,
         )
     }
+    /// MCP `tasks/list`: list delegated child tasks and launches owned by the calling thread.
+    async fn task_list(&self, caller: &Caller, args: TaskListArgs) -> SurfaceResult {
+        let _ = (caller, args);
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "task.list is not supported here",
+            false,
+        )
+    }
     /// `task.cancel`: cancel a running delegated child task or launched thread.
     async fn task_cancel(&self, caller: &Caller, args: TaskCancelArgs) -> SurfaceResult {
         let _ = (caller, args);
@@ -2522,6 +2562,25 @@ pub trait McpHost: Send + Sync + 'static {
     ) -> Option<SurfaceResult> {
         let _ = (caller, path, args);
         None
+    }
+    /// Peer-authorized host-level `repo.map` (`projectId` or absolute `path` outside a thread),
+    /// called only after the owning host verified the bound full peer (`RemoteThreads` + `ControlThreads`).
+    async fn peer_repo_map(&self, _peer_id: &str, _args: serde_json::Value) -> SurfaceResult {
+        SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "not_supported",
+            "peer repo.map is not supported here",
+            false,
+        )
+    }
+    /// Calling-machine check for remote `repo.map` targeting another machine's project or
+    /// outside-workspace absolute path (called before handshake and rechecked before send).
+    async fn authorize_remote_repo_map(
+        &self,
+        _caller: &Caller,
+        _target: &crate::remote_symmetry::RemoteRepoMapTarget,
+    ) -> Result<(), SurfaceResult> {
+        Ok(())
     }
     /// Recheck live authority before a keyed channel action, including cached receipts.
     async fn authorize_channel_action(

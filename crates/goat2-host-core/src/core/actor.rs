@@ -22,10 +22,10 @@ use goat2_contracts::{
     AssistantMessagePhase, ChatAttachment, ChildReported, ChildResultStatus, ContentStreamKind,
     CreationSource, DeliveredAs, DeliveryOutcome, EngineTurnRef, FollowUpMode, InputAccepted,
     InputChanged, InputDelivered, InputId, InputKind, InputMode, InputSource, InputSteerRead,
-    InputSteering, ItemCompleted, ItemId, LogEvent, MergeBackSource, MessageId, PlanId,
-    QueuedInput, RequestId, RequestKind, RequestOpened, RequestOutcome, RequestResolved,
-    RunAccepted, RunFinished, RunId, RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId,
-    ThreadKind, TurnItem, TurnItemBody, TurnItemStatus,
+    InputSteering, ItemCompleted, ItemId, LogEvent, MergeBackSource, QueuedInput, RequestId,
+    RequestKind, RequestOpened, RequestOutcome, RequestResolved, RunAccepted, RunFinished, RunId,
+    RunOutcome, RunStarted, ThreadCard, ThreadCursor, ThreadId, ThreadKind, TurnItem, TurnItemBody,
+    TurnItemStatus,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -282,7 +282,7 @@ struct ActiveRun {
     steered: Vec<InputId>,
     /// Steers this run accepted and which of them the engine read (an end-of-turn settle
     /// checks both; `steered` shrinks as the engine reads them).
-    steers: RunSteers,
+    steers: Box<RunSteers>,
     /// `signin` requests opened for this run, closed when the run ends. Engine handles are
     /// tracked separately in `signin_keys`.
     signins: Vec<RequestId>,
@@ -310,6 +310,8 @@ struct ActiveRun {
     /// True once this run reported a provider usage limit (`EngineEvent::UsageLimited` or
     /// `ProviderRetry` with `ProviderFailureClass::UsageLimit`).
     usage_limited: bool,
+    /// In-turn assistant stream reconciliation across provider retries.
+    retry_recovery: Box<goat2_host_kit::stream_retry_recovery::StreamRetryRecovery>,
 }
 
 /// Captured structured digest fields for an active run (zero raw tool dumps).
@@ -930,6 +932,9 @@ mod fork_guard_tests;
 
 #[cfg(test)]
 mod external_mcp_session_tests;
+
+#[cfg(test)]
+mod stream_retry_recovery_tests;
 
 #[cfg(test)]
 mod channel_priority_tests {

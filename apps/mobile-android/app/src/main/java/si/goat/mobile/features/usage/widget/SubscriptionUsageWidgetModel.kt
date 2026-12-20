@@ -1,11 +1,11 @@
 package si.goat.mobile.features.usage.widget
 
-import si.goat.mobile.core.UsageEnvironmentSummary
-import si.goat.mobile.core.UsageLimitAccount
-import si.goat.mobile.core.UsageLimitAccountStatus
-import si.goat.mobile.core.UsageLimitWindow
-import si.goat.mobile.core.UsageLimitWindowKind
-import si.goat.mobile.core.UsageProviderKind
+import si.goat.mobile.features.usage.UsageEnvironmentSummary
+import si.goat.mobile.features.usage.UsageLimitAccount
+import si.goat.mobile.features.usage.UsageLimitAccountStatus
+import si.goat.mobile.features.usage.UsageLimitWindow
+import si.goat.mobile.features.usage.UsageLimitWindowKind
+import si.goat.mobile.features.usage.UsageProviderKind
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -21,7 +21,7 @@ const val DEFAULT_WIDGET_HEIGHT_DP: Int = 180
 
 val TRACKED_WIDGET_PROVIDERS: List<UsageProviderKind> = listOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE)
 val DEFAULT_ALLOWED_WIDGET_SCHEMES: Set<String> =
-    setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
+    setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev", "goat2-native-preview")
 
 private const val FULL_ROW_HEIGHT_DP = 48
 private const val COMPACT_ROW_HEIGHT_DP = 26
@@ -62,13 +62,17 @@ data class SubscriptionUsageWidgetSnapshot(
     val url: String = "",
     val checkedAt: Long = 0L,
     val providers: List<SubscriptionUsageWidgetProviderState>? = null,
+    val theme: SubscriptionUsageWidgetTheme? = null,
 ) {
     fun toJson(): String = WidgetSnapshotJson.encode(this)
 
     companion object {
         fun fromJson(raw: String): SubscriptionUsageWidgetSnapshot? = WidgetSnapshotJson.decode(raw)
-        fun unpaired(deepLinkUrl: String = ""): SubscriptionUsageWidgetSnapshot =
-            SubscriptionUsageWidgetSnapshot(sanitizeWidgetDeepLink(deepLinkUrl), 0L, null)
+        fun unpaired(
+            deepLinkUrl: String = "",
+            theme: SubscriptionUsageWidgetTheme? = null,
+        ): SubscriptionUsageWidgetSnapshot =
+            SubscriptionUsageWidgetSnapshot(sanitizeWidgetDeepLink(deepLinkUrl), 0L, null, theme)
     }
 }
 
@@ -110,10 +114,11 @@ fun buildWidgetSnapshot(
     zoneId: ZoneId = ZoneId.systemDefault(),
     maxWindowsPerProvider: Int = DEFAULT_MAX_WINDOWS_PER_PROVIDER,
     includeAccountBreakdown: Boolean = true,
+    theme: SubscriptionUsageWidgetTheme? = null,
 ): SubscriptionUsageWidgetSnapshot {
     val sanitizedUrl = sanitizeWidgetDeepLink(deepLinkUrl)
     if (environments.isEmpty()) {
-        return SubscriptionUsageWidgetSnapshot(url = sanitizedUrl, checkedAt = 0L, providers = null)
+        return SubscriptionUsageWidgetSnapshot(url = sanitizedUrl, checkedAt = 0L, providers = null, theme = theme)
     }
 
     val configured = LinkedHashSet<UsageProviderKind>()
@@ -142,7 +147,7 @@ fun buildWidgetSnapshot(
 
     val trackedAccounts = mergedAccounts.values.toList()
     if (environments.none { it.connected } && trackedAccounts.isEmpty() && configured.isEmpty()) {
-        return SubscriptionUsageWidgetSnapshot(sanitizedUrl, 0L, null)
+        return SubscriptionUsageWidgetSnapshot(sanitizedUrl, 0L, null, theme)
     }
 
     val countedObserved = trackedAccounts.filter { it.isCountedForWidget() }.map { it.observedAtEpochMs }
@@ -152,7 +157,7 @@ fun buildWidgetSnapshot(
         .map { p ->
             buildProviderState(p, trackedAccounts.filter { it.provider == p }, nowEpochMs, zoneId, maxWindowsPerProvider, includeAccountBreakdown)
         }
-    return SubscriptionUsageWidgetSnapshot(sanitizedUrl, globalCheckedAt, providers)
+    return SubscriptionUsageWidgetSnapshot(sanitizedUrl, globalCheckedAt, providers, theme)
 }
 
 fun planWidgetRender(
@@ -429,6 +434,10 @@ private object WidgetSnapshotJson {
             }
             append(']')
         }
+        s.theme?.let { widgetTheme ->
+            append(",\"theme\":")
+            encodeWidgetThemeJson(this, widgetTheme) { appendStr(it) }
+        }
         append('}')
     }
 
@@ -457,7 +466,13 @@ private object WidgetSnapshotJson {
                 )
             }
         }
-        SubscriptionUsageWidgetSnapshot(root["url"] as? String ?: "", (root["checkedAt"] as? Number)?.toLong() ?: 0L, providers)
+        val theme = decodeWidgetThemeJson(root["theme"])
+        SubscriptionUsageWidgetSnapshot(
+            url = root["url"] as? String ?: "",
+            checkedAt = (root["checkedAt"] as? Number)?.toLong() ?: 0L,
+            providers = providers,
+            theme = theme,
+        )
     }.getOrNull()
 
     private fun StringBuilder.appendStr(value: String): StringBuilder {

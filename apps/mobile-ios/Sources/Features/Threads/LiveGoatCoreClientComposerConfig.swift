@@ -1,0 +1,357 @@
+import Foundation
+
+/// Host-authoritative `ThreadCard.engine` configuration parsed from `cards_changed` / `card_changed`
+/// so live `loadThreadDetail` reflects the thread's real model, effort, runtime mode, and interaction
+/// mode instead of falling back to `ComposerConfiguration()` ("Default, effort High").
+struct LiveThreadEngineConfig: Sendable, Equatable {
+    let providerInstanceID: String?
+    let modelID: String
+    let optionSelections: [ProviderOptionSelection]
+    let runtimeMode: ComposerRuntimeMode
+    let interactionMode: ComposerInteractionMode
+
+    static func parse(from cardObj: [String: Any]) -> LiveThreadEngineConfig? {
+        guard let engine = cardObj["engine"] as? [String: Any] else { return nil }
+        let selectionObj = engine["modelSelection"] as? [String: Any]
+        let modelID = (selectionObj?["model"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty ?? "default"
+        let providerInstanceID = (selectionObj?["instanceId"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .nilIfEmpty
+            ?? (engine["providerInstanceId"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .nilIfEmpty
+        let rawOptions = selectionObj?["options"] as? [[String: Any]] ?? []
+        let options: [ProviderOptionSelection] = rawOptions.compactMap { entry in
+            guard let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                  let rawValue = entry["value"] else {
+                return nil
+            }
+            if let num = rawValue as? NSNumber, CFGetTypeID(num) == CFBooleanGetTypeID() {
+                return ProviderOptionSelection(id: id, value: .bool(num.boolValue))
+            }
+            if let str = (rawValue as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+                return ProviderOptionSelection(id: id, value: .string(str))
+            }
+            return nil
+        }
+        let runtimeMode = ((engine["runtimeMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap(ComposerRuntimeMode.init(rawValue:)) ?? .defaultMode
+        let rawInteractionMode = (cardObj["interactionMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            ?? (engine["interactionMode"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        let interactionMode = rawInteractionMode.flatMap(ComposerInteractionMode.init(rawValue:)) ?? .build
+        return LiveThreadEngineConfig(
+            providerInstanceID: providerInstanceID,
+            modelID: modelID,
+            optionSelections: options,
+            runtimeMode: runtimeMode,
+            interactionMode: interactionMode
+        )
+    }
+
+    func toComposerConfiguration(availableModels: [ComposerModelOption]) -> ComposerConfiguration {
+        let matched = availableModels.first(where: { $0.id == modelID })
+        let label: String
+        if let matched {
+            label = matched.displayName
+        } else if modelID == "default" {
+            label = "Default"
+        } else {
+            label = modelID
+        }
+        let effort = Self.resolveEffort(from: optionSelections) ?? .high
+        return ComposerConfiguration(
+            modelID: modelID,
+            modelLabel: label,
+            effort: effort,
+            runtimeMode: runtimeMode,
+            interactionMode: interactionMode,
+            optionSelections: optionSelections
+        )
+    }
+
+    static func enrichLabel(
+        for configuration: ComposerConfiguration,
+        availableModels: [ComposerModelOption]
+    ) -> ComposerConfiguration {
+        guard configuration.modelID != "default",
+              let matched = availableModels.first(where: { $0.id == configuration.modelID }) else {
+            return configuration
+        }
+        let trimmedLabel = configuration.modelLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedLabel.isEmpty || trimmedLabel == "Default" || trimmedLabel == configuration.modelID {
+            var updated = configuration
+            updated.modelLabel = matched.displayName
+            return updated
+        }
+        return configuration
+    }
+
+    static func resolveEffort(from options: [ProviderOptionSelection]) -> ReasoningEffortLevel? {
+        let reasoningIDs: Set<String> = ["reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking"]
+        for opt in options {
+            let lowerID = opt.id.lowercased()
+            guard reasoningIDs.contains(lowerID) else {
+                continue
+            }
+            guard case let .string(raw) = opt.value else { continue }
+            switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+            case "low", "minimal": return .low
+            case "medium", "med": return .medium
+            case "high": return .high
+            case "max", "xhigh": return .max
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    static func parseOptionDescriptors(from capabilities: [String: Any]?) -> [ProviderOptionDescriptor] {
+        guard let rawList = capabilities?["optionDescriptors"] as? [[String: Any]] else { return [] }
+        return rawList.compactMap { entry -> ProviderOptionDescriptor? in
+            guard let id = (entry["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                  let label = (entry["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                  let type = (entry["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+                return nil
+            }
+            let description = (entry["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            let role = ((entry["role"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap(ProviderOptionRole.init(rawValue:))
+            switch type {
+            case "select":
+                let rawChoices = entry["options"] as? [[String: Any]] ?? []
+                let choices: [ProviderOptionChoice] = rawChoices.compactMap { c in
+                    guard let cid = (c["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                          let clabel = (c["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else {
+                        return nil
+                    }
+                    let cdesc = (c["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                    let isDefault = (c["isDefault"] as? Bool) ?? false
+                    return ProviderOptionChoice(id: cid, label: clabel, description: cdesc, isDefault: isDefault)
+                }
+                let currentValue = (entry["currentValue"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                let promptInjected = (entry["promptInjectedValues"] as? [String]) ?? []
+                return .select(
+                    id: id,
+                    label: label,
+                    description: description,
+                    options: choices,
+                    currentValue: currentValue,
+                    promptInjectedValues: promptInjected,
+                    role: role
+                )
+            case "boolean":
+                let currentValue = entry["currentValue"] as? Bool
+                return .boolean(id: id, label: label, description: description, currentValue: currentValue)
+            default:
+                return nil
+            }
+        }
+    }
+
+    static func wireOptions(
+        for configuration: ComposerConfiguration,
+        matchedModel: ComposerModelOption?
+    ) -> [[String: Any]] {
+        var options = configuration.optionSelections
+        if let reasoningDescriptor = matchedModel?.optionDescriptors.first(where: ComposerProviderOptions.isReasoning) {
+            if !options.contains(where: { $0.id == reasoningDescriptor.id }) {
+                let targetEffort = configuration.effort.rawValue.lowercased()
+                let choices = ComposerProviderOptions.selectableChoices(reasoningDescriptor)
+                if let matchedChoice = choices.first(where: { $0.id.lowercased() == targetEffort }) {
+                    options.append(ProviderOptionSelection(id: reasoningDescriptor.id, value: .string(matchedChoice.id)))
+                }
+            }
+        } else if matchedModel?.supportsReasoningEffort == true {
+            let legacyReasoningIDs: Set<String> = ["reasoningeffort", "reasoning_effort", "effort", "reasoning", "thinking"]
+            let hasReasoningSelection = options.contains(where: { legacyReasoningIDs.contains($0.id.lowercased()) })
+            if !hasReasoningSelection {
+                options.append(ProviderOptionSelection(id: "reasoningEffort", value: .string(configuration.effort.rawValue.lowercased())))
+            }
+        }
+        return options.map { opt -> [String: Any] in
+            let val: Any = switch opt.value {
+            case .string(let s): s
+            case .bool(let b): b
+            }
+            return ["id": opt.id, "value": val]
+        }
+    }
+}
+
+/// 1:1 Swift port of RN `packages/client-runtime/src/operations/threadTitle.ts:13-56`
+/// (`deriveThreadTitleSeed`) and `packages/goat2-client/src/shared/String.ts:1-9` (`truncate`).
+enum LiveThreadTitleSeed {
+    struct AttachmentInput: Sendable {
+        let type: String
+        let name: String
+    }
+
+    static let defaultMaxLength = 50
+
+    static func derive(
+        text: String,
+        attachments: [AttachmentInput],
+        fallbackLabels: [String?] = []
+    ) -> String {
+        let promptText = threadTitleTextFromPrompt(text)
+        if !promptText.isEmpty {
+            return truncate(promptText)
+        }
+
+        let imageCount = attachments.filter { $0.type == "image" }.count
+        if imageCount > 0 {
+            return imageCount == 1 ? "Attached image" : "Attached images"
+        }
+
+        if let firstName = attachments.first?.name {
+            let normalizedName = normalizeTitleSeed(firstName)
+            if !normalizedName.isEmpty {
+                return truncate("File: \(normalizedName)")
+            }
+        }
+
+        for label in fallbackLabels {
+            guard let label else { continue }
+            let normalized = normalizeTitleSeed(label)
+            if !normalized.isEmpty {
+                return truncate(normalized)
+            }
+        }
+
+        return "New thread"
+    }
+
+    static func threadTitleTextFromPrompt(_ value: String) -> String {
+        var imageIDs: Set<String> = []
+        let replacedContext = replaceContextReferences(value, imageIDs: &imageIDs)
+        let plain = normalizeTitleSeed(composerFileLinksToPlainText(replacedContext))
+        if !plain.isEmpty {
+            return plain
+        }
+        if !imageIDs.isEmpty {
+            return imageIDs.count == 1 ? "Attached image" : "Attached images"
+        }
+        return ""
+    }
+
+    static func truncate(_ text: String, maxLength: Int = defaultMaxLength) -> String {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let scalars = Array(trimmed.unicodeScalars)
+        guard scalars.count > maxLength else { return trimmed }
+        let prefix = String(String.UnicodeScalarView(scalars.prefix(maxLength)))
+        let trimmedEnd = prefix.replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        return "\(trimmedEnd)..."
+    }
+
+    private static func normalizeTitleSeed(_ value: String) -> String {
+        let withoutCitations = assistantCitationsToPlainText(value)
+        let collapsed = withoutCitations
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+        return collapsed.precomposedStringWithCanonicalMapping
+    }
+
+    private static func replaceContextReferences(_ text: String, imageIDs: inout Set<String>) -> String {
+        guard let regex = contextLinkRegex else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        var cursor = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            let label = ns.substring(with: m.range(at: 2))
+            let kind = ns.substring(with: m.range(at: 3)).lowercased()
+            let ctxID = ns.substring(with: m.range(at: 4))
+            if kind == "image" {
+                imageIDs.insert(ctxID)
+            } else {
+                out += label
+            }
+            cursor = m.range.location + m.range.length
+        }
+        out += ns.substring(from: cursor)
+        return out
+    }
+
+    private static func assistantCitationsToPlainText(_ text: String) -> String {
+        guard let regex = citationLinkRegex else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        var cursor = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            let href = ns.substring(with: m.range(at: 1))
+            if let comps = URLComponents(string: href),
+               let items = comps.queryItems {
+                let decodeForm: (String?) -> String? = { raw in
+                    let decoded = raw?.replacingOccurrences(of: "+", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    return decoded?.isEmpty == false ? decoded : nil
+                }
+                if let quoted = decodeForm(items.first(where: { $0.name == "text" })?.value) {
+                    if let comment = decodeForm(items.first(where: { $0.name == "comment" })?.value) {
+                        out += "\(quoted)\nComment: \(comment)"
+                    } else {
+                        out += quoted
+                    }
+                } else {
+                    out += ns.substring(with: m.range)
+                }
+            } else {
+                out += ns.substring(with: m.range)
+            }
+            cursor = m.range.location + m.range.length
+        }
+        out += ns.substring(from: cursor)
+        return out
+    }
+
+    private static func composerFileLinksToPlainText(_ text: String) -> String {
+        guard let regex = fileLinkRegex else { return text }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return text }
+        var out = ""
+        var cursor = 0
+        for m in matches {
+            out += ns.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+            let prefix = ns.substring(with: m.range(at: 1))
+            let rawLabel = ns.substring(with: m.range(at: 2))
+            let encodedPath = ns.substring(with: m.range(at: 3))
+            let decoded = encodedPath.removingPercentEncoding ?? encodedPath
+            let unescapedLabel = rawLabel
+                .replacingOccurrences(of: "&#91;", with: "[")
+                .replacingOccurrences(of: "&#93;", with: "]")
+                .replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+            let lastSep = [decoded.lastIndex(of: "/"), decoded.lastIndex(of: "\\")].compactMap { $0 }.max()
+            let basename = lastSep.map { String(decoded[decoded.index(after: $0)...]) } ?? decoded
+            let isExternal = decoded.contains("://") || encodedPath.hasPrefix("//")
+            if !isExternal && !basename.isEmpty && unescapedLabel == basename {
+                out += prefix + unescapedLabel
+            } else {
+                out += ns.substring(with: m.range)
+            }
+            cursor = m.range.location + m.range.length
+        }
+        out += ns.substring(from: cursor)
+        return out
+    }
+
+    private static let contextLinkRegex = try? NSRegularExpression(
+        pattern: #"(!?)\[([^\]\n]{0,512})\]\((?:goat-context|t3-context)://v1/([a-z][a-z0-9-]{0,39})/([a-zA-Z0-9_-]{1,128})\)"#
+    )
+    private static let citationLinkRegex = try? NSRegularExpression(
+        pattern: #"\[Assistant quote\]\(((?:goat-citation|t3-citation)://v1/[^\s)]+)\)"#
+    )
+    private static let fileLinkRegex = try? NSRegularExpression(
+        pattern: #"(^|\s)\[([^\[\]\n]{1,512})\]\(([^)\s]+)\)(?=\s|$)"#
+    )
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
+}

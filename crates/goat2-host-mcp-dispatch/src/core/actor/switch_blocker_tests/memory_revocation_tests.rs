@@ -56,6 +56,7 @@ async fn engine_start_injects_goat_scratch_into_launch_env() {
             client_request_id: None,
             request_hash: None,
             engine: goat2_contracts::EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "codex".into(),
                 model_selection: goat2_contracts::ModelSelection {
@@ -445,6 +446,7 @@ async fn memory_turned_off_before_the_send_is_not_sent() {
         host.secrets_state().memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -655,6 +657,7 @@ kind: project
         host.secrets_state().memory().rebuild_index().await.unwrap();
         let created = host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

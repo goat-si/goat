@@ -14,30 +14,30 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.ComposerSelection
-import si.goat.mobile.core.PreviewFixtures
-import si.goat.mobile.features.goatbotfull.GoatBotAvailability
-import si.goat.mobile.features.goatbotfull.GoatBotComposerMenuAction
-import si.goat.mobile.features.goatbotfull.GoatBotComposerMenuResolver
-import si.goat.mobile.features.goatbotfull.GoatBotDelivery
-import si.goat.mobile.features.goatbotfull.GoatBotDraftAttachment
-import si.goat.mobile.features.goatbotfull.GoatBotDraftGuardCopy
-import si.goat.mobile.features.goatbotfull.GoatBotEmptyCopy
-import si.goat.mobile.features.goatbotfull.GoatBotEmptyState
-import si.goat.mobile.features.goatbotfull.GoatBotEmptyStateResolver
-import si.goat.mobile.features.goatbotfull.GoatBotEntry
-import si.goat.mobile.features.goatbotfull.GoatBotFullFixtures
-import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.goatbotfull.GoatBotFullSnapshot
-import si.goat.mobile.features.goatbotfull.GoatBotFullUiState
-import si.goat.mobile.features.goatbotfull.GoatBotFullViewModel
-import si.goat.mobile.features.goatbotfull.GoatBotHeaderVisibility
-import si.goat.mobile.features.goatbotfull.GoatBotHomeTab
-import si.goat.mobile.features.goatbotfull.GoatBotLoadState
-import si.goat.mobile.features.goatbotfull.GoatBotResetMemoryCopy
-import si.goat.mobile.features.goatbotfull.GoatBotVoiceSupport
-import si.goat.mobile.features.goatbotfull.PreviewGoatBotFullService
-import si.goat.mobile.features.goatbotfull.UnconfiguredGoatBotFullService
+import si.goat.mobile.features.threads.ComposerSelection
+import si.goat.mobile.preview.PreviewFixtures
+import si.goat.mobile.features.bots.chat.GoatBotAvailability
+import si.goat.mobile.features.bots.chat.GoatBotComposerMenuAction
+import si.goat.mobile.features.bots.chat.GoatBotComposerMenuResolver
+import si.goat.mobile.features.bots.chat.GoatBotDelivery
+import si.goat.mobile.features.bots.chat.GoatBotDraftAttachment
+import si.goat.mobile.features.bots.chat.GoatBotDraftGuardCopy
+import si.goat.mobile.features.bots.chat.GoatBotEmptyCopy
+import si.goat.mobile.features.bots.chat.GoatBotEmptyState
+import si.goat.mobile.features.bots.chat.GoatBotEmptyStateResolver
+import si.goat.mobile.features.bots.chat.GoatBotEntry
+import si.goat.mobile.features.bots.chat.GoatBotFullFixtures
+import si.goat.mobile.features.bots.chat.GoatBotFullService
+import si.goat.mobile.features.bots.chat.GoatBotFullSnapshot
+import si.goat.mobile.features.bots.chat.GoatBotFullUiState
+import si.goat.mobile.features.bots.chat.GoatBotFullViewModel
+import si.goat.mobile.features.bots.chat.GoatBotHeaderVisibility
+import si.goat.mobile.features.bots.chat.GoatBotHomeTab
+import si.goat.mobile.features.bots.chat.GoatBotLoadState
+import si.goat.mobile.features.bots.chat.GoatBotResetMemoryCopy
+import si.goat.mobile.features.bots.chat.GoatBotVoiceSupport
+import si.goat.mobile.features.bots.chat.PreviewGoatBotFullService
+import si.goat.mobile.features.bots.chat.UnconfiguredGoatBotFullService
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
@@ -63,7 +63,7 @@ class Wave12F2GoatBotTest {
     fun n2_09_n3_08_headerVisibilityGatesControlsByRnAvailability() {
         val offline = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = false,
             entries = emptyList(),
             routines = emptyList(),
@@ -138,7 +138,7 @@ class Wave12F2GoatBotTest {
     fun n2_09_n3_08_findInChatMatchesAndStepsAcrossEntries() = runTest(dispatcher) {
         val snap = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = listOf(
                 GoatBotEntry.User("u1", "Deploy beta build", 1_000L, GoatBotDelivery.SENT),
@@ -173,7 +173,7 @@ class Wave12F2GoatBotTest {
         )
         val fullSnap = GoatBotFullSnapshot(
             botName = "GOAT Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),
@@ -290,7 +290,7 @@ class Wave12F2GoatBotTest {
     fun n2_10_n3_15_emptyChatStartersByRoleAndAllRnAvailabilityStates() {
         val base = GoatBotFullSnapshot(
             botName = "Docs Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),
@@ -298,11 +298,11 @@ class Wave12F2GoatBotTest {
 
         // 1. refusedBy takes precedence over everything (GoatBotEmptyChat.tsx:51).
         val refused = GoatBotEmptyStateResolver.resolve(
-            GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(base.copy(refusedBy = "Studio Mac", availability = GoatBotAvailability.CONNECTING))),
+            GoatBotFullUiState(loadState = GoatBotLoadState.Loaded(base.copy(refusedBy = "Mac Studio (Office)", availability = GoatBotAvailability.CONNECTING))),
             fallbackBotName = "GOAT Bot",
         )
         assertEquals(
-            GoatBotEmptyState.Message("Pair this device with Studio Mac again to send messages."),
+            GoatBotEmptyState.Message("Pair this device with Mac Studio (Office) again to send messages."),
             refused,
         )
 
@@ -372,7 +372,7 @@ class Wave12F2GoatBotTest {
     fun n2_10_n3_15_starterTapNeverOverwritesNonBlankDraft() = runTest(dispatcher) {
         val snap = GoatBotFullSnapshot(
             botName = "Docs Bot",
-            machineName = "Studio Mac",
+            machineName = "Mac Studio (Office)",
             isOnline = true,
             entries = emptyList(),
             routines = emptyList(),

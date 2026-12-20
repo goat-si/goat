@@ -459,6 +459,9 @@ pub(super) fn download(
 pub struct StagedRelease {
     pub version: String,
     pub target: PathBuf,
+    /// On Windows, the content-addressed relocated copy at
+    /// `<prefix>/relocated/<version>/goat2-host-<sha256[:16]>.exe`.
+    pub relocated_host: Option<relocation::RelocatedBinary>,
 }
 
 pub(super) fn verify_signed_sums_once(
@@ -742,6 +745,21 @@ pub(super) fn stage_and_publish_as(
         super::serial::admit_feed_serial(&versions, &channel_name, release.feed_serial)?;
     }
     let target = publish_version(&stage, &versions, &version)?;
+    #[cfg(windows)]
+    let relocated_host = {
+        let expected_host_sha = stage
+            .host_binary_sha256
+            .as_deref()
+            .ok_or("staged host binary digest was not recorded")?;
+        Some(relocation::relocate_staged_host_binary(
+            &options.prefix,
+            &version,
+            &target,
+            expected_host_sha,
+        )?)
+    };
+    #[cfg(not(windows))]
+    let relocated_host = None;
     // A staged release keeps its verified archive and signed checksums, so its activation verifies
     // them again offline instead of downloading the release a second time (#4768).
     if options.stage_only
@@ -757,5 +775,9 @@ pub(super) fn stage_and_publish_as(
     {
         tracing::warn!(error = %e, "update: could not keep the staged release; its activation downloads it again");
     }
-    Ok(StagedRelease { version, target })
+    Ok(StagedRelease {
+        version,
+        target,
+        relocated_host,
+    })
 }

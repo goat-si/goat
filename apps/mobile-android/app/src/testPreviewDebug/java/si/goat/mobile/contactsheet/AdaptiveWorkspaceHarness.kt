@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -19,8 +20,9 @@ import androidx.compose.ui.unit.DpSize
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import si.goat.mobile.CutoverMigrationState
-import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.app.CutoverMigrationState
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.core.transport.InMemoryFleetKeyValueStore
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationHost
 import si.goat.mobile.navigation.GoatNavigationState
@@ -28,24 +30,26 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatThreadRef
 import si.goat.mobile.navigation.GoatThreadTarget
-import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceController
-import si.goat.mobile.ui.adaptive.AdaptiveWorkspaceRoot
-import si.goat.mobile.ui.adaptive.LocalAdaptiveWorkspace
-import si.goat.mobile.ui.adaptive.LocalWindowFoldSource
-import si.goat.mobile.ui.adaptive.WindowFold
-import si.goat.mobile.ui.adaptive.WindowFoldSource
-import si.goat.mobile.ui.components.LocalGoatHaptics
-import si.goat.mobile.ui.components.RecordingGoatHapticEngine
-import si.goat.mobile.ui.features.bots.BotsScreen
-import si.goat.mobile.ui.features.inbox.InboxScreen
-import si.goat.mobile.ui.features.library.LibraryScreen
-import si.goat.mobile.ui.features.thread.ThreadDraftStore
-import si.goat.mobile.ui.features.threads.ThreadsScreen
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
-import si.goat.mobile.ui.workspace.WorkspaceTab
-import si.goat.mobile.ui.workspace.WorkspaceTabHeader
-import si.goat.mobile.ui.workspace.registerWorkspaceDestinations
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceController
+import si.goat.mobile.features.adaptive.AdaptiveWorkspaceRoot
+import si.goat.mobile.features.adaptive.LocalAdaptiveWorkspace
+import si.goat.mobile.features.adaptive.LocalWindowFoldSource
+import si.goat.mobile.features.adaptive.WindowFold
+import si.goat.mobile.features.adaptive.WindowFoldSource
+import si.goat.mobile.designsystem.components.LocalGoatHaptics
+import si.goat.mobile.designsystem.components.RecordingGoatHapticEngine
+import si.goat.mobile.features.bots.tab.BotsScreen
+import si.goat.mobile.features.bots.tab.BotsTabState
+import si.goat.mobile.features.inbox.InboxScreen
+import si.goat.mobile.features.library.memory.LibraryScreen
+import si.goat.mobile.features.library.memory.LibrarySearchState
+import si.goat.mobile.features.threads.detail.ThreadDraftStore
+import si.goat.mobile.features.threads.list.ThreadsScreen
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.navigation.WorkspaceTab
+import si.goat.mobile.navigation.WorkspaceTabHeader
+import si.goat.mobile.navigation.registerWorkspaceDestinations
 
 /**
  * Mounts [AdaptiveWorkspaceRoot] the way the shell's mount hook does: the navigator over the app's registered
@@ -124,7 +128,7 @@ internal class AdaptiveWorkspaceHarness(
         Column {
             WorkspaceTabHeader(title = tab.name.lowercase().replaceFirstChar { it.uppercase() }, accountInitial = snapshot.accountInitial, onOpenAccount = {})
             when (tab) {
-                WorkspaceTab.BOTS -> BotsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
+                WorkspaceTab.BOTS -> TestBots()
                 else -> ThreadsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
             }
         }
@@ -133,16 +137,25 @@ internal class AdaptiveWorkspaceHarness(
     @Composable
     private fun Page(tab: WorkspaceTab) {
         when (tab) {
-            WorkspaceTab.BOTS -> BotsScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
+            WorkspaceTab.BOTS -> TestBots()
             WorkspaceTab.INBOX -> InboxScreen(client, onOpenPairing = {}, onOpenThread = { openThreadById(it) })
             WorkspaceTab.LIBRARY -> LibraryScreen(
                 coreClient = client,
-                cutoverStateFlow = remember { MutableStateFlow(CutoverMigrationState.NoLegacyData) },
-                onRetryCutover = {},
+                search = remember { LibrarySearchState() },
                 onOpenPairing = {},
+                onOpenArtifact = { environmentId, machine, artifactId, actions ->
+                    navigator.navigate(si.goat.mobile.features.artifacts.artifactViewerRoute(environmentId, machine, artifactId, showActions = actions))
+                },
             )
             WorkspaceTab.THREADS -> Unit
         }
+    }
+
+    @Composable
+    private fun TestBots() {
+        val scope = rememberCoroutineScope()
+        val state = remember(client, scope) { BotsTabState(client, InMemoryFleetKeyValueStore(), scope, {}, { _, _ -> }, { true }) }
+        BotsScreen(client, state, onOpenPairing = {}, onManageMachines = {})
     }
 
     private fun openThreadById(id: String) {

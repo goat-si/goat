@@ -64,6 +64,7 @@ public final class ArtifactViewerModel {
     public var actionError: String?
     public private(set) var connected = false
     public private(set) var connecting = false
+    public private(set) var cacheEpoch: UInt64 = 0
 
     private let client: any GoatArtifactsClientProtocol
     private var openGeneration: UInt64 = 0
@@ -372,5 +373,77 @@ public final class ArtifactViewerModel {
                 actionError = classified.hostMessage ?? "Could not restore this version."
             }
         }
+    }
+
+    /// Subscribes to live `artifact_updated` / `artifact_changed` frames for the viewed artifact;
+    /// cancels cleanly and sends `unsubscribe` when `ArtifactViewerView` disappears.
+    public func observeLiveChanges(connected: Bool) async {
+        guard connected, !(client is UnattachedArtifactsClient) else { return }
+        for await event in client.subscribeArtifactChanges(machineID: route.machineID) {
+            if Task.isCancelled { break }
+            cacheEpoch = max(cacheEpoch &+ 1, event.cacheEpoch)
+            guard event.artifact.artifactId == route.artifactID else { continue }
+            if event.deleted {
+                openGeneration &+= 1
+                readGeneration &+= 1
+                sheet = nil
+                closedMessage = ""
+                return
+            }
+            let prevLatest = artifact?.latestVersion
+            let viewingLatest = (version == nil || version == prevLatest)
+            artifact = event.artifact
+            if viewingLatest, event.artifact.latestVersion != prevLatest {
+                selectedVersion = event.artifact.latestVersion
+                await open(event.artifact)
+            }
+        }
+    }
+
+    /// Updates the viewed artifact text with optimistic concurrency (`expectedVersion`).
+    @discardableResult
+    public func performUpdate(text newText: String) async -> Bool {
+        guard let artifact else { return false }
+        actionBusy = true
+        actionError = nil
+        do {
+            let write = try await client.updateArtifact(
+                machineID: route.machineID,
+                artifactID: artifact.artifactId,
+                expectedVersion: artifact.latestVersion,
+                text: newText
+            )
+            actionBusy = false
+            cacheEpoch = max(cacheEpoch &+ 1, client.artifactCacheEpoch(machineID: route.machineID))
+            self.artifact = write.artifact
+            selectedVersion = write.version.version
+            self.text = .ready(text: newText, source: .live)
+            if let fresh = try? await client.getArtifact(machineID: route.machineID, artifactID: artifact.artifactId) {
+                detail = fresh
+                detailSource = .live
+                version = write.version.version
+            }
+            return true
+        } catch {
+            let classified = ArtifactsClientError.classify(error)
+            if case .denied = classified { _ = stop(after: classified); actionBusy = false; return false }
+            actionBusy = false
+            if case .versionConflict = classified {
+                actionError = "This artifact changed. Refresh and try again."
+            } else {
+                actionError = classified.hostMessage ?? "Could not update artifact."
+            }
+            return false
+        }
+    }
+
+    /// Multi-format export descriptor for the currently loaded artifact text.
+    public var exportDescriptor: ArtifactExportDescriptor? {
+        guard case .ready(let content, _) = text else { return nil }
+        return ArtifactsModel.exportDescriptor(
+            title: artifact?.title ?? "Artifact",
+            kind: artifact?.kind ?? "code",
+            text: content
+        )
     }
 }

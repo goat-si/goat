@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -161,9 +161,15 @@ function findGoat2HostBin(): string | null {
 }
 
 function findElectronBin(): string | null {
+  if (process.env.ELECTRON_SKIP_BINARY_DOWNLOAD === "1") return null;
   try {
-    const path = createRequire(import.meta.url)("electron") as unknown;
-    return typeof path === "string" && existsSync(path) ? path : null;
+    const electronDir = dirname(createRequire(import.meta.url).resolve("electron/package.json"));
+    const pathTxt = join(electronDir, "path.txt");
+    if (!existsSync(pathTxt)) return null;
+    const rel = readFileSync(pathTxt, "utf8").trim();
+    if (!rel) return null;
+    const bin = join(electronDir, "dist", rel);
+    return existsSync(bin) ? bin : null;
   } catch {
     return null;
   }

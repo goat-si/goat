@@ -72,6 +72,7 @@ async fn routine_firing_publishes_routine_fired_then_run_completed() {
 
     let thread = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

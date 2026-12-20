@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -9,26 +10,26 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestEditComment
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestEditableCommentKind
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestEditComment
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestEditableCommentKind
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.sheets.PullRequestEditStateHolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestEditStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val offlineTarget = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun editsTitleValidatesBlankAndSavesTrimmedTitle() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         var dismissed = false
         val holder = PullRequestEditStateHolder(
             coreClient = client,
@@ -59,10 +60,10 @@ class PullRequestEditStateHolderTest {
     @Test
     fun editsCommentAndReportsReadOnlyReasonWhenDifferentAuthor() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val ownComment = PullRequestEditComment("c1", PullRequestEditableCommentKind.ISSUE_COMMENT, "Before", "jun")
         var updatedBody: String? = null
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val spyClient = object : GoatCoreClient by delegate {
             override suspend fun updatePullRequestComment(
                 ref: PullRequestRef,
@@ -111,7 +112,7 @@ class PullRequestEditStateHolderTest {
     @Test
     fun readOnlyReasonExplainsNoWriteScope() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestEnvironments(): CoreValueResult<List<PullRequestEnvironment>> {
                 val base = (delegate.loadPullRequestEnvironments() as CoreValueResult.Success).value
@@ -139,7 +140,7 @@ class PullRequestEditStateHolderTest {
     fun offlineEnvironmentSurfacesLoadError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val holder = PullRequestEditStateHolder(
-            coreClient = PreviewGoatCoreClient(),
+            coreClient = previewClientWithOfflineMachine(),
             target = offlineTarget,
             field = PullRequestEditField.BODY,
             comment = null,
@@ -154,11 +155,11 @@ class PullRequestEditStateHolderTest {
     @Test
     fun editsBodyAndKeepsErrorOpenWhenProviderRefuses() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         var fail = true
         val client = object : GoatCoreClient by delegate {
             override suspend fun updatePullRequest(
-                input: si.goat.mobile.features.pullrequests.data.PullRequestUpdateInput,
+                input: si.goat.mobile.features.prs.data.PullRequestUpdateInput,
             ): CoreValueResult<Unit> = if (fail) {
                 CoreValueResult.Failure("Server rejected update")
             } else {

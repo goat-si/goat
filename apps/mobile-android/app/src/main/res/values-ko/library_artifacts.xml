@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_rn_14399b6cb5481930" formatted="false">충돌 1개</string>
+    <string name="library_rn_5107e62199e1334f" formatted="false">파일 1개</string>
+    <string name="library_rn_d8b9dcb36aee9207" formatted="false">메모리 파일 1개</string>
+    <string name="library_rn_045741aa62df51f8" formatted="false">전체</string>
+    <string name="library_rn_b0308ee4fec094fa" formatted="false">모든 봇</string>
+    <string name="library_rn_85337a8f34354a48" formatted="false">전체 메모리</string>
+    <string name="library_rn_6f4688ccf252a697" formatted="false">연결된 동안 연 아티팩트는 오프라인에서도 여기서 읽을 수 있어요.</string>
+    <string name="library_rn_e8a964f0f4075d9d" formatted="false">수정 요청</string>
+    <string name="library_rn_bd6a35d33bac10f7" formatted="false">잊기 요청</string>
+    <string name="library_rn_8f3f5c8b489d5c23" formatted="false">공유 노트를 저장하려면 “모든 봇에 대해 기억해 줘”라고 요청해 보세요.</string>
+    <string name="library_rn_ea97530c0bf20ad4" formatted="false">{botName}에게 계속 지킬 규칙을 기억해 달라고 말해 보세요.</string>
+    <string name="library_rn_d894f6cb29f7a3ea" formatted="false">뒤로</string>
+    <string name="library_rn_dfc1404fccbaa3c6" formatted="false">모든 메모리 폴더로 돌아가기</string>
+    <string name="library_rn_62cbf9043d61cf0c" formatted="false">메모리 목록으로 돌아가기</string>
+    <string name="library_rn_085f3d64c434cafd" formatted="false">봇</string>
+    <string name="library_rn_f99900fbf35e23cf" formatted="false">파일 보기</string>
+    <string name="library_rn_00ad8aeed0a6c461" formatted="false">취소</string>
+    <string name="library_rn_701964090d7b3438" formatted="false">검색어 지우기</string>
+    <string name="library_rn_58058320796d28f6" formatted="false">코드</string>
+    <string name="library_rn_53825be0f4dd5a64" formatted="false">개념</string>
+    <string name="library_rn_b15b490a6b93f51b" formatted="false">충돌</string>
+    <string name="library_rn_de87ddcb250f05ce" formatted="false">충돌</string>
+    <string name="library_rn_9b758e625011c0ff" formatted="false">{machine}에 연결하여 메모리 탐색</string>
+    <string name="library_rn_4d9a7f5bf6e64c38" formatted="false">복사</string>
+    <string name="library_rn_f51c66a658a2ab6e" formatted="false">호스트 메모리를 불러오지 못했습니다.</string>
+    <string name="library_rn_167518b5b82d649c" formatted="false">메모리를 불러올 수 없습니다</string>
+    <string name="library_rn_0a31c572c02cd411" formatted="false">메모리 파일을 불러올 수 없습니다.</string>
+    <string name="library_rn_6c726cffd28c555e" formatted="false">버전을 불러오지 못했습니다.</string>
+    <string name="library_rn_c9698cac8e057bc9" formatted="false">메모리 파일을 열 수 없습니다.</string>
+    <string name="library_rn_3d3c8a144a813f3e" formatted="false">메모리 파일을 읽지 못했습니다.</string>
+    <string name="library_rn_da49b8271b9dffa0" formatted="false">삭제</string>
+    <string name="library_rn_bf5602410d695db3" formatted="false">삭제</string>
+    <string name="library_rn_429f6530daacc5a2" formatted="false">외부 소스</string>
+    <string name="library_rn_cba3e832ece50257" formatted="false">파일</string>
+    <string name="library_rn_5aec39a4f29af9f7" formatted="false">이 기기에서는 파일을 사용할 수 없습니다.</string>
+    <string name="library_rn_08a45c3604bb4bbc" formatted="false">메시지 채우기</string>
+    <string name="library_rn_e1c705f72a9e64f9" formatted="false">라이브러리 필터</string>
+    <string name="library_rn_77e91b75b4c4bb98" formatted="false">메모리 파일 필터</string>
+    <string name="library_rn_f0a7952b06406d21" formatted="false">이름이나 경로로 프로젝트 찾기</string>
+    <string name="library_rn_b2e5b53847468b52" formatted="false">대체된 노트 숨기기</string>
+    <string name="library_rn_dcac798c85e5eb1f" formatted="false">일지</string>
+    <string name="library_rn_569571a2b12ca3fe" formatted="false">라이브러리</string>
+    <string name="library_rn_727c78648636b42c" formatted="false">라이브러리 기기, {machine}. 두 번 탭하여 변경.</string>
+    <string name="library_rn_425be7ecd878142d" formatted="false">실시간</string>
+    <string name="library_rn_607ae5734d30830f" formatted="false">아티팩트를 불러오는 중...</string>
+    <string name="library_rn_130c2f5c7580fd00" formatted="false">호스트 메모리 불러오는 중...</string>
+    <string name="library_rn_2f2aa5aeb3578eab" formatted="false">노트 불러오는 중…</string>
+    <string name="library_rn_732335dfdf7e7ef7" formatted="false">머신이 연결되어 있지 않습니다.</string>
+    <string name="library_rn_7f99aaba0befc867" formatted="false">기기</string>
+    <string name="library_rn_daf2d32015369cd8" formatted="false">나</string>
+    <string name="library_rn_32f5b805bc37a878" formatted="false">{machine}의 ~/.goat2/memory에 저장된 메모리가 여기에 표시됩니다.</string>
+    <string name="library_rn_2f890e1e55af5ae5" formatted="false">메모리</string>
+    <string name="library_rn_830837a9da9b58cb" formatted="false">메모리 파일을 찾을 수 없습니다.</string>
+    <string name="library_rn_f938f53ce737dbd1" formatted="false">이 머신이 다시 연결되면 ~/.goat2/memory의 메모리 파일을 사용할 수 있습니다.</string>
+    <string name="library_rn_d1c7b6e7d2c93bbb" formatted="false">메모리는 {machine}에서 관리해요</string>
+    <string name="library_rn_a5d6d6aff21f8d40" formatted="false">이 기기에서는 메모리를 사용할 수 없습니다.</string>
+    <string name="library_rn_b5efd270578af6bd" formatted="false">메모리는 실행 기기에 저장돼요</string>
+    <string name="library_rn_ac80110a499d6b67" formatted="false">“{text}”와(과) 같은 노트가 여러 개라 이 문구를 여기에 보관했어요:</string>
+    <string name="library_rn_30d95fc1f67d25c1" formatted="false">새 문구</string>
+    <string name="library_rn_5d60b606511f3218" formatted="false">memory.md의 최신 64 KB 안에 온전히 들어가는 노트가 없어요.</string>
+    <string name="library_rn_b4a5c448f3def6e1" formatted="false">현재 노트가 없어요.</string>
+    <string name="library_rn_399a6665fdabe90a" formatted="false">기기 없음</string>
+    <string name="library_rn_a677b4931356c7fb" formatted="false">일치하는 폴더가 없어요</string>
+    <string name="library_rn_6cd0eea513018c02" formatted="false">일치하는 메모리 파일이 없습니다</string>
+    <string name="library_rn_6027b0ed63689f5a" formatted="false">\"{query}\"와(과) 일치하는 메모리 항목이 없습니다.</string>
+    <string name="library_rn_6ba5b1de35dad890" formatted="false">아직 메모리 파일이 없어요</string>
+    <string name="library_rn_540a4e91346c1781" formatted="false">아직 노트가 없어요</string>
+    <string name="library_rn_92880fb0ef0889ec" formatted="false">작업 공간 없음</string>
+    <string name="library_rn_4e2499cd51f09baa" formatted="false">“{query}”와 일치하는 워크스페이스 폴더가 없어요.</string>
+    <string name="library_rn_01d5c5f7d2cf1017" formatted="false">아직 작업 공간 폴더가 없어요</string>
+    <string name="library_rn_5421e0c2951c79e1" formatted="false">{botName}이(가) 오프라인이라 노트를 볼 수 없어요.</string>
+    <string name="library_rn_825e89138d612163" formatted="false">노트를 쓰려면 더 최신 버전의 GOAT 서버가 필요해요.</string>
+    <string name="library_rn_1d4aadeb4a77268c" formatted="false">{date} 확인</string>
+    <string name="library_rn_568104f333ea9e15" formatted="false">아티팩트를 여는 중...</string>
+    <string name="library_rn_1d4c0ae44d9cb778" formatted="false">파일 여는 중...</string>
+    <string name="library_rn_78d53cd4d2eb32e1" formatted="false">기기를 연결해 파일을 둘러보세요</string>
+    <string name="library_rn_cffa34c4e597c358" formatted="false">기기를 연결하면 작업 공간 폴더와 기기 메모리를 볼 수 있어요.</string>
+    <string name="library_rn_54f2774b81174152" formatted="false">기기 연결</string>
+    <string name="library_rn_353b08f4363dbb2c" formatted="false">대기 중</string>
+    <string name="library_rn_604c0a3435c69c5a" formatted="false">사람 및 조직</string>
+    <string name="library_rn_8cf699ae75fd8067" formatted="false">고정됨</string>
+    <string name="library_rn_b3d2d4efb06d6ad7" formatted="false">작업 지침</string>
+    <string name="library_rn_bf0f37f53a4e2d62" formatted="false">미리 듣기</string>
+    <string name="library_rn_3d3a532aca0660e7" formatted="false">{machine}에서 연 프로젝트가 여기에 표시돼요.</string>
+    <string name="library_rn_1a6e1eb3c592fd8a" formatted="false">이 연결에서는 호스트 메모리 파일 읽기를 사용할 수 없습니다.</string>
+    <string name="library_rn_eaa6c91a05d95ce7" formatted="false">새로고침</string>
+    <string name="library_rn_fc76edd6a70035d8" formatted="false">메모리 새로고침</string>
+    <string name="library_rn_8ee5d3e6e86f2e60" formatted="false">이 기기에서는 원격 메모리 탐색이 켜져 있지 않아요. 파일 탭에서 작업 공간 폴더를 확인해 보세요.</string>
+    <string name="library_rn_90da6e873fc87564" formatted="false">이후 노트로 대체됨</string>
+    <string name="library_rn_051e5b1f6777ab02" formatted="false">다음으로 대체됨: “{text}”</string>
+    <string name="library_rn_44cd09a6a4a1cba2" formatted="false">{date} 교체됨</string>
+    <string name="library_rn_c8c3795f886c2cc6" formatted="false">대체 대상: “{text}”</string>
+    <string name="library_rn_1c79d42e902ff431" formatted="false">다시 시도</string>
+    <string name="library_rn_40b12a7caab66a34" formatted="false">아티팩트 다시 불러오기</string>
+    <string name="library_rn_5f8c55383576483c" formatted="false">메모리 불러오기 재시도</string>
+    <string name="library_rn_8cca4c13be5d306e" formatted="false">메모리 파일 다시 열기</string>
+    <string name="library_rn_762fcce45b65eea9" formatted="false">저장</string>
+    <string name="library_rn_36f32bd159bdc0d1" formatted="false">QR 코드 스캔</string>
+    <string name="library_rn_c08e133553116463" formatted="false">연결 QR 코드 스캔</string>
+    <string name="library_rn_6808a1aa26da6220" formatted="false">데스크톱의 QR 코드를 스캔하면 휴대폰에서 작업 공간 폴더와 파일을 볼 수 있어요.</string>
+    <string name="library_rn_3cc30b3af2b72eb4" formatted="false">메모리 검색</string>
+    <string name="library_rn_165511761be2855c" formatted="false">프로젝트 검색</string>
+    <string name="library_rn_15d8ad64ebd578a1" formatted="false">공유</string>
+    <string name="library_rn_d295e8ca21981897" formatted="false">대체된 노트 보기 ({count})</string>
+    <string name="library_rn_0c60bd8e25a338fd" formatted="false">사이트</string>
+    <string name="library_rn_27dcae60ba950bd2" formatted="false">경로</string>
+    <string name="library_rn_754384019b640542" formatted="false">출처: {source}</string>
+    <string name="library_rn_2fd1dc283ba77f03" formatted="false">동기화 켜짐</string>
+    <string name="library_rn_fae3639874428042" formatted="false">할 일</string>
+    <string name="library_rn_6800803bb0021e8d" formatted="false">아티팩트가 변경되었습니다. 새로고침한 후 다시 시도하세요.</string>
+    <string name="library_rn_d1cce44e292a8a7b" formatted="false">이 봇</string>
+    <string name="library_rn_20312708ce064b93" formatted="false">이 메모리 파일은 비어 있습니다.</string>
+    <string name="library_rn_6d9bf91f0d4b7ba3" formatted="false">스레드</string>
+    <string name="library_rn_fe8ed6127f1d8a28" formatted="false">다시 시도</string>
+    <string name="library_rn_bfc0605cc5744282" formatted="false">버전 {version} · {change} · {date}</string>
+    <string name="library_rn_e5181944df63a9e9" formatted="false">연결 대기 중…</string>
+    <string name="library_rn_b2627dccdc8786b7" formatted="false">업무 및 프로젝트</string>
+    <string name="library_rn_3124a91ed1ef6f7e" formatted="false">충돌 {count}개</string>
+    <string name="library_rn_179ef651bab441c9" formatted="false">파일 {count}개</string>
+    <string name="library_rn_04b4bb600ed315d4" formatted="false">메모리 파일 {count}개</string>
+    <string name="library_rn_40e550b2e0295749" formatted="false">작성하는 동안 “{text}”이(가) 바뀌었어요. 새 문구:</string>
+    <string name="library_rn_817047065121ef0c" formatted="false">아티팩트</string>
+    <string name="library_rn_a050f678e33cd9b5" formatted="false">아티팩트는 내 머신에 저장돼요</string>
+    <string name="library_rn_a06bcf36fb37b91d" formatted="false">아티팩트 검색</string>
+    <string name="library_rn_b10e0ade06466967" formatted="false">제목으로 아티팩트 필터링</string>
+    <string name="library_rn_e3fcb9e22b8fd16d" formatted="false">이 머신에서는 아티팩트를 볼 수 없어요.</string>
+    <string name="library_rn_e64bb3c15cedadda" formatted="false">머신을 페어링하면 에이전트가 저장한 페이지, 다이어그램, 보고서를 읽을 수 있어요.</string>
+</resources>

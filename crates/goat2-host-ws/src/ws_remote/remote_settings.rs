@@ -1017,7 +1017,7 @@ pub(crate) async fn execute_peer_settings_frame(
                 value.mcp_server = value
                     .mcp_server
                     .take()
-                    .map(|cfg| filter.sanitize_mcp_config(cfg));
+                    .map(|cfg| Box::new(filter.sanitize_mcp_config(*cfg)));
                 let mut value_json = serde_json::to_value(value)
                     .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
                 crate::control::redact_host_value(host, &mut value_json);

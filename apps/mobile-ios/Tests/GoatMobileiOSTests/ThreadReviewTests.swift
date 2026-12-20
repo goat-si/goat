@@ -459,7 +459,7 @@ final class ThreadReviewTests: XCTestCase {
             .deletingLastPathComponent() // GoatMobileiOSTests
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // apps/mobile-ios
-            .appendingPathComponent("Sources/Features/Review", isDirectory: true)
+            .appendingPathComponent("Sources/Features/DevTools/Diff", isDirectory: true)
 
         let forbidden = [
             "Diff Viewer",
@@ -506,13 +506,12 @@ final class ThreadReviewTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/Features/Review/ThreadReviewScreen.swift")
+            .appendingPathComponent("Sources/Features/DevTools/Diff/ThreadReviewScreen.swift")
         let source = try String(contentsOf: screenURL, encoding: .utf8)
         XCTAssertFalse(source.contains("compactChangedFilesPresented"))
-        XCTAssertFalse(source.contains("openURL"))
     }
 
-    func testReviewViewPRQuickActionRoutesInAppWhenRegisteredAndHidesUntilThen() async throws {
+    func testReviewViewPRQuickActionRoutesInAppWhenRegisteredAndFallsBackExternally() async throws {
         let client = PreviewGoatCoreClient()
         let status = ThreadGitStatusSnapshot(
             isRepo: true,
@@ -543,7 +542,7 @@ final class ThreadReviewTests: XCTestCase {
         )
         await vm.load()
         XCTAssertEqual(vm.quickGitAction.kind, .openPR)
-        XCTAssertFalse(vm.showsQuickGitAction(canOpenPullRequest: false))
+        XCTAssertTrue(vm.showsQuickGitAction(canOpenPullRequest: false))
         XCTAssertTrue(vm.showsQuickGitAction(canOpenPullRequest: true))
 
         let expectedRoute = GoatRoute.pullRequest(
@@ -555,11 +554,13 @@ final class ThreadReviewTests: XCTestCase {
             threadId: sampleThread.threadId,
             navigationUrl: "https://github.com/goat-si/goat/pull/42"
         )
+        var openedExternally: [URL] = []
         let unregisteredNav = GoatNavigator(registry: GoatDestinationRegistry())
-        await vm.runQuickGitAction(navigator: unregisteredNav)
+        await vm.runQuickGitAction(navigator: unregisteredNav, openExternalURL: { openedExternally.append($0) })
         XCTAssertTrue(unregisteredNav.path.isEmpty)
+        XCTAssertEqual(openedExternally.map(\.absoluteString), ["https://github.com/goat-si/goat/pull/42"])
 
-        // Register real S12 pull request routes so `navigator.canOpen(.pullRequest)` is true.
+        openedExternally.removeAll()
         let registry = GoatDestinationRegistry()
         let coordinator = PullRequestCoordinatorStore(
             client: client,
@@ -572,27 +573,8 @@ final class ThreadReviewTests: XCTestCase {
         let registeredNav = GoatNavigator(registry: registry)
         XCTAssertTrue(registeredNav.canOpen(.pullRequest))
         XCTAssertTrue(ThreadGitPullRequestRouting.canOpen(route: vm.openPullRequestRoute, navigator: registeredNav))
-        await vm.runQuickGitAction(navigator: registeredNav)
+        await vm.runQuickGitAction(navigator: registeredNav, openExternalURL: { openedExternally.append($0) })
         XCTAssertEqual(registeredNav.path.last, expectedRoute)
-
-        // Unparseable PR URL hides View PR even when `.pullRequest` is registered.
-        let unparseable = ThreadGitStatusSnapshot(
-            isRepo: true,
-            refName: "feat/ship",
-            isDefaultRef: false,
-            hasPrimaryRemote: true,
-            hasUpstream: true,
-            pr: ThreadGitPullRequestInfo(
-                number: 42,
-                state: "open",
-                url: "https://example.com/not-a-pr",
-                repository: "goat-si/goat"
-            ),
-            projectId: "proj-goat"
-        )
-        client.configurePreviewGitStatus(unparseable, for: sampleThread.threadId)
-        await vm.refresh()
-        XCTAssertNil(vm.openPullRequestRoute)
-        XCTAssertFalse(vm.showsQuickGitAction(canOpenPullRequest: true))
+        XCTAssertTrue(openedExternally.isEmpty)
     }
 }

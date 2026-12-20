@@ -120,9 +120,22 @@ try {
 		$candidate = Join-Path (Split-Path (Split-Path $git.Source)) 'bin\bash.exe'
 		if (Test-Path $candidate) { $bash = $candidate }
 	}
+	# Provision an ephemeral Ed25519 signing key in $work so build.sh signs scratch SHA256SUMS.
+	$signKey = (Join-Path $work 'sign-key.pem') -replace '\\', '/'
+	& $bash -c 'set -eu; if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq "^OpenSSL ([3-9]|[1-9][0-9])\."; then openssl genpkey -algorithm Ed25519 -out "$1" 2>/dev/null; else python3 -I - "$1" <<PY
+import pathlib, sys
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+key = Ed25519PrivateKey.generate()
+pathlib.Path(sys.argv[1]).write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+PY
+fi' _ $signKey
+	if ($LASTEXITCODE -ne 0) { Fail 'generating scratch Ed25519 signing key' }
+	$env:GOAT2_PEN_SIGNING_KEY_FILE = $signKey
 	& $bash (Join-Path $here 'scripts/build.sh').Replace('\', '/') 0.0.0-check $relay $relay2 | Out-Null
 	if ($LASTEXITCODE -ne 0) { Fail 'build.sh' }
 	Remove-Item Env:GOAT2_PEN_PUBLIC
+	Remove-Item Env:GOAT2_PEN_SIGNING_KEY_FILE -ErrorAction SilentlyContinue
 	$relayProcs += Start-Relay $port $public
 	$relayProcs += Start-Relay $port2 ''
 
@@ -196,7 +209,7 @@ try {
 		}
 	}
 	foreach ($p in $relayProcs) { if (-not $p.HasExited) { $p.Kill(); $p.WaitForExit() } }
-	foreach ($v in @('GOAT2_PEN_HOME', 'GOAT2_PEN_INSTALL_DIR', 'GOAT2_PEN_HOSTKEYS', 'GOAT2_PEN_SSH_DIR')) { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
+	foreach ($v in @('GOAT2_PEN_HOME', 'GOAT2_PEN_INSTALL_DIR', 'GOAT2_PEN_HOSTKEYS', 'GOAT2_PEN_SSH_DIR', 'GOAT2_PEN_SIGNING_KEY_FILE')) { Remove-Item "Env:$v" -ErrorAction SilentlyContinue }
 	$env:TMP = $savedTemp.TMP
 	$env:TEMP = $savedTemp.TEMP
 	$locked = Join-Path $work 'f\tmp'

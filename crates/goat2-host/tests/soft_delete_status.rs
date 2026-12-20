@@ -69,6 +69,7 @@ async fn host_status(host: &Host) -> Value {
 async fn delete_keeps_receipt(host: &Host, key: &str) -> bool {
     let id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

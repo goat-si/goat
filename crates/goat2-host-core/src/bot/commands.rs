@@ -613,7 +613,7 @@ pub(crate) async fn list_bot_notes(host: &Host, bot_id: &BotId) -> CommandReply 
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
-        notes: Some(listed),
+        notes: Some(Box::new(listed)),
         ..Default::default()
     })
 }
@@ -663,7 +663,7 @@ pub(crate) async fn write_bot_notes(
         .map_err(|e| command_error(Reason::Internal, e.to_string()))?;
     Ok(CommandValue {
         bot_id: Some(bot_id.clone()),
-        notes: Some(listed),
+        notes: Some(Box::new(listed)),
         ..Default::default()
     })
 }

@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="library_bot_856d81a3f9f6c0b3" formatted="false">搜索 {botName} 的文件</string>
+    <string name="library_bot_93330cfae2214487" formatted="false">{botName} 离线时文件暂不可用。</string>
+    <string name="library_bot_caa31a94426870eb" formatted="false">{botName} 保存的文件会显示在这里。</string>
+    <string name="library_bot_2ace85ed1f3c5564" formatted="false">此计算机上所有机器人保存的文件。它们不会按机器人分开。</string>
+    <string name="library_bot_3603184704a873fc" formatted="false">正在加载文件…</string>
+    <string name="library_bot_65e18832d84eaf2e" formatted="false">还没有文件</string>
+    <string name="library_bot_67e51fb7f3d0c0c0" formatted="false">搜索文件</string>
+    <string name="library_bot_d63a41f641d4916c" formatted="false">还没有此类文件。</string>
+    <string name="library_bot_36ad9d62111a41c8" formatted="false">没有与“{query}”匹配的文件。</string>
+    <string name="library_bot_c56079978820c7bc" formatted="false">仅显示最新的 {count} 个文件。较早的文件未列出。</string>
+    <string name="library_bot_30dd0bc6543823e5" formatted="false">显示更多 ({count})</string>
+    <string name="library_bot_33816562fde5450a" formatted="false">正在打开…</string>
+    <string name="library_bot_0617dbb685a5e2ed" formatted="false">无法打开共享面板。请重试。</string>
+    <string name="library_bot_5717fb8ba7e64068" formatted="false">今天</string>
+    <string name="library_bot_8a6702269eab1eef" formatted="false">本周</string>
+    <string name="library_bot_610ae494b3c2c90d" formatted="false">更早</string>
+    <string name="library_bot_613f8257a433cec4" formatted="false">媒体</string>
+    <string name="library_bot_b1687c7b2b91e569" formatted="false">打开 {name}</string>
+    <string name="library_bot_86d287aa1993a091" formatted="false">关闭</string>
+    <string name="library_bot_db6b3b2fddbb9c08" formatted="false">图片不可用</string>
+</resources>

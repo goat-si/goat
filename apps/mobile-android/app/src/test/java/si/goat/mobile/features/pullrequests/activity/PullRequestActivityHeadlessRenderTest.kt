@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.activity
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -26,25 +27,38 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.MainActivity
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.ChangeRequestTerminology
-import si.goat.mobile.features.pullrequests.data.PullRequestActivity
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestEnvironment
-import si.goat.mobile.features.pullrequests.data.PullRequestPermissions
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideResult
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewGuideRun
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.app.MainActivity
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.features.prs.data.ChangeRequestTerminology
+import si.goat.mobile.features.prs.data.PullRequestActivity
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestEnvironment
+import si.goat.mobile.features.prs.data.PullRequestPermissions
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideResult
+import si.goat.mobile.features.prs.data.PullRequestReviewGuideRun
+import si.goat.mobile.features.prs.data.PullRequestTarget
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
-import si.goat.mobile.ui.theme.GoatTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatTheme
+import si.goat.mobile.features.prs.activity.ActivityFilterKind
+import si.goat.mobile.features.prs.activity.DEFAULT_ACTIVITY_FILTER
+import si.goat.mobile.features.prs.activity.GuideDiffRow
+import si.goat.mobile.features.prs.activity.PullRequestActivityTabContent
+import si.goat.mobile.features.prs.activity.PullRequestActivityUiState
+import si.goat.mobile.features.prs.activity.PullRequestDiscussionScreenContent
+import si.goat.mobile.features.prs.activity.PullRequestDiscussionUiState
+import si.goat.mobile.features.prs.activity.PullRequestGuideStopContent
+import si.goat.mobile.features.prs.activity.PullRequestGuideStopDiffState
+import si.goat.mobile.features.prs.activity.PullRequestGuideTabContent
+import si.goat.mobile.features.prs.activity.PullRequestGuideUiState
+import si.goat.mobile.features.prs.activity.TimelineRowItem
+import si.goat.mobile.features.prs.activity.buildTimelineRows
+import si.goat.mobile.features.prs.activity.parseUnifiedPatchFiles
 
 /**
  * Headless Light/Dark Robolectric renders for every screen and state in the A7 activity slice.
@@ -57,8 +71,8 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Config(sdk = [34], qualifiers = "w411dp-h891dp-xxhdpi")
 class PullRequestActivityHeadlessRenderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     private fun idle(animated: Boolean = false) {
         val looper = shadowOf(Looper.getMainLooper())
@@ -90,9 +104,9 @@ class PullRequestActivityHeadlessRenderTest {
     )
 
     private fun loadFixtures(): Fixtures = runBlocking {
-        val preview = PreviewGoatCoreClient()
+        val preview = previewClientWithOfflineMachine()
         val envs = (preview.loadPullRequestEnvironments() as CoreValueResult.Success).value
-        val office = envs.first { it.id == "env-office" }
+        val office = envs.first { it.id == "host-mac-lan" }
         val detail = (preview.loadPullRequestDetail(target6537.ref) as CoreValueResult.Success).value
         val activity = (preview.loadPullRequestActivity(target6537.ref) as CoreValueResult.Success).value
         val guide = (preview.loadPullRequestReviewGuide(target6537.ref) as CoreValueResult.Success).value

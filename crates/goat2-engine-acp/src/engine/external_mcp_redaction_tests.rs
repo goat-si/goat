@@ -61,6 +61,7 @@ fn launch_for_propagates_safe_skill_env_and_drops_secrets() {
     let mut spec = SessionSpec::new(
         ThreadId::new("th-acp-skills"),
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: goat2_contracts::ProviderInstanceId::new("antigravity"),
             model_selection: goat2_contracts::ModelSelection {

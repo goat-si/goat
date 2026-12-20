@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use goat2_contracts::{
     BoardChannel, BoardDeliveryReceipt, BoardDeliveryState, BoardEvent, BoardEventId,
-    BoardMemberId, BoardMembership, BoardSystemChange, BoardWaiterId, BoardWaiterView, ThreadId,
+    BoardEventKind, BoardMemberId, BoardMembership, BoardMembershipOrigin, BoardPrincipal,
+    BoardSystemChange, BoardWaiterId, BoardWaiterView, ThreadId,
 };
 
 /// Number of recent events held in memory for reads.
@@ -23,6 +24,9 @@ pub struct EventIndex {
     /// build wrote: false, so old data never gains a steer.
     #[serde(default)]
     pub fast_path: bool,
+    /// Delivery priority only. Never escalates an event to the owner or overrides a mute.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub direct_owner_update: bool,
     pub receipts: HashMap<BoardMemberId, BoardDeliveryReceipt>,
     /// The person resolved this event (shown to clients as the owner membership's resolved receipt).
     /// Never part of [Self::receipts]: deliveries, pending work and wait graphs ignore it.
@@ -177,12 +181,23 @@ impl BoardState {
                 BoardSystemChange::Tombstoned => self.tombstoned = true,
             }
         }
+        // Freeze the authenticated sender at commit time. The outbox and recovery can run
+        // long after the event text has left the recent cache.
+        let direct_owner_update = !event.broadcast
+            && !event.to.is_empty()
+            && matches!(
+                event.kind,
+                BoardEventKind::Instruction | BoardEventKind::Answer
+            )
+            && matches!(&event.author, BoardPrincipal::Member { member_id }
+                if self.members.get(member_id).is_some_and(|m| m.origin == BoardMembershipOrigin::Owner));
         self.events
             .entry(event.event_id.clone())
             .or_insert_with(|| EventIndex {
                 seq: event.seq,
                 urgent: event.urgent,
                 fast_path: crate::wake::fast_path(&event),
+                direct_owner_update,
                 receipts: HashMap::new(),
                 person_resolved: None,
             });

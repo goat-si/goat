@@ -19,10 +19,14 @@ pub mod data_dir;
 pub mod durable_fs;
 pub mod exec_concurrency;
 pub mod fleet_routing;
+pub mod genui_sanitize;
 pub mod heap;
 pub mod http_guard;
 pub mod idle_reclaim;
 pub mod keep_awake;
+pub mod keychain_write;
+#[cfg(test)]
+mod keychain_write_tests;
 pub mod lan_switch;
 // The lightweight background model catalog and the Auto ranker Dreaming and text generation share.
 pub mod lightweight_model;
@@ -58,6 +62,9 @@ pub mod staging;
 pub mod stall;
 pub mod startup;
 pub mod stranded_queue;
+pub mod stream_retry_recovery;
+#[cfg(test)]
+mod stream_retry_recovery_tests;
 pub mod swap_exchange;
 pub mod thermal;
 pub mod title_messages;
@@ -66,3 +73,5 @@ pub mod util;
 pub mod wait_probe;
 #[cfg(test)]
 mod wait_probe_tests;
+pub mod win_handle_list;
+pub mod wsl;

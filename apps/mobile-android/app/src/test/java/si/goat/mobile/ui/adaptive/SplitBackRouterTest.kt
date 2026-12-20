@@ -15,6 +15,7 @@ import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
 import si.goat.mobile.navigation.GoatRoutePresentation
+import si.goat.mobile.features.adaptive.SplitBackRouter
 
 /** Pass-4 N5-111: in the split a sheet follows the predictive back gesture, as in the phone shell (GoatBackRouter). */
 @RunWith(RobolectricTestRunner::class)
@@ -25,6 +26,21 @@ class SplitBackRouterTest {
             override val lifecycle = LifecycleRegistry.createUnsafe(this)
         }
         return SplitBackRouter(navigator, owner.lifecycle, { false }, {})
+    }
+
+    @Test
+    fun aGuardedCardSurvivesBackUntilItsOwnerAllowsRemoval() {
+        val registry = GoatDestinationRegistry().apply { register(GoatRouteName.Settings) {} }
+        val navigator = GoatNavigator(GoatNavigationState(), registry)
+        navigator.navigate(GoatRoute.Settings)
+        val router = router(navigator)
+        val key = navigator.stack.single().key
+        navigator.beforeRemoveGuards[key] = { true }
+        router.handleOnBackPressed()
+        assertEquals(key, navigator.stack.single().key)
+        navigator.beforeRemoveGuards.remove(key)
+        router.handleOnBackPressed()
+        assertTrue(navigator.stack.isEmpty())
     }
 
     @Test

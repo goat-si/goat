@@ -16,12 +16,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffSide
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDiffSide
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.sheets.FileReviewDraftPersistence
+import si.goat.mobile.features.prs.sheets.PullRequestReviewDraftHolder
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -51,7 +53,7 @@ class PullRequestReviewDraftPersistenceTest {
 
     @Test
     fun roundTripsAllPositionsAndOptionalFieldsAtomically() {
-        val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537, host = "github.com")
+        val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537, host = "github.com")
         val key = PullRequestReviewDraftStore.key(target)
         val comments = listOf(
             PendingReviewComment(
@@ -117,7 +119,7 @@ class PullRequestReviewDraftPersistenceTest {
         assertSame(first, second)
         assertTrue(first.state.value.ready)
 
-        val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+        val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
         first.update(target) { it.copy(summary = "Persisted across restart") }
         assertTrue(first.flush())
         assertTrue(targetFile.exists())

@@ -227,8 +227,9 @@ pub trait SshTransport: Send + Sync + 'static {
     }
 }
 
-/// Production [`SshTransport`] backed by OpenSSH `ssh` and `scp` in strict `BatchMode=yes`, never through a shared
-/// connection (`ControlMaster=no`, `ControlPath=none`), so every run checks the host key itself.
+/// Production [`SshTransport`] backed by OpenSSH `ssh` and `scp` in strict `BatchMode=yes` by
+/// default (or opt-in `SSH_ASKPASS` / `-sk` hardware-key mode), never through a shared connection
+/// (`ControlMaster=no`, `ControlPath=none`), so every run checks the host key itself.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessSshTransport {
     /// Extra arguments (`-o key=value` pairs) placed before the destination.
@@ -237,35 +238,53 @@ pub struct ProcessSshTransport {
     pub client: super::host_key::OpenSshClient,
     /// The home whose GOAT files are secured before each start ([super::pin::secure_all]); None: the person's.
     pub home: Option<std::path::PathBuf>,
+    /// Authentication prompt policy (defaults to strict [`super::host_key::SshAuthMode::BatchOnly`]).
+    pub auth_mode: super::host_key::SshAuthMode,
 }
 
 impl ProcessSshTransport {
-    /// The ssh arguments of [SshTransport::exec]: batch, keys only, strict host keys, never a shared connection,
-    /// then the extra options and the destination.
+    /// The ssh arguments of [SshTransport::exec]: keys only, strict host keys, never a shared
+    /// connection, then the extra options and the destination.
     pub fn exec_args(&self, host: &str, remote_cmd: &str) -> Vec<String> {
-        let mut args: Vec<String> = [
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ServerAliveInterval=15",
-            "-o",
-            "ServerAliveCountMax=2",
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "ControlPath=none",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+        let mut args: Vec<String> = Vec::with_capacity(24 + self.extra.len());
+        match &self.auth_mode {
+            super::host_key::SshAuthMode::BatchOnly => {
+                args.extend(["-o".to_owned(), "BatchMode=yes".to_owned()]);
+            }
+            super::host_key::SshAuthMode::Askpass(cfg) => {
+                args.extend([
+                    "-o".to_owned(),
+                    "BatchMode=no".to_owned(),
+                    "-o".to_owned(),
+                    "NumberOfPasswordPrompts=0".to_owned(),
+                ]);
+                if let Some(sk_opt) = cfg.security_key_provider_option() {
+                    args.extend(["-o".to_owned(), sk_opt]);
+                }
+            }
+        }
+        args.extend(
+            [
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "ServerAliveInterval=15",
+                "-o",
+                "ServerAliveCountMax=2",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+            ]
+            .into_iter()
+            .map(str::to_owned),
+        );
         args.extend(self.extra.iter().cloned());
         args.extend(["--".to_owned(), host.to_owned(), remote_cmd.to_owned()]);
         args
@@ -273,26 +292,41 @@ impl ProcessSshTransport {
 
     /// The scp arguments of [SshTransport::upload_file], with the same floor and extra options.
     pub fn scp_args(&self, local_path: &Path, scp_target: &str) -> Vec<std::ffi::OsString> {
-        let mut args: Vec<std::ffi::OsString> = [
-            "-B",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "StrictHostKeyChecking=yes",
-            "-o",
-            "PasswordAuthentication=no",
-            "-o",
-            "KbdInteractiveAuthentication=no",
-            "-o",
-            "ConnectTimeout=10",
-            "-o",
-            "ControlMaster=no",
-            "-o",
-            "ControlPath=none",
-        ]
-        .into_iter()
-        .map(std::ffi::OsString::from)
-        .collect();
+        let mut args: Vec<std::ffi::OsString> = Vec::with_capacity(24 + self.extra.len());
+        match &self.auth_mode {
+            super::host_key::SshAuthMode::BatchOnly => {
+                args.extend(["-B", "-o", "BatchMode=yes"].into_iter().map(Into::into));
+            }
+            super::host_key::SshAuthMode::Askpass(cfg) => {
+                args.extend(
+                    ["-o", "BatchMode=no", "-o", "NumberOfPasswordPrompts=0"]
+                        .into_iter()
+                        .map(Into::into),
+                );
+                if let Some(sk_opt) = cfg.security_key_provider_option() {
+                    args.push("-o".into());
+                    args.push(sk_opt.into());
+                }
+            }
+        }
+        args.extend(
+            [
+                "-o",
+                "StrictHostKeyChecking=yes",
+                "-o",
+                "PasswordAuthentication=no",
+                "-o",
+                "KbdInteractiveAuthentication=no",
+                "-o",
+                "ConnectTimeout=10",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+            ]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+        );
         args.extend(self.extra.iter().map(std::ffi::OsString::from));
         args.push("--".into());
         args.push(local_path.into());
@@ -310,6 +344,7 @@ impl SshTransport for ProcessSshTransport {
             extra,
             client: self.client.clone(),
             home: self.home.clone(),
+            auth_mode: self.auth_mode.clone(),
         }))
     }
 
@@ -321,9 +356,11 @@ impl SshTransport for ProcessSshTransport {
     ) -> Result<SshExecOutput, SshTransportError> {
         super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let exec_args = self.exec_args(host, remote_cmd);
         let mut cmd = Command::new(self.client.program("ssh")?);
         cmd.no_console_window();
-        cmd.args(self.exec_args(host, remote_cmd))
+        super::host_key::apply_auth_env(&mut cmd, &self.auth_mode, &exec_args);
+        cmd.args(&exec_args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -365,9 +402,15 @@ impl SshTransport for ProcessSshTransport {
         let scp_target = format_scp_target(host, remote_path);
         super::pin::secure_all_in(self.home.as_deref()).map_err(SshTransportError::Io)?;
         use goat2_engine_api::spawn_guard::NoConsoleWindow;
+        let scp_args = self.scp_args(local_path, &scp_target);
+        let scp_args_text: Vec<String> = scp_args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
         let mut cmd = Command::new(self.client.program("scp")?);
         cmd.no_console_window();
-        cmd.args(self.scp_args(local_path, &scp_target))
+        super::host_key::apply_auth_env(&mut cmd, &self.auth_mode, &scp_args_text);
+        cmd.args(&scp_args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

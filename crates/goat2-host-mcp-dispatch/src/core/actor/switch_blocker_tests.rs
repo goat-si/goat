@@ -130,6 +130,7 @@ async fn rapid_same_instance_switch_race_preserves_latest_model_selection() {
 
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -295,6 +296,7 @@ async fn non_engine_runless_request_refuses_switch_without_interrupting_active_r
 
     let thread_id = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -460,6 +462,7 @@ async fn goal_control_clears_pending_state_on_cancel_switch_and_allows_held_cold
         let title = title.to_owned();
         async move {
             host.command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,

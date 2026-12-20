@@ -28,6 +28,7 @@ fn concurrent_appends_keep_the_cached_fold_in_seq_order() {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -258,6 +259,7 @@ fn read_after_and_read_after_bounded_preserve_order_and_stop_early() {
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {
@@ -389,6 +391,7 @@ fn a_writer_that_panicked_under_the_thread_write_lock_does_not_block_later_write
                 parent: None,
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: None,
                     provider_instance_id: "codex".into(),
                     model_selection: ModelSelection {

@@ -17,19 +17,19 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestEditField
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.sheets.PullRequestEditScreen
-import si.goat.mobile.features.pullrequests.sheets.PullRequestInlineCommentArgs
-import si.goat.mobile.features.pullrequests.sheets.PullRequestInlineCommentScreen
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestEditField
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.sheets.PullRequestEditScreen
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentArgs
+import si.goat.mobile.features.prs.sheets.PullRequestInlineCommentScreen
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.LocalGoatNavigator
-import si.goat.mobile.ui.theme.GoatNativeTheme
+import si.goat.mobile.designsystem.theme.GoatNativeTheme
 
 /**
  * Text typed in the edit and inline comment sheets survives activity recreation (review fix-check). The app keeps
@@ -41,7 +41,7 @@ import si.goat.mobile.ui.theme.GoatNativeTheme
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PullRequestSheetRecreationTest {
     private val ui = ComposeWindowDriver()
-    private val target = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
+    private val target = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
 
     private fun removeWindows() {
         val globalClass = Class.forName("android.view.WindowManagerGlobal")

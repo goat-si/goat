@@ -308,8 +308,8 @@ mod tests {
     use super::*;
     use crate::serve::acme::testdata::{GO_CACHE_FILE, HOST, fixture_blocks, utc};
 
-    fn provider() -> CryptoProvider {
-        rustls::crypto::ring::default_provider()
+    fn provider() -> Arc<CryptoProvider> {
+        crate::serve::tls::provider()
     }
 
     #[test]

@@ -48,6 +48,7 @@ async fn memory_v2_resumed_session_preserves_frozen_l1_hash_and_dedup_across_res
 
     let tid = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

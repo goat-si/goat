@@ -1,9 +1,14 @@
 //! Edit reservation, edit-before-send, cancel, manual retry, and failed-entry replacement
 //! mutations for [`OutboxDeliveryEngine`].
 
+use std::collections::BTreeSet;
+
+use crate::composer::rebase_ios_container_attachment_path;
 use crate::contracts::CoreContractError;
 use crate::outbox_delivery::engine::OutboxDeliveryEngine;
-use crate::outbox_delivery::types::{OutboxChange, OutboxEntry, validate_payload_and_attachments};
+use crate::outbox_delivery::types::{
+    OutboxChange, OutboxEntry, OutboxWaitReason, validate_payload_and_attachments,
+};
 use crate::outbox_delivery::{OutboxDeliveryError, OutboxEntryStatus};
 
 impl OutboxDeliveryEngine {
@@ -130,6 +135,7 @@ impl OutboxDeliveryEngine {
         }
         entry.payload_json = new_payload_json;
         entry.attachment_paths = new_attachment_paths;
+        prune_removed_attachment_metadata(entry);
         entry.is_editing = false;
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
@@ -210,6 +216,7 @@ impl OutboxDeliveryEngine {
         }
         entry.payload_json = new_payload_json;
         entry.attachment_paths = new_attachment_paths;
+        prune_removed_attachment_metadata(entry);
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
@@ -256,9 +263,11 @@ impl OutboxDeliveryEngine {
                 })?;
         entry.status = OutboxEntryStatus::Queued;
         entry.attempt_count = 0;
+        entry.upload_attempt_count = 0;
         entry.is_editing = false;
         entry.next_retry_at_ms = None;
         entry.last_error = None;
+        entry.wait_reason = None;
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
@@ -345,12 +354,206 @@ impl OutboxDeliveryEngine {
         entry.status = OutboxEntryStatus::Queued;
         entry.attempt_count = 0;
         entry.lifetime_attempts = 0;
+        entry.upload_attempt_count = 0;
+        entry.lifetime_upload_attempts = 0;
         entry.is_editing = false;
         entry.next_retry_at_ms = None;
         entry.last_error = None;
+        entry.wait_reason = None;
+        entry.failed_attachment_paths.clear();
+        entry.uploaded_attachments.clear();
         entry.updated_at_ms = now_ms;
         let snapshot = entry.clone();
         self.push_updated(snapshot.clone());
         Ok(snapshot)
+    }
+
+    /// Rebase iOS container-UUID paths across all active outbox entries' `attachment_paths`,
+    /// `failed_attachment_paths`, `uploaded_attachments`, and serialized `payload_json`
+    /// `attachments[].filePath` fields after an app container relaunch.
+    pub fn rebase_attachment_paths(
+        &mut self,
+        current_documents_uri: &str,
+        now_ms: u64,
+    ) -> Result<u32, OutboxDeliveryError> {
+        struct RebasePlan {
+            entry_id: String,
+            attachment_paths: Vec<String>,
+            failed_attachment_paths: Vec<String>,
+            uploaded_paths: Vec<String>,
+            payload_json: Option<String>,
+        }
+
+        let mut plans: Vec<RebasePlan> = Vec::new();
+
+        for (entry_id, entry) in &self.entries {
+            if entry.attachment_paths.is_empty()
+                && entry.failed_attachment_paths.is_empty()
+                && entry.uploaded_attachments.is_empty()
+            {
+                continue;
+            }
+            let mut changed = false;
+
+            let mut next_paths = Vec::with_capacity(entry.attachment_paths.len());
+            for path in &entry.attachment_paths {
+                let rebased = rebase_ios_container_attachment_path(path, current_documents_uri)
+                    .map_err(|err| {
+                        OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+                            field: "current_documents_uri".into(),
+                            reason: err.to_string(),
+                        })
+                    })?;
+                if rebased != *path {
+                    changed = true;
+                }
+                next_paths.push(rebased);
+            }
+
+            let mut next_failed = Vec::with_capacity(entry.failed_attachment_paths.len());
+            for path in &entry.failed_attachment_paths {
+                let rebased = rebase_ios_container_attachment_path(path, current_documents_uri)
+                    .map_err(|err| {
+                        OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+                            field: "current_documents_uri".into(),
+                            reason: err.to_string(),
+                        })
+                    })?;
+                if rebased != *path {
+                    changed = true;
+                }
+                next_failed.push(rebased);
+            }
+
+            let mut next_uploaded_paths = Vec::with_capacity(entry.uploaded_attachments.len());
+            for uploaded in &entry.uploaded_attachments {
+                let rebased = rebase_ios_container_attachment_path(
+                    &uploaded.local_path,
+                    current_documents_uri,
+                )
+                .map_err(|err| {
+                    OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+                        field: "current_documents_uri".into(),
+                        reason: err.to_string(),
+                    })
+                })?;
+                if rebased != uploaded.local_path {
+                    changed = true;
+                }
+                next_uploaded_paths.push(rebased);
+            }
+
+            let next_payload_json =
+                rebase_payload_json_attachment_paths(&entry.payload_json, current_documents_uri)?;
+            if next_payload_json.is_some() {
+                changed = true;
+            }
+
+            if changed {
+                plans.push(RebasePlan {
+                    entry_id: entry_id.clone(),
+                    attachment_paths: next_paths,
+                    failed_attachment_paths: next_failed,
+                    uploaded_paths: next_uploaded_paths,
+                    payload_json: next_payload_json,
+                });
+            }
+        }
+
+        let mut updated_count = 0u32;
+        for plan in plans {
+            if let Some(entry) = self.entries.get_mut(&plan.entry_id) {
+                entry.attachment_paths = plan.attachment_paths;
+                entry.failed_attachment_paths = plan.failed_attachment_paths;
+                for (uploaded, rebased_path) in entry
+                    .uploaded_attachments
+                    .iter_mut()
+                    .zip(plan.uploaded_paths)
+                {
+                    uploaded.local_path = rebased_path;
+                }
+                if let Some(payload) = plan.payload_json {
+                    entry.payload_json = payload;
+                }
+                entry.updated_at_ms = now_ms;
+                let snapshot = entry.clone();
+                self.push_updated(snapshot);
+                updated_count = updated_count.saturating_add(1);
+            }
+        }
+        Ok(updated_count)
+    }
+}
+
+fn rebase_payload_json_attachment_paths(
+    payload_json: &str,
+    current_documents_uri: &str,
+) -> Result<Option<String>, OutboxDeliveryError> {
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(payload_json) else {
+        return Ok(None);
+    };
+    let Some(attachments) = value
+        .as_object_mut()
+        .and_then(|obj| obj.get_mut("attachments"))
+        .and_then(|v| v.as_array_mut())
+    else {
+        return Ok(None);
+    };
+    let mut payload_changed = false;
+    for item in attachments.iter_mut() {
+        if let Some(obj) = item.as_object_mut()
+            && let Some(path) = obj.get("filePath").and_then(|v| v.as_str())
+        {
+            let rebased = rebase_ios_container_attachment_path(path, current_documents_uri)
+                .map_err(|err| {
+                    OutboxDeliveryError::Contract(CoreContractError::InvalidInput {
+                        field: "current_documents_uri".into(),
+                        reason: err.to_string(),
+                    })
+                })?;
+            if rebased != path {
+                obj.insert("filePath".into(), serde_json::Value::String(rebased));
+                payload_changed = true;
+            }
+        }
+    }
+    if !payload_changed {
+        return Ok(None);
+    }
+    serde_json::to_string(&value).map(Some).map_err(|err| {
+        OutboxDeliveryError::Contract(CoreContractError::InvalidJson {
+            context: "outbox.rebase.payload_json".into(),
+            reason: err.to_string(),
+        })
+    })
+}
+
+fn prune_removed_attachment_metadata(entry: &mut OutboxEntry) {
+    let current: BTreeSet<&str> = entry.attachment_paths.iter().map(String::as_str).collect();
+    entry
+        .failed_attachment_paths
+        .retain(|path| current.contains(path.as_str()));
+    entry
+        .uploaded_attachments
+        .retain(|item| current.contains(item.local_path.as_str()));
+    if entry.failed_attachment_paths.is_empty()
+        && matches!(
+            entry.wait_reason,
+            Some(OutboxWaitReason::UploadRetryScheduled | OutboxWaitReason::UploadRetryExhausted)
+        )
+    {
+        let uploaded_set: BTreeSet<&str> = entry
+            .uploaded_attachments
+            .iter()
+            .map(|a| a.local_path.as_str())
+            .collect();
+        if entry
+            .attachment_paths
+            .iter()
+            .all(|path| uploaded_set.contains(path.as_str()))
+        {
+            entry.wait_reason = None;
+            entry.last_error = None;
+        }
     }
 }

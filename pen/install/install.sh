@@ -63,17 +63,77 @@ else
 	exit 1
 fi
 
+fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
+
+# Trust only the pinned release Ed25519 public key (apps/desktop/resources/release-public-key.pem).
+# Verify the exact SHA256SUMS bytes before parsing or trusting any checksum.
+verify_sums() {
+	[ -f "$1.sig" ] || fail 'SHA256SUMS.sig is missing'
+	cat <"$1" >"$tmp/manifest" || fail 'cannot read SHA256SUMS'
+	cat >"$tmp/key.pem" <<'KEY'
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAFLzv+wXrvx+EKAmcbKvFchCHrDM3iIkFmxHE0Nhud38=
+-----END PUBLIC KEY-----
+KEY
+	# A 64-byte RFC 8032 signature encodes to exactly 88 base64 characters.
+	# Round-trip the encoding because openssl base64 can silently ignore malformed characters.
+	LC_ALL=C tr -d ' \t\r\n' <"$1.sig" >"$tmp/encoded"
+	[ "$(wc -c <"$tmp/encoded" | tr -d ' ')" -eq 88 ] || fail 'invalid SHA256SUMS.sig'
+	if command -v openssl >/dev/null 2>&1 && openssl version 2>/dev/null | grep -Eq '^OpenSSL ([3-9]|[1-9][0-9])\.'; then
+		openssl base64 -d -A -in "$tmp/encoded" -out "$tmp/signature" 2>/dev/null || fail 'invalid SHA256SUMS.sig'
+		[ "$(wc -c <"$tmp/signature" | tr -d ' ')" -eq 64 ] || fail 'invalid SHA256SUMS.sig'
+		openssl base64 -A -in "$tmp/signature" 2>/dev/null | cmp -s - "$tmp/encoded" || fail 'invalid SHA256SUMS.sig'
+		openssl pkeyutl -verify -rawin -pubin -inkey "$tmp/key.pem" -sigfile "$tmp/signature" \
+			-in "$tmp/manifest" >/dev/null 2>&1 || fail 'SHA256SUMS signature verification failed'
+	elif command -v python3 >/dev/null 2>&1; then
+		# macOS may ship LibreSSL. Use only an already installed, isolated verifier.
+		py_rc=0
+		python3 -I - "$tmp" <<'PYTHON' >/dev/null 2>&1 || py_rc=$?
+import base64, pathlib, sys
+try:
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+except ImportError:
+    sys.exit(2)
+root = pathlib.Path(sys.argv[1])
+try:
+    encoded = (root / "encoded").read_bytes()
+    signature = base64.b64decode(encoded, validate=True)
+    if len(signature) != 64 or base64.b64encode(signature) != encoded:
+        sys.exit(3)
+except Exception:
+    sys.exit(3)
+try:
+    key = load_pem_public_key((root / "key.pem").read_bytes())
+    key.verify(signature, (root / "manifest").read_bytes())
+except Exception:
+    sys.exit(4)
+PYTHON
+		case "$py_rc" in
+		0) ;;
+		2) fail 'SHA256SUMS verification requires OpenSSL 3+ or Python 3 with the cryptography package' ;;
+		3) fail 'invalid SHA256SUMS.sig' ;;
+		*) fail 'SHA256SUMS signature verification failed' ;;
+		esac
+	else
+		fail 'SHA256SUMS verification requires OpenSSL 3+ or Python 3 with the cryptography package'
+	fi
+}
+
 file="$BIN-$os-$arch.gz"
 tmp="$(mktemp -d "${TMPDIR:-/tmp}/$BIN-install.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
-curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/$file" -o "$tmp/$file"
-curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/SHA256SUMS" -o "$tmp/SHA256SUMS"
+curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/SHA256SUMS" -o "$tmp/SHA256SUMS" || fail 'SHA256SUMS download failed'
+curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/SHA256SUMS.sig" -o "$tmp/SHA256SUMS.sig" || fail 'SHA256SUMS.sig download failed'
+verify_sums "$tmp/SHA256SUMS"
 # The one line ending in " <archive>", compared as text (check-public.ts reads it the same way).
-want="$(awk -v s=" $file" 'length($0) > length(s) && substr($0, length($0) - length(s) + 1) == s { n++; w = $0; sub(/ .*/, "", w) } END { if (n == 1) print w }' "$tmp/SHA256SUMS")"
-got="$(sha "$tmp/$file")"
-if [ -z "$want" ] || [ "$want" != "$got" ]; then
-	echo "install.sh: checksum mismatch for $file" >&2
-	exit 1
+want="$(awk -v s=" $file" 'length($0) > length(s) && substr($0, length($0) - length(s) + 1) == s { n++; w = $0; sub(/ .*/, "", w) } END { if (n == 1) print w }' "$tmp/manifest")"
+want="$(printf '%s' "$want" | LC_ALL=C tr 'A-F' 'a-f')"
+[ "$(printf '%s' "$want" | wc -c | tr -d ' ')" -eq 64 ] || fail "missing or invalid checksum for $file"
+case "$want" in *[!0-9a-f]*) fail "missing or invalid checksum for $file" ;; esac
+curl -fsSL "$GOAT2_PEN_RELAY/dl/$VERSION/$file" -o "$tmp/$file" || fail "archive download failed for $file"
+got="$(sha "$tmp/$file" | LC_ALL=C tr 'A-F' 'a-f')"
+if [ "$want" != "$got" ]; then
+	fail "checksum mismatch for $file"
 fi
 
 mkdir -p "$HOME/.local/bin"

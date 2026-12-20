@@ -72,6 +72,8 @@ func buildNetConstants() netConstantsFile {
 		netCount("relay.DirectFirstMessage", relay.DirectFirstMessage),
 		netDuration("relay.DirectPingInterval", relay.DirectPingInterval),
 		netDuration("relay.DirectPongTimeout", relay.DirectPongTimeout),
+		netDuration("relay.DirectLivenessTick", relay.DirectLivenessTick),
+		netDuration("relay.DirectLivenessStallThreshold", relay.DirectLivenessStallThreshold),
 		netCount("relay.DirectHandshakeBurst", relay.DirectHandshakeBurst),
 		netCount("relay.DirectHandshakeRate", relay.DirectHandshakeRate),
 		netCount("relay.DirectGlobalHandshakeBurst", relay.DirectGlobalHandshakeBurst),
@@ -79,12 +81,16 @@ func buildNetConstants() netConstantsFile {
 		netCount("stream.MaxData", stream.MaxData),
 		netCount("stream.Window", stream.Window),
 		netCount("stream.CreditEvery", stream.CreditEvery),
+		netDuration("stream.CreditIdleFlush", stream.CreditIdleFlush),
 		netDuration("traffic.Span", traffic.Span),
 		netCount("traffic.Buckets", traffic.Buckets),
 		netCount("traffic.MaxEntries", traffic.MaxEntries),
 		netDuration("pathrace.DirectHeadStart", pathrace.DirectHeadStart()),
 		netDuration("pathrace.PrimaryHeadStart", pathrace.PrimaryHeadStart()),
 		netDuration("pathrace.FallbackHeadStart", pathrace.FallbackHeadStart()),
+		netDuration("pathrace.DialMemoryTTL", pathrace.DialMemoryTTL),
+		netCount("pathrace.DialMemoryMaxEntries", pathrace.DialMemoryMaxEntries),
+		netDuration("pathrace.DialMemoryHeadStart", pathrace.DialMemoryHeadStart()),
 	}
 	sort.Slice(cs, func(i, j int) bool { return cs[i].Name < cs[j].Name })
 	return netConstantsFile{

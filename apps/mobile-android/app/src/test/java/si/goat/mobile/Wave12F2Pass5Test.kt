@@ -14,32 +14,32 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.AppPreferences
-import si.goat.mobile.core.AppThemeMode
-import si.goat.mobile.core.CoreActionResult
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.core.auth.AppPreferences
+import si.goat.mobile.core.auth.AppThemeMode
+import si.goat.mobile.core.auth.CoreActionResult
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsAppThemeStore
-import si.goat.mobile.features.settingssuite.SettingsAppearanceModel
-import si.goat.mobile.features.settingssuite.SettingsColorScheme
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsScheduledTask
-import si.goat.mobile.features.settingssuite.SettingsScope
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.resolveExternalTarget
-import si.goat.mobile.features.settingssuite.scheduled
-import si.goat.mobile.features.settingssuite.scheduledTaskTargets
-import si.goat.mobile.features.settingssuite.settingsActions
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.pages.SettingsAppThemeStore
+import si.goat.mobile.features.settings.pages.SettingsAppearanceModel
+import si.goat.mobile.features.settings.SettingsColorScheme
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.SettingsScheduledTask
+import si.goat.mobile.features.settings.SettingsScope
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.pages.resolveExternalTarget
+import si.goat.mobile.features.settings.bot.scheduled
+import si.goat.mobile.features.settings.bot.scheduledTaskTargets
+import si.goat.mobile.features.settings.settingsActions
 import si.goat.mobile.features.usage.registerUsageDestinations
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
@@ -68,14 +68,9 @@ class Wave12F2Pass5Test {
             if (result == CoreActionResult.Accepted) prefs.value = prefs.value.copy(themeMode = mode)
             return result
         }
-        override suspend fun setThemeId(themeId: String): CoreActionResult {
-            calls += "theme:$themeId"
-            if (result == CoreActionResult.Accepted) prefs.value = prefs.value.copy(themeId = themeId)
-            return result
-        }
-        override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-            calls += "dynamic:$enabled"
-            prefs.value = prefs.value.copy(dynamicColorEnabled = enabled)
+        override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
+            calls += (if (darkTheme) "dark:" else "light:") + themeId
+            if (result == CoreActionResult.Accepted) prefs.value = prefs.value.withThemeIdForAppearance(darkTheme, themeId)
             return result
         }
     }
@@ -107,18 +102,24 @@ class Wave12F2Pass5Test {
         advanceUntilIdle()
         vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_SCHEME, SettingsColorScheme.entries.indexOf(SettingsColorScheme.DARK)))
         advanceUntilIdle()
-        assertEquals(listOf("theme:ocean", "mode:DARK"), store.calls)
+        assertEquals(listOf("dark:ocean", "mode:DARK"), store.calls)
         assertTrue("theme writes never reach the host snapshot", service.applied.isEmpty())
-        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        // N8-507: Light and Dark are separate; picking Dark leaves Light on GOAT.
+        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == "goat-code" }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        assertEquals("stock", store.prefs.value.activeThemeId(darkTheme = false))
+        assertEquals("ocean", store.prefs.value.activeThemeId(darkTheme = true))
         assertEquals(SettingsColorScheme.entries.indexOf(SettingsColorScheme.DARK), choice(vm, SettingsControlIds.APPEARANCE_SCHEME).selectedIndex)
 
-        // Material You comes from the app's preferences; picking GOAT stores the stock id and turns system colors off.
-        store.prefs.value = store.prefs.value.copy(dynamicColorEnabled = true)
+        // Material You on Light only; Dark keeps Ocean. GOAT writes the stock id for Light.
+        vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_LIGHT_THEME, options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }))
         advanceUntilIdle()
-        assertEquals(options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == SettingsAppearanceModel.MATERIAL_YOU_ID }, choice(vm, SettingsControlIds.APPEARANCE_LIGHT_THEME).selectedIndex)
+        assertEquals(options.indexOfFirst { it.id == "ocean" }, choice(vm, SettingsControlIds.APPEARANCE_DARK_THEME).selectedIndex)
         vm.apply(SettingsMutation.Choose(SettingsControlIds.APPEARANCE_LIGHT_THEME, options.indexOfFirst { it.id == "goat-code" }))
         advanceUntilIdle()
-        assertEquals(listOf("theme:stock", "dynamic:false"), store.calls.drop(2))
+        assertEquals(listOf("light:material-you", "light:stock"), store.calls.drop(2))
+        assertEquals("ocean", store.prefs.value.activeThemeId(darkTheme = true))
 
         // Other Appearance controls still go to the service; a refused theme write shows its reason.
         vm.apply(SettingsMutation.Toggle(SettingsControlIds.APPEARANCE_RENDER_MATH, false))

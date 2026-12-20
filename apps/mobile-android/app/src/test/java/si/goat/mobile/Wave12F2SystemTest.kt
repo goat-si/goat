@@ -17,39 +17,39 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.settingssuite.LegalDocumentUrl
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsCrashRecord
-import si.goat.mobile.features.settingssuite.SettingsDiagnosticsCopy
-import si.goat.mobile.features.settingssuite.SettingsDiagnosticsCrashState
-import si.goat.mobile.features.settingssuite.SettingsCrashLogSnapshot
-import si.goat.mobile.features.settingssuite.SettingsExitKind
-import si.goat.mobile.features.settingssuite.SettingsExitRecord
-import si.goat.mobile.features.settingssuite.settingsCrashLogOf
-import si.goat.mobile.features.settingssuite.SettingsDiagnosticsViewModel
-import si.goat.mobile.features.settingssuite.SettingsEnvironment
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentKind
-import si.goat.mobile.features.settingssuite.SettingsLegalCopy
-import si.goat.mobile.features.settingssuite.SettingsLegalUiState
-import si.goat.mobile.features.settingssuite.SettingsLicense
-import si.goat.mobile.features.settingssuite.SettingsLicenseCatalog
-import si.goat.mobile.features.settingssuite.SettingsLicenseCopy
-import si.goat.mobile.features.settingssuite.SettingsLicenseEntry
-import si.goat.mobile.features.settingssuite.SettingsLicenseManifestSource
-import si.goat.mobile.features.settingssuite.SettingsLicensesLoadState
-import si.goat.mobile.features.settingssuite.SettingsLicensesViewModel
-import si.goat.mobile.features.settingssuite.SettingsPageUi
-import si.goat.mobile.features.settingssuite.SettingsPages
-import si.goat.mobile.features.settingssuite.SettingsProviderAccount
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsStartupCrashLogStatus
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.settingsActions
+import si.goat.mobile.preview.PreviewGoatCoreClient
+import si.goat.mobile.features.settings.about.LegalDocumentUrl
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.diagnostics.SettingsCrashRecord
+import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCopy
+import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsCrashState
+import si.goat.mobile.features.settings.diagnostics.SettingsCrashLogSnapshot
+import si.goat.mobile.features.settings.diagnostics.SettingsExitKind
+import si.goat.mobile.features.settings.diagnostics.SettingsExitRecord
+import si.goat.mobile.features.settings.diagnostics.settingsCrashLogOf
+import si.goat.mobile.features.settings.diagnostics.SettingsDiagnosticsViewModel
+import si.goat.mobile.features.settings.SettingsEnvironment
+import si.goat.mobile.features.settings.SettingsEnvironmentKind
+import si.goat.mobile.features.settings.about.SettingsLegalCopy
+import si.goat.mobile.features.settings.about.SettingsLegalUiState
+import si.goat.mobile.features.settings.SettingsLicense
+import si.goat.mobile.features.settings.about.SettingsLicenseCatalog
+import si.goat.mobile.features.settings.about.SettingsLicenseCopy
+import si.goat.mobile.features.settings.about.SettingsLicenseEntry
+import si.goat.mobile.features.settings.about.SettingsLicenseManifestSource
+import si.goat.mobile.features.settings.about.SettingsLicensesLoadState
+import si.goat.mobile.features.settings.about.SettingsLicensesViewModel
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.SettingsProviderAccount
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.features.settings.diagnostics.SettingsStartupCrashLogStatus
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.settingsActions
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatNavigationState
 import si.goat.mobile.navigation.GoatNavigator
@@ -147,7 +147,7 @@ class Wave12F2SystemTest {
         gate.complete(SettingsCrashLogSnapshot())
         advanceUntilIdle()
         val emptyState = vm.uiState.value.crashState as SettingsDiagnosticsCrashState.Empty
-        assertEquals("No JavaScript error has closed the app in the last 7 days.", emptyState.detail)
+        assertEquals("Nothing has closed the app in the last 7 days.", emptyState.detail)
 
         val record = SettingsCrashRecord(
             timestampMillis = 1_700_000_000_000L,
@@ -167,11 +167,11 @@ class Wave12F2SystemTest {
         assertEquals(SettingsDiagnosticsCrashState.Unavailable, unreadableVm.uiState.value.crashState)
 
         assertEquals(
-            "No JavaScript error has closed the app in the last 7 days. Errors during launch are kept only in store and TestFlight builds.",
+            "Nothing has closed the app in the last 7 days.",
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.DISABLED),
         )
         assertEquals(
-            "No JavaScript error has closed the app in the last 7 days. The launch crash log could not be read.",
+            "The system crash history could not be read.",
             SettingsDiagnosticsCopy.emptyCrashLogDetail(SettingsStartupCrashLogStatus.UNREADABLE),
         )
     }

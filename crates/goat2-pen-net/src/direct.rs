@@ -26,6 +26,7 @@ use hyper_util::rt::TokioIo;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -386,26 +387,34 @@ impl DirectServer {
                 *c.per_addr.entry(key.clone()).or_default() += 1;
             }
             let _ = tcp.set_nodelay(true);
+            let abort_rst = Arc::new(AtomicBool::new(false));
             let io = CountedTcp {
                 inner: tcp,
                 counts: self.conns.clone(),
                 key: key.clone(),
+                abort_rst: abort_rst.clone(),
             };
             let me = self.clone();
             // A connection still in HTTP is one of the server's tasks: it ends with the server's life and `wait`
             // waits for it, as Go's `srv.Close` closes connections still in HTTP. Refused (closed) once life ended.
             let _ = self.go_live(
                 true,
-                Box::pin(async move { me.serve_conn(io, remote).await }),
+                Box::pin(async move { me.serve_conn(io, remote, abort_rst).await }),
             );
         }
     }
 
-    async fn serve_conn(self: Arc<Self>, io: CountedTcp, remote: SocketAddr) {
+    async fn serve_conn(
+        self: Arc<Self>,
+        io: CountedTcp,
+        remote: SocketAddr,
+        abort_rst: Arc<AtomicBool>,
+    ) {
         let me = self.clone();
         let svc = hyper::service::service_fn(move |req| {
             let me = me.clone();
-            async move { Ok::<_, std::convert::Infallible>(me.handle(req, remote)) }
+            let abort_rst = abort_rst.clone();
+            async move { Ok::<_, std::convert::Infallible>(me.handle(req, remote, abort_rst)) }
         });
         let conn = hyper::server::conn::http1::Builder::new()
             .keep_alive(false)
@@ -424,6 +433,7 @@ impl DirectServer {
         self: &Arc<Self>,
         mut req: Request<Incoming>,
         remote: SocketAddr,
+        abort_rst: Arc<AtomicBool>,
     ) -> Response<Full<Bytes>> {
         let path = req.uri().path().to_owned();
         if path == "/v1/node" {
@@ -494,7 +504,7 @@ impl DirectServer {
                         .max_message_size(Some(MAX_MESSAGE))
                         .max_frame_size(Some(MAX_MESSAGE));
                     let ws = WebSocketStream::from_raw_socket(io, Role::Server, Some(cfg)).await;
-                    session::upgraded(me.clone(), ws, key).await;
+                    session::upgraded(me.clone(), ws, key, abort_rst).await;
                 }
                 _ => me.lock().unpend(&key),
             }
@@ -616,10 +626,14 @@ struct CountedTcp {
     inner: tokio::net::TcpStream,
     counts: Arc<Mutex<ConnCounts>>,
     key: String,
+    abort_rst: Arc<AtomicBool>,
 }
 
 impl Drop for CountedTcp {
     fn drop(&mut self) {
+        if self.abort_rst.load(Ordering::Acquire) {
+            let _ = socket2::SockRef::from(&self.inner).set_linger(Some(Duration::ZERO));
+        }
         let mut c = self
             .counts
             .lock()

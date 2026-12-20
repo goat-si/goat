@@ -4,11 +4,14 @@
 //! rules (`packages/client-runtime/src/state/threadSettled.ts`), per-tab badge counters,
 //! `OwnedAgentsOnly` filtering, and deterministic read-state mutations.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+#[cfg(test)]
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::activity::rules::{
-    StoredActivityItem, accumulate_badge, can_snooze_input, estimate_change_bytes, matches_filter,
-    project_item_without_snooze, project_stored, validate_item_input,
+    StoredActivityItem, add_bucket_to_badge, can_snooze_input, concrete_tab_index,
+    estimate_change_bytes, matches_filter, project_bucket_stored, project_bucket_without_snooze,
+    project_item_without_snooze, project_stored, sub_bucket_from_badge, validate_item_input,
 };
 use crate::activity::types::{
     ActivityBucket, ActivityChange, ActivityChangeBatch, ActivityFilter, ActivityItem,
@@ -18,12 +21,92 @@ use crate::activity::types::{
 use crate::activity::{ActivityError, MAX_ACTIVITY_ITEMS};
 use crate::contracts::{CoreContractError, DEFAULT_DRAIN_BATCH_BYTES};
 
+#[derive(Debug, Clone, Copy)]
+struct UnsnoozedSummaryCache {
+    all_total: ActivityTabBadges,
+    all_by_tab: [ActivityTabBadges; 3],
+    owned_total: ActivityTabBadges,
+    owned_by_tab: [ActivityTabBadges; 3],
+}
+
+impl Default for UnsnoozedSummaryCache {
+    fn default() -> Self {
+        let tabs = [
+            ActivityTabBadges::empty(ActivityTab::Threads),
+            ActivityTabBadges::empty(ActivityTab::Bots),
+            ActivityTabBadges::empty(ActivityTab::Approvals),
+        ];
+        Self {
+            all_total: ActivityTabBadges::empty(ActivityTab::All),
+            all_by_tab: tabs,
+            owned_total: ActivityTabBadges::empty(ActivityTab::All),
+            owned_by_tab: tabs,
+        }
+    }
+}
+
+impl UnsnoozedSummaryCache {
+    fn add(&mut self, stored: &StoredActivityItem) {
+        if stored.input.is_archived {
+            return;
+        }
+        let bucket = project_bucket_without_snooze(&stored.input);
+        add_bucket_to_badge(&mut self.all_total, bucket);
+        if let Some(idx) = concrete_tab_index(stored.input.tab) {
+            add_bucket_to_badge(&mut self.all_by_tab[idx], bucket);
+        }
+        if stored.input.owned_by_current_user {
+            add_bucket_to_badge(&mut self.owned_total, bucket);
+            if let Some(idx) = concrete_tab_index(stored.input.tab) {
+                add_bucket_to_badge(&mut self.owned_by_tab[idx], bucket);
+            }
+        }
+    }
+
+    fn remove(&mut self, stored: &StoredActivityItem) {
+        if stored.input.is_archived {
+            return;
+        }
+        let bucket = project_bucket_without_snooze(&stored.input);
+        sub_bucket_from_badge(&mut self.all_total, bucket);
+        if let Some(idx) = concrete_tab_index(stored.input.tab) {
+            sub_bucket_from_badge(&mut self.all_by_tab[idx], bucket);
+        }
+        if stored.input.owned_by_current_user {
+            sub_bucket_from_badge(&mut self.owned_total, bucket);
+            if let Some(idx) = concrete_tab_index(stored.input.tab) {
+                sub_bucket_from_badge(&mut self.owned_by_tab[idx], bucket);
+            }
+        }
+    }
+}
+
+fn untrack_stored(
+    unsnoozed_summary: &mut UnsnoozedSummaryCache,
+    snoozed_keys: &mut BTreeSet<ActivityItemKey>,
+    stored: &StoredActivityItem,
+) {
+    if stored.input.snoozed_until_ms.is_some() {
+        snoozed_keys.remove(&stored.input.key);
+    } else {
+        unsnoozed_summary.remove(stored);
+    }
+}
+
 /// Pure deterministic Priority Inbox store with byte-budgeted pull-drain change queue.
 #[derive(Debug, Default)]
 pub struct ActivityInboxStore {
     items: BTreeMap<ActivityItemKey, StoredActivityItem>,
+    /// Incremental O(1) badge counts for all items with `snoozed_until_ms.is_none()`.
+    unsnoozed_summary: UnsnoozedSummaryCache,
+    /// Keys of items carrying `snoozed_until_ms.is_some()` whose bucket depends on `now_ms`.
+    snoozed_keys: BTreeSet<ActivityItemKey>,
     revision: u64,
     changes: VecDeque<ActivityChange>,
+    #[cfg(test)]
+    list_items_calls: AtomicU64,
+    #[cfg(test)]
+    summary_items_scanned: AtomicU64,
 }
 
 impl ActivityInboxStore {
@@ -45,6 +128,16 @@ impl ActivityInboxStore {
 
     pub fn pending_changes(&self) -> u64 {
         self.changes.len() as u64
+    }
+
+    #[cfg(test)]
+    pub fn list_items_calls(&self) -> u64 {
+        self.list_items_calls.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub fn summary_items_scanned(&self) -> u64 {
+        self.summary_items_scanned.load(Ordering::Relaxed)
     }
 
     /// Insert or update an activity item from host projection data.
@@ -114,6 +207,10 @@ impl ActivityInboxStore {
 
         let stored = StoredActivityItem { input, snooze };
         let projected = project_stored(&stored, now_ms);
+        if let Some(prev) = &existing {
+            self.untrack_item(prev);
+        }
+        self.track_item(&stored);
         self.items.insert(stored.input.key.clone(), stored);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
@@ -121,9 +218,10 @@ impl ActivityInboxStore {
 
     /// Remove an activity item by key. Returns `true` if the item existed.
     pub fn remove_item(&mut self, key: &ActivityItemKey, now_ms: u64) -> bool {
-        if self.items.remove(key).is_none() {
+        let Some(removed) = self.items.remove(key) else {
             return false;
-        }
+        };
+        self.untrack_item(&removed);
         let rev = self.next_rev();
         self.changes.push_back(ActivityChange::ItemRemoved {
             key: key.clone(),
@@ -131,6 +229,14 @@ impl ActivityInboxStore {
         });
         self.push_summary_updated(now_ms);
         true
+    }
+
+    /// Look up and project a single activity item directly by key in O(log N) without scanning or
+    /// sorting the full inbox.
+    pub fn get_item(&self, key: &ActivityItemKey, now_ms: u64) -> Option<ActivityItem> {
+        self.items
+            .get(key)
+            .map(|stored| project_stored(stored, now_ms))
     }
 
     /// Return whether an item is currently eligible for snoozing (mirrors `canSnooze` in TS).
@@ -152,27 +258,35 @@ impl ActivityInboxStore {
                 reason: "snooze deadline must be strictly after now_ms".into(),
             }));
         }
-        let stored = self.get_stored_mut(key)?;
-        if !can_snooze_input(&stored.input) {
-            return Err(ActivityError::Contract(CoreContractError::Conflict {
-                reason:
-                    "cannot snooze item with active approvals, subagent requests, or guest messages"
-                        .into(),
-            }));
-        }
-        let (previous_bucket, _) = project_item_without_snooze(&stored.input);
-        let record = SnoozeRecord {
-            snoozed_at_ms: Some(now_ms),
-            snoozed_until_ms: until_ms,
-            previous_bucket,
-            previous_last_read_at_ms: stored.input.last_read_at_ms,
-            previous_is_settled: stored.input.is_settled,
+        let (projected, updated_stored) = {
+            let stored = self.get_stored(key)?;
+            if !can_snooze_input(&stored.input) {
+                return Err(ActivityError::Contract(CoreContractError::Conflict {
+                    reason:
+                        "cannot snooze item with active approvals, subagent requests, or guest messages"
+                            .into(),
+                }));
+            }
+            let mut next = stored.clone();
+            let (previous_bucket, _) = project_item_without_snooze(&next.input);
+            let record = SnoozeRecord {
+                snoozed_at_ms: Some(now_ms),
+                snoozed_until_ms: until_ms,
+                previous_bucket,
+                previous_last_read_at_ms: next.input.last_read_at_ms,
+                previous_is_settled: next.input.is_settled,
+            };
+            next.input.snoozed_at_ms = Some(now_ms);
+            next.input.snoozed_until_ms = Some(until_ms);
+            next.snooze = Some(record);
+            let projected = project_stored(&next, now_ms);
+            (projected, next)
         };
-        stored.input.snoozed_at_ms = Some(now_ms);
-        stored.input.snoozed_until_ms = Some(until_ms);
-        stored.snooze = Some(record);
-
-        let projected = project_stored(stored, now_ms);
+        if let Some(prev) = self.items.get(key) {
+            untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, prev);
+        }
+        self.track_item(&updated_stored);
+        self.items.insert(key.clone(), updated_stored);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -183,18 +297,27 @@ impl ActivityInboxStore {
         key: &ActivityItemKey,
         now_ms: u64,
     ) -> Result<ActivityItem, ActivityError> {
-        let stored = self.get_stored_mut(key)?;
-        let Some(prev) = stored.snooze.take() else {
-            return Err(ActivityError::Contract(CoreContractError::Conflict {
-                reason: format!("activity item `{}` is not snoozed", key.item_id),
-            }));
+        let (projected, updated_stored) = {
+            let stored = self.get_stored(key)?;
+            let Some(prev_snooze) = stored.snooze.clone() else {
+                return Err(ActivityError::Contract(CoreContractError::Conflict {
+                    reason: format!("activity item `{}` is not snoozed", key.item_id),
+                }));
+            };
+            let mut next = stored.clone();
+            next.snooze = None;
+            next.input.snoozed_at_ms = None;
+            next.input.snoozed_until_ms = None;
+            next.input.is_settled = prev_snooze.previous_is_settled;
+            next.input.last_read_at_ms = prev_snooze.previous_last_read_at_ms;
+            let projected = project_stored(&next, now_ms);
+            (projected, next)
         };
-        stored.input.snoozed_at_ms = None;
-        stored.input.snoozed_until_ms = None;
-        stored.input.is_settled = prev.previous_is_settled;
-        stored.input.last_read_at_ms = prev.previous_last_read_at_ms;
-
-        let projected = project_stored(stored, now_ms);
+        if let Some(prev) = self.items.get(key) {
+            untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, prev);
+        }
+        self.track_item(&updated_stored);
+        self.items.insert(key.clone(), updated_stored);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -202,9 +325,10 @@ impl ActivityInboxStore {
     /// Wake any items whose snooze deadline has elapsed (`snoozed_until_ms <= now_ms`).
     pub fn process_expired_snoozes(&mut self, now_ms: u64) -> Vec<ActivityItemKey> {
         let expired: Vec<ActivityItemKey> = self
-            .items
+            .snoozed_keys
             .iter()
-            .filter_map(|(key, stored)| {
+            .filter_map(|key| {
+                let stored = self.items.get(key)?;
                 let until = stored.input.snoozed_until_ms?;
                 (until <= now_ms).then(|| key.clone())
             })
@@ -215,14 +339,17 @@ impl ActivityInboxStore {
         }
 
         for key in &expired {
-            if let Some(stored) = self.items.get_mut(key) {
-                stored.input.snoozed_at_ms = None;
-                stored.input.snoozed_until_ms = None;
-                if let Some(prev) = stored.snooze.take() {
-                    stored.input.is_settled = prev.previous_is_settled;
-                    stored.input.last_read_at_ms = prev.previous_last_read_at_ms;
+            if let Some(mut next) = self.items.get(key).cloned() {
+                self.untrack_item(&next);
+                next.input.snoozed_at_ms = None;
+                next.input.snoozed_until_ms = None;
+                if let Some(prev) = next.snooze.take() {
+                    next.input.is_settled = prev.previous_is_settled;
+                    next.input.last_read_at_ms = prev.previous_last_read_at_ms;
                 }
-                let projected = project_stored(stored, now_ms);
+                let projected = project_stored(&next, now_ms);
+                self.track_item(&next);
+                self.items.insert(key.clone(), next);
                 let rev = self.next_rev();
                 self.changes.push_back(ActivityChange::ItemUpserted {
                     item: projected,
@@ -242,17 +369,20 @@ impl ActivityInboxStore {
         read_at_ms: u64,
         now_ms: u64,
     ) -> Result<ActivityItem, ActivityError> {
-        let stored = self.get_stored_mut(key)?;
-        let effective_read = stored
+        let mut next = self.get_stored(key)?.clone();
+        self.untrack_item(&next);
+        let effective_read = next
             .input
             .last_read_at_ms
             .map_or(read_at_ms, |prev| prev.max(read_at_ms))
-            .max(stored.input.last_activity_at_ms);
-        stored.input.last_read_at_ms = Some(effective_read);
-        if let Some(snooze) = &mut stored.snooze {
+            .max(next.input.last_activity_at_ms);
+        next.input.last_read_at_ms = Some(effective_read);
+        if let Some(snooze) = &mut next.snooze {
             snooze.previous_last_read_at_ms = Some(effective_read);
         }
-        let projected = project_stored(stored, now_ms);
+        let projected = project_stored(&next, now_ms);
+        self.track_item(&next);
+        self.items.insert(key.clone(), next);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -263,14 +393,17 @@ impl ActivityInboxStore {
         key: &ActivityItemKey,
         now_ms: u64,
     ) -> Result<ActivityItem, ActivityError> {
-        let stored = self.get_stored_mut(key)?;
-        stored.input.last_read_at_ms = None;
-        stored.input.is_settled = false;
-        if let Some(snooze) = &mut stored.snooze {
+        let mut next = self.get_stored(key)?.clone();
+        self.untrack_item(&next);
+        next.input.last_read_at_ms = None;
+        next.input.is_settled = false;
+        if let Some(snooze) = &mut next.snooze {
             snooze.previous_last_read_at_ms = None;
             snooze.previous_is_settled = false;
         }
-        let projected = project_stored(stored, now_ms);
+        let projected = project_stored(&next, now_ms);
+        self.track_item(&next);
+        self.items.insert(key.clone(), next);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
@@ -292,14 +425,17 @@ impl ActivityInboxStore {
 
         let mut updated = 0u32;
         for key in keys {
-            if let Some(stored) = self.items.get_mut(&key) {
-                let effective_read = stored
+            if let Some(mut next) = self.items.get(&key).cloned() {
+                self.untrack_item(&next);
+                let effective_read = next
                     .input
                     .last_read_at_ms
                     .map_or(read_at_ms, |prev| prev.max(read_at_ms))
-                    .max(stored.input.last_activity_at_ms);
-                stored.input.last_read_at_ms = Some(effective_read);
-                let projected = project_stored(stored, now_ms);
+                    .max(next.input.last_activity_at_ms);
+                next.input.last_read_at_ms = Some(effective_read);
+                let projected = project_stored(&next, now_ms);
+                self.track_item(&next);
+                self.items.insert(key, next);
                 let rev = self.next_rev();
                 self.changes.push_back(ActivityChange::ItemUpserted {
                     item: projected,
@@ -321,20 +457,25 @@ impl ActivityInboxStore {
         settled: bool,
         now_ms: u64,
     ) -> Result<ActivityItem, ActivityError> {
-        let stored = self.get_stored_mut(key)?;
-        stored.input.is_settled = settled;
+        let mut next = self.get_stored(key)?.clone();
+        self.untrack_item(&next);
+        next.input.is_settled = settled;
         if settled {
-            stored.input.snoozed_at_ms = None;
-            stored.input.snoozed_until_ms = None;
-            stored.snooze = None;
+            next.input.snoozed_at_ms = None;
+            next.input.snoozed_until_ms = None;
+            next.snooze = None;
         }
-        let projected = project_stored(stored, now_ms);
+        let projected = project_stored(&next, now_ms);
+        self.track_item(&next);
+        self.items.insert(key.clone(), next);
         self.push_item_upserted(projected.clone(), now_ms);
         Ok(projected)
     }
 
     /// Query projected items matching `filter` in deterministic priority order.
     pub fn list_items(&self, filter: &ActivityFilter, now_ms: u64) -> Vec<ActivityItem> {
+        #[cfg(test)]
+        self.list_items_calls.fetch_add(1, Ordering::Relaxed);
         let mut items: Vec<ActivityItem> = self
             .items
             .values()
@@ -352,25 +493,37 @@ impl ActivityInboxStore {
         items
     }
 
-    /// Compute aggregate & per-tab attention/unread badge counts, respecting `owned_agents_only`.
+    /// Compute aggregate & per-tab attention/unread badge counts in O(1 + K) where K is the
+    /// number of snoozed items, respecting `owned_agents_only`.
     pub fn summary(&self, owned_agents_only: bool, now_ms: u64) -> ActivitySummary {
-        let mut by_tab: Vec<ActivityTabBadges> = ActivityTab::CONCRETE_TABS
-            .iter()
-            .map(|&tab| ActivityTabBadges::empty(tab))
-            .collect();
-        let mut total = ActivityTabBadges::empty(ActivityTab::All);
+        let (mut total, mut by_tab) = if owned_agents_only {
+            (
+                self.unsnoozed_summary.owned_total,
+                self.unsnoozed_summary.owned_by_tab,
+            )
+        } else {
+            (
+                self.unsnoozed_summary.all_total,
+                self.unsnoozed_summary.all_by_tab,
+            )
+        };
 
-        for stored in self.items.values() {
-            let item = project_stored(stored, now_ms);
-            if item.is_archived {
+        for key in &self.snoozed_keys {
+            let Some(stored) = self.items.get(key) else {
+                continue;
+            };
+            #[cfg(test)]
+            self.summary_items_scanned.fetch_add(1, Ordering::Relaxed);
+            if stored.input.is_archived {
                 continue;
             }
-            if owned_agents_only && !item.owned_by_current_user {
+            if owned_agents_only && !stored.input.owned_by_current_user {
                 continue;
             }
-            accumulate_badge(&mut total, &item);
-            if let Some(tab_badge) = by_tab.iter_mut().find(|entry| entry.tab == item.tab) {
-                accumulate_badge(tab_badge, &item);
+            let bucket = project_bucket_stored(stored, now_ms);
+            add_bucket_to_badge(&mut total, bucket);
+            if let Some(idx) = concrete_tab_index(stored.input.tab) {
+                add_bucket_to_badge(&mut by_tab[idx], bucket);
             }
         }
 
@@ -380,7 +533,7 @@ impl ActivityInboxStore {
             unread_done_count: total.unread_done_count,
             snoozed_count: total.snoozed_count,
             total_unread_count: total.total_unread_count,
-            by_tab,
+            by_tab: by_tab.to_vec(),
         }
     }
 
@@ -413,20 +566,20 @@ impl ActivityInboxStore {
         }
     }
 
-    fn get_stored(&self, key: &ActivityItemKey) -> Result<&StoredActivityItem, ActivityError> {
-        self.items.get(key).ok_or_else(|| {
-            ActivityError::Contract(CoreContractError::NotFound {
-                entity: "activity_item".into(),
-                id: format!("{}:{}", key.environment_id, key.item_id),
-            })
-        })
+    fn track_item(&mut self, stored: &StoredActivityItem) {
+        if stored.input.snoozed_until_ms.is_some() {
+            self.snoozed_keys.insert(stored.input.key.clone());
+        } else {
+            self.unsnoozed_summary.add(stored);
+        }
     }
 
-    fn get_stored_mut(
-        &mut self,
-        key: &ActivityItemKey,
-    ) -> Result<&mut StoredActivityItem, ActivityError> {
-        self.items.get_mut(key).ok_or_else(|| {
+    fn untrack_item(&mut self, stored: &StoredActivityItem) {
+        untrack_stored(&mut self.unsnoozed_summary, &mut self.snoozed_keys, stored);
+    }
+
+    fn get_stored(&self, key: &ActivityItemKey) -> Result<&StoredActivityItem, ActivityError> {
+        self.items.get(key).ok_or_else(|| {
             ActivityError::Contract(CoreContractError::NotFound {
                 entity: "activity_item".into(),
                 id: format!("{}:{}", key.environment_id, key.item_id),

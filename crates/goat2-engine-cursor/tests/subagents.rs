@@ -48,6 +48,7 @@ async fn subagent_turn(env: &[(&str, &str)]) -> (Vec<EngineEvent>, TurnOutcome, 
         ..SessionSpec::new(
             "t".into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "cursor".into(),
                 model_selection: model(),

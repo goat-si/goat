@@ -939,6 +939,10 @@ async fn live_fallback_append_wakes_automatic_dream_before_hourly_tick() {
     let svc =
         crate::memory::service::MemoryService::open(dir.path().to_path_buf(), "hub", true, false)
             .unwrap();
+    svc.update_dream_model(goat2_contracts::MemoryDreamModelConfig {
+        mode: goat2_contracts::MemoryDreamModelMode::DeterministicOnly,
+        selection: None,
+    });
     let mut digest = sample_digest();
     digest.user_messages = vec!["Always run cargo test before pushing a pull request.".to_owned()];
     let mut rx = svc.subscribe_sync_triggers();

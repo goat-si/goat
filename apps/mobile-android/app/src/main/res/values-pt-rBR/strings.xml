@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">Ações urgentes ignoram o silêncio</string>
     <string name="notifications_delivery_quiet_hours">Entrega e horário silencioso</string>
     <string name="notifications_empty">Sem notificações</string>
+    <string name="notifications_lock_screen_hide_title">Ocultar o conteúdo na tela de bloqueio</string>
+    <string name="notifications_lock_screen_hide_detail">Os alertas deste dispositivo mostram só GOAT e o tipo de novidade. Desative para ver nomes de conversas e prévias de mensagens.</string>
+    <string name="notifications_agent_alerts_title">Alertas de agentes</string>
+    <string name="notifications_agent_scope_all">Todos os agentes</string>
+    <string name="notifications_agent_scope_all_detail">Suas conversas, seus bots e os agentes que outras pessoas compartilham com você.</string>
+    <string name="notifications_agent_scope_owned">Só meus agentes</string>
+    <string name="notifications_agent_scope_owned_detail">Só suas próprias conversas e seus próprios bots.</string>
+    <string name="notifications_agent_scope_update_host">Atualize este computador para escolher quais agentes avisam você.</string>
+    <string name="notifications_generic_bot_reply">Nova resposta do bot</string>
+    <string name="notifications_generic_needs_attention">Precisa da sua atenção</string>
+    <string name="notifications_generic_turn_finished">Turno concluído</string>
+    <string name="notifications_generic_turn_failed">O turno falhou</string>
+    <string name="settings_host_setting_not_saved">O computador não salvou a configuração.</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnóstico</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Segredo de assinatura do webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Este segredo não será mostrado novamente. Copie-o agora.</string>
+    <string name="scheduled_tasks_copy_secret">Copiar segredo</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotacionar segredo de assinatura</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">Rotacionar segredo de assinatura?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Remetentes que usam o segredo atual são recusados imediatamente.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">Não foi possível rotacionar o segredo de assinatura</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotação já aconteceu. Rotacione novamente para obter um novo segredo.</string>
+    <string name="scheduled_tasks_fixed_context_note">Executa com o modelo e a pasta do thread vinculado, ou com o modelo padrão deste computador na pasta do projeto.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotacionar a URL deste webhook, mas não editar seu agendamento.</string>
+    <string name="goat_bot_routine_delete_title">Excluir rotina?</string>
+    <string name="goat_bot_routine_delete_failed">Não foi possível excluir esta rotina: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rotacione o segredo de assinatura em Editar.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Preparando</string>
+    <string name="genui_dismissed">Dispensada</string>
+    <string name="genui_restore">Restaurar</string>
+    <string name="genui_dismiss">Dispensar</string>
+    <string name="genui_copied">Copiado</string>
+    <string name="genui_copy">Copiar</string>
+    <string name="genui_reset">Redefinir</string>
+    <string name="genui_show">Mostrar</string>
+    <string name="genui_hide">Ocultar</string>
 </resources>

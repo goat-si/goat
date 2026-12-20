@@ -141,6 +141,8 @@ pub(crate) fn render_closing_exposed(
     opts: &mut ScanOptions<'_>,
 ) -> Vec<u8> {
     let mut out = render_text(snapshot, &merged, opts);
+    #[cfg(test)]
+    crate::spans::record_render_round();
 
     // Every marker of the first render is new, and the first protected range starting at or after
     // a marker's end is the marker itself when it is empty, else the next marker.
@@ -172,6 +174,8 @@ pub(crate) fn render_closing_exposed(
     for _ in 1..MAX_EXPOSED_ROUNDS {
         let (next_out, next_protected, new_markers) =
             render_spans(&out, &exposed, &protected, opts);
+        #[cfg(test)]
+        crate::spans::record_render_round();
         out = next_out;
         protected = next_protected;
         let mut found = Vec::new();
@@ -188,5 +192,7 @@ pub(crate) fn render_closing_exposed(
         }
     }
     // The last render: nothing scans after it, so it records no markers.
+    #[cfg(test)]
+    crate::spans::record_render_round();
     render_text(&out, &exposed, opts)
 }

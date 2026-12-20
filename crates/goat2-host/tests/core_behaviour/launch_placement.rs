@@ -71,6 +71,7 @@ async fn a_launch_with_a_cwd_is_filed_under_the_project_that_holds_it() {
     let a = t
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

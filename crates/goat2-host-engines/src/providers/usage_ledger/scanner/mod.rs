@@ -7,8 +7,9 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use super::antigravity_proto::scan_antigravity_sqlite_db;
+use super::antigravity_proto::scan_antigravity_sqlite_db_with_cancel;
 use super::archive::{
     InMemoryHooks, ScanHooks, archive_cursor_preserving_totals, compact_archived_files,
     find_matching_cursor, probe_file_identity,
@@ -16,10 +17,22 @@ use super::archive::{
 use super::cursor::{CursorStore, FileCursor};
 use super::pricing_catalog::PricingCatalog;
 use super::provider_scanners::{
-    parse_gemini_chat_json, parse_opencode_message_file, scan_cursor_sqlite_db,
-    scan_opencode_sqlite_db,
+    parse_gemini_chat_json, parse_opencode_message_file, scan_cursor_sqlite_db_with_cancel,
+    scan_opencode_sqlite_db_with_cancel,
 };
 use super::types::{ScanStats, UsageLedgerConfig, UsageProvider};
+
+/// Returned when a cooperative cancellation flag interrupted an in-progress usage-ledger scan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScanCancelled;
+
+/// Shared never-cancelled sentinel for callers that do not pass a cancellation flag.
+pub(crate) static NEVER_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+#[inline]
+pub(crate) fn is_cancelled(cancel: &AtomicBool) -> bool {
+    cancel.load(Ordering::Acquire)
+}
 
 mod discover;
 mod parse;
@@ -32,7 +45,7 @@ use discover::{
 };
 pub use parse::{extract_cost_usd, non_empty_str, parse_timestamp, read_optional_u64_field};
 pub(super) use read::extract_file_identity;
-use read::{scan_file, scan_sqlite_file, scan_whole_json_file};
+use read::{ScanContext, scan_file, scan_sqlite_file, scan_whole_json_file};
 
 const READER_BUFFER_CAPACITY: usize = 64 * 1024;
 const EPOCH_MILLIS_THRESHOLD: i64 = 1_000_000_000_000;
@@ -100,13 +113,38 @@ pub(crate) fn scan_all_with_hooks(
 
 /// [`scan_all_with_hooks`] with an optional directory mtime cache for skipping unchanged
 /// historical `YYYY/MM/DD` directories during incremental scans.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn scan_all_with_hooks_and_dir_cache(
     config: &UsageLedgerConfig,
     store: &mut CursorStore,
     pricing: Option<&PricingCatalog>,
     hooks: &mut dyn ScanHooks,
-    mut dir_cache: Option<&mut DirScanCache<'_>>,
+    dir_cache: Option<&mut DirScanCache<'_>>,
 ) -> (ScanStats, bool) {
+    scan_all_with_hooks_dir_cache_and_cancel(
+        config,
+        store,
+        pricing,
+        hooks,
+        dir_cache,
+        &NEVER_CANCELLED,
+    )
+    .unwrap_or_default()
+}
+
+/// [`scan_all_with_hooks_and_dir_cache`] with cooperative cancellation checked across discovery,
+/// stat/reconciliation loops, per-file/per-line reads, and SQLite provider scans.
+pub(crate) fn scan_all_with_hooks_dir_cache_and_cancel(
+    config: &UsageLedgerConfig,
+    store: &mut CursorStore,
+    pricing: Option<&PricingCatalog>,
+    hooks: &mut dyn ScanHooks,
+    mut dir_cache: Option<&mut DirScanCache<'_>>,
+    cancel: &AtomicBool,
+) -> Result<(ScanStats, bool), ScanCancelled> {
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let mut stats = ScanStats::default();
     let mut store_dirty = false;
     let mut discovered = Vec::new();
@@ -121,7 +159,11 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
             &mut seen_keys,
             &mut discovered,
             dir_cache.as_deref_mut(),
+            cancel,
         );
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
     }
     let mut claude_ok = true;
     for claude_dir in config.effective_claude_dirs() {
@@ -132,18 +174,39 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
             &mut seen_keys,
             &mut discovered,
             dir_cache.as_deref_mut(),
+            cancel,
         );
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
     }
-    let antigravity_ok = discover_antigravity_files(config, &mut seen_keys, &mut discovered);
-    let gemini_ok = discover_gemini_files(config, &mut seen_keys, &mut discovered);
-    let opencode_ok = discover_opencode_files(config, &mut seen_keys, &mut discovered);
-    let cursor_ok = discover_cursor_files(config, &mut seen_keys, &mut discovered);
+    let antigravity_ok =
+        discover_antigravity_files(config, &mut seen_keys, &mut discovered, cancel);
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
+    let gemini_ok = discover_gemini_files(config, &mut seen_keys, &mut discovered, cancel);
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
+    let opencode_ok = discover_opencode_files(config, &mut seen_keys, &mut discovered, cancel);
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
+    let cursor_ok = discover_cursor_files(config, &mut seen_keys, &mut discovered, cancel);
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let grok_ok = discover_grok_files(
         config,
         &mut seen_keys,
         &mut discovered,
         dir_cache.as_deref_mut(),
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let pi_ok = discover_jsonl_files(
         &config.effective_pi_dir(),
         UsageProvider::Pi,
@@ -151,7 +214,11 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
         &mut seen_keys,
         &mut discovered,
         dir_cache.as_deref_mut(),
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let omo_ok = discover_jsonl_files(
         &config.effective_omo_dir(),
         UsageProvider::Omo,
@@ -159,13 +226,21 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
         &mut seen_keys,
         &mut discovered,
         dir_cache.as_deref_mut(),
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
     let muse_ok = discover_muse_files(
         config,
         &mut seen_keys,
         &mut discovered,
         dir_cache.as_deref_mut(),
+        cancel,
     );
+    if is_cancelled(cancel) {
+        return Err(ScanCancelled);
+    }
 
     discovered.sort_by(|a, b| a.key.cmp(&b.key));
     stats.files_discovered = discovered.len();
@@ -182,6 +257,9 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
     let mut missing_keys = Vec::new();
     let mut revived_from_skipped: Vec<DiscoveredFile> = Vec::new();
     for (key, cursor) in &store.files {
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
         if seen_keys.contains(key) {
             continue;
         }
@@ -265,9 +343,11 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
         discovered.sort_by(|a, b| a.key.cmp(&b.key));
     }
 
+    let mut missing_cursor_keys: Vec<String> = Vec::with_capacity(missing_keys.len());
     let mut missing_cursors: Vec<FileCursor> = Vec::with_capacity(missing_keys.len());
     for key in missing_keys {
         if let Some(cursor) = store.files.remove(&key) {
+            missing_cursor_keys.push(key);
             missing_cursors.push(cursor);
         }
     }
@@ -276,6 +356,12 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
     // previously archived cursors (files that reappeared) by `(dev, inode)` or `(head_len, head_hash)`
     // so rotated/renamed/re-scanned files are migrated without double-counting.
     for item in &discovered {
+        if is_cancelled(cancel) {
+            for (key, cursor) in missing_cursor_keys.into_iter().zip(missing_cursors) {
+                store.files.insert(key, cursor);
+            }
+            return Err(ScanCancelled);
+        }
         if store.files.contains_key(&item.key) {
             continue;
         }
@@ -284,6 +370,7 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
         };
 
         if let Some(idx) = find_matching_cursor(&missing_cursors, &probe, &item.path) {
+            missing_cursor_keys.swap_remove(idx);
             let migrated = missing_cursors.swap_remove(idx);
             store.files.insert(item.key.clone(), migrated);
             store_dirty = true;
@@ -295,6 +382,13 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
             store.files.insert(item.key.clone(), restored);
             store_dirty = true;
         }
+    }
+
+    if is_cancelled(cancel) {
+        for (key, cursor) in missing_cursor_keys.into_iter().zip(missing_cursors) {
+            store.files.insert(key, cursor);
+        }
+        return Err(ScanCancelled);
     }
 
     // Any remaining missing cursors truly disappeared or rotated outside discovered roots.
@@ -310,20 +404,31 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
         }
     }
     if archived_changed {
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
         compact_archived_files(&mut store.archived_files, &store.files, pricing, hooks);
     }
 
     for item in &discovered {
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        scan_hook::run(&item.path);
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
+        }
+        let mut ctx = ScanContext {
+            store,
+            stats: &mut stats,
+            hooks,
+            cancel,
+        };
         match item.format {
-            FileFormat::Jsonl | FileFormat::MuseJsonl => scan_file(
-                &item.key,
-                &item.path,
-                item.provider,
-                config,
-                store,
-                &mut stats,
-                hooks,
-            ),
+            FileFormat::Jsonl | FileFormat::MuseJsonl => {
+                scan_file(&item.key, &item.path, item.provider, config, &mut ctx)?
+            }
             FileFormat::GeminiJson => scan_whole_json_file(
                 &item.key,
                 &item.path,
@@ -332,10 +437,8 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
                     parse: parse_gemini_chat_json,
                 },
                 config,
-                store,
-                &mut stats,
-                hooks,
-            ),
+                &mut ctx,
+            )?,
             FileFormat::OpenCodeJson => scan_whole_json_file(
                 &item.key,
                 &item.path,
@@ -344,42 +447,91 @@ pub(crate) fn scan_all_with_hooks_and_dir_cache(
                     parse: parse_opencode_message_file,
                 },
                 config,
-                store,
-                &mut stats,
-                hooks,
-            ),
+                &mut ctx,
+            )?,
             FileFormat::OpenCodeSqlite => scan_sqlite_file(
                 &item.key,
                 &item.path,
                 UsageProvider::OpenCode,
-                store,
-                &mut stats,
-                hooks,
-                scan_opencode_sqlite_db,
-            ),
+                &mut ctx,
+                scan_opencode_sqlite_db_with_cancel,
+            )?,
             FileFormat::AntigravitySqlite => scan_sqlite_file(
                 &item.key,
                 &item.path,
                 UsageProvider::Antigravity,
-                store,
-                &mut stats,
-                hooks,
-                scan_antigravity_sqlite_db,
-            ),
+                &mut ctx,
+                scan_antigravity_sqlite_db_with_cancel,
+            )?,
             FileFormat::CursorSqlite => scan_sqlite_file(
                 &item.key,
                 &item.path,
                 UsageProvider::Cursor,
-                store,
-                &mut stats,
-                hooks,
-                scan_cursor_sqlite_db,
-            ),
+                &mut ctx,
+                scan_cursor_sqlite_db_with_cancel,
+            )?,
+        }
+        if is_cancelled(cancel) {
+            return Err(ScanCancelled);
         }
         if let Some(cursor) = store.files.get_mut(&item.key) {
             hooks.flush(&item.key, cursor);
         }
     }
 
-    (stats, store_dirty)
+    Ok((stats, store_dirty))
+}
+
+/// Test hook invoked per discovered file during scanning so regression tests can deterministically
+/// synchronize with an in-progress scan without sleeps or wall-clock assertions.
+#[cfg(any(test, feature = "test-support"))]
+pub mod scan_hook {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
+    struct Entry {
+        id: u64,
+        prefix: PathBuf,
+        hook: Hook,
+    }
+
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    static HOOKS: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+    pub struct Guard(u64);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            HOOKS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .retain(|entry| entry.id != self.0);
+        }
+    }
+
+    pub fn install(prefix: &Path, hook: impl Fn(&Path) + Send + Sync + 'static) -> Guard {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        let prefix = std::fs::canonicalize(prefix).unwrap_or_else(|_| prefix.to_path_buf());
+        HOOKS.lock().unwrap_or_else(|e| e.into_inner()).push(Entry {
+            id,
+            prefix,
+            hook: Arc::new(hook),
+        });
+        Guard(id)
+    }
+
+    pub(super) fn run(path: &Path) {
+        let matched: Vec<Hook> = HOOKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|entry| path.starts_with(&entry.prefix))
+            .map(|entry| entry.hook.clone())
+            .collect();
+        for hook in matched {
+            hook(path);
+        }
+    }
 }

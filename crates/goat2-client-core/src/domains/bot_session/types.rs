@@ -1,0 +1,445 @@
+//! Domain types for `MIG-08` (`domains::bot_session`).
+//!
+//! All numeric counts, timestamps, and schema versions use signed `i32`/`i64` to align cleanly
+//! with the UniFFI ABI Diet rule (zero `u64`/`u32` on new FFI boundaries).
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Versioned JSON envelope schema version for `BotSessionStoreHandle`.
+pub const BOT_SESSION_SCHEMA_VERSION: i32 = 1;
+
+/// Domain-level errors for `bot_session` ingestion, projection, and closed-schema frame building.
+#[derive(Debug, Clone, PartialEq, Eq, Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BotSessionDomainError {
+    #[error("invalid input `{field}`: {reason}")]
+    InvalidInput { field: String, reason: String },
+    #[error("invalid json payload: {reason}")]
+    InvalidJson { reason: String },
+    #[error("unsupported schema version: {version}")]
+    UnsupportedSchemaVersion { version: i32 },
+    #[error("bot not found: environment={environment_id} bot={bot_id}")]
+    BotNotFound {
+        environment_id: String,
+        bot_id: String,
+    },
+    #[error("cannot close the bot's primary session thread `{thread_id}`")]
+    CannotCloseSessionThread { thread_id: String },
+    #[error("invalid state: {reason}")]
+    InvalidState { reason: String },
+}
+
+/// Visual face descriptor for a bot, normalized with `mobile_ui_contracts`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotFaceSummary {
+    #[serde(default)]
+    pub shape: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub goat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_crop: Option<String>,
+}
+
+/// Parsed model selection attached to a bot profile or chat tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotModelSelection {
+    pub instance_id: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+}
+
+/// One chat tab of a bot (either its primary session thread or an extra tab).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChatTabRecord {
+    pub tab_id: String,
+    pub thread_id: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_at: Option<String>,
+    #[serde(default)]
+    pub is_session: bool,
+}
+
+/// Full live bot profile parsed from `bot_changed` or `list_bots`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotProfileRecord {
+    pub bot_id: String,
+    pub environment_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub is_main: bool,
+    #[serde(default)]
+    pub is_archived: bool,
+    pub session_thread_id: String,
+    #[serde(default)]
+    pub face: BotFaceSummary,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<BotModelSelection>,
+    #[serde(default)]
+    pub chat_tabs: Vec<BotChatTabRecord>,
+    #[serde(default)]
+    pub is_remote_hub: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport_environment_id: Option<String>,
+}
+
+/// Persisted cold-start hot-shell bot summary used while hosts are connecting or before `cards_caught_up`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedHotShellBot {
+    #[serde(alias = "id")]
+    pub bot_id: String,
+    pub environment_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub purpose: String,
+    #[serde(default)]
+    pub is_main: bool,
+    #[serde(default)]
+    pub session_thread_id: String,
+    #[serde(default)]
+    pub face: BotFaceSummary,
+}
+
+/// Connection & capability state for one host environment tracked by the roster state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostRosterConnectionState {
+    pub environment_id: String,
+    #[serde(default)]
+    pub machine_label: String,
+    #[serde(default)]
+    pub is_online: bool,
+    #[serde(default)]
+    pub auth_expired: bool,
+    #[serde(default)]
+    pub can_operate: bool,
+    #[serde(default)]
+    pub can_manage_routines: bool,
+    #[serde(default)]
+    pub is_remote_hub: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_owner_node_id: Option<String>,
+}
+
+/// Lightweight thread card summary tracked from `card_changed` / `card_removed` frames.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadCardSummary {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bot_id: Option<String>,
+    #[serde(default)]
+    pub is_archived: bool,
+    #[serde(default)]
+    pub is_running: bool,
+    #[serde(default)]
+    pub needs_attention: bool,
+    /// True when `needsYou.kind == "usage_limit"` (excluded from `owned_asks` per `card.rs:265-272`).
+    #[serde(default)]
+    pub is_usage_limit: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_run_started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_answer: Option<String>,
+}
+
+/// Projected bot row in the reconciled cold-start/live roster.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRosterEntryProjection {
+    pub bot_id: String,
+    pub environment_id: String,
+    pub machine_label: String,
+    pub name: String,
+    pub purpose: String,
+    pub is_main: bool,
+    pub session_thread_id: String,
+    pub face: BotFaceSummary,
+    pub from_cache: bool,
+    pub is_online: bool,
+    pub waiting: bool,
+    pub working: bool,
+    pub owned_asks: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<BotModelSelection>,
+}
+
+/// Reconciled roster snapshot for either `__all__` or an explicit `environment_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRosterSnapshot {
+    pub schema_version: i32,
+    pub scope_key: String,
+    pub is_bots_syncing: bool,
+    pub entries: Vec<BotRosterEntryProjection>,
+    pub ready_environments: Vec<String>,
+    pub syncing_environments: Vec<String>,
+    pub cached_fallback_environments: Vec<String>,
+}
+
+/// Summary returned when ingesting a host WebSocket frame into `BotSessionStore`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotFrameIngestOutcome {
+    pub schema_version: i32,
+    pub environment_id: String,
+    pub frame_type: String,
+    pub handled: bool,
+    pub bots_snapshot_ready: bool,
+    pub live_bot_count: i32,
+    pub is_bots_syncing: bool,
+}
+
+/// Projected chat tabs and active thread resolution for a bot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotChatTabsProjection {
+    pub bot_id: String,
+    pub environment_id: String,
+    pub session_thread_id: String,
+    pub active_thread_id: String,
+    pub active_tab_id: String,
+    pub open_tabs: Vec<BotChatTabRecord>,
+    pub can_reopen_closed: bool,
+    pub closed_tab_count: i32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most_recent_closed_thread_id: Option<String>,
+}
+
+/// Normalized schedule variant for a bot routine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoutineScheduleKind {
+    Interval {
+        #[serde(rename = "everyMs")]
+        every_ms: i64,
+    },
+    FixedTime {
+        #[serde(rename = "timeOfDay")]
+        time_of_day: String,
+        #[serde(default)]
+        weekdays: Vec<i32>,
+    },
+    Webhook,
+    AppEvent {
+        provider: String,
+        #[serde(rename = "connectionId")]
+        connection_id: String,
+        #[serde(rename = "eventType")]
+        event_type: String,
+    },
+}
+
+/// Normalized origin of a routine execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineRunOrigin {
+    Schedule,
+    Manual,
+    Event,
+}
+
+/// Visual tone for routine run status badges (matches RN `scheduledTaskRun.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutineRunTone {
+    Success,
+    Error,
+    Warning,
+    Info,
+    Outline,
+}
+
+/// One projected execution record for a routine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutineRunRecord {
+    pub firing_id: String,
+    pub status: String,
+    pub status_label: String,
+    pub tone: RoutineRunTone,
+    pub quiet: bool,
+    pub dispatch_failed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<RoutineRunOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_text: Option<String>,
+}
+
+/// Projected routine row for GoatBotFull Home/Routines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotRoutineProjection {
+    pub scheduled_task_id: String,
+    pub environment_id: String,
+    pub project_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_thread_id: Option<String>,
+    pub title: String,
+    pub prompt: String,
+    pub enabled: bool,
+    pub fresh_session: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub routine_mode: Option<String>,
+    pub is_work_trigger: bool,
+    pub schedule: RoutineScheduleKind,
+    pub schedule_label: String,
+    pub notification_policy: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+    pub last_run_status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run: Option<RoutineRunRecord>,
+    pub recent_runs: Vec<RoutineRunRecord>,
+    pub recent_runs_incomplete: bool,
+    pub run_count: i64,
+    pub can_operate: bool,
+    pub can_run_now: bool,
+    pub can_manage_trigger: bool,
+}
+
+/// Kind of pending approval card shown in GoatBotFull chat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalRequestKind {
+    Command,
+    FileRead,
+    FileChange,
+    McpElicitation,
+    Permission,
+}
+
+impl ApprovalRequestKind {
+    /// Canonical RN title (`PendingApprovalCard.tsx:80-86`).
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Command => "Run a command",
+            Self::FileRead => "Read a file",
+            Self::FileChange => "Change files",
+            Self::McpElicitation => "App access",
+            Self::Permission => "App permission",
+        }
+    }
+}
+
+/// Wire approval decision literals matching `goat2_contracts::RequestOutcome`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ApprovalDecision {
+    Accept,
+    AcceptForSession,
+    AcceptAlways,
+    Decline,
+    Cancel,
+    Decided,
+    Answered,
+}
+
+impl ApprovalDecision {
+    pub fn wire_value(self) -> &'static str {
+        match self {
+            Self::Accept => "accept",
+            Self::AcceptForSession => "acceptForSession",
+            Self::AcceptAlways => "acceptAlways",
+            Self::Decline => "decline",
+            Self::Cancel => "cancel",
+            Self::Decided => "decided",
+            Self::Answered => "answered",
+        }
+    }
+}
+
+/// Whether an approval card can be answered live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalResponseCapability {
+    Live,
+    NotResumable,
+}
+
+/// Why an approval still prompted under full-access runtime mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FullAccessOverride {
+    AskRule,
+    SafetyCheck,
+}
+
+/// Selectable option button on a pending approval card.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApprovalOption {
+    pub decision: ApprovalDecision,
+    pub label: String,
+    pub is_primary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+/// Projected pending approval card for a bot thread.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotApprovalCard {
+    pub request_id: String,
+    pub thread_id: String,
+    pub thread_title: String,
+    pub request_kind: ApprovalRequestKind,
+    pub kind_title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub options: Vec<ApprovalOption>,
+    pub response_capability: ApprovalResponseCapability,
+    pub can_operate: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub full_access_override: Option<FullAccessOverride>,
+}
+
+/// Complete GoatBotFull session projection for a bot (tabs, active thread, routines, approvals).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BotSessionProjection {
+    pub schema_version: i32,
+    pub bot_id: String,
+    pub environment_id: String,
+    pub transport_environment_id: String,
+    pub is_remote_hub: bool,
+    pub bot_name: String,
+    pub is_main: bool,
+    pub is_online: bool,
+    pub can_operate: bool,
+    pub can_manage_routines: bool,
+    pub tabs: BotChatTabsProjection,
+    pub routines: Vec<BotRoutineProjection>,
+    pub approvals: Vec<BotApprovalCard>,
+    pub pending_approval_count: i32,
+    pub is_bots_syncing: bool,
+}

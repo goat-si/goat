@@ -1,0 +1,443 @@
+import SwiftUI
+
+/// Hub devices screen matching RN SettingsHubNodesRouteScreen.tsx + SettingsHubNodes--default.png.
+public struct SettingsHubNodesPage: View {
+    @Environment(\.goatPalette) private var palette
+    @Bindable private var model: SettingsHubNodesViewModel
+    @State private var expandedSetupNodeIDs: Set<String> = []
+
+    public init(model: SettingsHubNodesViewModel) {
+        self.model = model
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                if model.showsHubChooser {
+                    hubChooserSection
+                }
+
+                if let target = model.selectedTarget {
+                    Text("Hub: \(target.label)")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+
+                if let emptyMessage = model.emptyOrDisconnectedMessage {
+                    Text(emptyMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if let snapshot = model.snapshot {
+                    hubContent(snapshot)
+                } else if model.loading {
+                    Text("Loading devices…")
+                        .font(.subheadline)
+                        .foregroundStyle(palette.foregroundMuted.color)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 40)
+        }
+        .background(palette.screen.color)
+        #if os(iOS)
+        .navigationBarTitleDisplayMode(.inline)
+        #endif
+        .navigationTitle(SettingsRouteName.settingsHubNodes.title)
+        .tint(palette.primary.color)
+        .task { await model.load() }
+    }
+
+    private var hubChooserSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Choose a hub")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(palette.foregroundMuted.color)
+            ForEach(model.targets) { target in
+                let selected = model.selectedTarget?.id == target.id
+                Button {
+                    Task { await model.selectHub(target.id) }
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(target.label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                            Text(target.connected ? "Connected" : "Not connected")
+                                .font(.caption)
+                                .foregroundStyle(palette.foregroundMuted.color)
+                        }
+                        Spacer()
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(palette.foreground.color)
+                        }
+                    }
+                    .padding(14)
+                    .background(palette.card.color)
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(selected ? palette.foreground.color : palette.border.color, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? [.isSelected] : [])
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func hubContent(_ snapshot: SettingsHubNodesSnapshot) -> some View {
+        // Card 1: Hub access notice (SettingsHubNodes--default.png)
+        if let access = snapshot.accessNotice {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(access.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.foreground.color)
+                Text(access.body(hubLabel: snapshot.hubLabel))
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                if access.showsScanNewQR && model.canScanNewQR {
+                    Button {
+                        model.scanNewQR()
+                    } label: {
+                        SettingsPrimaryPillLabel(title: "Scan new QR", compact: true)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.top, 4)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+
+        // Inline guidance text
+        Text("Add devices from the hub's Settings on desktop or web.")
+            .font(.subheadline)
+            .foregroundStyle(palette.foregroundMuted.color)
+            .fixedSize(horizontal: false, vertical: true)
+
+        // Card 2: Join new cloud machines
+        VStack(alignment: .leading, spacing: 6) {
+            Toggle(isOn: Binding(
+                get: { snapshot.autoJoinCloudMachines },
+                set: { next in Task { await model.setAutoJoinCloudMachines(next) } }
+            )) {
+                Text("Join new cloud machines")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+            }
+            .tint(palette.primary.color)
+            Text("A cloud machine this hub creates joins as a Child the first time it is used: GOAT installs OpenCodex and Codex, links it, and verifies one request through Home. Off: new machines stay standalone, and linked ones stay linked.")
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+        // Card 3: Attach disposable machines
+        VStack(alignment: .leading, spacing: 8) {
+            switch snapshot.disposable {
+            case .unsupported:
+                Text("Attach disposable machines")
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(palette.foreground.color)
+                Text("Update GOAT on this hub to attach disposable machines.")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+            case let .available(enabled, capSummary, consentText, machines, error):
+                Toggle(isOn: Binding(
+                    get: { enabled },
+                    set: { next in Task { await model.setAttachDisposableMachines(next) } }
+                )) {
+                    Text("Attach disposable machines")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .tint(palette.primary.color)
+                if let capSummary {
+                    Text(capSummary).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                }
+                if let consentText {
+                    Text(consentText).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                }
+                ForEach(machines) { machine in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(machine.name) · \(machine.message)")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(palette.foreground.color)
+                        Text(machine.stillInPen ? "\(machine.ownerLabel) · Still in Pen" : machine.ownerLabel)
+                            .font(.caption)
+                            .foregroundStyle(palette.foregroundMuted.color)
+                    }
+                }
+                if let error {
+                    Text(error).font(.caption).foregroundStyle(palette.danger.color)
+                }
+                Button {
+                    Task { await model.refreshDisposableMachines() }
+                } label: {
+                    SettingsOutlinedPillLabel(title: "Refresh machines", compact: true)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+
+        // Conditional GOAT Connect hub proxy card
+        if let connectProxy = snapshot.connectProxyEnabled {
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: Binding(
+                    get: { connectProxy },
+                    set: { next in Task { await model.setConnectProxy(next) } }
+                )) {
+                    Text("Allow GOAT Connect devices to reach hub devices")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .tint(palette.primary.color)
+                Text("Routes device traffic through this hub for paired GOAT Connect clients.")
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+
+        // Unsupported hub device list vs Check all
+        if !snapshot.supportsDeviceList {
+            Text("This hub runs an older GOAT without a device list. Update GOAT on the hub to manage its devices here.")
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Button {
+                Task { await model.checkAll() }
+            } label: {
+                SettingsOutlinedPillLabel(title: model.checkingAll ? "Checking…" : "Check all", compact: true)
+            }
+            .buttonStyle(.plain)
+            .disabled(model.checkingAll)
+        }
+
+        if let error = model.actionError ?? snapshot.errorText {
+            Text(error)
+                .font(.subheadline)
+                .foregroundStyle(palette.danger.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let relayWarning = snapshot.relayWarning {
+            Text(relayWarning)
+                .font(.subheadline)
+                .foregroundStyle(palette.warning.color)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let openCodexError = snapshot.openCodexLinkError {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(openCodexError)
+                    .font(.subheadline)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button {
+                    Task { await model.refreshSelectedHub() }
+                } label: {
+                    Text("Try again")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+                        .background(palette.card.color)
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+
+        ForEach(snapshot.importNotices) { notice in
+            HStack(alignment: .top, spacing: 10) {
+                Text(notice.text)
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button {
+                    Task { await model.dismissNotice(notice.id) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: "Dismiss", compact: true)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(14)
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+
+        if snapshot.nodes.isEmpty {
+            Text(model.loading ? "Loading devices…" : "No devices added yet.")
+                .font(.subheadline)
+                .foregroundStyle(palette.foregroundMuted.color)
+        } else {
+            ForEach(snapshot.nodes) { node in
+                nodeCard(node)
+            }
+        }
+    }
+
+    private func nodeCard(_ node: SettingsHubNodeRow) -> some View {
+        let busy = model.busyNodeIDs.contains(node.id)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                Circle()
+                    .fill((node.isOnline ? palette.statusOnline : palette.iconMuted).color)
+                    .frame(width: 8, height: 8)
+                Text(node.label)
+                    .font(.headline)
+                    .foregroundStyle(palette.foreground.color)
+                Spacer()
+                Text(node.status)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            if let transport = node.transportSummary {
+                Text(transport).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if let routes = node.routesSummary {
+                Text(routes).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if let lastSeen = node.lastSeenText {
+                Text(lastSeen).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if !node.classBadges.isEmpty {
+                SettingsWrapFlowLayout(spacing: 6, lineSpacing: 6) {
+                    ForEach(node.classBadges, id: \.self) { badge in
+                        SettingsBadgePill(text: badge, tone: .neutral)
+                    }
+                }
+            }
+            if !node.facts.isEmpty {
+                Text(node.facts.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(palette.foregroundMuted.color)
+            }
+            if !node.missingCLIs.isEmpty {
+                Text("Missing tools: \(node.missingCLIs.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(palette.warning.color)
+            }
+            if let childOptIn = node.childOptIn {
+                Toggle("Join as OpenCodex Child after each SSH setup", isOn: Binding(
+                    get: { childOptIn },
+                    set: { next in Task { await model.setChildOptIn(nodeID: node.id, enabled: next) } }
+                ))
+                .font(.subheadline)
+                .tint(palette.primary.color)
+            }
+            if let setup = node.childSetup {
+                childSetupBlock(nodeID: node.id, setup: setup, busy: busy)
+            }
+            SettingsWrapFlowLayout(spacing: 8, lineSpacing: 8) {
+                Button {
+                    Task { await model.checkNode(node.id) }
+                } label: {
+                    SettingsOutlinedPillLabel(title: "Check", compact: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+
+                if node.removable {
+                    Button {
+                        Task { await model.removeNode(node.id) }
+                    } label: {
+                        SettingsOutlinedPillLabel(title: "Remove", compact: true)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(busy)
+                }
+            }
+            if let note = node.nonRemovableNote {
+                Text(note).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.card.color)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+
+    private func childSetupBlock(nodeID: String, setup: SettingsHubChildSetupState, busy: Bool) -> some View {
+        let expanded = expandedSetupNodeIDs.contains(nodeID)
+        let toneColor: Color = switch setup.tone {
+        case .neutral: palette.foreground.color
+        case .success: palette.statusOnline.color
+        case .warning: palette.warning.color
+        case .danger: palette.danger.color
+        }
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(setup.statusLabel)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(toneColor)
+            if let detail = setup.detail {
+                Text(detail).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if let verified = setup.verifiedText {
+                Text(verified).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if !setup.steps.isEmpty {
+                Button {
+                    if expanded { expandedSetupNodeIDs.remove(nodeID) } else { expandedSetupNodeIDs.insert(nodeID) }
+                } label: {
+                    Text(expanded ? "Hide setup steps" : "Show setup steps")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(palette.foreground.color)
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    ForEach(setup.steps) { step in
+                        HStack {
+                            Text(step.label).font(.caption).foregroundStyle(palette.foreground.color)
+                            Spacer()
+                            Text(step.status.rawValue).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+                        }
+                    }
+                }
+            }
+            if let actionTitle = setup.actionTitle {
+                Button {
+                    Task { await model.triggerChildSetup(nodeID: nodeID) }
+                } label: {
+                    SettingsPrimaryPillLabel(title: actionTitle, compact: true)
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+            }
+            if let note = setup.note {
+                Text(note).font(.caption).foregroundStyle(palette.foregroundMuted.color)
+            }
+            if let error = setup.error {
+                Text(error).font(.caption).foregroundStyle(palette.danger.color)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.screen.color)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}

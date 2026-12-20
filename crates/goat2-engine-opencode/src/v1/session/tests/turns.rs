@@ -491,6 +491,9 @@ async fn resolved_and_unavailable_attachments_use_v1_prompt_parts() {
         mime_type: mime.into(),
         size_bytes: 4,
         blob: None,
+        duration_ms: None,
+        width: None,
+        height: None,
     };
     let inputs = vec![Input {
         input_id: InputId::new("input"),

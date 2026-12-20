@@ -16,9 +16,18 @@ import SwiftUI
 @MainActor
 public enum GoatAppDestinations {
     public static func register(into registry: GoatDestinationRegistry, workspace: WorkspaceViewModel) {
-        LiveSurfaceDestinations.register(into: registry, navigator: workspace.navigator, clients: .current)
+        ComposerDictationEngine.registerClientProvider { [weak workspace] in workspace?.client }
+        LiveSurfaceDestinations.register(
+            into: registry,
+            navigator: workspace.navigator,
+            clients: workspace.liveSurfaceClients
+        )
         // The one app-wide preference document (RN keeps one settings store); the app root reads its appearance.
         let settingsPreferences = SettingsPreferences.app
+        var accountService: (any SettingsAccountServing)? = LiveSettingsAccountService.make(workspace.client)
+        #if DEBUG
+        if GoatPreviewDemoLaunch.isRequested() { accountService = SettingsAccountPreviewFixtures.demoService() }
+        #endif
         let settingsPages = SettingsPageDestinations.live(SettingsPageContext(
             client: workspace.client,
             preferences: settingsPreferences,
@@ -27,12 +36,13 @@ public enum GoatAppDestinations {
                 (workspace?.snapshot?.machines ?? []).map { SettingsMachineRecord(hubMachine: SettingsHubMachine(summary: $0)) }
             },
             // RN's Machines pill opens FleetSwitcherSheet (SettingsEnvironmentsRouteScreen.tsx:392-406): a pick opens
-            // that machine's Settings detail, Pair opens Add Environment, and the hub is selected. No hub store exists
-            // yet, so the hub is the first machine (as on the page) and Set as Hub stays off (no onSetHub).
+            // that machine's Settings detail, Pair opens Add Environment, and Set as Hub persists the chosen hub (`P1-27`).
             fleetSheet: { [weak workspace] after in
                 guard let workspace else { return AnyView(EmptyView()) }
                 let machines = workspace.snapshot?.machines ?? []
-                let hubID = machines.first?.id
+                let overrides = SettingsMachineDeviceOverridesStore.shared
+                let persistedHub = overrides.selectedHubID
+                let hubID = machines.first(where: { $0.id == persistedHub })?.id ?? machines.first?.id
                 let navigator = workspace.navigator
                 let fleetUI = workspace.fleetUI
                 return AnyView(FleetSwitcherSheetView(
@@ -45,6 +55,9 @@ public enum GoatAppDestinations {
                         guard let id else { return }
                         after { openFleetPick(id, in: navigator) }
                     },
+                    onSetHub: { id in
+                        overrides.setSelectedHubID(id)
+                    },
                     onTogglePin: { fleetUI.togglePin($0) },
                     onPairMachine: { after { openFleetPair(in: navigator) } }
                 ))
@@ -53,7 +66,8 @@ public enum GoatAppDestinations {
             canOpenExternal: { [weak workspace] name in
                 guard let workspace, let route = GoatRouteName(rawValue: name.rawValue) else { return false }
                 return workspace.navigator.canOpen(route)
-            }
+            },
+            accountService: accountService
         ))
         let openRoute: @MainActor (SettingsRouteRequest) -> Void = { [weak workspace] request in
             if let workspace { openSettingsRoute(request, in: workspace.navigator) }
@@ -68,6 +82,7 @@ public enum GoatAppDestinations {
                     client: workspace.client,
                     preferences: settingsPreferences,
                     identity: workspace.identity,
+                    capabilities: SettingsHostCapabilities(account: accountService == nil ? nil : true),
                     destinations: settingsPages,
                     isOpen: workspace.navigator.isSettingsOpen,
                     embedsNavigationStack: false,
@@ -83,14 +98,45 @@ public enum GoatAppDestinations {
         }
         // Every page this lane builds, one registration per RN route; the navigator applies RN's presentation.
         for name in settingsPages.routeNames {
+            if name == .settingsMemory && usesLiveMemory(workspace.client) { continue }
             guard let routeName = GoatRouteName(rawValue: name.rawValue) else { continue }
             registry.registerPartial(routeName) { route in
                 SettingsRouteRequest(route: route).flatMap { settingsPages.page(for: $0, onOpen: openRoute) }
             }
         }
+        registerLiveMemory(into: registry, workspace: workspace)
+        registerLiveProviderAccounts(into: registry, workspace: workspace)
+        registerLiveProjectOverview(into: registry, workspace: workspace)
         registerAddEnvironment(into: registry, workspace: workspace)
         registry.registerPartial(.artifactViewer) { [weak workspace] route in
             workspace.flatMap { ArtifactViewerDestination.view(for: route, workspace: $0) }
+        }
+        registry.register(.notes) { [weak workspace] _ in
+            if let workspace { NotesRouteScreen(workspace: workspace) }
+        }
+        registry.register(.note) { [weak workspace] route in
+            if let workspace, case .note(let environmentId, let path) = route {
+                NoteDetailRouteScreen(environmentID: environmentId, path: path, workspace: workspace)
+            }
+        }
+        registry.register(.noteConflict) { [weak workspace] route in
+            if let workspace, case .noteConflict(let params) = route {
+                NoteConflictRouteScreen(params: params, workspace: workspace)
+            }
+        }
+        registry.register(.noteStartWork) { [weak workspace] route in
+            if let workspace, case .noteStartWork(let params) = route {
+                NoteStartWorkRouteScreen(params: params, workspace: workspace)
+            }
+        }
+        registry.register(.threadInspectorFullscreen) { [weak workspace] route in
+            if let workspace, case .threadInspectorFullscreen(let ref) = route {
+                ThreadInspectorFullscreenView(
+                    ref: ref,
+                    workspace: workspace,
+                    onClose: { workspace.navigator.dismissPresentation() }
+                )
+            }
         }
         registry.register(.goatBot) { [weak workspace] route in
             if let workspace { GoatBotRouteScreen(route: route, workspace: workspace) }
@@ -180,6 +226,7 @@ public enum GoatAppDestinations {
         }
         // New thread draft and NewTask routes (lane S8c, Stack.tsx:820-891).
         let newTaskFlow = NewTaskDestinations.register(into: registry, workspace: workspace)
+        registerProjectsAndQueue(into: registry, workspace: workspace)
         // The iPad files column beside a draft's file reads the draft project's files.
         workspace.draftFilesContext = { [weak newTaskFlow] in
             newTaskFlow.flatMap { NewTaskFilesRouteSupport.filesContext(for: $0) }
@@ -213,9 +260,9 @@ public enum GoatAppDestinations {
         openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentDetail, params: ["environmentId": environmentID]), in: navigator)
     }
 
-    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment with no params (RN navigate("SettingsEnvironmentNew")).
+    /// Fleet sheet Pair machine on Settings > Paired hosts: Add Environment to add another machine without overwriting existing hosts.
     static func openFleetPair(in navigator: GoatNavigator) {
-        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew), in: navigator)
+        openSettingsRoute(SettingsRouteRequest(.settingsEnvironmentNew, params: ["intent": "add-server"]), in: navigator)
     }
 
     static func openSettingsRoute(_ request: SettingsRouteRequest, in navigator: GoatNavigator) {
@@ -233,9 +280,53 @@ public enum GoatAppDestinations {
     ) -> PairingViewModel {
         if presentation == .card, !delivered, route.penDeepLink == nil, let active = workspace.activePairingViewModel,
            AddEnvironmentRoute(settingsParams: active.route.settingsParams) == route {
+            active.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+            if active.accountCard == nil { active.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient) }
+            if active.makeApprovalViewModel == nil {
+                active.makeApprovalViewModel = makeApprovalViewModelFactory(workspace: workspace, model: active)
+            }
             return active
         }
-        return PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        let model = PairingViewModel(client: workspace.client, identity: workspace.identity, route: route)
+        model.onMachinesChanged = { [weak workspace] in await workspace?.refresh() }
+        // RN's account card above the scan card (ConnectionsNewRouteScreen.tsx:900), when the client has account calls.
+        model.accountCard = PairingAccountCard.model(for: workspace.cloudAccountClient)
+        model.makeApprovalViewModel = makeApprovalViewModelFactory(workspace: workspace, model: model)
+        return model
+    }
+
+    /// Wires 12C's `QrApprovalSheetView` onto `AddEnvironmentView` (`P0-19`, RN `ConnectionsNewRouteScreen.tsx:993`).
+    static func makeApprovalViewModelFactory(
+        workspace: WorkspaceViewModel,
+        model: PairingViewModel,
+        nowMs: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    ) -> @MainActor (String) -> QrApprovalViewModel? {
+        { [weak workspace, weak model] raw in
+            guard let workspace else { return nil }
+            guard let approvalClient = workspace.qrApprovalClient
+                ?? (workspace.client as? any GoatQrApprovalProviding)?.makeQrApprovalClient() else {
+                return nil
+            }
+            guard case .approval(let request) = classifyQrApprovalScan(raw, nowMs: nowMs()) else {
+                return nil
+            }
+            let snapshotMachines = workspace.snapshot?.machines ?? []
+            let machines = snapshotMachines.isEmpty ? (model?.machines ?? []) : snapshotMachines
+            let hosts = machines.map { machine in
+                QrApprovalHostOption(
+                    id: machine.id,
+                    label: machine.name,
+                    connected: machine.status == .online || machine.status == .degraded
+                )
+            }
+            return QrApprovalViewModel(
+                request: request,
+                hosts: hosts,
+                client: approvalClient,
+                authorizer: workspace.biometricAuthorizer,
+                now: nowMs
+            )
+        }
     }
 
     // MARK: - Add Environment (RN `SettingsEnvironmentNew`, lane S1b)
@@ -284,6 +375,8 @@ public enum GoatAppDestinations {
     static func connectionsModel(workspace: WorkspaceViewModel) -> ConnectionsSheetModel {
         let model = ConnectionsSheetModel(
             client: GoatCoreMachinesClient(client: workspace.client),
+            routing: DevicePullRequestRoutingStore(loadedMachines: { [weak workspace] in workspace?.snapshot?.machines }),
+            showsRouting: PullRequestRoutingSwitch.showsSection(for: workspace.client),
             onRemoved: { [weak workspace] in await workspace?.refresh() },
             onAdd: { [weak workspace] in workspace?.navigator.navigate(.connectionsNew(.none)) }
         )

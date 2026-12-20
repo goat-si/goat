@@ -39,12 +39,15 @@ const (
 	DirectWriteTimeout        = 10 * time.Second
 	DirectCloseWait           = 2 * time.Second
 	DirectFirstMessage        = 4096
-	// DirectPingInterval and DirectPongTimeout pace the listener's own keepalive on an answered session: a WebSocket
-	// ping (RFC 6455 control frame, which every client's WebSocket stack answers while it reads) every interval, and a
-	// session whose pong is not back within the timeout is closed 4408. A phone that left the network without a FIN
-	// (Wi-Fi to cellular) so gives its session and phone slot back within 25 s instead of DirectIdleTimeout.
-	DirectPingInterval = 15 * time.Second
-	DirectPongTimeout  = 10 * time.Second
+	// DirectPingInterval, DirectPongTimeout, DirectLivenessTick and DirectLivenessStallThreshold pace the
+	// listener's LivenessClock on an answered session: a WebSocket ping (RFC 6455 control frame, which every
+	// client's WebSocket stack answers while it reads) every DirectPingInterval, anchored on the first unanswered
+	// probe and ticked every DirectLivenessTick with local-stall exemption for monotonic or wall jumps >=
+	// DirectLivenessStallThreshold. A dead direct link is detected in 3-4 s and torn down with TCP RST.
+	DirectPingInterval           = 1 * time.Second
+	DirectPongTimeout            = 3 * time.Second
+	DirectLivenessTick           = 500 * time.Millisecond
+	DirectLivenessStallThreshold = 1 * time.Second
 )
 
 // Handshakes are rate limited (owner decision 2026-12-04, default listener): each upgrade takes a token from its
@@ -104,6 +107,8 @@ type DirectServer struct {
 	Now func() time.Time
 	// PingInterval and PongTimeout replace DirectPingInterval and DirectPongTimeout when above zero (tests).
 	PingInterval, PongTimeout time.Duration
+	// livenessTime replaces the system monotonic/wall clock and timers for direct-link liveness (tests).
+	livenessTime livenessTimeSource
 
 	// pendingByAddr counts pending sockets per address key (under mu).
 	pendingByAddr map[string]int
@@ -128,6 +133,13 @@ func (s *DirectServer) keepalive() (every, wait time.Duration) {
 		wait = s.PongTimeout
 	}
 	return every, wait
+}
+
+func (s *DirectServer) livenessClockSource() livenessTimeSource {
+	if s.livenessTime != nil {
+		return s.livenessTime
+	}
+	return newSystemLivenessTime()
 }
 
 // takeHandshake takes one token from key's bucket and the listener's; false (nothing taken) when either is empty.
@@ -347,7 +359,7 @@ func (s *DirectServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithCancel(base)
 	raw, _ := r.Context().Value(rawConnKey{}).(net.Conn)
-	c := &directConn{s: s, ws: ws, raw: raw, key: key, in: newInbox(), ctx: ctx, cancel: cancel, done: make(chan struct{}), state: directPending}
+	c := &directConn{s: s, ws: ws, raw: raw, key: key, in: newInbox(), ctx: ctx, cancel: cancel, done: make(chan struct{}), pingStop: make(chan struct{}), state: directPending}
 	c.idle.Store(time.AfterFunc(DirectIdleTimeout, func() { c.Close(wire.CodeTimeout) }))
 	c.wait.Store(time.AfterFunc(DirectPendingTimeout, func() {
 		if c.isPending() {
@@ -486,6 +498,17 @@ func (c *directTCP) Close() error {
 	return c.Conn.Close()
 }
 
+// SetLinger forwards SO_LINGER to the underlying TCP connection so dead-link teardown can emit TCP RST.
+func (c *directTCP) SetLinger(sec int) error {
+	if lc, ok := c.Conn.(lingerSetter); ok {
+		return lc.SetLinger(sec)
+	}
+	return nil
+}
+
+// Unwrap exposes the underlying net.Conn to wrapper walkers (e.g. abortConnRST).
+func (c *directTCP) Unwrap() net.Conn { return c.Conn }
+
 type directState int
 
 const (
@@ -508,6 +531,9 @@ type directConn struct {
 	cancel context.CancelFunc
 	// done closes when the read loop has ended.
 	done chan struct{}
+	// pingStop closes inside stopTimers so graceful Close stops pinger immediately without sending pings.
+	pingStop     chan struct{}
+	pingStopOnce sync.Once
 	// idle, wait and first are set before the timers can fire and read from their own callbacks too, hence atomic.
 	idle atomic.Pointer[time.Timer]
 	wait atomic.Pointer[time.Timer]
@@ -650,28 +676,94 @@ func (c *directConn) Send(p []byte) error {
 
 func (c *directConn) Recv(ctx context.Context) ([]byte, error) { return c.in.recv(ctx) }
 
-// pinger pings the client every interval and closes the session 4408 when a pong does not come back in time: the
-// client's network is gone without a close (a half-open socket), and only the idle timeout would notice otherwise.
+// pinger drives LivenessClock on an answered direct session: sends a WebSocket ping every DirectPingInterval,
+// anchors on the first unanswered probe, ticks every DirectLivenessTick while ignoring local stalls >= 1 s,
+// and aborts a confirmed dead link with TCP RST (4408) without waiting for a graceful close handshake.
 func (c *directConn) pinger() {
 	every, wait := c.s.keepalive()
-	t := time.NewTicker(every)
-	defer t.Stop()
+	tick := livenessTickInterval(wait)
+	ts := c.s.livenessClockSource()
+	lc := NewLivenessClock(wait, DirectLivenessStallThreshold)
+
 	for {
+		waitCh, stopWait := ts.After(every)
 		select {
+		case <-c.pingStop:
+			stopWait()
+			return
 		case <-c.ctx.Done():
+			stopWait()
 			return
-		case <-t.C:
+		case <-waitCh:
+			stopWait()
 		}
-		pctx, cancel := context.WithTimeout(c.ctx, wait)
-		err := c.ws.Ping(pctx)
-		cancel()
-		if err != nil {
-			if c.ctx.Err() == nil {
-				c.s.logf("direct: a session from %s did not answer a ping within %v; closing it", c.key, wait)
-				c.in.drop(&CloseError{Code: wire.CodeTimeout})
-				c.Close(wire.CodeTimeout)
+
+		mono, wall := ts.Now()
+		lc.OnProbeSent(mono, wall)
+
+		pingCtx, pingCancel := context.WithCancel(c.ctx)
+		pongCh := make(chan error, 1)
+		go func() { pongCh <- c.ws.Ping(pingCtx) }()
+
+		answered := false
+		pingActive := pongCh
+		for !answered {
+			tickCh, stopTick := ts.After(tick)
+			select {
+			case <-c.done:
+				stopTick()
+				pingCancel()
+				if pingActive != nil {
+					<-pingActive
+				}
+				return
+			case <-c.pingStop:
+				stopTick()
+				pingCancel()
+				if pingActive != nil {
+					<-pingActive
+				}
+				return
+			case <-c.ctx.Done():
+				stopTick()
+				pingCancel()
+				if pingActive != nil {
+					<-pingActive
+				}
+				return
+			case err := <-pingActive:
+				stopTick()
+				pingCancel()
+				pingActive = nil
+				if err == nil {
+					m, w := ts.Now()
+					lc.OnPong(m, w)
+					answered = true
+					continue
+				}
+				// If coder/websocket already closed the connection (peer graceful Close or local Close),
+				// return without abortDead so readLoop preserves unread frames and the peer's close code.
+				if isPingConnClosed(err) {
+					return
+				}
+				// For any other write error, wait for readLoop (c.done) to deliver buffered frames/close
+				// code while LivenessClock continues bounding a wedged socket until cutoff.
+			case <-tickCh:
+				stopTick()
+				m, w := ts.Now()
+				if dead, _ := lc.Tick(m, w); dead {
+					if c.ctx.Err() == nil {
+						c.s.logf("direct: a session from %s did not answer a ping within %v; aborting with RST", c.key, wait)
+						// Emit TCP RST BEFORE cancelling pingCtx so coder/websocket cannot close with FIN first.
+						c.abortDead(wire.CodeTimeout)
+					}
+					pingCancel()
+					if pingActive != nil {
+						<-pingActive
+					}
+					return
+				}
 			}
-			return
 		}
 	}
 }
@@ -685,6 +777,11 @@ func (c *directConn) Relay() string { return DirectLabel }
 func (c *directConn) PeerKey() string { return c.key }
 
 func (c *directConn) stopTimers() {
+	c.pingStopOnce.Do(func() {
+		if c.pingStop != nil {
+			close(c.pingStop)
+		}
+	})
 	if t := c.idle.Load(); t != nil {
 		t.Stop()
 	}
@@ -704,6 +801,27 @@ func (c *directConn) cut() {
 		c.ws.CloseNow()
 	}
 	c.cancel()
+}
+
+// cutRST aborts the underlying TCP connection immediately with TCP RST (SO_LINGER=0) and ends the context.
+func (c *directConn) cutRST() {
+	if c.raw != nil {
+		_ = abortConnRST(c.raw)
+	} else {
+		c.ws.CloseNow()
+	}
+	c.cancel()
+}
+
+// abortDead tears down a confirmed dead link immediately: releases the slot, stamps the terminal error before
+// closing so readLoop waking on RST cannot report 1006, stops timers, and sends TCP RST instead of FIN.
+func (c *directConn) abortDead(code uint16) {
+	c.closeOnce.Do(func() {
+		c.release()
+		c.in.drop(&CloseError{Code: code})
+		c.stopTimers()
+		c.cutRST()
+	})
 }
 
 // ended gives the slot back after the socket itself ended, keeping what the client sent before for the node to read.

@@ -1,0 +1,13 @@
+{
+  "memberId": "bmb_owner",
+  "threadKey": "thr_owner_1",
+  "isOwner": true,
+  "alias": "owner",
+  "hostName": "lidge",
+  "state": "waiting",
+  "muted": false,
+  "readSeq": 80,
+  "lastPostSeq": 79,
+  "unreadCount": 2,
+  "active": true
+}

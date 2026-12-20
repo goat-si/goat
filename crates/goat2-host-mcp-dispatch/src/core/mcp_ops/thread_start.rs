@@ -118,6 +118,7 @@ impl McpSurface {
                     role: args.role,
                     continue_from: None,
                     isolation: args.isolation,
+                    workspace_strategy: None,
                     mode: args.mode,
                     timeout_ms: args.timeout_ms,
                     client_request_id: args.client_request_id,
@@ -568,6 +569,7 @@ impl McpSurface {
                 parent: Some(ParentRef::new(caller.thread_id.clone(), by_item_id.clone())),
                 launched_by: None,
                 engine: EngineConfig {
+                    additional_workspace_roots: None,
                     interaction_mode: Some(child_interaction_mode),
                     provider_instance_id: selection.instance_id.clone(),
                     model_selection: selection,

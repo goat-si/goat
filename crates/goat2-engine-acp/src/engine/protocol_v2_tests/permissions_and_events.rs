@@ -693,6 +693,9 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
                 mime_type: mime.into(),
                 size_bytes: 128,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             }],
         }]
     };
@@ -794,6 +797,9 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
                 mime_type: "application/octet-stream".into(),
                 size_bytes: 20 * 1024 * 1024,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             },
             goat2_contracts::ChatAttachment {
                 id: "a-pdf".into(),
@@ -802,6 +808,9 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
                 mime_type: "application/pdf".into(),
                 size_bytes: 11 * 1024 * 1024,
                 blob: None,
+                duration_ms: None,
+                width: None,
+                height: None,
             },
         ],
     }];

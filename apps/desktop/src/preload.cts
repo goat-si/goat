@@ -626,6 +626,7 @@ function isDesktopUpdateStatePayload(value: unknown): value is DesktopUpdateStat
     (s["message"] !== null && typeof s["message"] !== "string") ||
     (s["errorContext"] !== null && s["errorContext"] !== "check" && s["errorContext"] !== "download" && s["errorContext"] !== "install") ||
     (s["recoveryStatus"] !== null && s["recoveryStatus"] !== "restoring" && s["recoveryStatus"] !== "needs-network") ||
+    (s["pendingRestartWorkCount"] != null && !isNonNegOpt(s["pendingRestartWorkCount"])) ||
     (s["pendingRestartReason"] !== null && s["pendingRestartReason"] !== "running-work" && s["pendingRestartReason"] !== "busy" && s["pendingRestartReason"] !== "unknown" && s["pendingRestartReason"] !== "paused") ||
     (s["notAppliedVersion"] !== undefined && typeof s["notAppliedVersion"] !== "string") ||
     (s["installationNotice"] !== undefined && typeof s["installationNotice"] !== "string")
@@ -840,6 +841,7 @@ const trustedDesktopApi = Object.freeze({
   openInEditor: (input: OpenInEditorInput): Promise<void> => ipcRenderer.invoke("goat2:open-in-editor", input),
   revealInFinder: (path: string): Promise<void> => ipcRenderer.invoke("goat2:reveal-in-finder", { path }),
   pickFolder: (options?: { readonly initialPath?: string }): Promise<string | null> => ipcRenderer.invoke("goat2:pick-folder", options),
+  pickFolders: (options?: { readonly initialPath?: string }): Promise<string[]> => ipcRenderer.invoke("goat2:pick-folder", { ...options, multiple: true }),
   getPathForFile: (file: File): string => webUtils.getPathForFile(file),
   startFileDrag: (path: string): Promise<boolean> => ipcRenderer.invoke("goat2:start-file-drag", { path }),
   setPowerSaveBlock: (key: string, mode: PowerSaveBlockMode | null): Promise<void> => ipcRenderer.invoke("goat2:set-power-save-block", { key, mode }),

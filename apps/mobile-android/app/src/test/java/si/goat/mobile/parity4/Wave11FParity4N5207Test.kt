@@ -7,17 +7,17 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import si.goat.mobile.R
-import si.goat.mobile.features.conversationfind.ConversationFindEntry
-import si.goat.mobile.features.conversationfind.ConversationFindState
-import si.goat.mobile.features.conversationfind.ConversationFindSurface
-import si.goat.mobile.features.conversationfind.FIND_CHAT_PLACEHOLDER
-import si.goat.mobile.features.conversationfind.FIND_SEARCH_HISTORY_LABEL
-import si.goat.mobile.features.conversationfind.FIND_THREAD_PLACEHOLDER
-import si.goat.mobile.features.conversationfind.findConversationMatches
-import si.goat.mobile.features.conversationfind.findPlaceholder
-import si.goat.mobile.features.conversationfind.findSearchHistoryLabel
-import si.goat.mobile.features.conversationfind.resolveFindDisplayIndex
-import si.goat.mobile.features.wave11f.Wave11FText
+import si.goat.mobile.features.threads.find.ConversationFindEntry
+import si.goat.mobile.features.threads.find.ConversationFindState
+import si.goat.mobile.features.threads.find.ConversationFindSurface
+import si.goat.mobile.features.threads.find.FIND_CHAT_PLACEHOLDER
+import si.goat.mobile.features.threads.find.FIND_SEARCH_HISTORY_LABEL
+import si.goat.mobile.features.threads.find.FIND_THREAD_PLACEHOLDER
+import si.goat.mobile.features.threads.find.findConversationMatches
+import si.goat.mobile.features.threads.find.findPlaceholder
+import si.goat.mobile.features.threads.find.findSearchHistoryLabel
+import si.goat.mobile.features.threads.find.resolveFindDisplayIndex
+import si.goat.mobile.features.liveview.overlay.Wave11FText
 import java.io.File
 
 /**
@@ -29,9 +29,9 @@ class Wave11FParity4N5207Test {
 
     private fun readFindBarSource(): String {
         val candidates = listOf(
-            File("src/main/java/si/goat/mobile/features/conversationfind/ConversationFindBar.kt"),
-            File("app/src/main/java/si/goat/mobile/features/conversationfind/ConversationFindBar.kt"),
-            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/conversationfind/ConversationFindBar.kt"),
+            File("src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
+            File("app/src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
+            File("apps/mobile-android/app/src/main/java/si/goat/mobile/features/threads/find/ConversationFindBar.kt"),
         )
         val file = candidates.firstOrNull { it.isFile }
             ?: error("ConversationFindBar.kt not found from ${File(".").absolutePath}")

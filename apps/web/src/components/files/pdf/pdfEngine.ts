@@ -16,11 +16,18 @@ const fonts = import.meta.glob("../../../../node_modules/pdfjs-dist/standard_fon
   query: "?url&no-inline",
   import: "default",
 });
-const wasm = import.meta.glob("../../../../node_modules/pdfjs-dist/wasm/*.{wasm,js}", {
-  eager: true,
-  query: "?url&no-inline",
-  import: "default",
-});
+// Exclude pdfjs-dist's optional QuickJS sandbox runtime: GOAT's PDF viewer disables XFA/JS eval.
+const wasm = import.meta.glob(
+  [
+    "../../../../node_modules/pdfjs-dist/wasm/*.{wasm,js}",
+    "!../../../../node_modules/pdfjs-dist/wasm/quickjs-eval.*",
+  ],
+  {
+    eager: true,
+    query: "?url&no-inline",
+    import: "default",
+  },
+);
 
 async function readAsset(manifest: Record<string, unknown>, name: string) {
   const url = Object.entries(manifest).find(([path]) => path.endsWith(`/${name}`))?.[1];

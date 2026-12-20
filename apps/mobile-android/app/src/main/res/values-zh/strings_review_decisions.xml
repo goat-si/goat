@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">决策收件箱</string>
+    <string name="review_decisions_history_a11y">决策历史</string>
+    <string name="review_decisions_back">返回</string>
+    <string name="review_decisions_intro">你的代理请求的决策。请在 Inbox 标签中回答未决的决策。</string>
+    <string name="review_decisions_show_open_only">仅显示未决</string>
+    <string name="review_decisions_show_answered_expired">显示已回答和已过期</string>
+    <string name="review_decisions_pair_prompt">配对一台设备，即可查看它的代理请求的决策。</string>
+    <string name="review_decisions_pair_action">配对设备</string>
+    <string name="review_decisions_connect_prompt">已配对的设备连接后，决策会显示在这里。</string>
+    <string name="review_decisions_filter_a11y">筛选设置的环境和项目</string>
+    <string name="review_decisions_all_connected">所有已连接环境</string>
+    <string name="review_decisions_refresh">刷新</string>
+    <string name="review_decisions_loading">正在加载决策…</string>
+    <string name="review_decisions_some_hidden">部分决策未显示。</string>
+    <string name="review_decisions_empty_all_title">还没有决策。</string>
+    <string name="review_decisions_empty_open_title">没有未决的决策。</string>
+    <string name="review_decisions_empty_all_body">此设备上的代理请求的决策将显示在这里。</string>
+    <string name="review_decisions_empty_open_body">当代理需要你做出选择或审批时，会显示在此处和收件箱标签页中。</string>
+    <string name="review_decisions_status_open">未决</string>
+    <string name="review_decisions_status_answered">已回答</string>
+    <string name="review_decisions_status_expired">已过期</string>
+    <string name="review_decisions_status_withdrawn">已撤回</string>
+    <string name="review_inline_ok">好</string>
+    <string name="review_inline_close">关闭</string>
+    <string name="review_inline_add_comment">添加评论</string>
+    <string name="review_inline_select_range_end">选择范围终点</string>
+    <string name="review_inline_no_selection">未选择</string>
+    <string name="review_inline_select_line_first">请先选择差异行或范围。</string>
+    <string name="review_inline_comment">发表评论</string>
+    <string name="review_inline_comment_placeholder">输入评论…</string>
+</resources>

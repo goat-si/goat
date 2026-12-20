@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.sheets
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -11,32 +12,32 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PendingReviewComment
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewMode
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewPosition
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewVerdict
-import si.goat.mobile.features.pullrequests.data.PullRequestSubmitReviewInput
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
-import si.goat.mobile.features.pullrequests.data.ReviewDraft
-import si.goat.mobile.features.pullrequests.data.ReviewDraftPersistence
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PendingReviewComment
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestReviewMode
+import si.goat.mobile.features.prs.data.PullRequestReviewPosition
+import si.goat.mobile.features.prs.data.PullRequestReviewVerdict
+import si.goat.mobile.features.prs.data.PullRequestSubmitReviewInput
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.data.ReviewDraft
+import si.goat.mobile.features.prs.data.ReviewDraftPersistence
+import si.goat.mobile.features.prs.sheets.PullRequestReviewStateHolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestReviewStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val target6550 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6550)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val target6550 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6550)
 
     @Test
     fun reviewModeFiltersVerdictsPassesExpectedHeadShaAndClearsSubmittedDraft() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val submittedInputs = mutableListOf<PullRequestSubmitReviewInput>()
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun submitPullRequestReview(input: PullRequestSubmitReviewInput): CoreValueResult<Unit> {
                 submittedInputs += input
@@ -100,7 +101,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun ownPrOnlyOffersCommentVerdictAndRequiresFeedback() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val drafts = PullRequestReviewDraftStore()
         val holder = PullRequestReviewStateHolder(
             coreClient = client,
@@ -124,7 +125,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun forgejoRequestChangesRequiresSummaryEvenWithInlineComments() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
                 val base = (delegate.loadPullRequestDetail(ref) as CoreValueResult.Success).value
@@ -163,7 +164,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun staleInlineCommentBlocksReviewSubmission() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         val drafts = PullRequestReviewDraftStore()
         drafts.update(target6537) {
             ReviewDraft(
@@ -191,7 +192,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun commentModePostsCommentClearsOnlyCommentDraftAndDebouncesFlush() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val client = PreviewGoatCoreClient()
+        val client = previewClientWithOfflineMachine()
         var saves = 0
         val persistence = object : ReviewDraftPersistence {
             override fun load(): Map<String, ReviewDraft> = emptyMap()
@@ -231,7 +232,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun failedSubmitKeepsDraftAndSurfacesError() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun commentOnPullRequest(ref: PullRequestRef, body: String): CoreValueResult<Unit> =
                 CoreValueResult.Failure("Rate limit exceeded")
@@ -262,7 +263,7 @@ class PullRequestReviewStateHolderTest {
     @Test
     fun subtitleAndLabelsMatchModeAndVerdictAndInlineCapabilityBlocksPendingComments() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val delegate = PreviewGoatCoreClient()
+        val delegate = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by delegate {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
                 val base = (delegate.loadPullRequestDetail(ref) as CoreValueResult.Success).value

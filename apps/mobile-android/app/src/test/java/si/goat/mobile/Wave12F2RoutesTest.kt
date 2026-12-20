@@ -15,60 +15,60 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
-import si.goat.mobile.core.PreviewGoatCoreClient
+import si.goat.mobile.preview.PreviewGoatCoreClient
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.DEFAULT_SCHEDULE_DRAFT
-import si.goat.mobile.features.settingssuite.EnvironmentCapabilities
-import si.goat.mobile.features.settingssuite.EnvironmentDetailSummary
-import si.goat.mobile.features.settingssuite.EnvironmentProviderAdvisory
-import si.goat.mobile.features.settingssuite.EnvironmentProviderInfo
-import si.goat.mobile.features.settingssuite.EnvironmentProviderUpdateState
-import si.goat.mobile.features.settingssuite.MobileHubDisabledReason
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.ScheduleMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskContextFields
-import si.goat.mobile.features.settingssuite.ScheduledTaskControlIds
-import si.goat.mobile.features.settingssuite.ScheduledTaskModelSelection
-import si.goat.mobile.features.settingssuite.ScheduledTaskRecord
-import si.goat.mobile.features.settingssuite.ScheduledTaskRoutes
-import si.goat.mobile.features.settingssuite.ScheduledTaskRuntimeMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskSchedule
-import si.goat.mobile.features.settingssuite.ScheduledTaskThreadMode
-import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspace
-import si.goat.mobile.features.settingssuite.ScheduledTaskWorkspaceStrategy
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsEnvironmentDetailViewModel
-import si.goat.mobile.features.settingssuite.SettingsScheduledTaskEditorViewModel
-import si.goat.mobile.features.settingssuite.SettingsSuiteRoutes
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.WORKTREE_CLEANUP_OFF
-import si.goat.mobile.features.settingssuite.WebhookFilterDraft
-import si.goat.mobile.features.settingssuite.WebhookFilterOp
-import si.goat.mobile.features.settingssuite.WebhookFilterValue
-import si.goat.mobile.features.settingssuite.WebhookSignatureConfig
-import si.goat.mobile.features.settingssuite.canUpdateEnvironmentProvider
-import si.goat.mobile.features.settingssuite.createScheduledTaskDraft
-import si.goat.mobile.features.settingssuite.editScheduledTaskDraft
-import si.goat.mobile.features.settingssuite.evaluateMobileHubCandidate
-import si.goat.mobile.features.settingssuite.hasScheduledTaskDraftChanges
-import si.goat.mobile.features.settingssuite.hubConfirmDialogCopy
-import si.goat.mobile.features.settingssuite.hubDisabledReasonCopy
-import si.goat.mobile.features.settingssuite.isSleepProneMachine
-import si.goat.mobile.features.settingssuite.offersImportantUpdates
-import si.goat.mobile.features.settingssuite.parseWorktreeCleanupNumber
-import si.goat.mobile.features.settingssuite.registerSettingsSuite
-import si.goat.mobile.features.settingssuite.repeatLabel
-import si.goat.mobile.features.settingssuite.scheduleDraftForTask
-import si.goat.mobile.features.settingssuite.scheduleFromDraft
-import si.goat.mobile.features.settingssuite.scheduledTaskContextFields
-import si.goat.mobile.features.settingssuite.sessionPermissionsUnavailableMessage
-import si.goat.mobile.features.settingssuite.supportsEnvironmentUpdate
-import si.goat.mobile.features.settingssuite.target
-import si.goat.mobile.features.settingssuite.validateScheduledTaskSave
-import si.goat.mobile.features.settingssuite.withProject
-import si.goat.mobile.features.settingssuite.withThreadMode
+import si.goat.mobile.features.settings.scheduledtasks.DEFAULT_SCHEDULE_DRAFT
+import si.goat.mobile.features.settings.machines.EnvironmentCapabilities
+import si.goat.mobile.features.settings.machines.EnvironmentDetailSummary
+import si.goat.mobile.features.settings.machines.EnvironmentProviderAdvisory
+import si.goat.mobile.features.settings.machines.EnvironmentProviderInfo
+import si.goat.mobile.features.settings.machines.EnvironmentProviderUpdateState
+import si.goat.mobile.features.settings.machines.MobileHubDisabledReason
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.scheduledtasks.ScheduleMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskContextFields
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskControlIds
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskModelSelection
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRecord
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRoutes
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskRuntimeMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskSchedule
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskThreadMode
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspace
+import si.goat.mobile.features.settings.scheduledtasks.ScheduledTaskWorkspaceStrategy
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.machines.SettingsEnvironmentDetailViewModel
+import si.goat.mobile.features.settings.scheduledtasks.SettingsScheduledTaskEditorViewModel
+import si.goat.mobile.features.settings.SettingsSuiteRoutes
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.machines.WORKTREE_CLEANUP_OFF
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterDraft
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterOp
+import si.goat.mobile.features.settings.scheduledtasks.WebhookFilterValue
+import si.goat.mobile.features.settings.scheduledtasks.WebhookSignatureConfig
+import si.goat.mobile.features.settings.machines.canUpdateEnvironmentProvider
+import si.goat.mobile.features.settings.scheduledtasks.createScheduledTaskDraft
+import si.goat.mobile.features.settings.scheduledtasks.editScheduledTaskDraft
+import si.goat.mobile.features.settings.machines.evaluateMobileHubCandidate
+import si.goat.mobile.features.settings.scheduledtasks.hasScheduledTaskDraftChanges
+import si.goat.mobile.features.settings.machines.hubConfirmDialogCopy
+import si.goat.mobile.features.settings.machines.hubDisabledReasonCopy
+import si.goat.mobile.features.settings.machines.isSleepProneMachine
+import si.goat.mobile.features.settings.scheduledtasks.offersImportantUpdates
+import si.goat.mobile.features.settings.machines.parseWorktreeCleanupNumber
+import si.goat.mobile.features.settings.registerSettingsSuite
+import si.goat.mobile.features.settings.scheduledtasks.repeatLabel
+import si.goat.mobile.features.settings.scheduledtasks.scheduleDraftForTask
+import si.goat.mobile.features.settings.scheduledtasks.scheduleFromDraft
+import si.goat.mobile.features.settings.scheduledtasks.scheduledTaskContextFields
+import si.goat.mobile.features.settings.machines.sessionPermissionsUnavailableMessage
+import si.goat.mobile.features.settings.machines.supportsEnvironmentUpdate
+import si.goat.mobile.features.settings.target
+import si.goat.mobile.features.settings.scheduledtasks.validateScheduledTaskSave
+import si.goat.mobile.features.settings.scheduledtasks.withProject
+import si.goat.mobile.features.settings.scheduledtasks.withThreadMode
 import si.goat.mobile.navigation.GoatDestinationRegistry
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -98,7 +98,7 @@ class Wave12F2RoutesTest {
     fun hubCandidateEvaluationMatchesRnPolicyAndCopy() {
         val studio = EnvironmentDetailSummary(
             environmentId = "env-studio",
-            label = "Studio Mac",
+            label = "Mac Studio (Office)",
             connected = true,
             enabled = true,
             machineKind = "desktop",
@@ -112,7 +112,7 @@ class Wave12F2RoutesTest {
             machineKind = "laptop",
             outdated = false,
         )
-        val disabledBox = studio.copy(environmentId = "env-off", label = "Build Box", enabled = false)
+        val disabledBox = studio.copy(environmentId = "env-off", label = "cc-03 (Linux Builder)", enabled = false)
         val outdatedBox = studio.copy(environmentId = "env-old", label = "Old Box", outdated = true)
         val offlineBox = studio.copy(environmentId = "env-down", label = "Down Box", connected = false)
 
@@ -126,17 +126,17 @@ class Wave12F2RoutesTest {
         assertTrue(laptopEval.canSetAsHub)
         assertTrue(laptopEval.sleepProne)
         assertTrue(isSleepProneMachine("MacBook Air", null))
-        assertFalse(isSleepProneMachine("Studio Mac", "desktop"))
+        assertFalse(isSleepProneMachine("Mac Studio (Office)", "desktop"))
 
         val confirmOnline = hubConfirmDialogCopy(macbook.label, studio.label, laptopEval)
         assertEquals("Set MacBook Air as Hub?", confirmOnline.title)
-        assertTrue(confirmOnline.message.contains("Move primary Hub routing from Studio Mac to MacBook Air?"))
+        assertTrue(confirmOnline.message.contains("Move primary Hub routing from Mac Studio (Office) to MacBook Air?"))
         assertTrue(confirmOnline.message.contains("Laptops sleep when closed."))
 
         val offlineHubEval = evaluateMobileHubCandidate(macbook, studio.copy(connected = false))
         assertTrue(offlineHubEval.currentHubOffline)
         val confirmOffline = hubConfirmDialogCopy(macbook.label, studio.label, offlineHubEval)
-        assertTrue(confirmOffline.message.contains("Studio Mac is currently offline. Make MacBook Air your primary Hub?"))
+        assertTrue(confirmOffline.message.contains("Mac Studio (Office) is currently offline. Make MacBook Air your primary Hub?"))
 
         assertEquals("Enable this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(disabledBox, studio).disabledReason!!))
         assertEquals("Update GOAT on this machine before setting it as Hub.", hubDisabledReasonCopy(evaluateMobileHubCandidate(outdatedBox, studio).disabledReason!!))
@@ -197,7 +197,7 @@ class Wave12F2RoutesTest {
         val studioVm = SettingsEnvironmentDetailViewModel("env-studio", service)
         studioVm.load()
         advanceUntilIdle()
-        assertEquals("Studio Mac", studioVm.uiState.value.title)
+        assertEquals("Mac Studio (Office)", studioVm.uiState.value.title)
         assertTrue(studioVm.uiState.value.hubCandidate!!.isCurrentHub)
         assertNotNull("Preview is marked seen on load", studioVm.uiState.value.detail?.worktreePreview?.seenAt)
         studioVm.confirmWorktreeCleanupNow()
@@ -213,16 +213,16 @@ class Wave12F2RoutesTest {
         val buildVm = SettingsEnvironmentDetailViewModel("env-build", service)
         buildVm.load()
         advanceUntilIdle()
-        assertEquals("Build Box", buildVm.uiState.value.title)
+        assertEquals("cc-03 (Linux Builder)", buildVm.uiState.value.title)
         assertFalse(buildVm.uiState.value.hubCandidate!!.isCurrentHub)
         assertTrue(buildVm.uiState.value.hubCandidate!!.canSetAsHub)
 
         buildVm.requestSetAsHub()
-        assertEquals("Set Build Box as Hub?", buildVm.uiState.value.pendingHubConfirm?.title)
+        assertEquals("Set cc-03 (Linux Builder) as Hub?", buildVm.uiState.value.pendingHubConfirm?.title)
         buildVm.confirmSetAsHub()
         advanceUntilIdle()
         assertTrue(buildVm.uiState.value.hubCandidate!!.isCurrentHub)
-        assertEquals("Build Box is now your Hub.", buildVm.uiState.value.notice)
+        assertEquals("cc-03 (Linux Builder) is now your Hub.", buildVm.uiState.value.notice)
 
         buildVm.updateWorktreeKeepRecent("12")
         advanceUntilIdle()
@@ -237,7 +237,7 @@ class Wave12F2RoutesTest {
         val available = buildVm.uiState.value.checkedRelease?.targetVersion
         assertEquals("2.0.1", available)
         buildVm.requestServerUpdate()
-        assertEquals("Update Build Box?", buildVm.uiState.value.pendingServerUpdateConfirm?.title)
+        assertEquals("Update cc-03 (Linux Builder)?", buildVm.uiState.value.pendingServerUpdateConfirm?.title)
         buildVm.confirmServerUpdate()
         advanceUntilIdle()
         assertEquals("Updated to 2.0.1.", buildVm.uiState.value.notice)
@@ -458,7 +458,11 @@ class Wave12F2RoutesTest {
             SettingsActionEffect.External(ScheduledTaskControlIds.editTaskKey("task-daily-checks")).target(),
         )
 
-        val service = PreviewSettingsSuiteService()
+        // URL token rotation remains a v1 operation. GOAT 2 rotates the signing secret instead.
+        val fixture = si.goat.mobile.preview.SettingsSuiteFixtures.snapshot()
+        val service = PreviewSettingsSuiteService(fixture.copy(environments = fixture.environments.map {
+            it.copy(kind = si.goat.mobile.features.settings.SettingsEnvironmentKind.V1)
+        }))
         val vm = SettingsScheduledTaskEditorViewModel(service)
         vm.openEdit("missing-task-id")
         advanceUntilIdle()

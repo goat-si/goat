@@ -27,6 +27,7 @@ fn spec(mode: RuntimeMode, resume: Option<EngineRef>) -> SessionSpec {
     let mut s = SessionSpec::new(
         ThreadId::from("goat-thread-1"),
         EngineConfig {
+            additional_workspace_roots: None,
             provider_instance_id: ProviderInstanceId::from("codex"),
             model_selection: model,
             runtime_mode: mode,

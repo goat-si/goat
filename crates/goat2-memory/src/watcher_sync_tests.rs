@@ -848,3 +848,40 @@ fn remote_ops_and_snapshot_reject_secrets_and_caps_without_wedging_healthy_sync(
     assert_eq!(snap_conflict_out.conflicts_created, 0);
     assert!(cstore.collect_conflicts_by_slug().unwrap().is_empty());
 }
+
+#[test]
+fn edit_batch_preflight_checks_peak_growth_and_aliases_without_publication() {
+    let dir = TempDir::new().unwrap();
+    let store = MemoryStore::open_with_config(
+        dir.path(),
+        "home",
+        MemoryStoreConfig {
+            files_hard_bytes: 12,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let opts = WriteV2Options::default();
+    let edits = [
+        make_edit("projects/alpha.md", "1234567"),
+        make_edit("concepts/tools.md", "7654321"),
+    ];
+    let before = store.version_vector().unwrap();
+    for edit in &edits {
+        store.preflight_edits(std::iter::once(edit), &opts).unwrap();
+    }
+    assert!(matches!(
+        store.preflight_edits(edits.iter(), &opts),
+        Err(MemoryError::BudgetExceeded { .. })
+    ));
+    let aliases = [
+        make_edit("projects/alpha.md", "one"),
+        make_edit("projects/Alpha.md", "two"),
+    ];
+    assert!(matches!(
+        store.preflight_edits(aliases.iter(), &opts),
+        Err(MemoryError::InvalidPath { .. })
+    ));
+    assert_eq!(store.version_vector().unwrap(), before);
+    assert!(!dir.path().join("projects/alpha.md").exists());
+}

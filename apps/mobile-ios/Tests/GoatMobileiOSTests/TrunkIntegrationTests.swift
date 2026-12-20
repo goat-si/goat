@@ -93,7 +93,7 @@ final class TrunkIntegrationTests: XCTestCase {
         let destinations = try String(
             contentsOf: root.appendingPathComponent("Sources/App/Navigation/GoatAppDestinations.swift"), encoding: .utf8)
         let shell = try String(
-            contentsOf: root.appendingPathComponent("Sources/Features/Workspace/WorkspaceShellView.swift"), encoding: .utf8)
+            contentsOf: root.appendingPathComponent("Sources/Navigation/WorkspaceShellView.swift"), encoding: .utf8)
         XCTAssertTrue(shell.contains("NavigationStack(path: $navigator.path)"), "Shell still hosts the tabs in its own stack")
         XCTAssertTrue(destinations.contains("embedsNavigationStack: false"), "The Settings tab must use the shell's stack")
         XCTAssertTrue(destinations.contains("workspace.navigator.isSettingsOpen {"), "The hub is drawn only while Settings is open")

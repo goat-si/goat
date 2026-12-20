@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w11f_voice_start_dictation">Démarrer la dictée</string>
+    <string name="w11f_voice_open_mic_settings">Ouvrir les paramètres du microphone</string>
+    <string name="w11f_voice_retry_dictation">Réessayer la dictée</string>
+    <string name="w11f_voice_preparing_voice_input">Préparation de la saisie vocale</string>
+    <string name="w11f_voice_err_draft_unavailable">Ce brouillon n’est plus disponible.</string>
+    <string name="w11f_voice_err_already_active">Un autre enregistrement vocal est déjà actif.</string>
+    <string name="w11f_voice_err_not_available">La transcription vocale n’est pas disponible.</string>
+    <string name="w11f_voice_err_mic_required">L’accès au microphone est requis pour la saisie vocale.</string>
+    <string name="w11f_voice_err_busy">La transcription vocale est encore en cours de finalisation. Réessayez dans un instant.</string>
+    <string name="w11f_voice_err_unsupported_locale">La transcription vocale n’est pas disponible pour cette langue.</string>
+    <string name="w11f_voice_err_prepare_failed">Impossible de préparer la transcription vocale.</string>
+    <string name="w11f_voice_err_start_failed">Impossible de démarrer l’enregistrement vocal.</string>
+    <string name="w11f_voice_err_finish_failed">Impossible de terminer l’enregistrement vocal.</string>
+    <string name="w11f_voice_err_stale">Le brouillon a changé pendant la saisie vocale. La transcription n’a pas été ajoutée.</string>
+    <string name="w11f_voice_err_no_speech">Aucune parole n’a été détectée.</string>
+    <string name="w11f_voice_err_transcribe_failed">Impossible de transcrire cet enregistrement.</string>
+    <string name="w11f_voice_err_background">La saisie vocale s’est arrêtée lorsque l’application est passée en arrière-plan.</string>
+    <string name="w11f_voice_err_interrupted">L’enregistrement vocal a été interrompu.</string>
+</resources>

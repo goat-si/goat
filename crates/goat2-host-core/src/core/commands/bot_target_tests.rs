@@ -209,6 +209,7 @@ async fn a_bot_target_outside_a_persons_bot_chat_send_is_refused() {
     // A coding thread is no bot chat.
     let coding = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,
@@ -240,6 +241,7 @@ async fn a_bot_target_outside_a_persons_bot_chat_send_is_refused() {
     // start_thread never takes one.
     let start = host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: Some(vec![to_bot(&shuffle)]),
             interaction_mode: None,
             attachments: None,

@@ -194,6 +194,58 @@ final class S1RouteIdentityTests: XCTestCase {
         XCTAssertTrue(thread.isDetailLoaded)
     }
 
+    /// P14B-01: the return to the thread refreshes it in place, through the screen's focus effects, and never as a load.
+    /// UIKit's stack uncovers the thread the way a person's Back does; the AppKit stack does not, so this runs on iOS.
+    func testBackFromAPageOverAThreadRefreshesItInPlace() throws {
+        #if canImport(UIKit)
+        let navigator = GoatNavigator(
+            registry: GoatDestinationRegistry(),
+            effects: .none,
+            onUnregisteredRoute: { route in XCTFail("Unregistered route \(route.name.rawValue)") }
+        )
+        let thread = ThreadDetailViewModel(threadID: "thr-ios-scaffold", client: PreviewGoatCoreClient())
+        navigator.registry.register(.thread) { _ in ThreadDetailView(viewModel: thread) }
+        navigator.registry.register(.threadFiles) { _ in Text("Files") }
+        let ref = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-ios-scaffold")
+        navigator.path = [.thread(.existing(ref))]
+        let window = host(navigator)
+        defer { close(window) }
+        pump()
+        pump()
+        XCTAssertTrue(thread.isDetailLoaded)
+        let refreshesBefore = thread.silentRefreshGeneration
+
+        navigator.path.append(.threadFiles(GoatFilesContext(ref)))
+        pump()
+        navigator.path.removeLast()
+        pump()
+        pump()
+        XCTAssertGreaterThan(thread.silentRefreshGeneration, refreshesBefore, "the return refreshes the thread")
+        XCTAssertEqual(thread.explicitLoadGeneration, 1)
+        #else
+        throw XCTSkip("Needs UIKit's navigation stack (iOS Simulator)")
+        #endif
+    }
+
+    /// P14B-02: RN's `navigate` (React Navigation 7.5) updates the focused screen when it has the same name instead of
+    /// pushing, so the open file opened again at another line takes its own place.
+    func testOpeningAFileOverTheOpenFileTakesItsPlace() {
+        let navigator = GoatNavigator(
+            registry: GoatDestinationRegistry(),
+            effects: .none,
+            onUnregisteredRoute: { route in XCTFail("Unregistered route \(route.name.rawValue)") }
+        )
+        navigator.registry.register(.thread) { _ in Text("Thread") }
+        navigator.registry.register(.threadFile) { _ in Text("File") }
+        let ref = GoatThreadRef(environmentId: "mac-studio", threadId: "thr-1")
+        let context = GoatFilesContext(ref)
+        navigator.path = [.thread(.existing(ref))]
+        navigator.navigate(.threadFile(context, path: "Sources/App.swift", line: 7))
+        XCTAssertEqual(navigator.path.count, 2, "from the thread the file is pushed")
+        navigator.navigate(.threadFile(context, path: "Sources/App.swift", line: 40))
+        XCTAssertEqual(navigator.path, [.thread(.existing(ref)), .threadFile(context, path: "Sources/App.swift", line: 40)])
+    }
+
     #if canImport(UIKit)
     private func host(_ navigator: GoatNavigator) -> UIWindow {
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 820, height: 1180))

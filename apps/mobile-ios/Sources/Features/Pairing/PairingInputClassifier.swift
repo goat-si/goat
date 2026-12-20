@@ -136,6 +136,17 @@ public enum PairingInputClassifier {
         return .unrecognized(.notGoatQR)
     }
 
+    /// A whole \`<this build's scheme>://pair\` link without a \`pen\` value: RN says such a \`goat2://pair\` link is incomplete
+    /// (step 5 below, \`pairingErrorCopy.ts:41-44\`), so this build's own scheme gets the same answer. Another build's
+    /// scheme and Pen schemes are not covered here.
+    public static func isAppSchemePairLinkWithoutPen(_ raw: String, appScheme: String?) -> Bool {
+        guard let scheme = appScheme?.lowercased(), !scheme.isEmpty, !penSchemes.contains(scheme),
+              let url = PairingAddress.components(stripOuterDelimiters(raw)),
+              url.scheme?.lowercased() == scheme, url.host?.lowercased() == "pair" else { return false }
+        let pen = url.queryItems?.first { $0.name.lowercased() == "pen" }?.value ?? ""
+        return pen.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func stripOuterDelimiters(_ raw: String) -> String {
         var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let leading = Set("\"'“”‘’<([")
@@ -252,10 +263,7 @@ public enum PairingAddress {
         guard let parsed = URLComponents(string: "http://\(host)"), let hostname = parsed.host else { return false }
         let bare = hostname.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if bare.contains(":") { return true }
-        let octets = bare.split(separator: ".", omittingEmptySubsequences: false)
-        return octets.count == 4 && octets.allSatisfy { octet in
-            (1...3).contains(octet.count) && octet.allSatisfy(\.isASCII) && octet.allSatisfy(\.isNumber) && (Int(octet) ?? 256) <= 255
-        }
+        return TailnetHost.parseIPv4Octets(bare) != nil
     }
 
     /// application/x-www-form-urlencoded, as `URLSearchParams.toString()` writes it.

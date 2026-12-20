@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Entscheidungen</string>
+    <string name="review_decisions_history_a11y">Entscheidungsverlauf</string>
+    <string name="review_decisions_back">Zurück</string>
+    <string name="review_decisions_intro">Entscheidungen, die deine Agenten angefragt haben. Offene beantwortest du im Tab Inbox.</string>
+    <string name="review_decisions_show_open_only">Nur offene anzeigen</string>
+    <string name="review_decisions_show_answered_expired">Beantwortete und abgelaufene anzeigen</string>
+    <string name="review_decisions_pair_prompt">Kopple ein Gerät, um die Entscheidungen zu sehen, die seine Agenten anfragen.</string>
+    <string name="review_decisions_pair_action">Gerät koppeln</string>
+    <string name="review_decisions_connect_prompt">Entscheidungen erscheinen hier, sobald ein gekoppeltes Gerät verbunden ist.</string>
+    <string name="review_decisions_filter_a11y">Umgebungen und Projekte für Einstellungen filtern</string>
+    <string name="review_decisions_all_connected">Alle verbundenen Umgebungen</string>
+    <string name="review_decisions_refresh">Aktualisieren</string>
+    <string name="review_decisions_loading">Entscheidungen werden geladen …</string>
+    <string name="review_decisions_some_hidden">Einige Entscheidungen werden nicht angezeigt.</string>
+    <string name="review_decisions_empty_all_title">Noch keine Entscheidungen.</string>
+    <string name="review_decisions_empty_open_title">Keine offenen Entscheidungen.</string>
+    <string name="review_decisions_empty_all_body">Entscheidungen, die Agenten auf diesem Gerät anfordern, erscheinen hier.</string>
+    <string name="review_decisions_empty_open_body">Wenn ein Agent eine Auswahl oder Genehmigung benötigt, erscheint sie hier und im Posteingang.</string>
+    <string name="review_decisions_status_open">Offen</string>
+    <string name="review_decisions_status_answered">Beantwortet</string>
+    <string name="review_decisions_status_expired">Abgelaufen</string>
+    <string name="review_decisions_status_withdrawn">Zurückgezogen</string>
+    <string name="review_inline_ok">OK</string>
+    <string name="review_inline_close">Schließen</string>
+    <string name="review_inline_add_comment">Kommentar hinzufügen</string>
+    <string name="review_inline_select_range_end">Bereichsende auswählen</string>
+    <string name="review_inline_no_selection">Keine Auswahl</string>
+    <string name="review_inline_select_line_first">Wähle zuerst eine Diff-Zeile oder einen Bereich aus.</string>
+    <string name="review_inline_comment">Kommentieren</string>
+    <string name="review_inline_comment_placeholder">Kommentar hinterlassen…</string>
+</resources>

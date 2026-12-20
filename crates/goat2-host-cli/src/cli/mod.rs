@@ -144,6 +144,10 @@ pub async fn run_args(argv: Vec<String>) -> CliOutput {
         return domains::wait_cmd::execute_output(&data_dir, wait_args, parsed.json).await;
     }
 
+    if let args::CliCommand::Board(board_cmd) = &parsed.command {
+        return domains::board_cmd::execute_output(&data_dir, board_cmd, parsed.json).await;
+    }
+
     let outcome = match &parsed.command {
         args::CliCommand::SlotRun(slot_args) => slot::execute(&data_dir, slot_args).await,
         args::CliCommand::Storage(storage_cmd) => {

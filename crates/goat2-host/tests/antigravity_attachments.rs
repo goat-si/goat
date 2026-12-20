@@ -59,6 +59,7 @@ fn spec(thread: &str, cwd: &Path, read: &Path) -> SessionSpec {
         ..SessionSpec::new(
             thread.into(),
             EngineConfig {
+                additional_workspace_roots: None,
                 interaction_mode: None,
                 provider_instance_id: "antigravity".into(),
                 model_selection: model(),
@@ -85,6 +86,9 @@ fn attached(name: &str) -> ChatAttachment {
             path: format!("blobs/{name}"),
             size_bytes: 13,
         }),
+        duration_ms: None,
+        width: None,
+        height: None,
     }
 }
 

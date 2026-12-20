@@ -20,7 +20,7 @@ import androidx.test.core.app.ApplicationProvider
 import org.robolectric.Robolectric
 import org.robolectric.RuntimeEnvironment
 import si.goat.mobile.DemoLaunch
-import si.goat.mobile.MainActivity
+import si.goat.mobile.app.MainActivity
 
 /** Launching, keys, insets and node bounds for the adaptive workspace's app-level Robolectric tests. */
 internal class AdaptiveTestSupport(val ui: ComposeWindowDriver = ComposeWindowDriver()) {

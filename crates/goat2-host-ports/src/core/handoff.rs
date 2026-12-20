@@ -1076,6 +1076,7 @@ mod tests {
                     client_request_id: None,
                     request_hash: None,
                     engine: EngineConfig {
+                        additional_workspace_roots: None,
                         interaction_mode: None,
                         provider_instance_id: ProviderInstanceId::new("codex"),
                         model_selection: ModelSelection {
@@ -1196,6 +1197,9 @@ mod tests {
                     mime_type: "text/plain".into(),
                     size_bytes: 1,
                     blob: None,
+                    duration_ms: None,
+                    width: None,
+                    height: None,
                 }]
             } else {
                 Vec::new()

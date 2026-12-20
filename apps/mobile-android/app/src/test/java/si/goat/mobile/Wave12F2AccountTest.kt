@@ -19,49 +19,49 @@ import org.junit.Before
 import org.junit.Test
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
-import si.goat.mobile.features.settingssuite.ENVIRONMENT_DETAIL_EXTERNAL_PREFIX
-import si.goat.mobile.features.settingssuite.OfflineHubRecovery
-import si.goat.mobile.features.settingssuite.OfflineHubRecoveryEvaluator
-import si.goat.mobile.features.settingssuite.PR_ROUTING_CONTROL_PREFIX
-import si.goat.mobile.features.settingssuite.PreviewSettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsAccountBusyAction
-import si.goat.mobile.features.settingssuite.SettingsAccountDeletion
-import si.goat.mobile.features.settingssuite.SettingsAccountFormat
-import si.goat.mobile.features.settingssuite.SettingsActionEffect
-import si.goat.mobile.features.settingssuite.SettingsActions
-import si.goat.mobile.features.settingssuite.SettingsChecklist
-import si.goat.mobile.features.settingssuite.SettingsChecklistPrefs
-import si.goat.mobile.features.settingssuite.SettingsChecklistRecoveryAction
-import si.goat.mobile.features.settingssuite.SettingsChecklistStep
-import si.goat.mobile.features.settingssuite.SettingsConfirmation
-import si.goat.mobile.features.settingssuite.SettingsControl
-import si.goat.mobile.features.settingssuite.SettingsControlIds
-import si.goat.mobile.features.settingssuite.SettingsDeletionForm
-import si.goat.mobile.features.settingssuite.SettingsDeletionStep
-import si.goat.mobile.features.settingssuite.SettingsHubFailoverState
-import si.goat.mobile.features.settingssuite.SettingsMachine
-import si.goat.mobile.features.settingssuite.SettingsMutation
-import si.goat.mobile.features.settingssuite.SettingsPageUi
-import si.goat.mobile.features.settingssuite.SettingsPages
-import si.goat.mobile.features.settingssuite.SettingsPairedDevice
-import si.goat.mobile.features.settingssuite.SettingsPullRequestRouting
-import si.goat.mobile.features.settingssuite.SettingsRoute
-import si.goat.mobile.features.settingssuite.SettingsSuiteFixtures
-import si.goat.mobile.features.settingssuite.SettingsSuiteLoadState
-import si.goat.mobile.features.settingssuite.SettingsSuiteService
-import si.goat.mobile.features.settingssuite.SettingsSuiteSnapshot
-import si.goat.mobile.features.settingssuite.SettingsSuiteViewModel
-import si.goat.mobile.features.settingssuite.SettingsTarget
-import si.goat.mobile.features.settingssuite.SettingsWebSession
-import si.goat.mobile.features.settingssuite.StandbyHubRecoveryPhase
-import si.goat.mobile.features.settingssuite.UnconfiguredSettingsSuiteService
-import si.goat.mobile.features.settingssuite.accountModel
-import si.goat.mobile.features.settingssuite.checklistTarget
-import si.goat.mobile.features.settingssuite.deletionInputsEnabled
-import si.goat.mobile.features.settingssuite.deletionShowsProgress
-import si.goat.mobile.features.settingssuite.resolveExternalTarget
-import si.goat.mobile.features.settingssuite.shouldShowEmptyState
-import si.goat.mobile.features.settingssuite.visibleControls
+import si.goat.mobile.features.settings.pages.ENVIRONMENT_DETAIL_EXTERNAL_PREFIX
+import si.goat.mobile.features.settings.machines.OfflineHubRecovery
+import si.goat.mobile.features.settings.machines.OfflineHubRecoveryEvaluator
+import si.goat.mobile.features.settings.account.PR_ROUTING_CONTROL_PREFIX
+import si.goat.mobile.features.settings.PreviewSettingsSuiteService
+import si.goat.mobile.features.settings.SettingsAccountBusyAction
+import si.goat.mobile.features.settings.SettingsAccountDeletion
+import si.goat.mobile.features.settings.account.SettingsAccountFormat
+import si.goat.mobile.features.settings.pages.SettingsActionEffect
+import si.goat.mobile.features.settings.SettingsActions
+import si.goat.mobile.features.settings.SettingsChecklist
+import si.goat.mobile.features.settings.SettingsChecklistPrefs
+import si.goat.mobile.features.settings.SettingsChecklistRecoveryAction
+import si.goat.mobile.features.settings.SettingsChecklistStep
+import si.goat.mobile.features.settings.SettingsConfirmation
+import si.goat.mobile.features.settings.pages.SettingsControl
+import si.goat.mobile.features.settings.pages.SettingsControlIds
+import si.goat.mobile.features.settings.SettingsDeletionForm
+import si.goat.mobile.features.settings.SettingsDeletionStep
+import si.goat.mobile.features.settings.SettingsHubFailoverState
+import si.goat.mobile.features.settings.SettingsMachine
+import si.goat.mobile.features.settings.pages.SettingsMutation
+import si.goat.mobile.features.settings.pages.SettingsPageUi
+import si.goat.mobile.features.settings.pages.SettingsPages
+import si.goat.mobile.features.settings.SettingsPairedDevice
+import si.goat.mobile.features.settings.SettingsPullRequestRouting
+import si.goat.mobile.features.settings.SettingsRoute
+import si.goat.mobile.preview.SettingsSuiteFixtures
+import si.goat.mobile.features.settings.SettingsSuiteLoadState
+import si.goat.mobile.features.settings.SettingsSuiteService
+import si.goat.mobile.features.settings.SettingsSuiteSnapshot
+import si.goat.mobile.features.settings.SettingsSuiteViewModel
+import si.goat.mobile.features.settings.SettingsTarget
+import si.goat.mobile.features.settings.SettingsWebSession
+import si.goat.mobile.features.settings.machines.StandbyHubRecoveryPhase
+import si.goat.mobile.features.settings.UnconfiguredSettingsSuiteService
+import si.goat.mobile.features.settings.account.accountModel
+import si.goat.mobile.features.settings.machines.checklistTarget
+import si.goat.mobile.features.settings.account.deletionInputsEnabled
+import si.goat.mobile.features.settings.account.deletionShowsProgress
+import si.goat.mobile.features.settings.pages.resolveExternalTarget
+import si.goat.mobile.features.settings.pages.shouldShowEmptyState
+import si.goat.mobile.features.settings.pages.visibleControls
 
 /**
  * Wave 12F follow-up worker w1 (Account, Deletion, Machines, Hub devices, Setup checklist):
@@ -102,7 +102,7 @@ class Wave12F2AccountTest {
 
         // Pair a machine action is gated on SettingsTarget.PairMachine (rule c).
         val closedActions = SettingsActions(canOpen = { false }, open = {}, back = {})
-        val openActions = SettingsActions(canOpen = { it == SettingsTarget.PairMachine }, open = {}, back = {})
+        val openActions = SettingsActions(canOpen = { it is SettingsTarget.PairMachine }, open = {}, back = {})
         assertTrue(visibleControls(machinesPage.sections.first(), closedActions).isEmpty())
         assertEquals(1, visibleControls(machinesPage.sections.first(), openActions).size)
 
@@ -199,7 +199,7 @@ class Wave12F2AccountTest {
         assertEquals("Pro", maskedInfos.first { it.label == "Early access & relay" }.value)
         assertFalse(maskedInfos.any { it.label == "Plan" })
         assertEquals("Bound to account", maskedInfos.first { it.label == "Mesh binding" }.value)
-        assertEquals("Studio Mac", maskedInfos.first { it.label == "Paired machine" }.value)
+        assertEquals("Mac Studio (Office)", maskedInfos.first { it.label == "Paired machine" }.value)
 
         val revealedPage = SettingsPages.build(SettingsRoute.ACCOUNT, base, SettingsPageUi(revealAccountId = true))
         val revealedId = revealedPage.sections.flatMap { it.controls }.filterIsInstance<SettingsControl.Info>().first { it.label == "Account ID" }.value
@@ -226,7 +226,7 @@ class Wave12F2AccountTest {
         val withDevices = base.copy(
             devices = listOf(
                 SettingsPairedDevice("phone-1", "Pixel 9", "android", isMeshComputer = false, isCurrent = false, connected = true),
-                SettingsPairedDevice("cur", "Studio Mac", "macos", isMeshComputer = true, isCurrent = true),
+                SettingsPairedDevice("cur", "Mac Studio (Office)", "macos", isMeshComputer = true, isCurrent = true),
                 SettingsPairedDevice("node-2", "Linux Box", "linux", isMeshComputer = true, isCurrent = false),
                 SettingsPairedDevice("revoked-1", "Old Phone", "ios", isMeshComputer = false, isCurrent = false, revoked = true),
             ),
@@ -272,7 +272,7 @@ class Wave12F2AccountTest {
         val slowVm = SettingsSuiteViewModel(slowService)
         slowVm.load()
         advanceUntilIdle()
-        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Studio Mac")
+        val signOut = SettingsConfirmation.SignOut("Avery Chen", "Mac Studio (Office)")
         slowVm.request(signOut)
         slowVm.confirm(signOut)
         runCurrent()
@@ -291,7 +291,7 @@ class Wave12F2AccountTest {
         // Change machine primary action gated on PairMachine.
         val changeMachine = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == SettingsControlIds.PAIR_MACHINE }
         assertEquals("Change machine", changeMachine.label)
-        assertEquals("Studio Mac", changeMachine.subtitle)
+        assertEquals("Mac Studio (Office)", changeMachine.subtitle)
         val noPair = SettingsActions(canOpen = { it !is SettingsTarget.PairMachine }, open = {}, back = {})
         assertTrue(visibleControls(page.sections.first(), noPair).isEmpty())
 
@@ -299,14 +299,14 @@ class Wave12F2AccountTest {
         val hubSection = page.sections.first { it.title == "Hub" }
         assertEquals("Always-on primary machine that coordinates your fleet, mobile sync, and bots.", hubSection.footer)
         val hubInfos = hubSection.controls.filterIsInstance<SettingsControl.Info>()
-        assertEquals("Studio Mac", hubInfos.first { it.label == "Hub" }.value)
+        assertEquals("Mac Studio (Office)", hubInfos.first { it.label == "Hub" }.value)
         assertEquals("Fleet 2/2 online", hubInfos.first { it.label == "Fleet" }.value)
 
         // Machine rows resolve to SettingsTarget.EnvironmentDetail(id) and gate on canOpen.
         val studioRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-studio" }
         val buildRow = allControls.filterIsInstance<SettingsControl.Action>().first { it.id == "machines.env.env-build" }
-        assertEquals("Studio Mac", studioRow.label)
-        assertEquals("Build Box", buildRow.label)
+        assertEquals("Mac Studio (Office)", studioRow.label)
+        assertEquals("cc-03 (Linux Builder)", buildRow.label)
         assertEquals(
             SettingsTarget.EnvironmentDetail("env-studio"),
             resolveExternalTarget(studioRow.effect as SettingsActionEffect.External),
@@ -319,8 +319,8 @@ class Wave12F2AccountTest {
         // No Hub selected fallback when no machine is Hub.
         val noHub = base.copy(
             machines = listOf(
-                SettingsMachine("env-studio", "Studio Mac", isHub = false, online = true),
-                SettingsMachine("env-build", "Build Box", isHub = false, online = false),
+                SettingsMachine("env-studio", "Mac Studio (Office)", isHub = false, online = true),
+                SettingsMachine("env-build", "cc-03 (Linux Builder)", isHub = false, online = false),
             ),
         )
         val noHubPage = SettingsPages.build(SettingsRoute.PAIRED_HOSTS, noHub, SettingsPageUi())
@@ -440,23 +440,23 @@ class Wave12F2AccountTest {
         // Sleep-prone classification matches hubPolicy.ts:40.
         assertTrue(OfflineHubRecoveryEvaluator.isSleepProne("MacBook Air"))
         assertTrue(OfflineHubRecoveryEvaluator.isSleepProne("Office Machine", "laptop"))
-        assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("Studio Mac"))
+        assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("Mac Studio (Office)"))
         assertFalse(OfflineHubRecoveryEvaluator.isSleepProne("lidge-linux"))
 
         // Offline Hub with desktop + laptop standbys prefers non-sleep-prone desktop standby.
         val offlineHub = SettingsMachine("hub-1", "Mac Studio", isHub = true, online = false)
         val laptop = SettingsMachine("lap-1", "MacBook Pro", isHub = false, online = true)
-        val server = SettingsMachine("srv-1", "Build Box", isHub = false, online = true)
+        val server = SettingsMachine("srv-1", "cc-03 (Linux Builder)", isHub = false, online = true)
         val recovery = OfflineHubRecoveryEvaluator.evaluate(listOf(offlineHub, laptop, server))
         assertTrue(recovery is OfflineHubRecovery.HubOfflineStandbyAvailable)
         val available = recovery as OfflineHubRecovery.HubOfflineStandbyAvailable
         assertEquals("srv-1", available.standby.id)
         assertEquals("Hub (Mac Studio) is offline", OfflineHubRecoveryEvaluator.title(available))
-        assertEquals("Switch to Build Box now or promote it as your primary Hub.", OfflineHubRecoveryEvaluator.detail(available))
+        assertEquals("Switch to cc-03 (Linux Builder) now or promote it as your primary Hub.", OfflineHubRecoveryEvaluator.detail(available))
 
         // Confirm copy includes laptop sleep warning only when sleep-prone.
         val desktopConfirm = OfflineHubRecoveryEvaluator.promoteConfirmation(available)!!
-        assertEquals("Set Build Box as Hub?", desktopConfirm.title)
+        assertEquals("Set cc-03 (Linux Builder) as Hub?", desktopConfirm.title)
         assertEquals("Set as Hub", desktopConfirm.confirmLabel)
         assertFalse(desktopConfirm.message.contains("Laptops sleep"))
 
@@ -471,7 +471,7 @@ class Wave12F2AccountTest {
         )
         assertTrue(failedOver is OfflineHubRecovery.FailedOverToStandby)
         assertEquals(StandbyHubRecoveryPhase.CHECKING, (failedOver as OfflineHubRecovery.FailedOverToStandby).recoveryPhase)
-        assertEquals("Connected through standby Hub Build Box", OfflineHubRecoveryEvaluator.title(failedOver))
+        assertEquals("Connected through standby Hub cc-03 (Linux Builder)", OfflineHubRecoveryEvaluator.title(failedOver))
         assertEquals("Checking whether Mac Studio is back. This phone moves back to it automatically.", OfflineHubRecoveryEvaluator.detail(failedOver))
 
         // Confirming PromoteHub updates isHub and clears failover through the service.

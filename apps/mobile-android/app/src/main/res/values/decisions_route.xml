@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decisions_route_title">Decisions</string>
+    <string name="decisions_route_intro">Pending questions, approvals and decisions from threads.</string>
+    <string name="decisions_route_history">Decision inbox and history</string>
+    <string name="decisions_route_loading">Loading decisions…</string>
+    <string name="decisions_route_checking_more">Checking more decisions…</string>
+    <string name="decisions_route_empty">No pending thread requests</string>
+    <string name="decisions_route_empty_detail">Pending questions and approvals from connected environments will appear here.</string>
+    <string name="decisions_route_checking">Checking this decision before you answer.</string>
+    <string name="decisions_route_loaded">%1$d loaded</string>
+    <string name="decisions_route_one_waiting">1 decision waiting</string>
+    <string name="decisions_route_waiting">%1$d decisions waiting</string>
+    <string name="decisions_route_asked_by">Asked by an agent in %1$s</string>
+    <string name="decisions_route_status">%1$s · %2$s</string>
+    <string name="decisions_route_position">%1$d of %2$d</string>
+    <string name="decisions_route_checking_decision">Checking decision</string>
+    <string name="decisions_route_parent_handling">%1$s is handling this first. You can still answer.</string>
+    <string name="decisions_route_parent_default">Its parent agent is handling this first. You can still answer.</string>
+    <string name="decisions_route_handed_by">Handed to you by %1$s: %2$s</string>
+    <string name="decisions_route_skip">Skip</string>
+    <string name="decisions_route_thread">Go to thread</string>
+    <string name="decisions_route_attachments">To answer with attachments, open the thread.</string>
+    <string name="decisions_route_error">Some decisions could not be loaded.</string>
+    <string name="decisions_route_fill">Fill in the pending answers</string>
+</resources>

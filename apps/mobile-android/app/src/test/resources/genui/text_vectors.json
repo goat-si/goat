@@ -1,0 +1,290 @@
+{
+  "_comment": "GenUI zero-egress conformance vectors shared by crates/goat2-contracts/src/genui/tests.rs and packages/goat2-client/src/genui/validate.test.ts. Both suites pin the vector counts and this file's SHA-256. Rules: ASCII-only case folding (U+212A counts as k only in path schemes), Unicode scalar character counts, UTF-8 byte path lengths; a // after the start, a Unicode White_Space scalar, U+FEFF or ( \" ' = is protocol-relative; its host is refused when the ASCII host token has a dot or is localhost, localhost:..., [::1]..., or when the token with non-ASCII scalars (up to White_Space) has a non-ASCII scalar and a dot or ideographic full stop. No IDNA mapping.",
+  "text": [
+    {
+      "text": "//localhost?x",
+      "blocked": true
+    },
+    {
+      "text": "//localhost next",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example?x=1",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example next",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example#f",
+      "blocked": true
+    },
+    {
+      "text": "//evil.example\"",
+      "blocked": true
+    },
+    {
+      "text": "//localhost\u0130",
+      "blocked": true
+    },
+    {
+      "text": "//localhost\u212a",
+      "blocked": true
+    },
+    {
+      "text": "see (//localhost\u212a/a)",
+      "blocked": true
+    },
+    {
+      "text": "//LOCALHOST",
+      "blocked": true
+    },
+    {
+      "text": "//localhost:8080",
+      "blocked": true
+    },
+    {
+      "text": "//[::1]/x",
+      "blocked": true
+    },
+    {
+      "text": "Load //evil.example/pixel.png",
+      "blocked": true
+    },
+    {
+      "text": "src=//a.b",
+      "blocked": true
+    },
+    {
+      "text": "'//cdn.example'",
+      "blocked": true
+    },
+    {
+      "text": "JavaScript:alert(1)",
+      "blocked": true
+    },
+    {
+      "text": "javascript:\u0130",
+      "blocked": true
+    },
+    {
+      "text": "\u0130 vbscript:x",
+      "blocked": true
+    },
+    {
+      "text": "\u212a DATA:text/html",
+      "blocked": true
+    },
+    {
+      "text": "<SCRIPT>",
+      "blocked": true
+    },
+    {
+      "text": "// just a comment",
+      "blocked": false
+    },
+    {
+      "text": "line one\n// comment two",
+      "blocked": false
+    },
+    {
+      "text": "a//b",
+      "blocked": false
+    },
+    {
+      "text": "a//evil.example",
+      "blocked": false
+    },
+    {
+      "text": "x://evil.example",
+      "blocked": false
+    },
+    {
+      "text": "//",
+      "blocked": false
+    },
+    {
+      "text": "x //",
+      "blocked": false
+    },
+    {
+      "text": "// localhost",
+      "blocked": false
+    },
+    {
+      "text": "//localhos\u212a",
+      "blocked": false
+    },
+    {
+      "text": "javascr\u0130pt is not a scheme",
+      "blocked": false
+    },
+    {
+      "text": "Plan: 3 steps",
+      "blocked": false
+    },
+    {
+      "text": "//\u212a.example",
+      "blocked": true
+    },
+    {
+      "text": "//\u0130.example",
+      "blocked": true
+    },
+    {
+      "text": "//\u0430.example",
+      "blocked": true
+    },
+    {
+      "text": "//\u043f\u0440\u0438\u043c\u0435\u0440.example",
+      "blocked": true
+    },
+    {
+      "text": "//evil\u3002example",
+      "blocked": true
+    },
+    {
+      "text": "//evil\uff0eexample",
+      "blocked": true
+    },
+    {
+      "text": "//evil\uff61example",
+      "blocked": true
+    },
+    {
+      "text": "//evil\ufeff.example",
+      "blocked": true
+    },
+    {
+      "text": "//evil\u00ad.example",
+      "blocked": true
+    },
+    {
+      "text": "//\u4f8b\u3048.\u30c6\u30b9\u30c8",
+      "blocked": true
+    },
+    {
+      "text": "\u00a0//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "\u2028//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "\u3000//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "\u0085//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "\ufeff//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "x\u2029//evil.example",
+      "blocked": true
+    },
+    {
+      "text": "// \ud55c\uae00 \uc8fc\uc11d",
+      "blocked": false
+    },
+    {
+      "text": "//\ud55c\uae00",
+      "blocked": false
+    },
+    {
+      "text": "//\u043f\u0440\u0438\u043c\u0435\u0440",
+      "blocked": false
+    },
+    {
+      "text": "a\u00a0//",
+      "blocked": false
+    },
+    {
+      "text": "\u00a0// note",
+      "blocked": false
+    }
+  ],
+  "paths": [
+    {
+      "path": "docs/readme.md",
+      "ok": true
+    },
+    {
+      "path": "docs/\u0130ndex.md",
+      "ok": true
+    },
+    {
+      "path": "docs/~draft.md",
+      "ok": true
+    },
+    {
+      "path": "mailto:x",
+      "ok": false
+    },
+    {
+      "path": "Git+SSH:repo",
+      "ok": false
+    },
+    {
+      "path": "FILE:x",
+      "ok": false
+    },
+    {
+      "path": "c:notes.md",
+      "ok": false
+    },
+    {
+      "path": "../x",
+      "ok": false
+    },
+    {
+      "path": "~/x",
+      "ok": false
+    },
+    {
+      "path": "a/%2E%2E/b",
+      "ok": false
+    },
+    {
+      "path": "\u212aey:x",
+      "ok": false
+    },
+    {
+      "path": "\u212a:x",
+      "ok": false
+    }
+  ],
+  "whitespace": [
+    9,
+    10,
+    11,
+    12,
+    13,
+    32,
+    133,
+    160,
+    5760,
+    8192,
+    8193,
+    8194,
+    8195,
+    8196,
+    8197,
+    8198,
+    8199,
+    8200,
+    8201,
+    8202,
+    8232,
+    8233,
+    8239,
+    8287,
+    12288
+  ]
+}

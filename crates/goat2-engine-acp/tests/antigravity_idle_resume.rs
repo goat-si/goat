@@ -27,6 +27,7 @@ fn low() -> ModelSelection {
 
 fn engine_config(cwd: &Path) -> EngineConfig {
     EngineConfig {
+        additional_workspace_roots: None,
         interaction_mode: None,
         provider_instance_id: "antigravity".into(),
         model_selection: low(),

@@ -7,6 +7,7 @@ fn spec() -> SessionSpec {
     let mut spec = SessionSpec::new(
         goat2_contracts::ThreadId::new("thr_api"),
         goat2_contracts::EngineConfig {
+            additional_workspace_roots: None,
             interaction_mode: None,
             provider_instance_id: "codex".into(),
             model_selection: goat2_contracts::ModelSelection {

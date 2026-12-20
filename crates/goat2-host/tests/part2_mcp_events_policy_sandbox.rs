@@ -186,6 +186,7 @@ impl TestEnv {
         let resp = self
             .host
             .command(ClientFrame::StartThread {
+                additional_workspace_roots: None,
                 context_records: None,
                 interaction_mode: None,
                 attachments: None,
@@ -377,6 +378,7 @@ async fn allowed_model_providers_enforced_across_settings_host_and_mcp() {
     let start_codex = env
         .host
         .command(ClientFrame::StartThread {
+            additional_workspace_roots: None,
             context_records: None,
             interaction_mode: None,
             attachments: None,

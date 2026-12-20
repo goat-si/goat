@@ -591,7 +591,7 @@ pub(super) async fn locked_admission<'a>(
                         Ok(invite) => {
                             tracing::info!(invite = %invite.invite_id, "phone invite made for the local UI");
                             return Ok(CommandValue {
-                                phone_invite: Some(invite),
+                                phone_invite: Some(Box::new(invite)),
                                 ..CommandValue::default()
                             });
                         }

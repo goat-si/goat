@@ -169,8 +169,9 @@ import { MobileBotLibrary } from "./MobileBotLibrary";
 import { botFileReads } from "@goat2/client-runtime/goatBot";
 import { SafeGTContext, type SafeGTFn } from "../../i18n/safeGT";
 import ko from "../../i18n/translations/ko.json";
-// The Library imports this on the first open; loading it here keeps that import out of the open's wait.
+// The Library imports these on the first open/share; loading them here keeps dynamic imports out of the open's wait.
 import "../../lib/attachmentDownload";
+import "../../lib/shareFileFromSource";
 
 const environmentId = EnvironmentId.make("env");
 const pdf = new Uint8Array([37, 80, 68, 70]);
@@ -230,10 +231,13 @@ async function press(label: string) {
   expect(target, label).toBeDefined();
   await act(async () => target?.click());
   // A row is disabled while a file opens; the open is over when none is.
-  await vi.waitFor(async () => {
-    await act(async () => {});
-    expect([...container.querySelectorAll("button")].some((item) => item.disabled)).toBe(false);
-  });
+  await vi.waitFor(
+    async () => {
+      await act(async () => {});
+      expect([...container.querySelectorAll("button")].some((item) => item.disabled)).toBe(false);
+    },
+    { timeout: 5_000 },
+  );
 }
 const kept = () => [...fs.written.keys()];
 

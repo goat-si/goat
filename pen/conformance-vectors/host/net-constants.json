@@ -10,6 +10,18 @@
       "durationNs": 60000000000
     },
     {
+      "name": "pathrace.DialMemoryHeadStart",
+      "durationNs": 25000000
+    },
+    {
+      "name": "pathrace.DialMemoryMaxEntries",
+      "count": 1024
+    },
+    {
+      "name": "pathrace.DialMemoryTTL",
+      "durationNs": 86400000000000
+    },
+    {
       "name": "pathrace.DirectHeadStart",
       "durationNs": 100000000
     },
@@ -62,6 +74,14 @@
       "durationNs": 90000000000
     },
     {
+      "name": "relay.DirectLivenessStallThreshold",
+      "durationNs": 1000000000
+    },
+    {
+      "name": "relay.DirectLivenessTick",
+      "durationNs": 500000000
+    },
+    {
       "name": "relay.DirectMaxConns",
       "count": 1024
     },
@@ -87,11 +107,11 @@
     },
     {
       "name": "relay.DirectPingInterval",
-      "durationNs": 15000000000
+      "durationNs": 1000000000
     },
     {
       "name": "relay.DirectPongTimeout",
-      "durationNs": 10000000000
+      "durationNs": 3000000000
     },
     {
       "name": "relay.DirectWriteTimeout",
@@ -132,6 +152,10 @@
     {
       "name": "stream.CreditEvery",
       "count": 65536
+    },
+    {
+      "name": "stream.CreditIdleFlush",
+      "durationNs": 1000000000
     },
     {
       "name": "stream.MaxData",

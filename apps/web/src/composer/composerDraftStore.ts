@@ -1,4 +1,5 @@
 import { getActiveHostClient } from "../host/HostProvider.tsx";
+import { registerUpdateDraftFlusher, setUpdateDraftBlocker } from "../desktop/updateDraftGuard.ts";
 import { pruneDraftChips, type ComposerDraftChips } from "./composerDraftChips.ts";
 // Per-thread and new-thread persistent composer draft store (bounded, quota-safe). Storage is written by
 // composerDraftPersistence.ts (P14-6): typing waits for a 300 ms pause and then an idle period, discrete changes
@@ -243,8 +244,12 @@ const useComposerDraftStoreInternal = create<ComposerDraftStoreState>()(() => ({
 
 /** Immediately writes any pending draft change to storage (what pagehide and visibilitychange(hidden) run). */
 export function flushComposerDraftPersistence(): boolean {
-  return persistence.flush();
+  const ok = persistence.flush();
+  setUpdateDraftBlocker("composer-storage", !ok);
+  return ok;
 }
+
+registerUpdateDraftFlusher(flushComposerDraftPersistence);
 
 function updateKey(
   key: string,

@@ -289,7 +289,8 @@ fn map_normalized_error(code: String, message: String) -> PhoneError {
         | "recents_sensitive_preview"
         | "sensitive_notification_shade"
         | "secure_overlay_detected"
-        | "surface_metadata_invalid" => PhoneError::PolicyDenied {
+        | "surface_metadata_invalid"
+        | "operator_only" => PhoneError::PolicyDenied {
             code,
             reason: message,
         },
@@ -350,12 +351,15 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
     }
     match code.as_str() {
         "accessibility_busy"
+        | "ax_timeout"
         | "dex_not_bundled"
         | "screenshot_consent"
         | "window_not_ready"
         | "foreground_app_unknown"
+        | "foreground_unknown"
         | "foreground_changed"
         | "secure_screen_detected"
+        | "secure_screen_active"
         | "secure_element_blocked"
         | "coord_space_uncalibrated"
         | "window_offscreen_transition"
@@ -363,6 +367,7 @@ pub(super) fn map_observe_uds_error(err: Option<super::UdsError>) -> PhoneError 
         | "app_unresponsive"
         | "developer_mode_required"
         | "device_locked"
+        | "device_lock_state_unknown"
         | "hid_unavailable"
         | "tunnel_unavailable"
         | "accessibility_unavailable"

@@ -73,7 +73,7 @@ pub use wrapper::{SearchingStore, catch_up_at_start, run_search};
 /// The index file in the data dir.
 pub const FILE_NAME: &str = "search.sqlite";
 /// Bumped when the tables change; another value recreates the file (it is a cache).
-const SCHEMA_VERSION: &str = "7";
+const SCHEMA_VERSION: &str = "8";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -110,6 +110,9 @@ CREATE TABLE IF NOT EXISTS messages (
   -- An assistant message's run (empty for a person's message): an engine can reuse a message id
   -- in a later run (ACP item ids restart with the agent), and each run's answer stays.
   run_id TEXT NOT NULL DEFAULT '',
+  -- Encoded CJK bigrams for indexed rows containing CJK/Hangul characters; NULL for English/ASCII
+  -- rows so conditional triggers populate `pair_search` with zero overhead on non-CJK messages.
+  cjk_bigrams TEXT,
   UNIQUE (thread_id, message_id, run_id)
 );
 -- v1 069_ThreadMessageSearch.ts:24: contentless trigram table keyed by the messages rowid.
@@ -127,10 +130,67 @@ CREATE VIRTUAL TABLE IF NOT EXISTS pair_search USING fts5(
 CREATE INDEX IF NOT EXISTS messages_thread_time ON messages (thread_id, rowid);
 ";
 
+/// Conditional triggers keeping `pair_search` synchronized with `messages.cjk_bigrams` ONLY for
+/// indexed rows with CJK bigrams (`NULL` rows fire zero triggers). Applied after ensuring the
+/// `messages.cjk_bigrams` column exists on migrated databases.
+const PAIR_TRIGGER_SCHEMA: &str = "
+CREATE TRIGGER IF NOT EXISTS messages_pair_ai AFTER INSERT ON messages
+WHEN new.indexed = 1 AND new.cjk_bigrams IS NOT NULL BEGIN
+  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_pair_ad AFTER DELETE ON messages
+WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL BEGIN
+  DELETE FROM pair_search WHERE rowid = old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_pair_au_del AFTER UPDATE OF indexed, cjk_bigrams ON messages
+WHEN old.indexed = 1 AND old.cjk_bigrams IS NOT NULL
+  AND (new.indexed != 1 OR new.cjk_bigrams IS NOT old.cjk_bigrams) BEGIN
+  DELETE FROM pair_search WHERE rowid = old.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_pair_au_ins AFTER UPDATE OF indexed, cjk_bigrams ON messages
+WHEN new.indexed = 1 AND new.cjk_bigrams IS NOT NULL
+  AND (old.indexed != 1 OR new.cjk_bigrams IS NOT old.cjk_bigrams) BEGIN
+  INSERT INTO pair_search(rowid, terms) VALUES (new.rowid, new.cjk_bigrams);
+END;
+";
+
+const DROP_PAIR_TRIGGER_SQL: &str = "
+DROP TRIGGER IF EXISTS messages_pair_ai;
+DROP TRIGGER IF EXISTS messages_pair_ad;
+DROP TRIGGER IF EXISTS messages_pair_au_del;
+DROP TRIGGER IF EXISTS messages_pair_au_ins;
+";
+
+fn ensure_cjk_bigrams_column(conn: &Connection) -> rusqlite::Result<()> {
+    let mut has_col = false;
+    {
+        let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            if name == "cjk_bigrams" {
+                has_col = true;
+                break;
+            }
+        }
+    }
+    if !has_col {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN cjk_bigrams TEXT;")?;
+    }
+    Ok(())
+}
+
+pub(super) fn cjk_bigrams_opt(text: &str) -> Option<String> {
+    let terms = rules::pair_terms(text);
+    (!terms.is_empty()).then_some(terms)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SearchError {
     #[error("search index: {0}")]
     Sql(#[from] rusqlite::Error),
+    #[error("search index: migration preflight: {0}")]
+    MigrationPreflight(#[from] goat2_thread_store::sqlite_space::MigrationPreflightError),
     #[error("search index: storage compaction already in progress")]
     CompactionInProgress,
     #[error("search index: WAL size: {0}")]
@@ -542,12 +602,29 @@ fn migrate_auto_vacuum(conn: &Connection) -> rusqlite::Result<()> {
 
 impl SearchIndex {
     /// Open `<data_dir>/search.sqlite`; an unreadable file or another schema is recreated empty
-    /// (a cache), which leaves it incomplete until the backfill fills it.
+    /// (a cache), which leaves it incomplete until the backfill fills it. Enforces the default
+    /// `32 GiB` migration preflight threshold before destructive recreation.
     pub fn open(data_dir: &Path) -> SearchResult<Arc<Self>> {
+        Self::open_with_migration_preflight_limit(
+            data_dir,
+            goat2_thread_store::sqlite_space::DEFAULT_MIGRATION_PREFLIGHT_MAX_BYTES,
+        )
+    }
+
+    /// Open `<data_dir>/search.sqlite`, failing closed before destructive recreation when the
+    /// existing database + WAL meets or exceeds `max_migration_bytes`.
+    pub fn open_with_migration_preflight_limit(
+        data_dir: &Path,
+        max_migration_bytes: u64,
+    ) -> SearchResult<Arc<Self>> {
         let path = data_dir.join(FILE_NAME);
         match Self::open_path(&path) {
             Ok(index) => Ok(Arc::new(index)),
             Err(why) => {
+                goat2_thread_store::sqlite_space::check_migration_preflight(
+                    &path,
+                    max_migration_bytes,
+                )?;
                 tracing::warn!(%why, "search index unreadable, recreating it");
                 for suffix in ["", "-wal", "-shm"] {
                     let mut name = path.clone().into_os_string();
@@ -622,12 +699,29 @@ impl SearchIndex {
             })
             .optional()?;
         match version.as_deref() {
-            Some(SCHEMA_VERSION) => {}
-            Some("5") => {
+            Some(SCHEMA_VERSION) => {
+                ensure_cjk_bigrams_column(&write)?;
+                if existing && !pair_table_exists {
+                    write.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
+                    write.execute(
+                        "UPDATE messages SET cjk_bigrams = NULL WHERE cjk_bigrams IS NOT NULL",
+                        [],
+                    )?;
+                }
+                write.execute_batch(PAIR_TRIGGER_SCHEMA)?;
+            }
+            Some("5") | Some("7") => {
+                ensure_cjk_bigrams_column(&write)?;
+                write.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
                 write.execute(
                     "INSERT INTO pair_search(pair_search) VALUES ('delete-all')",
                     [],
                 )?;
+                write.execute(
+                    "UPDATE messages SET cjk_bigrams = NULL WHERE cjk_bigrams IS NOT NULL",
+                    [],
+                )?;
+                write.execute_batch(PAIR_TRIGGER_SCHEMA)?;
                 write.execute(
                     "UPDATE meta SET value = ?1 WHERE key = 'schema'",
                     [SCHEMA_VERSION],
@@ -639,6 +733,7 @@ impl SearchIndex {
             }
             Some(other) => return Err(SearchError::Schema(other.to_owned())),
             None => {
+                write.execute_batch(PAIR_TRIGGER_SCHEMA)?;
                 write.execute(
                     "INSERT INTO meta (key, value) VALUES ('schema', ?1), ('complete', '0')",
                     [SCHEMA_VERSION],
@@ -805,8 +900,11 @@ impl SearchIndex {
                     }
                 }
                 if indexed {
-                    tx.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
-                    write_pairs(&tx, rowid, &normalized)?;
+                    let bigrams = cjk_bigrams_opt(&normalized);
+                    tx.execute(
+                        "UPDATE messages SET cjk_bigrams = ?2 WHERE rowid = ?1",
+                        params![rowid, bigrams],
+                    )?;
                 }
                 count += 1;
                 last = Some(rowid);
@@ -1152,6 +1250,7 @@ impl SearchIndex {
         {
             let mut conn = lock(&self.write);
             let tx = conn.transaction()?;
+            tx.execute_batch(DROP_PAIR_TRIGGER_SQL)?;
             tx.execute(
                 "INSERT INTO message_search (message_search) VALUES ('delete-all')",
                 [],
@@ -1161,6 +1260,7 @@ impl SearchIndex {
                 [],
             )?;
             tx.execute("DELETE FROM messages", [])?;
+            tx.execute_batch(PAIR_TRIGGER_SCHEMA)?;
             tx.execute("INSERT INTO meta(key, value) VALUES ('pairs_complete', '1') ON CONFLICT(key) DO UPDATE SET value='1'", [])?;
             tx.execute("DELETE FROM meta WHERE key = 'pairs_cursor'", [])?;
             tx.execute("DELETE FROM threads", [])?;
@@ -1423,10 +1523,10 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                                 params![rowid, pending],
                             )?;
-                            write_pairs(tx, rowid, &pending)?;
+                            let bigrams = cjk_bigrams_opt(&pending);
                             tx.execute(
-                                "UPDATE messages SET indexed = 1 WHERE rowid = ?1",
-                                [rowid],
+                                "UPDATE messages SET indexed = 1, cjk_bigrams = ?2 WHERE rowid = ?1",
+                                params![rowid, bigrams],
                             )?;
                         } else {
                             tx.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
@@ -1437,17 +1537,17 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
                     None => {
                         if let Some(text) = text.as_deref().filter(|t| is_message_text(t)) {
                             let rowid = alloc_rowid(tx, at)?;
+                            let bigrams = cjk_bigrams_opt(text);
                             tx.execute(
                                 "INSERT INTO messages
-                                   (rowid, thread_id, message_id, role, created_at, text, indexed)
-                                 VALUES (?1, ?2, ?3, 'user', ?4, ?5, 1)",
-                                params![rowid, thread, id, at, text],
+                                   (rowid, thread_id, message_id, role, created_at, text, indexed, cjk_bigrams)
+                                 VALUES (?1, ?2, ?3, 'user', ?4, ?5, 1, ?6)",
+                                params![rowid, thread, id, at, text, bigrams],
                             )?;
                             tx.execute(
                                 "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                                 params![rowid, text],
                             )?;
-                            write_pairs(tx, rowid, text)?;
                         }
                     }
                 }
@@ -1460,17 +1560,17 @@ fn apply_ops(tx: &Transaction<'_>, thread: &str, at: &str, ops: &[Op]) -> Search
             } => {
                 delete_message(tx, thread, id, run)?;
                 let rowid = alloc_rowid(tx, at)?;
+                let bigrams = cjk_bigrams_opt(text);
                 tx.execute(
                     "INSERT INTO messages
-                       (rowid, thread_id, message_id, role, created_at, text, indexed, run_id)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-                    params![rowid, thread, id, role, at, text, run],
+                       (rowid, thread_id, message_id, role, created_at, text, indexed, run_id, cjk_bigrams)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7, ?8)",
+                    params![rowid, thread, id, role, at, text, run, bigrams],
                 )?;
                 tx.execute(
                     "INSERT INTO message_search (rowid, text) VALUES (?1, ?2)",
                     params![rowid, text],
                 )?;
-                write_pairs(tx, rowid, text)?;
             }
         }
     }
@@ -1494,26 +1594,13 @@ fn delete_message(conn: &Connection, thread: &str, id: &str, run: &str) -> Searc
     if let Some((rowid, indexed)) = old {
         if indexed {
             conn.execute("DELETE FROM message_search WHERE rowid = ?1", [rowid])?;
-            conn.execute("DELETE FROM pair_search WHERE rowid = ?1", [rowid])?;
         }
         conn.execute("DELETE FROM messages WHERE rowid = ?1", [rowid])?;
     }
     Ok(())
 }
 
-fn write_pairs(conn: &Connection, rowid: i64, text: &str) -> SearchResult<()> {
-    let terms = rules::pair_terms(text);
-    if !terms.is_empty() {
-        conn.execute(
-            "INSERT INTO pair_search(rowid, terms) VALUES (?1, ?2)",
-            params![rowid, terms],
-        )?;
-    }
-    Ok(())
-}
-
 fn delete_thread_rows(conn: &Connection, id: &str) -> SearchResult<()> {
-    conn.execute("DELETE FROM pair_search WHERE rowid IN (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)", [id])?;
     conn.execute(
         "DELETE FROM message_search WHERE rowid IN
            (SELECT rowid FROM messages WHERE thread_id = ?1 AND indexed = 1)",

@@ -36,6 +36,27 @@ use goat2_client_cache::{CacheConfig, CacheWrite, ClientCache, LifecycleOutcome}
 mod records;
 pub use records::*;
 
+/// Canonical native thread baseline scope key (`"{environment_id}:{thread_id}"`).
+#[uniffi::export]
+pub fn thread_baseline_scope_key(environment_id: String, thread_id: String) -> String {
+    format!("{environment_id}:{thread_id}")
+}
+
+/// Legacy RN thread baseline scope key (`JSON.stringify([environment_id, thread_id])`).
+#[uniffi::export]
+pub fn legacy_thread_baseline_scope_key(environment_id: String, thread_id: String) -> String {
+    serde_json::to_string(&(&environment_id, &thread_id))
+        .unwrap_or_else(|_| format!("{environment_id}:{thread_id}"))
+}
+
+fn check_tid(env: &str, tid: &str) -> Result<(), ConversationCacheError> {
+    if env.trim().is_empty() || env.contains('\0') || tid.trim().is_empty() || tid.contains('\0') {
+        let reason = "environment_id and thread_id must be non-empty without NUL".into();
+        return Err(ConversationCacheError::InvalidInput { reason });
+    }
+    Ok(())
+}
+
 /// The app's place in its lifecycle, as the five native calls report it. Pure: no I/O, no lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Driver {
@@ -733,6 +754,46 @@ impl ConversationCache {
         Ok(stamped.value.map(CachedScope::from))
     }
 
+    /// Reads a thread baseline checking `"{env}:{thread}"` then legacy RN `JSON.stringify([env,thread])`.
+    pub fn load_thread_baseline(
+        &self,
+        generation: u64,
+        kind: CacheReadClass,
+        environment_id: String,
+        thread_id: String,
+    ) -> Result<Option<CachedScope>, ConversationCacheError> {
+        check_tid(&environment_id, &thread_id)?;
+        let key = format!("{environment_id}:{thread_id}");
+        if let Some(hit) = self.load_scope(generation, kind, key)? {
+            return Ok(Some(hit));
+        }
+        let leg = legacy_thread_baseline_scope_key(environment_id, thread_id);
+        self.load_scope(generation, kind, leg)
+    }
+
+    /// Persists a thread baseline under `"{env}:{thread}"` with bounded LRU eviction (24 ordinary + bots, 3 MiB).
+    pub fn save_thread_baseline(
+        &self,
+        generation: u64,
+        kind: CacheWriteClass,
+        environment_id: String,
+        thread_id: String,
+        seq: u64,
+        payload: Vec<u8>,
+    ) -> Result<CacheWriteReceipt, ConversationCacheError> {
+        check_tid(&environment_id, &thread_id)?;
+        let scope = format!("{environment_id}:{thread_id}");
+        self.commit(
+            generation,
+            kind,
+            CacheWrite::ReplaceBaseline {
+                scope,
+                seq,
+                payload,
+            },
+        )
+    }
+
     pub fn list_scopes(
         &self,
         generation: u64,
@@ -911,21 +972,16 @@ impl ConversationCache {
 
 #[cfg(test)]
 mod tests {
-    use super::Driver;
-
+    use super::*;
     #[test]
     fn one_bump_per_return_whatever_the_order() {
         let mut d = Driver::new();
         d.resign();
         d.background();
-        assert_eq!(d.enter_foreground(), Some(2));
-        assert_eq!(d.become_active(), None);
+        assert_eq!((d.enter_foreground(), d.become_active()), (Some(2), None));
         d.resign();
-        assert_eq!(d.enter_foreground(), None);
-        assert_eq!(d.become_active(), Some(3));
-        // A background whose foreground call was missed still returns once, on activation.
+        assert_eq!((d.enter_foreground(), d.become_active()), (None, Some(3)));
         d.background();
-        assert_eq!(d.become_active(), Some(4));
-        assert_eq!(d.enter_foreground(), None);
+        assert_eq!((d.become_active(), d.enter_foreground()), (Some(4), None));
     }
 }

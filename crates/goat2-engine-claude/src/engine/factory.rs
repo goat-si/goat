@@ -128,6 +128,8 @@ pub struct ClaudeEngineFactory {
     usage_cache: ClaudeUsageCache,
     /// Probed canonical-slug -> wire-model routes (Bedrock / Vertex) per provider instance.
     pub(super) model_routes: ClaudeModelRoutes,
+    /// Per-instance failure latch for `precomputeCompactionEnabled` (src/pre_compaction.rs).
+    pre_compaction_latch: Arc<crate::pre_compaction::PreCompactionLatch>,
 }
 
 impl ClaudeEngineFactory {
@@ -137,6 +139,7 @@ impl ClaudeEngineFactory {
             auth: Arc::default(),
             usage_cache: Arc::default(),
             model_routes: Arc::default(),
+            pre_compaction_latch: Arc::default(),
         }
     }
 
@@ -160,6 +163,7 @@ impl ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -177,6 +181,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -198,6 +203,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             gate,
         )
         .await
@@ -231,6 +237,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
             allowed_goat_mcp_tools,
         )
@@ -263,6 +270,7 @@ impl EngineFactory for ClaudeEngineFactory {
             spec,
             Arc::clone(&self.usage_cache),
             Arc::clone(&self.model_routes),
+            Arc::clone(&self.pre_compaction_latch),
             None,
         )
         .await
@@ -278,6 +286,11 @@ impl EngineFactory for ClaudeEngineFactory {
             return Err(EngineError::Unsupported("terminal_resume".into()));
         }
         let (mut launch, _) = instance_launch(&self.options.launch, Some(target));
+        for path in engine.additional_workspace_roots.iter().flatten() {
+            launch
+                .launch_args
+                .extend(["--add-dir".to_owned(), path.clone()]);
+        }
         let mut compiled = CompiledModel::compile(&engine.model_selection);
         apply_instance_model_route(
             &self.model_routes,

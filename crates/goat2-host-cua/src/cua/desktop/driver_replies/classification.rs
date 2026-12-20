@@ -153,6 +153,16 @@ pub(super) fn classify_driver_error(
         if let Some(lifted) = linux_lifted_code(structured) {
             return Some(classify_linux_lifted_refusal(lifted, structured));
         }
+        if matches!(
+            code,
+            None | Some("background_unavailable" | "foreground_unavailable")
+        ) && is_hyprland_plugin_abi_prose(said.as_deref())
+        {
+            return Some(classify_linux_lifted_refusal(
+                HYPRLAND_PLUGIN_ABI_CODE,
+                structured,
+            ));
+        }
         if matches!(code, Some("desktop_busy" | "desktop_lease_unavailable")) {
             let next = if code == Some("desktop_busy") {
                 "Another driver session is using the desktop input; nothing was sent. Wait a moment, observe again, then act.".to_owned()
@@ -285,6 +295,19 @@ pub(super) fn classify_driver_error(
             && let Some(typed) = classify_pre_dispatch_refusal_code(driver_code, &said, structured)
         {
             return Some(typed);
+        }
+        if effect_undefined(structured)
+            && !may_have_run()
+            && (linux_lifted_code(structured) == Some(HYPRLAND_PLUGIN_ABI_CODE)
+                || (matches!(
+                    driver_code,
+                    None | Some("background_unavailable" | "foreground_unavailable")
+                ) && is_hyprland_plugin_abi_prose(said.as_deref())))
+        {
+            return Some(classify_linux_lifted_refusal(
+                HYPRLAND_PLUGIN_ABI_CODE,
+                structured,
+            ));
         }
         // An effect of "refused" never gets here: the refused branch above answers it.
         if effect_undefined(structured)

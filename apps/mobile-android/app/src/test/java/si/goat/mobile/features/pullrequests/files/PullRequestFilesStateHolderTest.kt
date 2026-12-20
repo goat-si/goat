@@ -1,5 +1,6 @@
 package si.goat.mobile.features.pullrequests.files
 
+import si.goat.mobile.features.pullrequests.previewClientWithOfflineMachine
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -9,27 +10,31 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import si.goat.mobile.core.CoreValueResult
-import si.goat.mobile.core.GoatCoreClient
-import si.goat.mobile.core.PreviewGoatCoreClient
-import si.goat.mobile.features.pullrequests.data.PullRequestDetail
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffInput
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffResult
-import si.goat.mobile.features.pullrequests.data.PullRequestDiffRevision
-import si.goat.mobile.features.pullrequests.data.PullRequestFileViewedChange
-import si.goat.mobile.features.pullrequests.data.PullRequestRef
-import si.goat.mobile.features.pullrequests.data.PullRequestReviewDraftStore
-import si.goat.mobile.features.pullrequests.data.PullRequestTarget
+import si.goat.mobile.features.devtools.CoreValueResult
+import si.goat.mobile.core.models.GoatCoreClient
+import si.goat.mobile.features.prs.data.PullRequestDetail
+import si.goat.mobile.features.prs.data.PullRequestDiffInput
+import si.goat.mobile.features.prs.data.PullRequestDiffResult
+import si.goat.mobile.features.prs.data.PullRequestDiffRevision
+import si.goat.mobile.features.prs.data.PullRequestFileViewedChange
+import si.goat.mobile.features.prs.data.PullRequestRef
+import si.goat.mobile.features.prs.data.PullRequestReviewDraftStore
+import si.goat.mobile.features.prs.data.PullRequestTarget
+import si.goat.mobile.features.prs.files.PullRequestDiffRow
+import si.goat.mobile.features.prs.files.PullRequestFileDiffStateHolder
+import si.goat.mobile.features.prs.files.PullRequestFileFilterPreferences
+import si.goat.mobile.features.prs.files.PullRequestFilesStateHolder
+import si.goat.mobile.features.prs.files.PullRequestParsedDiff
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PullRequestFilesStateHolderTest {
 
-    private val target6537 = PullRequestTarget("env-office", "proj-goat", "goat-si/goat", 6537)
-    private val offlineTarget = PullRequestTarget("env-laptop", "proj-goat", "goat-si/goat", 6537)
+    private val target6537 = PullRequestTarget("host-mac-lan", "proj-goat", "goat-si/goat", 6537)
+    private val offlineTarget = PullRequestTarget("host-cc03-ts", "proj-goat", "goat-si/goat", 6537)
 
     @Test
     fun filesSheetLoadsFilesFiltersTestsAndTogglesViewedWithRollbackOnError() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         var failViewed = false
         val client = object : GoatCoreClient by base {
             override suspend fun setPullRequestFilesViewed(
@@ -81,7 +86,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun filesSheetSupportsPagedDiffAndRetryOnSecondPageError() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         var failSecondPage = true
         val client = object : GoatCoreClient by base {
             override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> {
@@ -132,7 +137,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun filesSheetSurfacesOfflineEnvironmentAndCapabilityUnavailable() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val offlineHolder = PullRequestFilesStateHolder(
             target = offlineTarget,
             commit = null,
@@ -163,7 +168,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun fileDiffDetectsStaleBranchBlocksLineCommentsAndReloadsCleanly() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         var headSha = "sha-v1"
         val client = object : GoatCoreClient by base {
             override suspend fun loadPullRequestDetail(ref: PullRequestRef): CoreValueResult<PullRequestDetail> {
@@ -202,7 +207,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun fileDiffSelectsLinesTogglesWordWrapAndHandlesCommitMode() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val drafts = PullRequestReviewDraftStore()
         val prefs = PullRequestFileFilterPreferences()
         val holder = PullRequestFileDiffStateHolder(
@@ -244,7 +249,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun fileDiffAutoPagesToRequestedPathAndTogglesViewedAutoCollapsing() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val client = object : GoatCoreClient by base {
             override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> {
                 return if (input.cursor == null) {
@@ -293,7 +298,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun filesSheetHidesViewedWhenHostReportsUnsupportedMethod() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val unsupportedClient = object : GoatCoreClient by base {
             override suspend fun loadPullRequestFilesViewed(ref: PullRequestRef) =
                 CoreValueResult.Failure("""Method "pullRequests.filesViewed" is not supported by this host.""")
@@ -313,7 +318,7 @@ class PullRequestFilesStateHolderTest {
 
     @Test
     fun filesSectionLoadsChangeBreakdownAndWithheldFileLoadsOnDemand() = runTest(UnconfinedTestDispatcher()) {
-        val base = PreviewGoatCoreClient()
+        val base = previewClientWithOfflineMachine()
         val withheldClient = object : GoatCoreClient by base {
             override suspend fun loadPullRequestDiff(input: PullRequestDiffInput): CoreValueResult<PullRequestDiffResult> {
                 if (input.path == "big.kt") {
@@ -330,7 +335,7 @@ class PullRequestFilesStateHolderTest {
                         patch = "diff --git a/big.kt b/big.kt\n--- a/big.kt\n+++ b/big.kt\n",
                         truncated = false,
                         nextCursor = null,
-                        omittedFileStats = listOf(si.goat.mobile.features.pullrequests.data.PullRequestOmittedFileStat("big.kt", 10, 2)),
+                        omittedFileStats = listOf(si.goat.mobile.features.prs.data.PullRequestOmittedFileStat("big.kt", 10, 2)),
                     ),
                 )
             }

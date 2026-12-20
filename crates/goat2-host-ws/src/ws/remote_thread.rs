@@ -413,6 +413,7 @@ fn advertises_zstd(hello: &crate::remote_links::PeerHello) -> bool {
 
 /// Sends one valid owner frame to the viewer: the machine named, launches noted, the resume point moved. True when
 /// it ends the forward (a page, a terminal error, a missing thread).
+#[allow(clippy::too_many_arguments)] // -- deliver carries relay state plus per-stream GenUI gate
 async fn deliver(
     tx: &Tx,
     mut value: serde_json::Value,
@@ -421,7 +422,11 @@ async fn deliver(
     view: Option<&dyn crate::api::RemoteThreadView>,
     resume: &mut Resume,
     machine: &MachineRef,
+    genui_gate: &mut goat2_host_kit::genui_sanitize::RemoteTextAppendGate,
 ) -> bool {
+    if !genui_gate.filter_frame(kind, &mut value) {
+        return false;
+    }
     // C5-28: payload_too_large leaves the subscription open (the one line is skipped), so it never ends the view.
     let terminal_error =
         kind == "error" && value.get("code").and_then(|v| v.as_str()) != Some("payload_too_large");
@@ -449,7 +454,7 @@ async fn deliver(
 /// stream it replaced).
 const RESYNCS_KEPT: usize = 32;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)] // -- deliver carries relay state plus per-stream GenUI gate
 async fn relay(
     tx: &Tx,
     opened: CapableStream,
@@ -534,6 +539,7 @@ async fn relay(
     // After a move: the last line the replaced stream delivered, in its epoch. The new stream may send the lines the
     // old one delivered while it caught up once more, live; they are dropped (no line twice).
     let mut seen_floor: Option<(goat2_contracts::Epoch, u64)> = None;
+    let mut genui_gate = goat2_host_kit::genui_sanitize::RemoteTextAppendGate::new();
     loop {
         tokio::select! {
             _ = &mut deadline => return lost(answered, got_first),
@@ -654,7 +660,7 @@ async fn relay(
                                 continue;
                             }
                             let kind = owner_frame.get("type").and_then(|v| v.as_str()).unwrap_or("").to_owned();
-                            if deliver(tx, owner_frame, &kind, want, view, resume, &actual_machine).await {
+                            if deliver(tx, owner_frame, &kind, want, view, resume, &actual_machine, &mut genui_gate).await {
                                 return Relayed::Ended;
                             }
                         }
@@ -704,7 +710,7 @@ async fn relay(
                     Some(seen) if !drop_seen_lines(&mut value, seen) => continue,
                     Some(_) => {}
                 }
-                if deliver(tx, value, &kind, want, view, resume, &actual_machine).await { return Relayed::Ended; }
+                if deliver(tx, value, &kind, want, view, resume, &actual_machine, &mut genui_gate).await { return Relayed::Ended; }
                 if kind == "thread_caught_up" && ask_children && !asked_children {
                     asked_children = true;
                     if !write(&mut socket, children_ask()).await { return lost(answered, got_first); }

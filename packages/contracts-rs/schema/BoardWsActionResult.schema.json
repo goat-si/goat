@@ -828,6 +828,199 @@
       ],
       "type": "object"
     },
+    "BoardStallClass": {
+      "description": "Deterministic stall class detected by the host-native 0-token board watchdog.",
+      "oneOf": [
+        {
+          "const": "unaddressed_result",
+          "description": "Unaddressed result (`done`/`blocked`/`ask`) posted after the owner's `lastReadSeq`.",
+          "type": "string"
+        },
+        {
+          "const": "owner_unread_actionable",
+          "description": "Owner went idle with unread actionable posts (`emergency`/`blocked`/`urgent`/addressed).",
+          "type": "string"
+        },
+        {
+          "const": "unanswered_addressed",
+          "description": "Addressed `@member` `instruction` or `ask` where the idle member's `lastPostSeq < event.seq`.",
+          "type": "string"
+        },
+        {
+          "const": "mutual_wait_deadlock",
+          "description": "All active members are idle/waiting with parked waiters or unfinished plan outcomes.",
+          "type": "string"
+        }
+      ]
+    },
+    "BoardStallStatus": {
+      "description": "Deterministic stall diagnosis reported by `board status` and the 0-token host stall monitor.",
+      "properties": {
+        "alertsSent": {
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "class": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardStallClass"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "dormant": {
+          "type": "boolean"
+        },
+        "eventId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardEventId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eventSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stalled": {
+          "type": "boolean"
+        },
+        "targetAlias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "targetMemberId": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BoardMemberId"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "stalled",
+        "alertsSent",
+        "dormant"
+      ],
+      "type": "object"
+    },
+    "BoardStatusMember": {
+      "description": "One roster row in `BoardStatusResult`.",
+      "properties": {
+        "active": {
+          "type": "boolean"
+        },
+        "alias": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hostName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isOwner": {
+          "type": "boolean"
+        },
+        "lastPostSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "readSeq": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "state": {
+          "$ref": "#/$defs/BoardMemberStatus"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "unreadCount": {
+          "format": "uint64",
+          "maximum": 9007199254740991,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "memberId",
+        "threadKey",
+        "isOwner",
+        "state",
+        "muted",
+        "readSeq",
+        "unreadCount",
+        "active"
+      ],
+      "type": "object"
+    },
+    "BoardStatusResult": {
+      "description": "Answer to `BoardWsAction::Status` (`goat2 board status <board-id>`).",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "roster": {
+          "items": {
+            "$ref": "#/$defs/BoardStatusMember"
+          },
+          "type": "array"
+        },
+        "stall": {
+          "$ref": "#/$defs/BoardStallStatus"
+        },
+        "summary": {
+          "$ref": "#/$defs/BoardSummary"
+        }
+      },
+      "required": [
+        "boardId",
+        "summary",
+        "roster",
+        "stall"
+      ],
+      "type": "object"
+    },
     "BoardSummary": {
       "description": "One board as a list row or header shows it.",
       "properties": {
@@ -999,6 +1192,44 @@
         "external"
       ],
       "type": "string"
+    },
+    "BoardWakeResult": {
+      "description": "Answer to `BoardWsAction::Wake`.",
+      "properties": {
+        "boardId": {
+          "$ref": "#/$defs/BoardId"
+        },
+        "delivered": {
+          "type": "boolean"
+        },
+        "inputId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "memberId": {
+          "$ref": "#/$defs/BoardMemberId"
+        },
+        "requestId": {
+          "type": "string"
+        },
+        "threadKey": {
+          "$ref": "#/$defs/ThreadId"
+        },
+        "urgent": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "boardId",
+        "memberId",
+        "threadKey",
+        "urgent",
+        "delivered",
+        "requestId"
+      ],
+      "type": "object"
     },
     "ThreadId": {
       "description": "A GOAT thread. Also the folder name under `~/.goat2/threads/`.",
@@ -1203,6 +1434,38 @@
         },
         "result": {
           "$ref": "#/$defs/BoardJoinResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "status",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardStatusResult"
+        }
+      },
+      "required": [
+        "action",
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "action": {
+          "const": "wake",
+          "type": "string"
+        },
+        "result": {
+          "$ref": "#/$defs/BoardWakeResult"
         }
       },
       "required": [

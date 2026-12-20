@@ -332,6 +332,19 @@
     <string name="notifications_bypass_quiet_hours">Lo urgente omite el silencio</string>
     <string name="notifications_delivery_quiet_hours">Entrega y horas de silencio</string>
     <string name="notifications_empty">Sin notificaciones</string>
+    <string name="notifications_lock_screen_hide_title">Ocultar el contenido en la pantalla bloqueada</string>
+    <string name="notifications_lock_screen_hide_detail">Las alertas de este dispositivo solo muestran GOAT y el tipo de novedad. Desactívalo para ver nombres de hilos y vistas previas de mensajes.</string>
+    <string name="notifications_agent_alerts_title">Alertas de agentes</string>
+    <string name="notifications_agent_scope_all">Todos los agentes</string>
+    <string name="notifications_agent_scope_all_detail">Tus hilos, tus bots y los agentes que otros comparten contigo.</string>
+    <string name="notifications_agent_scope_owned">Solo mis agentes</string>
+    <string name="notifications_agent_scope_owned_detail">Solo tus propios hilos y tus propios bots.</string>
+    <string name="notifications_agent_scope_update_host">Actualiza este ordenador para elegir qué agentes te avisan.</string>
+    <string name="notifications_generic_bot_reply">Nueva respuesta del bot</string>
+    <string name="notifications_generic_needs_attention">Requiere tu atención</string>
+    <string name="notifications_generic_turn_finished">Turno terminado</string>
+    <string name="notifications_generic_turn_failed">El turno falló</string>
+    <string name="settings_host_setting_not_saved">La computadora no guardó el ajuste.</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnóstico</string>
@@ -389,4 +402,29 @@
     <string name="adaptive_copy_pr_success">PR link copied</string>
     <string name="adaptive_copy_pr_failure">Failed to copy PR link</string>
     <string name="adaptive_copy_try_again">Try again.</string>
+
+    <!-- Scheduled Tasks & GOAT Bot Routines (R16-17) -->
+    <string name="scheduled_tasks_webhook_signing_secret_title">Secreto de firma del webhook</string>
+    <string name="scheduled_tasks_webhook_secret_once_warning">Este secreto no se volverá a mostrar. Cópialo ahora.</string>
+    <string name="scheduled_tasks_copy_secret">Copiar secreto</string>
+    <string name="scheduled_tasks_rotate_signing_secret">Rotar secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_title">¿Rotar secreto de firma?</string>
+    <string name="scheduled_tasks_rotate_signing_secret_detail">Los remitentes que usan el secreto actual se rechazan de inmediato.</string>
+    <string name="scheduled_tasks_rotate_signing_secret_failed">No se pudo rotar el secreto de firma</string>
+    <string name="scheduled_tasks_rotate_signing_secret_already_revealed">Esta rotación ya se realizó. Rota de nuevo para obtener un nuevo secreto.</string>
+    <string name="scheduled_tasks_fixed_context_note">Se ejecuta con el modelo y la carpeta del hilo vinculado, o con el modelo predeterminado de este equipo en la carpeta del proyecto.</string>
+    <string name="scheduled_tasks_webhook_schedule_read_only">Este host permite rotar la URL de este webhook, pero no editar su programación.</string>
+    <string name="goat_bot_routine_delete_title">¿Eliminar rutina?</string>
+    <string name="goat_bot_routine_delete_failed">No se pudo eliminar esta rutina: %1$s</string>
+    <string name="goat_bot_routine_rotate_from_edit">Rota su secreto de firma desde Editar.</string>
+    <!-- GenUI card chrome (RN GenUiCardHost.tsx:87-97), shared with iOS GoatL10n -->
+    <string name="genui_preparing">Preparando</string>
+    <string name="genui_dismissed">Descartado</string>
+    <string name="genui_restore">Restaurar</string>
+    <string name="genui_dismiss">Descartar</string>
+    <string name="genui_copied">Copiado</string>
+    <string name="genui_copy">Copiar</string>
+    <string name="genui_reset">Restablecer</string>
+    <string name="genui_show">Mostrar</string>
+    <string name="genui_hide">Ocultar</string>
 </resources>

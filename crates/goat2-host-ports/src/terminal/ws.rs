@@ -496,7 +496,7 @@ pub async fn restart_in_cwd(
         .map_err(command_err)?;
     Ok(CommandValue {
         thread_id: Some(ThreadId::from(info.thread_id.clone())),
-        terminal: Some(summary(info)),
+        terminal: Some(Box::new(summary(info))),
         deduped: deduped.then_some(true),
         ..Default::default()
     })
@@ -601,7 +601,7 @@ pub async fn open(
         .map_err(command_err)?;
     Ok(CommandValue {
         thread_id: Some(thread_id.clone()),
-        terminal: Some(summary(info)),
+        terminal: Some(Box::new(summary(info))),
         deduped: deduped.then_some(true),
         ..Default::default()
     })
@@ -629,21 +629,42 @@ fn queue(conn: &mut Conn, service: &Arc<TerminalService>, tx: &Tx, input: Input)
             run_input(&mut rx, &pending, &wake, |input| {
                 let (service, tx) = (service.clone(), tx.clone());
                 async move {
-                    let (terminal_id, result) = match input {
+                    match input {
                         Input::Write(id, bytes) => {
-                            let r = service.write(&id, &bytes).await;
-                            (id, r)
+                            // Preserve strict FIFO ordering across user input and DEC 9001 DECRPM
+                            // responses; a lease refusal on user data must not drop subsequent
+                            // lease-exempt DEC 9001 responses in the same frame.
+                            for segment in super::partition_dec9001_input_segments(&bytes) {
+                                let res = match segment {
+                                    super::Dec9001InputSegment::AutomaticDec9001Response(seg) => {
+                                        service.write_automatic_input(&id, seg).await
+                                    }
+                                    super::Dec9001InputSegment::UserData(seg) => {
+                                        service.write(&id, seg).await
+                                    }
+                                };
+                                match res {
+                                    Ok(()) => {}
+                                    // v1 Manager.ts:2701-2702 (write): an exited terminal takes no
+                                    // input and says nothing; the drawer already shows it ended.
+                                    Err(TerminalError::Ended(_)) => break,
+                                    Err(e @ TerminalError::NotLeaseHolder { .. }) => {
+                                        error(&tx, None, &id, e);
+                                    }
+                                    Err(e) => {
+                                        error(&tx, None, &id, e);
+                                        break;
+                                    }
+                                }
+                            }
                         }
                         Input::Resize(id, cols, rows) => {
-                            let r = service.resize(&id, cols, rows).await;
-                            (id, r)
+                            match service.resize(&id, cols, rows).await {
+                                // v1 Manager.ts:2748-2755 (resize): an exited terminal takes no resize.
+                                Ok(()) | Err(TerminalError::Ended(_)) => {}
+                                Err(e) => error(&tx, None, &id, e),
+                            }
                         }
-                    };
-                    match result {
-                        // v1 Manager.ts:2701-2702 (write) and :2748-2755 (resize): an exited
-                        // terminal takes no input and says nothing; the drawer already shows it ended.
-                        Ok(()) | Err(TerminalError::Ended(_)) => {}
-                        Err(e) => error(&tx, None, &terminal_id, e),
                     }
                 }
             })

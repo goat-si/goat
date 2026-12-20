@@ -1,0 +1,37 @@
+{
+  "boardId": "brd_thr_owner_1",
+  "summary": {
+    "boardId": "brd_thr_owner_1",
+    "ownerThreadId": "thr_owner_1",
+    "epoch": "ep_1",
+    "highWater": 82,
+    "retainedFromSeq": 1,
+    "activeMemberCount": 2,
+    "planRevision": 0,
+    "tombstoned": false,
+    "readOnly": false
+  },
+  "roster": [
+    {
+      "memberId": "bmb_owner",
+      "threadKey": "thr_owner_1",
+      "isOwner": true,
+      "state": "waiting",
+      "muted": false,
+      "readSeq": 80,
+      "lastPostSeq": 79,
+      "unreadCount": 2,
+      "active": true
+    }
+  ],
+  "stall": {
+    "stalled": true,
+    "class": "unaddressed_result",
+    "targetMemberId": "bmb_owner",
+    "eventSeq": 82,
+    "eventId": "bev_82",
+    "reason": "unaddressed done result #82 posted after owner last_read_seq (80)",
+    "alertsSent": 1,
+    "dormant": false
+  }
+}
