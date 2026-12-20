@@ -18,12 +18,17 @@ struct GoatBotComposerBar: View {
     @State private var showsFiles = false
     @State private var showsCamera = false
     @State private var cameraGeneration = 0
+    @State private var voice: VoiceInputViewModel = ComposerDictationEngine.makeVoiceInput()
 
     private var title: String { viewModel.bot?.name ?? "" }
 
     var body: some View {
         VStack(spacing: 6) {
             suggestionMenu
+            if !staticLayout {
+                ComposerDictationStatusRow(voice: voice)
+                    .padding(.horizontal, 12)
+            }
             composerCapsule
                 // The box keeps its height; the menu above it gives way (P11O-06).
                 .fixedSize(horizontal: false, vertical: true)
@@ -50,12 +55,14 @@ struct GoatBotComposerBar: View {
                     .padding(.top, 8)
                     .padding(.horizontal, 8)
                 }
-                HStack(alignment: .bottom, spacing: 2) {
+                HStack(alignment: .bottom, spacing: 0) {
                     if viewModel.showsComposerMenuButton {
                         if staticLayout { plusGlyph } else { plusMenu }
                     }
                     field
                         .frame(maxWidth: .infinity, minHeight: GoatTokens.Layout.minTouchTarget, alignment: .leading)
+                    modelPillButton
+                    dictationControl
                     trailingAction
                 }
                 .padding(.horizontal, 4)
@@ -202,8 +209,84 @@ struct GoatBotComposerBar: View {
         }
     }
 
+    /// RN GoatBotModelPill (iconOnly in 1-row compact capsule): provider glyph + chevron.down.
+    private var modelPillButton: some View {
+        Button {
+            viewModel.navigation.openHome()
+        } label: {
+            HStack(spacing: 4) {
+                GoatProviderGlyph(
+                    provider: nil,
+                    size: 16,
+                    renderingMode: .monochrome,
+                    decorative: true
+                )
+                .foregroundStyle(palette.icon.color)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(palette.iconMuted.color)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!viewModel.chatCanSend)
+        .opacity(viewModel.chatCanSend ? 1 : 0.45)
+        .accessibilityLabel("Bot model and settings")
+    }
+
+    @ViewBuilder
+    private var dictationControl: some View {
+        if staticLayout {
+            Image(systemName: "mic")
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(palette.icon.color)
+                .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+                .opacity(viewModel.chatCanSend ? 1 : 0.45)
+        } else {
+            ComposerDictationControl(
+                voice: voice,
+                onStart: startDictation,
+                onConfirm: finishDictation,
+                onCancel: { Task { await voice.cancel() } }
+            )
+            .disabled(!viewModel.chatCanSend)
+            .opacity(viewModel.chatCanSend ? 1 : 0.45)
+        }
+    }
+
+    private var botVoiceSnapshot: VoiceDraftSnapshot {
+        let count = viewModel.composerText.count
+        return VoiceDraftSnapshot(
+            ownerKey: viewModel.chatID ?? viewModel.bot?.id ?? "goat-bot",
+            text: viewModel.composerText,
+            selectionStart: count,
+            selectionEnd: count,
+            revision: 0
+        )
+    }
+
+    private func commitTranscript(_ text: String, _ cursor: Int) {
+        viewModel.composerText = text
+    }
+
+    private func startDictation() {
+        Task {
+            await voice.start(draftSnapshot: botVoiceSnapshot, readDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
+    private func finishDictation() {
+        Task {
+            _ = await voice.stopAndTranscribe(readCurrentDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
+        }
+    }
+
     @ViewBuilder
     private var trailingAction: some View {
+        let dictationButtons = ComposerDictationButtons.resolve(state: voice.state, isAvailable: voice.isAvailable)
         if viewModel.showsStop {
             Button {
                 Task { await viewModel.stop() }
@@ -219,6 +302,42 @@ struct GoatBotComposerBar: View {
             .disabled(viewModel.stopPending)
             .opacity(viewModel.stopPending ? 0.5 : 1)
             .accessibilityLabel(viewModel.stopPending ? GoatBotChatCopy.stopping(title) : GoatBotChatCopy.stop(title))
+        } else if !staticLayout && dictationButtons.showsStopAndSend {
+            Button {
+                Task {
+                    let transcript = await voice.stopAndTranscribe(readCurrentDraft: { botVoiceSnapshot }, onCommit: commitTranscript)
+                    guard ComposerDictationButtons.shouldSendAfterStop(
+                        transcript: transcript,
+                        phaseAfter: voice.state.phase,
+                        canSend: viewModel.canSubmit
+                    ) else { return }
+                    viewModel.send()
+                }
+            } label: {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.primaryForeground.color)
+                    .frame(width: 34, height: 34)
+                    .background(palette.primary.color, in: Circle())
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Stop and send")
+        } else if !staticLayout && !dictationButtons.showsSend {
+            EmptyView()
+        } else if !viewModel.hasDraft && viewModel.chatCanSend && (staticLayout || voice.isAvailable) {
+            Button {
+                if !staticLayout { startDictation() }
+            } label: {
+                Image(systemName: "waveform")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(palette.primaryForeground.color)
+                    .frame(width: 34, height: 34)
+                    .background(palette.primary.color, in: Circle())
+                    .frame(width: GoatTokens.Layout.minTouchTarget, height: GoatTokens.Layout.minTouchTarget)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Start voice conversation")
         } else {
             Button {
                 viewModel.send()

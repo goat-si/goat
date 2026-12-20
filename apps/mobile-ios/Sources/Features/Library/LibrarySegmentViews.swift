@@ -32,7 +32,7 @@ struct LibrarySegmentContent: View {
             VStack(alignment: .leading, spacing: 16) { content() }
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                 .padding(.top, 4)
-                .padding(.bottom, 16)
+                .padding(.bottom, 96)
         }
         .scrollIndicators(.hidden)
     }
@@ -142,6 +142,9 @@ struct LibrarySegmentContent: View {
                     LibraryCapsuleButton("Browse files") { onSelectSegment(.files) }
                 }
                 .accessibilityIdentifier("host-memory-unavailable")
+                if let machine {
+                    LibraryBotNotesFooterView(connected: LibraryTabModel.isConnected(machine))
+                }
             }
         }
     }
@@ -198,7 +201,9 @@ struct LibraryMemoryHost: View {
             supported: supported,
             searchQuery: searchQuery,
             onBrowseFiles: onBrowseFiles
-        )
+        ) {
+            LibraryBotNotesFooterView(connected: connected)
+        }
     }
 }
 

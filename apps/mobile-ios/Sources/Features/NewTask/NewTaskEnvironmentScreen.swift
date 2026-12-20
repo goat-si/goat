@@ -57,7 +57,7 @@ public struct NewTaskEnvironmentScreen: View {
                             environmentRow(row)
                         }
                     }
-                    .background(palette.groupedCard.color)
+                    .background(palette.card.color)
                     .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
                 }
             }
@@ -196,7 +196,7 @@ public struct NewTaskEnvironmentScreen: View {
         .frame(maxWidth: .infinity)
         .padding(.horizontal, 24)
         .padding(.vertical, 32)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: GoatTokens.Radius.card, style: .continuous))
     }
 

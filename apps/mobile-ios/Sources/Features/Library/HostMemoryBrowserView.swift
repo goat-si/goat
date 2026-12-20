@@ -2,26 +2,29 @@ import SwiftUI
 
 /// RN `HostMemoryBrowser` (`features/library/HostMemoryBrowser.tsx:270-686`): connect card, unavailable card,
 /// loading, error, the read-only reader and the folder / file list. It owns its scroll view, like RN.
-public struct HostMemoryBrowserView: View {
+public struct HostMemoryBrowserView<Footer: View>: View {
     @Environment(\.goatPalette) private var palette
     @Bindable var model: HostMemoryBrowserModel
     let connected: Bool
     let supported: Bool
     let searchQuery: String
     let onBrowseFiles: () -> Void
+    private let footer: () -> Footer
 
     public init(
         model: HostMemoryBrowserModel,
         connected: Bool,
         supported: Bool,
         searchQuery: String,
-        onBrowseFiles: @escaping () -> Void
+        onBrowseFiles: @escaping () -> Void,
+        @ViewBuilder footer: @escaping () -> Footer
     ) {
         self.model = model
         self.connected = connected
         self.supported = supported
         self.searchQuery = searchQuery
         self.onBrowseFiles = onBrowseFiles
+        self.footer = footer
     }
 
     private struct ConnectionKey: Equatable {
@@ -66,10 +69,13 @@ public struct HostMemoryBrowserView: View {
 
     private func scroll<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) { content() }
-                .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
-                .padding(.top, 4)
-                .padding(.bottom, 16)
+            VStack(alignment: .leading, spacing: 16) {
+                content()
+                footer()
+            }
+            .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
+            .padding(.top, 4)
+            .padding(.bottom, 96)
         }
         .scrollIndicators(.hidden)
     }
@@ -132,10 +138,11 @@ public struct HostMemoryBrowserView: View {
                     } else {
                         emptyCard
                     }
+                    footer()
                 }
                 .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
                 .padding(.top, model.canGoBackToFolderList(searchQuery: searchQuery) ? 12 : 4)
-                .padding(.bottom, 16)
+                .padding(.bottom, 96)
             }
             .scrollIndicators(.hidden)
         }
@@ -152,17 +159,17 @@ public struct HostMemoryBrowserView: View {
         return HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Text(HostMemoryBrowserModel.fileCountLabel(total))
-                    .font(.caption.weight(.medium))
+                    .font(.subheadline.weight(.semibold))
                     .foregroundStyle(palette.foreground.color)
                     .monospacedDigit()
                 if status?.syncEnabled == true {
                     Text("Sync on")
-                        .font(.caption)
+                        .font(.subheadline)
                         .foregroundStyle(palette.foregroundMuted.color)
                 }
                 if conflicts > 0 {
                     Text(HostMemoryBrowserModel.conflictLabel(conflicts))
-                        .font(.caption.weight(.medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.warning.color)
                 }
             }
@@ -180,7 +187,8 @@ public struct HostMemoryBrowserView: View {
             .accessibilityLabel("Refresh memory")
         }
         .padding(.horizontal, 14)
-        .background(palette.groupedCard.color)
+        .padding(.vertical, 6)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -232,5 +240,24 @@ public struct HostMemoryBrowserView: View {
             }
         }
         .accessibilityIdentifier("host-memory-empty")
+    }
+}
+
+public extension HostMemoryBrowserView where Footer == EmptyView {
+    init(
+        model: HostMemoryBrowserModel,
+        connected: Bool,
+        supported: Bool,
+        searchQuery: String,
+        onBrowseFiles: @escaping () -> Void
+    ) {
+        self.init(
+            model: model,
+            connected: connected,
+            supported: supported,
+            searchQuery: searchQuery,
+            onBrowseFiles: onBrowseFiles,
+            footer: { EmptyView() }
+        )
     }
 }

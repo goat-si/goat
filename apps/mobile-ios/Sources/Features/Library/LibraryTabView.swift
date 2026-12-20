@@ -93,7 +93,7 @@ public struct LibraryTabView: View {
             )
         }
         .frame(maxHeight: .infinity, alignment: .top)
-        .background(palette.screen.color)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { noticeToast }
         .onAppear {
             let model = model
@@ -135,9 +135,11 @@ public struct LibraryTabView: View {
         withAnimation(.snappy(duration: 0.18)) { workspace.librarySegment = segment }
     }
 
-    /// RN segmented control (`LibraryTabScreen.tsx:376-416`).
+    /// RN segmented control (`LibraryTabScreen.tsx:376-416`): white track on white canvas with a soft tonal active pill.
     private var segmentedControl: some View {
-        HStack(spacing: 4) {
+        let isDark = RNWorkspaceSurfaces.isDark(palette)
+        let activeFill = isDark ? palette.groupedCard.color : GoatHexColor(hex: 0xEFF1F5).color
+        return HStack(spacing: 4) {
             ForEach(LibrarySegment.allCases) { item in
                 let isActive = segment == item
                 Button { select(item) } label: {
@@ -145,8 +147,8 @@ public struct LibraryTabView: View {
                         .font(.subheadline.weight(isActive ? .semibold : .medium))
                         .foregroundStyle(isActive ? palette.foreground.color : palette.foregroundMuted.color)
                         .frame(maxWidth: .infinity, minHeight: 36)
-                        .background(isActive ? palette.card.color : Color.clear)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .background(isActive ? activeFill : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -155,7 +157,7 @@ public struct LibraryTabView: View {
             }
         }
         .padding(4)
-        .background(palette.groupedCard.color)
+        .background(palette.card.color)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .padding(.bottom, 12)

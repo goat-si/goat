@@ -63,8 +63,18 @@ extension GoatBotFullViewModel {
     /// RN canSend: the chat can take messages now (the bot's computer is connected).
     public var chatCanSend: Bool { bot?.isConnected == true && chatID != nil }
 
-    var hasDraft: Bool {
+    public var hasDraft: Bool {
         !composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !attachments.isEmpty
+    }
+
+    /// RN `GoatBotEmptyChat` `onSelectStarter`: populates the composer only when empty and ready.
+    @discardableResult
+    public func applyStarterDraft(_ draft: String) -> Bool {
+        guard chatCanSend, composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        composerText = draft
+        return true
     }
 
     /// RN canSubmit: the chat can send and there is a draft (text or attachments).
