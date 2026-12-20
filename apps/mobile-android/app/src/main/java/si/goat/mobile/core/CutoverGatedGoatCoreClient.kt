@@ -8,18 +8,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import si.goat.mobile.CutoverMigrationState
 import si.goat.mobile.core.pairing.AccountSessionSnapshot
-import si.goat.mobile.core.pairing.ConnectHubIntent
 import si.goat.mobile.core.pairing.HubConnectResult
 import si.goat.mobile.core.pairing.PairingConnectionsSnapshot
 import si.goat.mobile.core.pairing.PairingHost
@@ -28,9 +24,7 @@ import si.goat.mobile.core.pairing.PenMachinesSnapshot
 import si.goat.mobile.core.pairing.PenPairingOutcome
 import si.goat.mobile.core.pairing.PenPairingRequest
 import si.goat.mobile.core.pairing.PenPairingView
-import si.goat.mobile.core.pairing.PullRequestRouting
 import si.goat.mobile.features.goatbotfull.GoatBotFullService
-import si.goat.mobile.features.pullrequests.data.PullRequestCoreCalls
 import si.goat.mobile.features.settingssuite.SettingsSuiteService
 import java.util.concurrent.ConcurrentHashMap
 
@@ -53,20 +47,13 @@ class CutoverGatedGoatCoreClient private constructor(
     private val preferencesStore: AppPreferencesStore?,
     private val resolvedClientFlow: MutableStateFlow<GoatCoreClient?>,
     private val delegates: CutoverGatedGoatCoreClientDelegates,
-) : GoatCoreClient,
-    GoatBotRosterClient,
+) : GoatCoreClient by delegates.coreProxy,
+    GoatBotRosterClient by delegates,
     ThreadsTerminalClient by delegates,
     LiveTerminalStreamClient by delegates,
     PushRegistrationClient by delegates,
     ClientPresenceClient by delegates,
     OAuthCallbackClient by delegates,
-    GitHostCalls by delegates,
-    NotesHostCalls by delegates,
-    MediaHostCalls by delegates,
-    PullRequestCoreCalls by delegates,
-    GoatRichContentHost by delegates,
-    Wave12GCloudCoreCalls by delegates,
-    ComposerAttachHostCalls by delegates,
     InboxQueueClient by delegates,
     ThreadsListActionsClient by delegates,
     ThreadsListClient by delegates,
@@ -75,7 +62,8 @@ class CutoverGatedGoatCoreClient private constructor(
     GoatMemoryClient by delegates,
     GoatBotLibraryClient by delegates,
     GoatRemoteMachinesSource by delegates,
-    LiveViewHostRpc by delegates {
+    LiveViewHostRpc by delegates,
+    ThreadExtendedActionsClient by delegates {
 
     constructor(
         penChannel: PenChannel,
@@ -103,20 +91,17 @@ class CutoverGatedGoatCoreClient private constructor(
         preferencesStore: AppPreferencesStore?,
         resolvedClientFlow: MutableStateFlow<GoatCoreClient?>,
     ) : this(
-        penChannel = penChannel,
-        cutoverState = cutoverState,
-        underlyingProvider = underlyingProvider,
-        scope = scope,
-        ioDispatcher = ioDispatcher,
-        preferencesStore = preferencesStore,
-        resolvedClientFlow = resolvedClientFlow,
-        delegates = CutoverGatedGoatCoreClientDelegates(scope, cutoverState, resolvedClientFlow),
+        penChannel, cutoverState, underlyingProvider, scope, ioDispatcher, preferencesStore,
+        resolvedClientFlow, CutoverGatedGoatCoreClientDelegates(scope, cutoverState, resolvedClientFlow),
     )
 
     private val resolveMutex = Mutex()
     private val preferencesLock = Any()
-
     private val gatedPreferences = MutableStateFlow(preferencesStore?.load() ?: AppPreferences())
+    private val observedThreadFlows = ConcurrentHashMap<String, StateFlow<ThreadDetailSnapshot?>>()
+    private val observedDeltaFlows = ConcurrentHashMap<String, StateFlow<String>>()
+    private val linkFlows = ConcurrentHashMap<String, StateFlow<EnvironmentLinkPhase>>()
+    private val awaitingFlows = ConcurrentHashMap<String, StateFlow<Boolean>>()
 
     init {
         delegates.resolveClient = ::resolveActiveClientOffMain
@@ -133,12 +118,15 @@ class CutoverGatedGoatCoreClient private constructor(
     private fun isCutoverAllowed(state: CutoverMigrationState = cutoverState.value): Boolean =
         state is CutoverMigrationState.NoLegacyData || state is CutoverMigrationState.Completed
 
+    private fun currentClient(): GoatCoreClient? =
+        if (isCutoverAllowed()) resolvedClientFlow.value else null
+
     /**
      * Forwards [GoatCoreClient.supportsNewTaskCatalog] from the already-resolved underlying client
      * once cutover is allowed; never invokes [underlyingProvider] or touches a store (N18-201).
      */
     override val supportsNewTaskCatalog: Boolean
-        get() = if (isCutoverAllowed()) resolvedClientFlow.value?.supportsNewTaskCatalog == true else false
+        get() = currentClient()?.supportsNewTaskCatalog == true
 
     private fun gateReason(state: CutoverMigrationState = cutoverState.value): String = when (state) {
         CutoverMigrationState.Pending,
@@ -156,51 +144,33 @@ class CutoverGatedGoatCoreClient private constructor(
         -> ""
     }
 
-    private fun gatedWorkspaceSnapshot(state: CutoverMigrationState): WorkspaceSnapshot =
-        WorkspaceSnapshot(
-            connectionState = CoreConnectionState.Unbound(gateReason(state)),
-            activeEnvironmentName = null,
-            accountInitial = "G",
-            needsYouCount = 0,
-            bots = emptyList(),
-            threads = emptyList(),
-            inboxItems = emptyList(),
-            librarySections = emptyList(),
-            hosts = emptyList(),
-            cacheSummary = ClientCacheSummary(),
-            isOffline = false,
-            isLoading = state is CutoverMigrationState.Pending || state is CutoverMigrationState.Running,
-        )
+    private fun gatedWorkspaceSnapshot(state: CutoverMigrationState) = WorkspaceSnapshot(
+        connectionState = CoreConnectionState.Unbound(gateReason(state)),
+        activeEnvironmentName = null, accountInitial = "G", needsYouCount = 0,
+        bots = emptyList(), threads = emptyList(), inboxItems = emptyList(), librarySections = emptyList(), hosts = emptyList(),
+        cacheSummary = ClientCacheSummary(), isOffline = false,
+        isLoading = state is CutoverMigrationState.Pending || state is CutoverMigrationState.Running,
+    )
 
-    override val pairingHost: PairingHost = object : PairingHost {
+    private val pairingActionProxy: PairingHost = delegates.subServiceProxy(
+        iface = PairingHost::class.java,
+        targetOf = { it.pairingHost },
+        failClosed = { CoreActionResult.Unavailable(gateReason()) },
+    )
+
+    override val pairingHost: PairingHost = object : PairingHost by pairingActionProxy {
         override val connections: StateFlow<PairingConnectionsSnapshot> =
-            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
-                .flatMapLatest { (state, client) ->
-                    if (isCutoverAllowed(state) && client != null) client.pairingHost.connections
-                    else flowOf(PairingConnectionsSnapshot(attached = false, loaded = false))
-                }
-                .stateIn(scope, SharingStarted.Eagerly, PairingConnectionsSnapshot(attached = false, loaded = false))
+            delegates.gatedFlow(PairingConnectionsSnapshot(attached = false, loaded = false)) { it.pairingHost.connections }
 
         override val accountSession: StateFlow<AccountSessionSnapshot> =
-            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
-                .flatMapLatest { (state, client) ->
-                    if (isCutoverAllowed(state) && client != null) client.pairingHost.accountSession
-                    else flowOf(AccountSessionSnapshot())
-                }
-                .stateIn(scope, SharingStarted.Eagerly, AccountSessionSnapshot())
+            delegates.gatedFlow(AccountSessionSnapshot()) { it.pairingHost.accountSession }
 
         override suspend fun connectHub(pairingUrl: String, routeFor: String?, preferRoute: Boolean): HubConnectResult =
             resolveActiveClientOffMain()?.pairingHost?.connectHub(pairingUrl, routeFor, preferRoute)
                 ?: HubConnectResult.Failed(gateReason().ifBlank { PairingHost.NOT_ATTACHED }, diagnosis = null)
 
-        override suspend fun rememberHub(intent: ConnectHubIntent, environmentId: String): CoreActionResult =
-            gatedAction { it.pairingHost.rememberHub(intent, environmentId) }
-
         override suspend fun hubDependentsNotice(environmentId: String, hubLabel: String): String? =
             resolveActiveClientOffMain()?.pairingHost?.hubDependentsNotice(environmentId, hubLabel)
-
-        override suspend fun removeEnvironment(environmentId: String): CoreActionResult =
-            gatedAction { it.pairingHost.removeEnvironment(environmentId) }
 
         override suspend fun runPenPairing(request: PenPairingRequest, onView: (PenPairingView) -> Unit): PenPairingOutcome =
             resolveActiveClientOffMain()?.pairingHost?.runPenPairing(request, onView)
@@ -235,89 +205,27 @@ class CutoverGatedGoatCoreClient private constructor(
 
         override suspend fun listPenMachines(): CoreValueResult<PenMachinesSnapshot> =
             gatedValue { it.pairingHost.listPenMachines() }
-
-        override suspend fun recoverPenIdentities(): CoreActionResult =
-            gatedAction { it.pairingHost.recoverPenIdentities() }
-
-        override suspend fun reconnectEnvironment(environmentId: String): CoreActionResult =
-            gatedAction { it.pairingHost.reconnectEnvironment(environmentId) }
-
-        override suspend fun setEnvironmentEnabled(environmentId: String, enabled: Boolean): CoreActionResult =
-            gatedAction { it.pairingHost.setEnvironmentEnabled(environmentId, enabled) }
-
-        override suspend fun updateEnvironment(environmentId: String, label: String, url: String): CoreActionResult =
-            gatedAction { it.pairingHost.updateEnvironment(environmentId, label, url) }
-
-        override suspend fun setPullRequestRouting(environmentId: String, routing: PullRequestRouting): CoreActionResult =
-            gatedAction { it.pairingHost.setPullRequestRouting(environmentId, routing) }
-
-        override suspend fun beginAccountSignIn(): CoreActionResult =
-            gatedAction { it.pairingHost.beginAccountSignIn() }
-
-        override suspend fun continueAccountSignIn(): CoreActionResult =
-            gatedAction { it.pairingHost.continueAccountSignIn() }
-
-        override suspend fun cancelAccountSignIn(): CoreActionResult =
-            gatedAction { it.pairingHost.cancelAccountSignIn() }
-
-        override suspend fun connectAccountMachine(nodeId: String): CoreActionResult =
-            gatedAction { it.pairingHost.connectAccountMachine(nodeId) }
-
-        override suspend fun signOutAccount(): CoreActionResult =
-            gatedAction { it.pairingHost.signOutAccount() }
     }
 
-    override val workspace: StateFlow<WorkspaceSnapshot> = combine(cutoverState, resolvedClientFlow) { state, client ->
-        state to client
-    }
-        .flatMapLatest { (state, client) ->
-            if (isCutoverAllowed(state) && client != null) {
-                client.workspace
-            } else {
-                flowOf(gatedWorkspaceSnapshot(state))
-            }
-        }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            // Never invoke underlyingProvider() synchronously on the caller/main thread.
-            initialValue = gatedWorkspaceSnapshot(cutoverState.value),
-        )
+    override val workspace: StateFlow<WorkspaceSnapshot> = delegates.gatedFlow(
+        initialValue = gatedWorkspaceSnapshot(cutoverState.value),
+        fallbackFlow = { flowOf(gatedWorkspaceSnapshot(it)) },
+    ) { it.workspace }
 
-    override val pairingState: StateFlow<PairingState> = combine(cutoverState, resolvedClientFlow) { state, client ->
-        state to client
-    }
-        .flatMapLatest { (state, client) ->
-            if (isCutoverAllowed(state) && client != null) {
-                client.pairingState
-            } else {
-                flowOf(PairingState.Unbound(gateReason(state)))
-            }
-        }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = PairingState.Unbound(gateReason()),
-        )
+    override val pairingState: StateFlow<PairingState> = delegates.gatedFlow(
+        initialValue = PairingState.Unbound(gateReason()),
+        fallbackFlow = { flowOf(PairingState.Unbound(gateReason(it))) },
+    ) { it.pairingState }
 
-    override val preferences: StateFlow<AppPreferences> = combine(cutoverState, resolvedClientFlow) { state, client ->
-        state to client
-    }
-        .flatMapLatest { (state, client) ->
-            if (isCutoverAllowed(state) && client != null) {
-                client.preferences
-            } else {
-                gatedPreferences
-            }
-        }
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.Eagerly,
-            initialValue = gatedPreferences.value,
-        )
+    override val preferences: StateFlow<AppPreferences> = delegates.gatedFlow(
+        initialValue = gatedPreferences.value,
+        fallbackFlow = { gatedPreferences },
+    ) { it.preferences }
 
-    private val observedThreadFlows = ConcurrentHashMap<String, StateFlow<ThreadDetailSnapshot?>>()
-    private val observedDeltaFlows = ConcurrentHashMap<String, StateFlow<String>>()
+    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = delegates.newTaskCatalog
+    override val settingsSuite: SettingsSuiteService get() = delegates.settingsSuite
+    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService =
+        delegates.goatBotFull(botId, rosterEnvironmentId)
 
     private suspend fun resolveActiveClientOffMain(): GoatCoreClient? {
         if (!isCutoverAllowed()) return null
@@ -336,261 +244,53 @@ class CutoverGatedGoatCoreClient private constructor(
 
     override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
         observedThreadFlows.computeIfAbsent(threadId) { id ->
-            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
-                .flatMapLatest { (state, client) ->
-                    if (isCutoverAllowed(state) && client != null) {
-                        client.observeThread(id)
-                    } else {
-                        flowOf(null)
-                    }
-                }
-                .stateIn(
-                    scope = scope,
-                    started = SharingStarted.WhileSubscribed(5_000L),
-                    initialValue = null,
-                )
+            delegates.gatedFlow(null, SharingStarted.WhileSubscribed(5_000L)) { it.observeThread(id) }
         }
 
     override fun observeStreamingDelta(threadId: String): StateFlow<String> =
         observedDeltaFlows.computeIfAbsent(threadId) { id ->
-            combine(cutoverState, resolvedClientFlow) { state, client -> state to client }
-                .flatMapLatest { (state, client) ->
-                    if (isCutoverAllowed(state) && client != null) {
-                        client.observeStreamingDelta(id)
-                    } else {
-                        flowOf("")
-                    }
-                }
-                .stateIn(
-                    scope = scope,
-                    started = SharingStarted.WhileSubscribed(5_000L),
-                    initialValue = "",
-                )
+            delegates.gatedFlow("", SharingStarted.WhileSubscribed(5_000L)) { it.observeStreamingDelta(id) }
         }
 
-    private suspend inline fun gatedAction(block: (GoatCoreClient) -> CoreActionResult): CoreActionResult {
-        val client = resolveActiveClientOffMain() ?: return CoreActionResult.Unavailable(gateReason())
-        return block(client)
-    }
+    // GoatRichContentHost non-suspend members (suspend HostCallResult methods delegated to coreProxy)
+    override fun observeEnvironmentLink(environmentId: String): StateFlow<EnvironmentLinkPhase> =
+        linkFlows.computeIfAbsent(environmentId) { envId ->
+            delegates.gatedFlow(EnvironmentLinkPhase.DISCONNECTED, SharingStarted.WhileSubscribed(5_000L)) {
+                it.observeEnvironmentLink(envId)
+            }
+        }
+    override fun conversationThreadFor(environmentId: String, threadId: String, requested: String?): String =
+        currentClient()?.conversationThreadFor(environmentId, threadId, requested) ?: threadId
+    override fun observeAwaitingUser(environmentId: String, threadId: String): StateFlow<Boolean> =
+        awaitingFlows.computeIfAbsent("$environmentId::$threadId") {
+            delegates.gatedFlow(false, SharingStarted.WhileSubscribed(5_000L)) { it.observeAwaitingUser(environmentId, threadId) }
+        }
+    override fun heldThreadRefs(): List<HeldThreadRef> = currentClient()?.heldThreadRefs().orEmpty()
 
-    private suspend inline fun gatedPair(
-        block: (GoatCoreClient) -> Pair<CoreActionResult, String?>,
-    ): Pair<CoreActionResult, String?> {
-        val client = resolveActiveClientOffMain() ?: return CoreActionResult.Unavailable(gateReason()) to null
-        return block(client)
-    }
+    private suspend inline fun <T> gatedValue(block: (GoatCoreClient) -> CoreValueResult<T>): CoreValueResult<T> =
+        resolveActiveClientOffMain()?.let(block) ?: CoreValueResult.Failure(gateReason(), isUnavailable = true)
 
-    private suspend inline fun <T> gatedValue(
-        block: (GoatCoreClient) -> CoreValueResult<T>,
-    ): CoreValueResult<T> {
-        val client = resolveActiveClientOffMain()
-            ?: return CoreValueResult.Failure(gateReason(), isUnavailable = true)
-        return block(client)
-    }
-
-    private val roster get() = if (isCutoverAllowed()) resolvedClientFlow.value as? GoatBotRosterClient else null
-    private fun rosterReason() = gateReason().ifBlank { "Bots unavailable." }
-    override val botRoster = combine(cutoverState, resolvedClientFlow) { state, client ->
-        if (isCutoverAllowed(state)) client as? GoatBotRosterClient else null
-    }.flatMapLatest { it?.botRoster ?: flowOf(BotRosterSnapshot()) }
-        .stateIn(scope, SharingStarted.Eagerly, BotRosterSnapshot())
-    override fun selectBotRosterMachine(id: String?) =
-        roster?.selectBotRosterMachine(id) ?: CoreActionResult.Unavailable(rosterReason())
-    override fun botCreationAvailability(id: String) =
-        roster?.botCreationAvailability(id) ?: BotCreationAvailability(false, rosterReason())
-    override fun botCreationCapabilities(environmentId: String) =
-        roster?.botCreationCapabilities(environmentId) ?: BotCreationCapabilities()
-    override fun botCreationModels(environmentId: String) = roster?.botCreationModels(environmentId).orEmpty()
-    override suspend fun retryBotRoster() = roster?.retryBotRoster() ?: CoreActionResult.Unavailable(rosterReason())
-    override suspend fun createBot(environmentId: String, name: String, purpose: String, avatar: String, requestId: String) =
-        roster?.createBot(environmentId, name, purpose, avatar, requestId) ?: CoreValueResult.Failure(rosterReason(), true)
-    override suspend fun createBotWithProfile(environmentId: String, profile: BotCreationProfile, requestId: String) =
-        roster?.createBotWithProfile(environmentId, profile, requestId) ?: CoreValueResult.Failure(rosterReason(), true)
-    override suspend fun botAvatarImage(environmentId: String, url: String) =
-        checkNotNull(roster) { rosterReason() }.botAvatarImage(environmentId, url)
-    override suspend fun generateBotAvatar(environmentId: String, prompt: String) =
-        checkNotNull(roster) { rosterReason() }.generateBotAvatar(environmentId, prompt)
-    override suspend fun uploadBotAvatar(environmentId: String, bytes: ByteArray, mimeType: String) =
-        checkNotNull(roster) { rosterReason() }.uploadBotAvatar(environmentId, bytes, mimeType)
-
-    override suspend fun refreshWorkspace() = gatedAction { it.refreshWorkspace() }
-    override suspend fun submitPairingLink(rawLink: String) = gatedAction { it.submitPairingLink(rawLink) }
-    override suspend fun switchActiveHost(hostId: String) = gatedAction { it.switchActiveHost(hostId) }
-    override suspend fun reconnectActiveHost() = gatedAction { it.reconnectActiveHost() }
-    override suspend fun disconnectHost(hostId: String) = gatedAction { it.disconnectHost(hostId) }
-    override suspend fun removeHost(hostId: String) = gatedAction { it.removeHost(hostId) }
-    override suspend fun createThread(title: String?, botId: String?) =
-        gatedPair { it.createThread(title, botId) }
-    override suspend fun toggleThreadPin(threadId: String) = gatedAction { it.toggleThreadPin(threadId) }
-    override suspend fun setThreadArchived(threadId: String, archived: Boolean) =
-        gatedAction { it.setThreadArchived(threadId, archived) }
-    override suspend fun loadMoreThreads() = gatedAction { it.loadMoreThreads() }
-    override suspend fun respondToInboxItem(itemId: String, approve: Boolean) =
-        gatedAction { it.respondToInboxItem(itemId, approve) }
-    override suspend fun answerInboxQuestion(itemId: String, answer: String) =
-        gatedAction { it.answerInboxQuestion(itemId, answer) }
-    override suspend fun snoozeInboxItem(itemId: String, durationLabel: String) =
-        gatedAction { it.snoozeInboxItem(itemId, durationLabel) }
-    override suspend fun unsnoozeInboxItem(itemId: String) = gatedAction { it.unsnoozeInboxItem(itemId) }
-    override suspend fun markInboxItemRead(itemId: String) = gatedAction { it.markInboxItemRead(itemId) }
-    override suspend fun markAllInboxRead() = gatedAction { it.markAllInboxRead() }
-    override suspend fun sendMessage(threadId: String, text: String) =
-        gatedAction { it.sendMessage(threadId, text) }
-    override suspend fun sendMessageWithOptions(
-        threadId: String,
-        text: String,
-        selection: ComposerSelection,
-        attachments: List<ComposerAttachment>,
-    ) = gatedAction { it.sendMessageWithOptions(threadId, text, selection, attachments) }
-    override suspend fun stopThreadRun(threadId: String) = gatedAction { it.stopThreadRun(threadId) }
-    override suspend fun updateComposerSelection(threadId: String, selection: ComposerSelection) =
-        gatedAction { it.updateComposerSelection(threadId, selection) }
-    override suspend fun respondToApproval(threadId: String, requestId: String, decision: ProviderApprovalDecision) =
-        gatedAction { it.respondToApproval(threadId, requestId, decision) }
-    override suspend fun submitUserInput(threadId: String, requestId: String, answers: Map<String, List<String>>) =
-        gatedAction { it.submitUserInput(threadId, requestId, answers) }
-    override suspend fun submitUserInputWithAttachments(threadId: String, requestId: String, answers: Map<String, List<String>>, attachmentsByQuestionId: Map<String, List<ComposerAttachment>>) =
-        gatedAction { it.submitUserInputWithAttachments(threadId, requestId, answers, attachmentsByQuestionId) }
-    override suspend fun dismissUserInput(threadId: String, requestId: String) =
-        gatedAction { it.dismissUserInput(threadId, requestId) }
-    override suspend fun respondToInlineApproval(threadId: String, approvalId: String, approve: Boolean) =
-        gatedAction { it.respondToInlineApproval(threadId, approvalId, approve) }
-    override suspend fun answerInlineAsk(
-        threadId: String,
-        askId: String,
-        answer: String,
-        attachments: List<ComposerAttachment>,
-    ) = gatedAction { it.answerInlineAsk(threadId, askId, answer, attachments) }
-    override suspend fun dismissInlineAsk(threadId: String, askId: String) =
-        gatedAction { it.dismissInlineAsk(threadId, askId) }
-    override suspend fun loadOlderThreadHistory(threadId: String) =
-        gatedAction { it.loadOlderThreadHistory(threadId) }
-    override suspend fun retryOutboxItem(threadId: String, outboxId: String) =
-        gatedAction { it.retryOutboxItem(threadId, outboxId) }
-    override suspend fun cancelOutboxItem(threadId: String, outboxId: String) =
-        gatedAction { it.cancelOutboxItem(threadId, outboxId) }
-    override suspend fun clearThreadUnreadBelow(threadId: String) =
-        gatedAction { it.clearThreadUnreadBelow(threadId) }
-
-    private fun updateGatedPreferences(transform: (AppPreferences) -> AppPreferences) {
+    private suspend inline fun updatePref(
+        transform: (AppPreferences) -> AppPreferences,
+        forward: (GoatCoreClient) -> CoreActionResult,
+    ): CoreActionResult {
         synchronized(preferencesLock) {
             val next = transform(gatedPreferences.value)
             gatedPreferences.value = next
             preferencesStore?.save(next)
         }
+        return resolveActiveClientOffMain()?.let(forward) ?: CoreActionResult.Accepted
     }
 
-    override suspend fun updateAppTheme(mode: AppThemeMode): CoreActionResult {
-        updateGatedPreferences { it.copy(themeMode = mode) }
-        return resolveActiveClientOffMain()?.updateAppTheme(mode) ?: CoreActionResult.Accepted
-    }
-
-    override suspend fun setThemeId(themeId: String): CoreActionResult {
-        updateGatedPreferences { it.withThemeId(themeId) }
-        return resolveActiveClientOffMain()?.setThemeId(themeId) ?: CoreActionResult.Accepted
-    }
-
-    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String): CoreActionResult {
-        updateGatedPreferences { it.withThemeIdForAppearance(darkTheme, themeId) }
-        return resolveActiveClientOffMain()?.setThemeIdForAppearance(darkTheme, themeId) ?: CoreActionResult.Accepted
-    }
-
-    override suspend fun setDynamicColorEnabled(enabled: Boolean): CoreActionResult {
-        updateGatedPreferences { it.withDynamicColorEnabled(enabled) }
-        return resolveActiveClientOffMain()?.setDynamicColorEnabled(enabled) ?: CoreActionResult.Accepted
-    }
-
-    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode): CoreActionResult {
-        updateGatedPreferences { it.copy(notificationPrivacy = mode) }
-        return resolveActiveClientOffMain()?.setNotificationPrivacy(mode) ?: CoreActionResult.Accepted
-    }
-
-    override suspend fun clearVolatileCache() = gatedAction { it.clearVolatileCache() }
-
-    override suspend fun loadDiffSnapshot(threadId: String?, scope: DiffScope) =
-        gatedValue { it.loadDiffSnapshot(threadId, scope) }
-    override suspend fun loadDiffFile(threadId: String?, scope: DiffScope, path: String) =
-        gatedValue { it.loadDiffFile(threadId, scope, path) }
-    override suspend fun toggleDiffFileReviewed(threadId: String?, scope: DiffScope, path: String) =
-        gatedValue { it.toggleDiffFileReviewed(threadId, scope, path) }
-    override suspend fun loadDiffReviewComments(threadId: String?, path: String) =
-        gatedValue { it.loadDiffReviewComments(threadId, path) }
-    override suspend fun loadFilesSnapshot(threadId: String?, dirPath: String) =
-        gatedValue { it.loadFilesSnapshot(threadId, dirPath) }
-    override suspend fun setDirectoryExpanded(threadId: String?, dirPath: String, expanded: Boolean) =
-        gatedValue { it.setDirectoryExpanded(threadId, dirPath, expanded) }
-    override suspend fun loadFilePreview(threadId: String?, path: String, startLine: Int, endLine: Int) =
-        gatedValue { it.loadFilePreview(threadId, path, startLine, endLine) }
-    override suspend fun searchFiles(threadId: String?, query: String, limit: Int) =
-        gatedValue { it.searchFiles(threadId, query, limit) }
-    override suspend fun invalidateFilePath(threadId: String?, path: String) =
-        gatedValue { it.invalidateFilePath(threadId, path) }
-    override suspend fun loadTerminalSnapshot(threadId: String?) =
-        gatedValue { it.loadTerminalSnapshot(threadId) }
-    override suspend fun selectTerminalSession(sessionId: String) =
-        gatedValue { it.selectTerminalSession(sessionId) }
-    override suspend fun createTerminalSession(threadId: String?, cwd: String?, title: String?) =
-        gatedValue { it.createTerminalSession(threadId, cwd, title) }
-    override suspend fun sendTerminalInput(sessionId: String, input: String) =
-        gatedValue { it.sendTerminalInput(sessionId, input) }
-    override suspend fun clearTerminalScrollback(sessionId: String) =
-        gatedValue { it.clearTerminalScrollback(sessionId) }
-    override suspend fun reconnectTerminalSession(sessionId: String) =
-        gatedValue { it.reconnectTerminalSession(sessionId) }
-    override suspend fun closeTerminalSession(sessionId: String) =
-        gatedValue { it.closeTerminalSession(sessionId) }
-    override suspend fun loadPullRequests(filter: PrFilter) =
-        gatedValue { it.loadPullRequests(filter) }
-    override suspend fun loadPullRequestDetail(prId: String) =
-        gatedValue { it.loadPullRequestDetail(prId) }
-    override suspend fun setPullRequestWatched(prId: String, watched: Boolean) =
-        gatedValue { it.setPullRequestWatched(prId, watched) }
-    override suspend fun performPullRequestAction(prId: String, action: PrActionKind) =
-        gatedValue { it.performPullRequestAction(prId, action) }
-
-    override suspend fun loadUsageSummary(
-        window: UsageWindowRequest,
-        environmentIds: Set<String>?,
-        refresh: Boolean,
-    ): CoreValueResult<UsageSnapshotData> = gatedValue { it.loadUsageSummary(window, environmentIds, refresh) }
-
-    override suspend fun refreshUsageLimits(
-        environmentIds: Set<String>?,
-    ): CoreValueResult<UsageSnapshotData> = gatedValue { it.refreshUsageLimits(environmentIds) }
-
-    override suspend fun loadScopedUsageLedger(target: UsageScopedTarget, refresh: Boolean): CoreValueResult<ScopedUsageLedgerData> =
-        gatedValue { it.loadScopedUsageLedger(target, refresh) }
-
-    override suspend fun consumeUsageResetCredit(environmentId: String, accountId: String, creditId: String?): CoreValueResult<UsageResetCreditOutcome> =
-        gatedValue { it.consumeUsageResetCredit(environmentId, accountId, creditId) }
-
-    override suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
-        gatedAction { it.enableCursorKeychainUsage(environmentId) }
-
-    override suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> =
-        gatedValue { it.loadFleetUsageSnapshot() }
-
-    override val newTaskCatalog: StateFlow<NewTaskCatalog> get() = delegates.newTaskCatalog
-    override suspend fun loadNewTaskModels(environmentId: String, projectId: String) = gatedValue { it.loadNewTaskModels(environmentId, projectId) }
-    override suspend fun loadNewTaskBranches(environmentId: String, projectId: String, query: String, cursor: String?) = gatedValue { it.loadNewTaskBranches(environmentId, projectId, query, cursor) }
-    override suspend fun checkoutNewTaskBranch(environmentId: String, projectId: String, branch: String) = gatedValue { it.checkoutNewTaskBranch(environmentId, projectId, branch) }
-    override suspend fun startNewTask(request: NewTaskStartRequest) = gatedValue { it.startNewTask(request) }
-    override suspend fun rememberNewTaskProject(ref: NewTaskProjectRef) = gatedAction { it.rememberNewTaskProject(ref) }
-    override suspend fun findPullRequestThread(environmentId: String, projectId: String, repository: String, number: Int) = gatedValue { it.findPullRequestThread(environmentId, projectId, repository, number) }
-    override suspend fun loadPullRequestHead(environmentId: String, projectId: String, repository: String, number: Int) = gatedValue { it.loadPullRequestHead(environmentId, projectId, repository, number) }
-    override suspend fun prepareFleetStartAttachments(transportEnvironmentId: String, requestId: String, attachments: List<ComposerAttachment>) = gatedValue { it.prepareFleetStartAttachments(transportEnvironmentId, requestId, attachments) }
-    override suspend fun startFleetThread(request: NewTaskFleetStartRequest): NewTaskFleetStartResult =
-        resolveActiveClientOffMain()?.startFleetThread(request) ?: NewTaskFleetStartResult.Refused(gateReason())
-    override suspend fun reconnectNewTaskEnvironment(environmentId: String) = gatedAction { it.reconnectNewTaskEnvironment(environmentId) }
-    override suspend fun openNewTaskFleetMachine(transportEnvironmentId: String, machineEnvironmentId: String) = gatedValue { it.openNewTaskFleetMachine(transportEnvironmentId, machineEnvironmentId) }
-    override suspend fun rememberNewTaskExecutionMachine(hostEnvironmentId: String, machineEnvironmentId: String) = gatedAction { it.rememberNewTaskExecutionMachine(hostEnvironmentId, machineEnvironmentId) }
-
-    override val settingsSuite: SettingsSuiteService get() = delegates.settingsSuite
-    override fun goatBotFull(botId: String?, rosterEnvironmentId: String?): GoatBotFullService = delegates.goatBotFull(botId, rosterEnvironmentId)
-
-    override suspend fun loadPaletteProjects() = gatedValue { it.loadPaletteProjects() }
-    override suspend fun searchThreadMessages(environmentIds: List<String>, query: String) = gatedValue { it.searchThreadMessages(environmentIds, query) }
-    override suspend fun hostMemoryAvailable(environmentId: String) = gatedValue { it.hostMemoryAvailable(environmentId) }
-
-    override suspend fun forkThreadFromMessage(threadId: String, messageId: String) = gatedPair { it.forkThreadFromMessage(threadId, messageId) }
+    // Local-persisted preference writers (all other GoatCoreClient & superinterface suspend
+    // methods fail-closed via failClosedTemplate + remapFailClosed and forward via coreProxy).
+    override suspend fun updateAppTheme(mode: AppThemeMode) = updatePref({ it.copy(themeMode = mode) }) { it.updateAppTheme(mode) }
+    @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+    override suspend fun setThemeId(themeId: String) = updatePref({ it.withThemeId(themeId) }) { it.setThemeId(themeId) }
+    override suspend fun setThemeIdForAppearance(darkTheme: Boolean, themeId: String) =
+        updatePref({ it.withThemeIdForAppearance(darkTheme, themeId) }) { it.setThemeIdForAppearance(darkTheme, themeId) }
+    override suspend fun setDynamicColorEnabled(enabled: Boolean) =
+        updatePref({ it.withDynamicColorEnabled(enabled) }) { it.setDynamicColorEnabled(enabled) }
+    override suspend fun setNotificationPrivacy(mode: NotificationPrivacyMode) =
+        updatePref({ it.copy(notificationPrivacy = mode) }) { it.setNotificationPrivacy(mode) }
 }
