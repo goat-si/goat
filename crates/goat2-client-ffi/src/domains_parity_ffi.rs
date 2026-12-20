@@ -15,6 +15,7 @@ mod media_studio_types;
 mod memory;
 mod notes;
 mod settings_suite;
+pub mod usage_queue;
 mod wake;
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ pub mod notes;
 pub mod prs;
 pub mod settings_suite;
 pub mod terminal;
+pub mod usage_queue;
 
 use crate::contracts::CoreContractError;
 use serde::{Deserialize, Serialize};
