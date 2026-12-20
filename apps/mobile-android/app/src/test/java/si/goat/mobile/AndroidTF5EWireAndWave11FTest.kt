@@ -7,6 +7,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -34,12 +35,14 @@ import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.HostConnectionSummary
+import si.goat.mobile.core.HostScopedThreadId
 import si.goat.mobile.core.LiveCloudAuthAndQrController
 import si.goat.mobile.core.LiveGoatCoreClient
 import si.goat.mobile.core.LiveGoatCoreClientPairing
 import si.goat.mobile.core.LiveGoatCoreClientUsageAndCatalog
 import si.goat.mobile.core.LivePenHttp
 import si.goat.mobile.core.LiveViewHostRpc
+import si.goat.mobile.core.MobileOAuthContract
 import si.goat.mobile.core.NativeChangeKind
 import si.goat.mobile.core.NativeClientChange
 import si.goat.mobile.core.NewTaskFleetStartRequest
@@ -51,7 +54,12 @@ import si.goat.mobile.core.PenChannel
 import si.goat.mobile.core.PersistedPairedHost
 import si.goat.mobile.core.PreviewGoatCoreClient
 import si.goat.mobile.core.ScopedLedgerResultStatus
+import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadMessageKind
 import si.goat.mobile.core.ThreadSummary
+import si.goat.mobile.core.ToolCallPayload
+import si.goat.mobile.core.ToolCallStatus
 import si.goat.mobile.core.UsageMachineLedgerStatus
 import si.goat.mobile.core.UsageScopedTarget
 import si.goat.mobile.core.UsageTab
@@ -89,21 +97,26 @@ import si.goat.mobile.features.threadboard.BoardPlanInput
 import si.goat.mobile.features.threadboard.BoardPostInput
 import si.goat.mobile.features.threadboard.BoardPostKind
 import si.goat.mobile.features.threadboard.BoardReceiptState
+import si.goat.mobile.features.threadboard.BoardRescueResult
 import si.goat.mobile.features.threadboard.BoardWriteResult
 import si.goat.mobile.features.threadboard.ThreadBoardViewModel
 import si.goat.mobile.features.threadboard.resolveThreadBoardSheetHeight
 import si.goat.mobile.features.usage.UsageViewModel
+import si.goat.mobile.features.voiceinput.AndroidPcmVoiceCaptureBackend
 import si.goat.mobile.features.voiceinput.HostVoiceWavTranscriber
 import si.goat.mobile.features.voiceinput.PHONE_VOICE_PREWARM_PATH
 import si.goat.mobile.features.voiceinput.PHONE_VOICE_TRANSCRIBE_PATH
 import si.goat.mobile.features.voiceinput.VoiceAudioCaptureBackend
 import si.goat.mobile.features.voiceinput.VoicePermission
+import si.goat.mobile.features.voiceinput.VoiceTranscriptionException
 import si.goat.mobile.features.voiceinput.encodePcm16Wav
 import si.goat.mobile.features.voiceinput.parsePcm16WavInfo
 import si.goat.mobile.features.wave11f.LiveThreadBoardBinding
 import si.goat.mobile.features.wave11f.LiveWave11FThreadServices
 import si.goat.mobile.features.wave11f.decodeWave11FRemoteTarget
 import si.goat.mobile.features.wave11f.liveWave11FServices
+import si.goat.mobile.features.wave11f.parseBoardSummaryMeta
+import si.goat.mobile.features.wave11f.projectThreadAutomationFeed
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -168,7 +181,24 @@ class AndroidTF5EWireAndWave11FTest {
         val subscriptions = CopyOnWriteArrayList<Triple<String, String?, JSONObject?>>()
         val unsubscribed = CopyOnWriteArrayList<String>()
         val previewListeners = LinkedHashMap<String, (JSONObject) -> Unit>()
+        val stoppedThreadKeys = CopyOnWriteArrayList<String>()
+        private val threadDetails = LinkedHashMap<String, MutableStateFlow<ThreadDetailSnapshot?>>()
         var nextSubId: String? = "sub-1"
+
+        fun setThreadDetail(threadId: String, snapshot: ThreadDetailSnapshot?) {
+            threadDetails.getOrPut(threadId) { MutableStateFlow(null) }.value = snapshot
+        }
+
+        override fun threadKey(environmentId: String, threadId: String): String =
+            HostScopedThreadId.format(environmentId, threadId)
+
+        override fun observeThread(threadId: String): StateFlow<ThreadDetailSnapshot?> =
+            threadDetails.getOrPut(threadId) { MutableStateFlow(null) }
+
+        override suspend fun stopThreadRun(threadId: String): CoreActionResult {
+            stoppedThreadKeys.add(threadId)
+            return CoreActionResult.Accepted
+        }
 
         override suspend fun performLiveViewRpc(
             environmentId: String?,
@@ -220,6 +250,21 @@ class AndroidTF5EWireAndWave11FTest {
         var readCount = 0
         val client = FakeLiveRpcClient(rpcHandler = { _, method, params, _ ->
             when (method) {
+                "subscribe_board" -> CoreValueResult.Success(
+                    JSONObject().put(
+                        "boardSubscription",
+                        JSONObject().put(
+                            "summary",
+                            JSONObject()
+                                .put("boardId", "brd_1")
+                                .put("epoch", "ep-1")
+                                .put("highWater", 2L)
+                                .put("activeMemberCount", 1)
+                                .put("readOnly", true)
+                                .put("tombstoned", false),
+                        ),
+                    ).toString(),
+                )
                 "board_action" -> {
                     val action = params.getJSONObject("action").getString("action")
                     when (action) {
@@ -328,13 +373,28 @@ class AndroidTF5EWireAndWave11FTest {
         })
 
         val target = decodeWave11FRemoteTarget("hub-1::goat2-remote:node-uuid-2:thr-remote-9")
-        val binding = LiveThreadBoardBinding(boardId = "brd_1", coreClient = client, target = target, canWrite = true)
+        val initialMeta = parseBoardSummaryMeta(
+            JSONObject()
+                .put("boardId", "brd_1")
+                .put("epoch", "ep-1")
+                .put("highWater", 2L)
+                .put("activeMemberCount", 1)
+                .put("readOnly", true)
+                .put("tombstoned", false),
+        )
+        val binding = LiveThreadBoardBinding(
+            boardId = "brd_1",
+            coreClient = client,
+            target = target,
+            initialSummary = initialMeta,
+        )
+        assertFalse("Read-only board summary must set canWrite=false", binding.canWrite)
         val vm = ThreadBoardViewModel(client = binding.client, boardId = "brd_1")
 
         val handle = binding.connect(vm)
         assertTrue(readCount >= 1)
 
-        // Verify BoardPrincipal, resolvedReceipts, active/muted, and Plan decoded accurately.
+        // Verify BoardPrincipal, resolvedReceipts, active/muted, Plan, and seeded readOnly decoded accurately.
         val snap = vm.uiState.value
         assertEquals(2, snap.events.size)
         assertEquals(BoardAuthor.Member("m-1"), snap.events[0].author)
@@ -345,6 +405,8 @@ class AndroidTF5EWireAndWave11FTest {
         assertFalse(snap.memberships.first { it.memberId == "m-2" }.active)
         assertEquals(4L, snap.plan.revision)
         assertEquals("TF5", snap.plan.goal?.title)
+        assertTrue("BoardSummary.readOnly must be preserved across plan_read", snap.plan.readOnly)
+        assertFalse(snap.plan.tombstoned)
 
         // Verify subscribe_board sent with machine ref and no clientRequestId.
         val subRpc = client.rpcs.first { it.method == "subscribe_board" }
@@ -383,6 +445,11 @@ class AndroidTF5EWireAndWave11FTest {
         // Verify post sends canonical BoardPostInput with clientRequestId.
         val postRes = binding.client.post("brd_1", BoardPostInput(kind = BoardPostKind.INSTRUCTION, text = "Check logs", to = listOf("m-1")), "cid-1")
         assertEquals(BoardWriteResult.Ok, postRes)
+
+        // P2 #1: Remote board rescue stop preserves `goat2-remote:<nodeId>:` target prefix.
+        val rescueRes = binding.rescueClient.stop("thr-worker-9", "run-1")
+        assertEquals(BoardRescueResult.Ok, rescueRes)
+        assertEquals("hub-1::goat2-remote:node-uuid-2:thr-worker-9", client.stoppedThreadKeys.last())
 
         // Verify unsubscribe_board sent on close.
         handle.close()
@@ -487,6 +554,8 @@ class AndroidTF5EWireAndWave11FTest {
         val opened = browserSource.client.openAddress(remoteTid, "tab-7", "https://example.com")
         assertEquals("tab-8", opened.openedTabId)
         assertTrue(threadServices.browserTabs("hub-1", "raw-thr-42").value.any { it.tabId == "tab-8" })
+        // P0 #4: Never send fabricated subscribe_browser_tab_owners topic.
+        assertTrue(client.subscriptions.none { it.first == "subscribe_browser_tab_owners" })
 
         browserSource.client.closeTab(remoteTid, "tab-8")
         val closeRpc = client.rpcs.first { it.method == "live_view_close_tab" }
@@ -494,19 +563,50 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("peer-uuid-9", closeRpc.params.getJSONObject("machine").getString("nodeId"))
         assertTrue(threadServices.browserTabs("hub-1", "raw-thr-42").value.none { it.tabId == "tab-8" })
 
-        // P0-25: Automation feed populates and emergencyStop/computerUseStop dispatch stop_computer_use (NOT stop_thread).
+        // P0-25: Automation feed projects running computer-use tools from ThreadDetailSnapshot and clears on
+        // canonical host-wide HostFrame::ComputerUseState { emergencyStopped: true } or emergencyStop RPC.
+        val activeDetail = ThreadDetailSnapshot(
+            threadId = "hub-1::raw-thr-42",
+            title = "Automation",
+            environmentName = "Mac Studio",
+            modelLabel = "GPT-5.4",
+            isStreaming = true,
+            projectName = "GOAT",
+            items = listOf(
+                ThreadFeedItem(
+                    id = "tool-1",
+                    kind = ThreadMessageKind.TOOL,
+                    authorLabel = "Assistant",
+                    body = "Running browser action",
+                    timestampLabel = "now",
+                    toolCall = ToolCallPayload(
+                        toolName = "screen_browser_click",
+                        commandOrPath = "Safari",
+                        summary = "Clicking button",
+                        outputPreview = "",
+                        status = ToolCallStatus.RUNNING,
+                        durationLabel = "1s",
+                    ),
+                ),
+            ),
+        )
+        assertTrue(findActiveThreadAutomation(projectThreadAutomationFeed(activeDetail, "raw-thr-42")).active)
+        client.setThreadDetail("hub-1::raw-thr-42", activeDetail)
+        val autoFlow = threadServices.automationFeed("hub-1", "raw-thr-42")
+        assertTrue(findActiveThreadAutomation(autoFlow.value).active)
+
+        // Host-wide computer_use_state emergencyStopped=true clears automation feeds for that environment.
         threadServices.onComputerUseStateFrame(
             "hub-1",
-            JSONObject().put("threadId", "raw-thr-42").put("status", "running").put("computerUse", true).put("target", "Safari"),
+            JSONObject().put("type", "computer_use_state").put("emergencyStopped", true).put("reason", "Operator stop"),
         )
-        assertTrue(findActiveThreadAutomation(threadServices.automationFeed("hub-1", "raw-thr-42").value).active)
+        assertFalse(findActiveThreadAutomation(autoFlow.value).active)
 
         browserSource.client.emergencyStop(remoteTid, RemoteBrowserSurface.DESKTOP, "User stop")
         val stopRpc = client.rpcs.first { it.method == "stop_computer_use" }
         assertEquals("User stop", stopRpc.params.getString("reason"))
         assertEquals("peer-uuid-9", stopRpc.params.getJSONObject("machine").getString("nodeId"))
         assertTrue(client.rpcs.none { it.method == "stop_thread" })
-        assertFalse(findActiveThreadAutomation(threadServices.automationFeed("hub-1", "raw-thr-42").value).active)
 
         // computerUseStop also works when threadId is null.
         threadServices.computerUseStop.stop("hub-1", RemoteMachineTarget("peer-uuid-9", "Peer"), null, "Strip stop")
@@ -515,10 +615,10 @@ class AndroidTF5EWireAndWave11FTest {
         handle.close()
     }
 
-    // ---- AND-P0-4 & S9-02: LiveDevicePreviewSource Frame 1 Auto-Close & Simulator Input ----
+    // ---- AND-P0-4 & S9-02: LiveDevicePreviewSource Frame 1 Auto-Close & Canonical DeviceActionInput ----
 
     @Test
-    fun and_p0_4_and_s9_02_devicePreviewStartsUnloadedNeverAutoClosesOnUnavailableAndSendsSimulatorActions() = runTest {
+    fun and_p0_4_and_s9_02_devicePreviewStartsUnloadedNeverAutoClosesOnUnavailableAndUsesCanonicalActions() = runTest {
         val client = FakeLiveRpcClient(
             httpGetHandler = { _, _ -> CoreValueResult.Failure("404 not mounted", isUnavailable = true) },
             httpPostHandler = { _, _, _ -> CoreValueResult.Success("""{"ok":true}""") },
@@ -536,21 +636,32 @@ class AndroidTF5EWireAndWave11FTest {
         assertNotNull(deviceSource.loadError.value)
         handle.close()
 
-        // S9-02: Simulator touch/button input dispatches /api/device/action instead of throwing UnsupportedOperationException.
+        // ROTATE sends canonical DeviceActionInput::SetOrientation to /api/device/action.
         val simKey = DevicePreviewKey(hostId = "local", deviceId = "sim-iphone-17")
-        deviceSource.client.sendInput(simKey, DeviceInput.Tap(0.5, 0.5))
-        deviceSource.client.sendInput(simKey, DeviceInput.Button(DeviceHardwareButton.HOME))
-        assertEquals(2, client.httpPosts.size)
+        deviceSource.client.sendInput(simKey, DeviceInput.Button(DeviceHardwareButton.ROTATE))
+        assertEquals(1, client.httpPosts.size)
         assertEquals("/api/device/action", client.httpPosts[0].path)
-        assertEquals("tap", client.httpPosts[0].body.getString("type"))
-        assertEquals("button", client.httpPosts[1].body.getString("type"))
-        assertEquals("home", client.httpPosts[1].body.getString("name"))
+        assertEquals("setOrientation", client.httpPosts[0].body.getString("type"))
+
+        // P0 #3: Simulator tap/home must NOT post non-existent tap/button variants to /api/device/action.
+        var threwUnsupported = false
+        try {
+            deviceSource.client.sendInput(simKey, DeviceInput.Tap(0.5, 0.5))
+        } catch (_: UnsupportedOperationException) {
+            threwUnsupported = true
+        }
+        assertTrue("Simulator tap must fail cleanly without invalid /api/device/action POST", threwUnsupported)
+        assertEquals(1, client.httpPosts.size)
     }
 
-    // ---- S2-03 & P1-18: Host Voice /api/voice/{prewarm,transcribe} ----
+    // ---- S2-03 & P1-18: Host Voice /api/voice/{prewarm,transcribe} & Permission/503 Safety ----
 
     @Test
     fun s2_03_voiceTranscriberWiresPrewarmAndTranscribeWithCanonicalPcm16Wav() = runTest {
+        // P1 #3: Default AndroidPcmVoiceCaptureBackend never hardcodes granted=true without RECORD_AUDIO permission.
+        val defaultPerm = AndroidPcmVoiceCaptureBackend().requestPermission()
+        assertFalse("Default capture backend must not hardcode granted=true", defaultPerm.granted)
+
         val client = FakeLiveRpcClient(
             httpPostHandler = { _, path, _ ->
                 if (path == PHONE_VOICE_TRANSCRIBE_PATH) CoreValueResult.Success("""{"text":"hello goat"}""")
@@ -588,9 +699,28 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals(16_000, client.httpPosts[1].body.getInt("sampleRateHz"))
         assertTrue(client.httpPosts[1].body.getString("audioBase64").isNotEmpty())
         transcriber.release(uri)
+
+        // P2 #3: HTTP 503 voice error maps cleanly to code="unavailable" without leaking device-preview copy.
+        val unavailableClient = FakeLiveRpcClient(
+            httpPostHandler = { _, _, _ -> CoreValueResult.Failure("Device request failed (HTTP 503).", isUnavailable = false) },
+        )
+        val unavailableTranscriber = HostVoiceWavTranscriber(
+            coreClient = unavailableClient,
+            captureBackend = fakeCapture,
+            environmentIdProvider = { "env-1" },
+        )
+        var voiceErr: VoiceTranscriptionException? = null
+        try {
+            unavailableTranscriber.prepare("en-US")
+        } catch (e: VoiceTranscriptionException) {
+            voiceErr = e
+        }
+        assertNotNull(voiceErr)
+        assertEquals("unavailable", voiceErr!!.code)
+        assertFalse(voiceErr.message.orEmpty().contains("device", ignoreCase = true))
     }
 
-    // ---- S2-08 & P1-18: Real find_in_thread & scoped search_threads + browse_directory/create_directory ----
+    // ---- S2-08 & P1-18: Real find_in_thread & scoped search_threads + directoryBrowse/create_directory ----
 
     @Test
     fun s2_08_and_p1_18_historySearchWiresFindInThreadAndScopedSearchThreadsAndDirectoryRpcs() = runTest {
@@ -605,8 +735,7 @@ class AndroidTF5EWireAndWave11FTest {
                                 JSONObject()
                                     .put("entryId", "msg-99")
                                     .put("occurrence", 0)
-                                    .put("seq", 12L)
-                                    .put("snippet", "matched line"),
+                                    .put("seq", 12L),
                             ),
                         ),
                     ).toString(),
@@ -629,9 +758,9 @@ class AndroidTF5EWireAndWave11FTest {
                 )
                 "browse_directory" -> CoreValueResult.Success(
                     JSONObject().put(
-                        "browseDirectory",
+                        "directoryBrowse",
                         JSONObject()
-                            .put("currentDir", "/Users/jun/Developer")
+                            .put("parentPath", "/Users/jun/Developer")
                             .put("entries", JSONArray().put(JSONObject().put("name", "goat").put("fullPath", "/Users/jun/Developer/goat"))),
                     ).toString(),
                 )
@@ -647,10 +776,11 @@ class AndroidTF5EWireAndWave11FTest {
         val services = liveWave11FServices(client)
         val searchClient = services.thread!!.historySearch!!
 
-        // THREAD scope -> calls find_in_thread with clientRequestId == null.
+        // THREAD scope -> calls find_in_thread with clientRequestId == null and non-blank fallback snippet for unloaded pages.
         val threadRes = searchClient.search(HistorySearchRequest(query = "matched", scope = HistorySearchScope.THREAD, threadId = "env-1::thr-1"))
         assertEquals(1, threadRes.hits.size)
         assertEquals("msg-99", threadRes.hits[0].messageId)
+        assertTrue("Unloaded match should have non-blank fallback snippet", threadRes.hits[0].snippet.isNotBlank())
         val findRpc = client.rpcs.first { it.method == "find_in_thread" }
         assertNull(findRpc.clientRequestId)
         assertEquals("thr-1", findRpc.params.getString("threadId"))
@@ -663,8 +793,8 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("subtree", subRpc.params.getString("scope"))
         assertEquals("thr-1", subRpc.params.getString("threadId"))
 
-        // browse_directory & create_directory wire contracts + LocalUiOnly clone_project desktop-only message.
-        val browsed = browseHostDirectory(client, "env-1", "~/Developer") as CoreValueResult.Success
+        // P0 #1: canonical Rust directoryBrowse { parentPath, entries } + create_directory + clone_project gating.
+        val browsed = browseHostDirectory(client, "env-1", "~/Developer/") as CoreValueResult.Success
         assertEquals("/Users/jun/Developer", browsed.value.currentDir)
         assertEquals("goat", browsed.value.entries.single().name)
 
@@ -886,6 +1016,9 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals(CoreActionResult.Accepted, beginRes)
         val authUrl = controller1.pendingAuthUrl!!
         val stateParam = authUrl.substringAfter("state=").substringBefore("&")
+        // P2 #5: Pending OAuth secret must NOT duplicate the phone's Noise private key.
+        val persistedPendingRaw = secretStore.getString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY)!!
+        assertFalse("Pending OAuth secret must not duplicate noiseKeyB64", persistedPendingRaw.contains("noiseKeyB64"))
 
         // Simulate process death: brand-new controller2 sharing only SecureSecretStore.
         val controller2 = LiveCloudAuthAndQrController(
@@ -990,17 +1123,26 @@ class AndroidTF5EWireAndWave11FTest {
                         JSONObject().put("all", JSONObject().put("totals", JSONObject().put("totalTokens", 42_000L))),
                     )
                     .put(
-                        "report",
-                        JSONObject().put(
-                            "machines",
-                            JSONArray().put(
-                                JSONObject()
-                                    .put("nodeId", "env-1")
-                                    .put("name", "Mac Studio")
-                                    .put("status", "reporting")
-                                    .put("totalTokens", 42_000L),
-                            ),
-                        ),
+                        "usageLedgerScope",
+                        JSONObject()
+                            .put(
+                                "machines",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("machine", JSONObject().put("nodeId", "env-1").put("name", "Mac Studio"))
+                                        .put("status", "reporting")
+                                        .put(
+                                            "totals",
+                                            JSONObject().put(
+                                                "all",
+                                                JSONObject()
+                                                    .put("totalTokens", 42_000L)
+                                                    .put("effectiveCostUsd", 1.25),
+                                            ),
+                                        ),
+                                ),
+                            )
+                            .put("omittedMachines", 0),
                     ).toString()
                 else -> JSONObject().put("ok", true).toString()
             }
@@ -1120,21 +1262,22 @@ class AndroidTF5EWireAndWave11FTest {
         assertEquals("release", fleetParams.getJSONObject("workspaceStrategy").getString("baseRef"))
         assertEquals(1, fleetParams.getJSONArray("attachments").length())
 
-        // P1-15 & S10-05: loadScopedUsageLedger omits `machine` on direct host & parses returned usageLedger!
+        // P1-15 & S10-05: loadScopedUsageLedger omits `machine` on direct host & parses canonical usageLedgerScope!
         val directLedger = liveClient.loadScopedUsageLedger(UsageScopedTarget.Machine("env-1", "Mac Studio"), refresh = false)
         assertTrue(directLedger is CoreValueResult.Success)
         val directVal = (directLedger as CoreValueResult.Success).value
         assertEquals(ScopedLedgerResultStatus.READY, directVal.status)
         assertEquals(42_000L, directVal.summary?.totalTokens)
         assertEquals(UsageMachineLedgerStatus.REPORTING, directVal.machines.single().status)
+        assertEquals(42_000L, directVal.machines.single().totalTokens)
+        assertEquals(1.25, directVal.machines.single().costUsd!!, 0.001)
         val queryParams = recorded.last { it.first == "query_usage" }.second
         assertFalse("Direct host query_usage must omit machine", queryParams.has("machine"))
 
-        // S10-05: enableCursorKeychainUsage sends update_settings { cursorKeychainUsageEnabled: true }.
+        // P1 #2: enableCursorKeychainUsage returns Unavailable rather than sending a non-existent update_settings field.
         val cursorRes = liveClient.enableCursorKeychainUsage("env-1")
-        assertEquals(CoreActionResult.Accepted, cursorRes)
-        val settingsParams = recorded.last { it.first == "update_settings" }.second
-        assertTrue(settingsParams.getBoolean("cursorKeychainUsageEnabled"))
+        assertTrue("enableCursorKeychainUsage must return Unavailable", cursorRes is CoreActionResult.Unavailable)
+        assertTrue(recorded.none { it.first == "update_settings" })
 
         // S9-07: loadManagedProjectThreads filters by project, not all threads on the host.
         bridge.emitInboundFrame(

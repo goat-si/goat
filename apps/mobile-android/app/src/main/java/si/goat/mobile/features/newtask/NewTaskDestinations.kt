@@ -263,11 +263,11 @@ internal suspend fun browseHostDirectory(
         is CoreValueResult.Failure -> res
         is CoreValueResult.Success -> {
             val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
-            val payload = root.optJSONObject("browseDirectory")
-                ?: root.optJSONObject("directory")
+            val payload = root.optJSONObject("directoryBrowse")
+                ?: root.optJSONObject("value")?.optJSONObject("directoryBrowse")
                 ?: root
-            val currentDir = payload.optString("currentDir", payload.optString("dir", trimmed)).trim().ifEmpty { trimmed }
-            val arr = payload.optJSONArray("entries") ?: payload.optJSONArray("directories")
+            val currentDir = payload.optString("parentPath", trimmed).trim().ifEmpty { trimmed }
+            val arr = payload.optJSONArray("entries")
             val entries = buildList(arr?.length() ?: 0) {
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
@@ -456,8 +456,9 @@ private fun AddProjectFlowScreen(
                                         pathOrUrl = entry.fullPath
                                         if (name.isBlank()) name = entry.name
                                         val rpc = coreClient as? LiveViewHostRpc ?: return@clickable
+                                        val drillPath = if (entry.fullPath == "/") "/" else "${entry.fullPath.trimEnd('/')}/"
                                         scope.launch {
-                                            val res = browseHostDirectory(rpc, environmentId, entry.fullPath)
+                                            val res = browseHostDirectory(rpc, environmentId, drillPath)
                                             if (res is CoreValueResult.Success) {
                                                 browsedDir = res.value.currentDir
                                                 dirEntries = res.value.entries

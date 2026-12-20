@@ -13,9 +13,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -411,6 +413,36 @@ internal fun reduceBoardUpdateFrame(
 }
 
 /**
+ * Parsed subset of Rust `BoardSummary` (`crates/goat2-contracts/src/board.rs:835-857`), carrying
+ * authoritative `readOnly`, `tombstoned`, and `activeMemberCount` flags that `BoardPlan` omits.
+ */
+internal data class ParsedBoardSummaryMeta(
+    val boardId: String,
+    val epoch: String? = null,
+    val highWater: Long = 0L,
+    val activeMemberCount: Int = 0,
+    val readOnly: Boolean = false,
+    val tombstoned: Boolean = false,
+)
+
+internal fun parseBoardSummaryMeta(obj: JSONObject?): ParsedBoardSummaryMeta? {
+    if (obj == null) return null
+    val boardId = obj.optString("boardId", "").trim()
+    if (boardId.isEmpty()) return null
+    val epoch = if (obj.isNull("epoch")) null else obj.optString("epoch", "").trim().ifEmpty { null }
+    return ParsedBoardSummaryMeta(
+        boardId = boardId,
+        epoch = epoch,
+        highWater = obj.optLong("highWater", 0L).coerceAtLeast(0L),
+        activeMemberCount = obj.optInt("activeMemberCount", 0).coerceAtLeast(0),
+        readOnly = obj.optBoolean("readOnly", false),
+        tombstoned = obj.optBoolean("tombstoned", false),
+    )
+}
+
+private const val BOARD_FALLBACK_RECONCILE_INTERVAL_MS = 4_000L
+
+/**
  * Live [Wave11FBoardBinding] wired to Rust `subscribe_board`, `unsubscribe_board`, `board_action`,
  * and `board_update` frames (`P0-12` & `S2-02`).
  */
@@ -418,15 +450,30 @@ internal class LiveThreadBoardBinding(
     override val boardId: String,
     private val coreClient: GoatCoreClient,
     private val target: Wave11FRemoteTarget,
-    override val canWrite: Boolean = true,
+    initialSummary: ParsedBoardSummaryMeta? = null,
+    private val canWriteOverride: Boolean = true,
 ) : Wave11FBoardBinding {
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
     private val lock = Any()
-    private var snapshot = LiveBoardSnapshotState(boardId = boardId)
+    private var snapshot = LiveBoardSnapshotState(
+        boardId = boardId,
+        epoch = initialSummary?.epoch,
+        highWater = initialSummary?.highWater ?: 0L,
+        plan = BoardPlanView(
+            readOnly = initialSummary?.readOnly ?: false,
+            tombstoned = initialSummary?.tombstoned ?: false,
+        ),
+        activeCount = initialSummary?.activeMemberCount ?: 0,
+    )
+    @Volatile
+    private var lastPushFrameAtMs: Long = 0L
     private val connectedViewModels = ConcurrentHashMap.newKeySet<ThreadBoardViewModel>()
     private val activeScopes = ConcurrentHashMap.newKeySet<CoroutineScope>()
 
-    private val _summary = MutableStateFlow(Wave11FBoardSummary())
+    override val canWrite: Boolean
+        get() = canWriteOverride && synchronized(lock) { !snapshot.plan.readOnly && !snapshot.plan.tombstoned }
+
+    private val _summary = MutableStateFlow(snapshot.summary())
     override val summary: StateFlow<Wave11FBoardSummary> = _summary.asStateFlow()
 
     private fun freshCid(): String = "crq-${UUID.randomUUID()}"
@@ -565,7 +612,14 @@ internal class LiveThreadBoardBinding(
 
     override val rescueClient: BoardRescueClient = object : BoardRescueClient {
         override suspend fun stop(threadId: String, runId: String): BoardRescueResult {
-            val scopedKey = target.transportEnvironmentId?.let { coreClient.threadKey(it, threadId) } ?: threadId
+            // Preserve `goat2-remote:<encodedNodeId>:` routing for remote-machine boards (P2 #1).
+            val rawOrRemoteThreadId = if (target.remoteNodeId != null && !threadId.startsWith("goat2-remote:")) {
+                "goat2-remote:${java.net.URLEncoder.encode(target.remoteNodeId, "UTF-8").replace("+", "%20")}:$threadId"
+            } else {
+                threadId
+            }
+            val scopedKey = target.transportEnvironmentId?.let { coreClient.threadKey(it, rawOrRemoteThreadId) }
+                ?: rawOrRemoteThreadId
             return when (val res = coreClient.stopThreadRun(scopedKey)) {
                 si.goat.mobile.core.CoreActionResult.Accepted -> BoardRescueResult.Ok
                 is si.goat.mobile.core.CoreActionResult.QueuedOffline -> BoardRescueResult.Ok
@@ -580,6 +634,7 @@ internal class LiveThreadBoardBinding(
 
     /** Applies an inbound `HostFrame::BoardUpdate` frame and triggers resync if needed. */
     fun onBoardUpdateFrame(frame: JSONObject) {
+        lastPushFrameAtMs = System.currentTimeMillis()
         val next = synchronized(lock) {
             val reduced = reduceBoardUpdateFrame(snapshot, frame, target.remoteNodeId) ?: return
             snapshot = reduced
@@ -591,6 +646,22 @@ internal class LiveThreadBoardBinding(
         } else {
             pushSnapshotToViewModels()
         }
+    }
+
+    /** Updates authoritative summary metadata (`readOnly`, `tombstoned`, `activeMemberCount`). */
+    internal fun applySummaryMeta(meta: ParsedBoardSummaryMeta) {
+        synchronized(lock) {
+            snapshot = snapshot.copy(
+                epoch = meta.epoch ?: snapshot.epoch,
+                highWater = maxOf(snapshot.highWater, meta.highWater),
+                activeCount = meta.activeMemberCount.coerceAtLeast(snapshot.memberships.count { it.active }),
+                plan = snapshot.plan.copy(
+                    readOnly = meta.readOnly,
+                    tombstoned = meta.tombstoned,
+                ),
+            )
+        }
+        pushSnapshotToViewModels()
     }
 
     suspend fun loadSnapshotOnce(): Boolean {
@@ -637,11 +708,16 @@ internal class LiveThreadBoardBinding(
             .put("action", "plan_read")
             .put("input", JSONObject().put("boardId", boardId))
         val planRes = rpc.performLiveViewRpc(target.transportEnvironmentId, "board_action", boardActionParams(planAction), freshCid())
+        val existingFlags = synchronized(lock) { Triple(snapshot.plan.readOnly, snapshot.plan.tombstoned, snapshot.activeCount) }
         val plan = if (planRes is CoreValueResult.Success) {
             val pObj = extractActionResult(planRes.value)
-            parseBoardPlanJson(pObj.optJSONObject("plan") ?: pObj)
+            parseBoardPlanJson(
+                pObj.optJSONObject("plan") ?: pObj,
+                readOnly = existingFlags.first,
+                tombstoned = existingFlags.second,
+            )
         } else {
-            BoardPlanView()
+            BoardPlanView(readOnly = existingFlags.first, tombstoned = existingFlags.second)
         }
 
         val channelsAction = JSONObject()
@@ -656,16 +732,20 @@ internal class LiveThreadBoardBinding(
         }
 
         synchronized(lock) {
+            val liveActive = memberships.count { it.active }
             snapshot = LiveBoardSnapshotState(
                 boardId = boardId,
-                epoch = epoch,
-                highWater = highWater,
+                epoch = epoch ?: snapshot.epoch,
+                highWater = maxOf(highWater, snapshot.highWater),
                 events = events,
                 receipts = receipts,
                 memberships = memberships,
                 channels = channels,
-                plan = plan,
-                activeCount = memberships.count { it.active },
+                plan = plan.copy(
+                    readOnly = snapshot.plan.readOnly || plan.readOnly,
+                    tombstoned = snapshot.plan.tombstoned || plan.tombstoned,
+                ),
+                activeCount = if (memberships.isNotEmpty()) liveActive else existingFlags.third,
                 needsResync = false,
             )
         }
@@ -686,7 +766,14 @@ internal class LiveThreadBoardBinding(
             target.machineRefJson?.let { put("machine", it) }
         }
         // SubscribeBoard is a closed command frame without clientRequestId.
-        rpc.performLiveViewRpc(target.transportEnvironmentId, "subscribe_board", params, null)
+        val res = rpc.performLiveViewRpc(target.transportEnvironmentId, "subscribe_board", params, null)
+        if (res is CoreValueResult.Success) {
+            val root = runCatching { JSONObject(res.value) }.getOrNull()
+            val subObj = root?.optJSONObject("boardSubscription")
+                ?: root?.optJSONObject("value")?.optJSONObject("boardSubscription")
+                ?: root
+            parseBoardSummaryMeta(subObj?.optJSONObject("summary"))?.let(::applySummaryMeta)
+        }
     }
 
     private suspend fun unsubscribeBoardOnHost() {
@@ -739,6 +826,14 @@ internal class LiveThreadBoardBinding(
         activeScopes.add(connScope)
         val job: Job = connScope.launch {
             loadAndSubscribe(listOf(viewModel))
+            // Keep the open board fresh via low-frequency reconciliation until the shared core frame
+            // bus forwards `board_update` frames; once push frames arrive, reconciliation stays idle.
+            while (isActive && connectedViewModels.isNotEmpty()) {
+                delay(BOARD_FALLBACK_RECONCILE_INTERVAL_MS)
+                if (System.currentTimeMillis() - lastPushFrameAtMs >= BOARD_FALLBACK_RECONCILE_INTERVAL_MS) {
+                    runCatching { loadSnapshotOnce() }
+                }
+            }
         }
         return AutoCloseable {
             connectedViewModels.remove(viewModel)

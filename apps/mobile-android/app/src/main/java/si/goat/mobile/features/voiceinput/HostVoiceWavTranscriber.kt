@@ -141,16 +141,30 @@ internal interface VoiceAudioCaptureBackend {
 }
 
 /**
- * Default Android `AudioRecord` PCM16 mono capture backend (reflects cleanly when run under pure JVM tests
- * where hardware audio capture is unavailable).
+ * Default Android `AudioRecord` PCM16 mono capture backend.
+ * Checks `Manifest.permission.RECORD_AUDIO` (or delegates to an injected runtime permission requester)
+ * rather than assuming permission is granted, so denied permission surfaces `MIC_REQUIRED` cleanly
+ * instead of crashing `AudioRecord` with `SecurityException`.
  */
-internal class AndroidPcmVoiceCaptureBackend : VoiceAudioCaptureBackend {
+internal class AndroidPcmVoiceCaptureBackend(
+    private val context: android.content.Context? = null,
+    private val permissionRequester: (suspend () -> VoicePermission)? = null,
+) : VoiceAudioCaptureBackend {
     private val recording = AtomicBoolean(false)
     private var captureThread: Thread? = null
     private var pcmBuffer: ByteArrayOutputStream? = null
 
-    override suspend fun requestPermission(): VoicePermission =
-        VoicePermission(granted = true, canAskAgain = true)
+    override suspend fun requestPermission(): VoicePermission {
+        permissionRequester?.let { return it() }
+        val ctx = context ?: return VoicePermission(granted = false, canAskAgain = false)
+        val granted = runCatching {
+            androidx.core.content.ContextCompat.checkSelfPermission(
+                ctx,
+                android.Manifest.permission.RECORD_AUDIO,
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        return VoicePermission(granted = granted, canAskAgain = false)
+    }
 
     override suspend fun startRecording(maxDurationSeconds: Int, sampleRateHz: Int) = withContext(Dispatchers.IO) {
         if (!recording.compareAndSet(false, true)) {
@@ -250,6 +264,29 @@ internal class HostVoiceWavTranscriber(
 
     override suspend fun requestPermission(): VoicePermission = captureBackend.requestPermission()
 
+    private fun classifyVoiceFailure(res: CoreValueResult.Failure, fallbackCode: String): VoiceTranscriptionException {
+        val msg = res.message.trim()
+        val lower = msg.lowercase(java.util.Locale.US)
+        val isUnavailable = res.isUnavailable ||
+            lower.contains("503") ||
+            lower.contains("404") ||
+            lower.contains("405") ||
+            lower.contains("501") ||
+            lower.contains("not available") ||
+            lower.contains("unavailable")
+        val voiceMessage = when {
+            lower.contains("device preview") || lower.contains("device request failed") ->
+                if (isUnavailable) "Voice transcription is unavailable on this host." else "Voice transcription request failed."
+            msg.isNotEmpty() -> msg
+            isUnavailable -> "Voice transcription is unavailable on this host."
+            else -> "Voice transcription request failed."
+        }
+        return VoiceTranscriptionException(
+            code = if (isUnavailable) "unavailable" else fallbackCode,
+            message = voiceMessage,
+        )
+    }
+
     override suspend fun prepare(locale: String) {
         val envId = environmentIdProvider()
             ?: throw VoiceTranscriptionException("unavailable", "Connect to a host for voice transcription.")
@@ -260,10 +297,7 @@ internal class HostVoiceWavTranscriber(
         }.toString()
         val res = liveRpc().performDeviceHttpPost(envId, PHONE_VOICE_PREWARM_PATH, body)
         if (res is CoreValueResult.Failure) {
-            throw VoiceTranscriptionException(
-                code = if (res.isUnavailable) "unavailable" else "prepare-failed",
-                message = res.message,
-            )
+            throw classifyVoiceFailure(res, fallbackCode = "prepare-failed")
         }
     }
 
@@ -304,10 +338,7 @@ internal class HostVoiceWavTranscriber(
             throw VoiceTranscriptionException("transcription-failed", t.message)
         }
         return when (res) {
-            is CoreValueResult.Failure -> throw VoiceTranscriptionException(
-                code = if (res.isUnavailable) "unavailable" else "transcription-failed",
-                message = res.message,
-            )
+            is CoreValueResult.Failure -> throw classifyVoiceFailure(res, fallbackCode = "transcription-failed")
             is CoreValueResult.Success -> {
                 val obj = runCatching { JSONObject(res.value) }.getOrNull()
                 obj?.optString("text", "")?.trim().orEmpty()

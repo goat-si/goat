@@ -315,15 +315,12 @@ private class LiveRemoteBrowserSource(
         )
         viewModel.setRemoteMachineName(target.remoteMachineName)
 
+        val subscriptionLock = Any()
         var currentSubId: String? = null
         var frameListener: AutoCloseable? = null
+        var closed = false
 
         fun subscribeForTab(tabId: String?): Boolean {
-            frameListener?.close()
-            frameListener = null
-            currentSubId?.let { oldSub -> liveRpc?.unsubscribeLiveViewTopic(envId, oldSub) }
-            currentSubId = null
-
             val cleanTabId = if (surface == RemoteBrowserSurface.BROWSER) tabId?.trim()?.ifEmpty { null } else null
             val scopeId = "preview:$surfaceName:${target.transportEnvironmentId.orEmpty()}::${target.rawThreadId}:${cleanTabId.orEmpty()}"
             val params = JSONObject().apply {
@@ -332,14 +329,25 @@ private class LiveRemoteBrowserSource(
                 cleanTabId?.let { put("tabId", it) }
                 target.machineRefJson?.let { put("machine", it) }
             }
+            val oldListener: AutoCloseable?
+            val oldSubId: String?
+            synchronized(subscriptionLock) {
+                if (closed) return false
+                oldListener = frameListener
+                frameListener = null
+                oldSubId = currentSubId
+                currentSubId = null
+            }
+            oldListener?.close()
+            oldSubId?.let { liveRpc?.unsubscribeLiveViewTopic(envId, it) }
+
             val assignedSubId = liveRpc?.subscribeLiveViewTopicWithId(
                 scopeId = scopeId,
                 environmentId = envId,
                 topic = "subscribe_preview_frames",
                 params = params,
             ) ?: return false
-            currentSubId = assignedSubId
-            frameListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
+            val newListener = liveRpc?.registerPreviewFrameListener(assignedSubId) { root ->
                 val event = root.optJSONObject("event") ?: root
                 when (event.optString("type", "").lowercase(Locale.US)) {
                     "frame" -> {
@@ -403,6 +411,20 @@ private class LiveRemoteBrowserSource(
                     }
                 }
             }
+            var leakCleanup = false
+            synchronized(subscriptionLock) {
+                if (closed) {
+                    leakCleanup = true
+                } else {
+                    currentSubId = assignedSubId
+                    frameListener = newListener
+                }
+            }
+            if (leakCleanup) {
+                newListener?.close()
+                liveRpc?.unsubscribeLiveViewTopic(envId, assignedSubId)
+                return false
+            }
             return true
         }
 
@@ -444,8 +466,10 @@ private class LiveRemoteBrowserSource(
                     .map { ws -> ws.hosts.any { (envId == null || it.id == envId) && it.isOnline } }
                     .distinctUntilChanged()
                     .collect { online ->
-                        if (online && currentSubId == null) {
-                            subscribeForTab(viewModel.uiState.value.selectedTabId ?: activeTabId)
+                        val needsSub = synchronized(subscriptionLock) { !closed && currentSubId == null }
+                        if (online && needsSub) {
+                            val tab = synchronized(subscriptionLock) { activeTabId }
+                            subscribeForTab(viewModel.uiState.value.selectedTabId ?: tab)
                         }
                     }
             }
@@ -456,8 +480,13 @@ private class LiveRemoteBrowserSource(
                     .map { it.selectedTabId }
                     .distinctUntilChanged()
                     .collect { nextTab ->
-                        if (nextTab != activeTabId) {
-                            activeTabId = nextTab
+                        val changed = synchronized(subscriptionLock) {
+                            if (closed || nextTab == activeTabId) false else {
+                                activeTabId = nextTab
+                                true
+                            }
+                        }
+                        if (changed) {
                             subscribeForTab(nextTab)
                         }
                     }
@@ -465,9 +494,18 @@ private class LiveRemoteBrowserSource(
         }
         return AutoCloseable {
             connScope.cancel()
-            frameListener?.close()
+            val listenerToClose: AutoCloseable?
+            val subToClose: String?
+            synchronized(subscriptionLock) {
+                closed = true
+                listenerToClose = frameListener
+                frameListener = null
+                subToClose = currentSubId
+                currentSubId = null
+            }
+            listenerToClose?.close()
             controlListener?.close()
-            currentSubId?.let { subId ->
+            subToClose?.let { subId ->
                 liveRpc?.unsubscribeLiveViewTopic(envId, subId)
             }
         }
@@ -643,48 +681,16 @@ private class LiveDevicePreviewSource(
                         .put("value", nextOrientation)
                         .toString()
                 }
-                // S9-02: Dispatch structured simulator/emulator input to /api/device/action instead of
-                // throwing UnsupportedOperationException.
-                input is DeviceInput.Tap -> "/api/device/action" to JSONObject()
-                    .put("type", "tap")
-                    .put("hostId", key.hostId)
-                    .put("deviceId", key.deviceId)
-                    .put("x", input.x.coerceIn(0.0, 1.0))
-                    .put("y", input.y.coerceIn(0.0, 1.0))
-                    .toString()
-                input is DeviceInput.Touch -> when (input.phase) {
-                    DeviceTouchPhase.END -> return
-                    DeviceTouchPhase.BEGIN, DeviceTouchPhase.MOVE -> "/api/device/action" to JSONObject()
-                        .put("type", "tap")
-                        .put("hostId", key.hostId)
-                        .put("deviceId", key.deviceId)
-                        .put("x", input.x.coerceIn(0.0, 1.0))
-                        .put("y", input.y.coerceIn(0.0, 1.0))
-                        .toString()
-                }
-                input is DeviceInput.Swipe -> "/api/device/action" to JSONObject()
-                    .put("type", "swipe")
-                    .put("hostId", key.hostId)
-                    .put("deviceId", key.deviceId)
-                    .put("x1", input.x1.coerceIn(0.0, 1.0))
-                    .put("y1", input.y1.coerceIn(0.0, 1.0))
-                    .put("x2", input.x2.coerceIn(0.0, 1.0))
-                    .put("y2", input.y2.coerceIn(0.0, 1.0))
-                    .put("durationMs", input.durationMs.coerceIn(1L, 5_000L))
-                    .toString()
-                input is DeviceInput.Button -> {
-                    val buttonName = when (input.button) {
-                        DeviceHardwareButton.HOME -> "home"
-                        DeviceHardwareButton.BACK -> "back"
-                        DeviceHardwareButton.APP_SWITCHER -> "app_switcher"
-                        DeviceHardwareButton.ROTATE -> return
-                    }
-                    "/api/device/action" to JSONObject()
-                        .put("type", "button")
-                        .put("hostId", key.hostId)
-                        .put("deviceId", key.deviceId)
-                        .put("name", buttonName)
-                        .toString()
+                // Rust `DeviceActionInput` (`crates/goat2-host-device/src/device/types.rs:487-600`) does not
+                // define `tap`/`swipe`/`button` variants; simulator/emulator touch and hardware button input
+                // requires the `serve-sim` / `serve-emu` WebSocket channel rather than `/api/device/action`.
+                input is DeviceInput.Tap ||
+                    input is DeviceInput.Touch ||
+                    input is DeviceInput.Swipe ||
+                    input is DeviceInput.Button -> {
+                    throw UnsupportedOperationException(
+                        "Simulator and emulator touch/button input requires the host device-hub stream.",
+                    )
                 }
                 else -> return
             }
@@ -1043,10 +1049,11 @@ internal class LiveWave11FThreadServices(
     private val liveRpc: LiveViewHostRpc? get() = coreClient as? LiveViewHostRpc
     private val browserTabFlows = ConcurrentHashMap<String, MutableStateFlow<List<Wave11FBrowserTab>>>()
     private val automationFlows = ConcurrentHashMap<String, MutableStateFlow<List<AutomationFeedEntry>>>()
+    private val automationWatchStarted = ConcurrentHashMap.newKeySet<String>()
+    private val computerUseEmergencyStoppedByEnv = ConcurrentHashMap<String, Boolean>()
     private val boardFlows = ConcurrentHashMap<String, MutableStateFlow<Wave11FBoardBinding?>>()
     private val boardBindingsById = ConcurrentHashMap<String, LiveThreadBoardBinding>()
     private val boardDiscoveryStarted = ConcurrentHashMap.newKeySet<String>()
-    private val browserTabSubscriptions = ConcurrentHashMap.newKeySet<String>()
 
     private fun threadFlowKey(environmentId: String, threadId: String): String {
         val rawTid = HostScopedThreadId.parse(threadId, environmentId).threadId
@@ -1055,31 +1062,41 @@ internal class LiveWave11FThreadServices(
 
     override fun browserTabs(environmentId: String, threadId: String): StateFlow<List<Wave11FBrowserTab>> {
         val key = threadFlowKey(environmentId, threadId)
-        val flow = browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
-        ensureBrowserTabsSubscribed(environmentId)
-        return flow.asStateFlow()
+        // Rust hosts push `HostFrame::BrowserTabOwner` on the active `subscribe_thread` stream;
+        // there is no separate `subscribe_browser_tab_owners` ClientFrame.
+        return browserTabFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }.asStateFlow()
     }
 
     override fun automationFeed(environmentId: String, threadId: String): StateFlow<List<AutomationFeedEntry>> {
         val key = threadFlowKey(environmentId, threadId)
-        return automationFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }.asStateFlow()
+        val flow = automationFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
+        ensureAutomationThreadWatcher(key, environmentId, threadId, flow)
+        return flow.asStateFlow()
     }
 
-    private fun ensureBrowserTabsSubscribed(environmentId: String) {
-        val env = environmentId.trim()
-        if (env.isEmpty() || !browserTabSubscriptions.add(env)) return
-        val rpc = liveRpc ?: run {
-            browserTabSubscriptions.remove(env)
-            return
+    private fun ensureAutomationThreadWatcher(
+        flowKey: String,
+        environmentId: String,
+        threadId: String,
+        flow: MutableStateFlow<List<AutomationFeedEntry>>,
+    ) {
+        if (!automationWatchStarted.add(flowKey)) return
+        val scopedKey = if (environmentId.isNotBlank() && !threadId.contains("::")) {
+            coreClient.threadKey(environmentId, threadId)
+        } else {
+            threadId
         }
-        val ok = rpc.subscribeLiveViewTopic(
-            scopeId = "browser-tabs:$env",
-            environmentId = env,
-            topic = "subscribe_browser_tab_owners",
-            params = JSONObject(),
-        )
-        if (!ok) {
-            browserTabSubscriptions.remove(env)
+        val dispatcher = liveRpc?.liveViewDispatcher ?: Dispatchers.IO
+        val watchScope = CoroutineScope(SupervisorJob() + dispatcher)
+        watchScope.launch {
+            coreClient.observeThread(scopedKey).collect { detail ->
+                val env = environmentId.trim()
+                if (computerUseEmergencyStoppedByEnv[env] == true) {
+                    flow.value = emptyList()
+                    return@collect
+                }
+                flow.value = projectThreadAutomationFeed(detail, threadId)
+            }
         }
     }
 
@@ -1115,28 +1132,24 @@ internal class LiveWave11FThreadServices(
         }
     }
 
-    /** Applies an active computer-use / automation event into [automationFlows]. */
+    /**
+     * Applies host-wide Rust `HostFrame::ComputerUseState`
+     * (`{ type: "computer_use_state", emergencyStopped: bool, reason?: string, stoppedAt?: u64 }`,
+     * `crates/goat2-contracts/src/subscribe/host_frame_vcs_runtime.rs:383-405`).
+     */
     internal fun onComputerUseStateFrame(environmentId: String, root: JSONObject) {
-        val threadId = root.optString("threadId", "").trim()
-        if (threadId.isEmpty()) return
-        val key = threadFlowKey(environmentId, threadId)
-        val flow = automationFlows.computeIfAbsent(key) { MutableStateFlow(emptyList()) }
-        val active = root.optBoolean("active", true)
-        if (!active) {
-            flow.value = emptyList()
-            return
+        val env = environmentId.trim()
+        if (env.isEmpty()) return
+        val emergencyStopped = root.optBoolean("emergencyStopped", false)
+        computerUseEmergencyStoppedByEnv[env] = emergencyStopped
+        if (emergencyStopped) {
+            val prefix = "$env::"
+            automationFlows.forEach { (key, flow) ->
+                if (key.startsWith(prefix)) {
+                    flow.value = emptyList()
+                }
+            }
         }
-        val status = root.optString("status", "running").trim().ifEmpty { "running" }
-        val target = root.optString("target", "").trim().ifEmpty { null }
-        val sourceThreadId = root.optString("sourceThreadId", "").trim().ifEmpty { null }
-        val activity = AutomationActivity(
-            status = status,
-            computerUse = root.optBoolean("computerUse", true),
-            target = target,
-            sourceThreadId = sourceThreadId,
-            threadId = threadId,
-        )
-        flow.value = listOf(AutomationFeedEntry(activities = listOf(activity)))
     }
 
     internal fun clearAutomationFeed(environmentId: String, threadId: String) {
@@ -1238,7 +1251,8 @@ internal class LiveWave11FThreadServices(
         val boardsArr = resultObj.optJSONArray("boards")
         val firstBoard = boardsArr?.optJSONObject(0)
         val summaryObj = firstBoard?.optJSONObject("summary") ?: firstBoard
-        val boardId = summaryObj?.optString("boardId", "")?.trim().orEmpty()
+        val summaryMeta = parseBoardSummaryMeta(summaryObj)
+        val boardId = summaryMeta?.boardId.orEmpty()
         if (boardId.isEmpty()) {
             boardDiscoveryStarted.remove(flowKey)
             return null
@@ -1248,8 +1262,11 @@ internal class LiveWave11FThreadServices(
                 boardId = boardId,
                 coreClient = coreClient,
                 target = target,
-                canWrite = true,
+                initialSummary = summaryMeta,
             )
+        }
+        if (summaryMeta != null) {
+            binding.applySummaryMeta(summaryMeta)
         }
         flow.value = binding
         return binding
@@ -1410,8 +1427,12 @@ internal class LiveWave11FThreadServices(
                     si.goat.mobile.core.ThreadMessageKind.USER -> HistoryHitSource.USER
                     else -> HistoryHitSource.ASSISTANT
                 }
+                val occurrence = m.optInt("occurrence", 0).coerceAtLeast(0)
                 val snippet = m.optString("snippet", "").trim()
                     .ifEmpty { item?.body?.trim()?.take(180).orEmpty() }
+                    .ifEmpty {
+                        if (occurrence > 0) "Match #${occurrence + 1} in earlier message" else "Match in earlier message"
+                    }
                 val sourceThread = if (m.isNull("sourceThreadId")) null else m.optString("sourceThreadId", "").trim().ifEmpty { null }
                 val hitThreadId = if (sourceThread != null && sourceThread != target.rawThreadId) {
                     target.transportEnvironmentId?.let { HostScopedThreadId.format(it, sourceThread) } ?: sourceThread
@@ -1435,4 +1456,39 @@ internal class LiveWave11FThreadServices(
 
     // S2-03 / P1-18: Wire host PCM16 WAV voice transcriber (`/api/voice/prewarm`, `/api/voice/transcribe`).
     override val voiceTranscriber: VoiceTranscriber = HostVoiceWavTranscriber(coreClient)
+}
+
+internal fun projectThreadAutomationFeed(
+    detail: si.goat.mobile.core.ThreadDetailSnapshot?,
+    threadId: String,
+): List<AutomationFeedEntry> {
+    if (detail == null) return emptyList()
+    val running = detail.items.mapNotNull { item ->
+        val tool = item.toolCall ?: return@mapNotNull null
+        if (tool.status != si.goat.mobile.core.ToolCallStatus.RUNNING) return@mapNotNull null
+        val lowerName = tool.toolName.lowercase(Locale.US)
+        val lowerType = tool.itemType.lowercase(Locale.US)
+        val isComputerUse = lowerName.contains("screen") ||
+            lowerName.contains("computer_use") ||
+            lowerName.contains("browser") ||
+            lowerName.contains("desktop") ||
+            lowerName.contains("phone") ||
+            lowerName.contains("live_view") ||
+            lowerType.contains("computer_use") ||
+            lowerType.contains("screen")
+        if (!isComputerUse) return@mapNotNull null
+        val target = when {
+            lowerName.contains("browser") || lowerName.contains("tab") -> "browser"
+            lowerName.contains("phone") || lowerName.contains("device") -> "phone"
+            else -> "desktop"
+        }
+        AutomationActivity(
+            status = "running",
+            computerUse = true,
+            target = target,
+            sourceThreadId = null,
+            threadId = threadId,
+        )
+    }
+    return if (running.isEmpty()) emptyList() else listOf(AutomationFeedEntry(activities = running))
 }

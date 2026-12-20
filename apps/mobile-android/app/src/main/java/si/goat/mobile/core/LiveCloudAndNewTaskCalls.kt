@@ -667,15 +667,13 @@ internal class LiveCloudAndNewTaskCalls(
                 }
             }
             is CoreValueResult.Success -> {
-                // S10-05: Parse the actual query_usage response instead of discarding it and reloading local summary.
+                // S10-05: Parse canonical query_usage response (`usageLedger` + `usageLedgerScope`).
                 val root = runCatching { JSONObject(res.value) }.getOrNull() ?: JSONObject()
                 val ledger = root.optJSONObject("usageLedger")
                     ?: root.optJSONObject("value")?.optJSONObject("usageLedger")
                     ?: root.optJSONObject("snapshot")
-                val reportObj = root.optJSONObject("report")
-                    ?: root.optJSONObject("usageLedgerReport")
-                    ?: root.optJSONObject("value")?.optJSONObject("report")
-                    ?: ledger?.optJSONObject("report")
+                val reportObj = root.optJSONObject("usageLedgerScope")
+                    ?: root.optJSONObject("value")?.optJSONObject("usageLedgerScope")
                 val window = UsageWindowRequest("1970-01-01", "2099-12-31", "UTC")
                 val targetEnvId = when (target) {
                     UsageScopedTarget.Fleet -> directEnvId ?: runtime.activeEnvironmentId ?: "fleet"
@@ -717,16 +715,26 @@ internal class LiveCloudAndNewTaskCalls(
         return buildList(arr.length()) {
             for (i in 0 until arr.length()) {
                 val obj = arr.optJSONObject(i) ?: continue
-                val nodeId = obj.optString("nodeId", "").trim()
+                // Canonical Rust UsageLedgerMachineReport (`crates/goat2-contracts/src/usage.rs:835-872`):
+                // { machine: { nodeId, name }, status: "reporting"|"unreachable"|"unsupported",
+                //   totals?: { today, week7d, month30d, quarter90d?, all: { totalTokens, effectiveCostUsd, ... } } }
+                val machineObj = obj.optJSONObject("machine")
+                val nodeId = machineObj?.optString("nodeId", "")?.trim().orEmpty()
                 if (nodeId.isEmpty()) continue
-                val name = obj.optString("name", nodeId).trim().ifEmpty { nodeId }
+                val name = machineObj?.optString("name", nodeId)?.trim().orEmpty().ifEmpty { nodeId }
                 val status = when (obj.optString("status", "").trim().lowercase()) {
-                    "ok", "reporting", "ready" -> UsageMachineLedgerStatus.REPORTING
+                    "reporting" -> UsageMachineLedgerStatus.REPORTING
                     "unsupported" -> UsageMachineLedgerStatus.UNSUPPORTED
                     else -> UsageMachineLedgerStatus.UNREACHABLE
                 }
-                val totalTokens = if (obj.has("totalTokens") && !obj.isNull("totalTokens")) obj.optLong("totalTokens") else null
-                val costUsd = if (obj.has("costUsd") && !obj.isNull("costUsd")) obj.optDouble("costUsd").takeIf { !it.isNaN() } else null
+                val totalsAll = obj.optJSONObject("totals")?.optJSONObject("all")
+                val totalTokens = totalsAll
+                    ?.takeIf { it.has("totalTokens") && !it.isNull("totalTokens") }
+                    ?.optLong("totalTokens")
+                val costUsd = totalsAll
+                    ?.takeIf { it.has("effectiveCostUsd") && !it.isNull("effectiveCostUsd") }
+                    ?.optDouble("effectiveCostUsd")
+                    ?.takeIf { !it.isNaN() }
                 add(UsageMachineLedgerReport(nodeId = nodeId, name = name, status = status, totalTokens = totalTokens, costUsd = costUsd))
             }
         }
@@ -742,13 +750,10 @@ internal class LiveCloudAndNewTaskCalls(
             isUnavailable = false,
         )
 
-    // S10-05: Send update_settings { cursorKeychainUsageEnabled: true } instead of refresh_providers.
+    // S10-05: Rust `ClientFrame::UpdateSettings` does not expose a Cursor keychain usage toggle;
+    // return Unavailable instead of dispatching a fabricated field that silently succeeds as a no-op.
     suspend fun enableCursorKeychainUsage(environmentId: String): CoreActionResult =
-        actions.rpcToAction(
-            environmentId,
-            "update_settings",
-            JSONObject().put("cursorKeychainUsageEnabled", true),
-        )
+        CoreActionResult.Unavailable("Cursor keychain usage is not supported on this host.")
 
     suspend fun loadFleetUsageSnapshot(): CoreValueResult<UsageFleetOverview> {
         val workspace = runtime.workspaceFlow.value
@@ -762,9 +767,8 @@ internal class LiveCloudAndNewTaskCalls(
         val reportByNode = HashMap<String, UsageMachineLedgerReport>()
         if (fleetResp is CoreValueResult.Success) {
             val root = runCatching { JSONObject(fleetResp.value) }.getOrNull()
-            val reportObj = root?.optJSONObject("report")
-                ?: root?.optJSONObject("usageLedgerReport")
-                ?: root?.optJSONObject("value")?.optJSONObject("report")
+            val reportObj = root?.optJSONObject("usageLedgerScope")
+                ?: root?.optJSONObject("value")?.optJSONObject("usageLedgerScope")
             parseScopedMachineReports(reportObj?.optJSONArray("machines")).forEach { reportByNode[it.nodeId] = it }
         }
         val machines = hosts.map { host ->

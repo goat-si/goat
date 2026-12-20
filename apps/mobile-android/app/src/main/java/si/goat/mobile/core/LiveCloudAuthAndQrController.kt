@@ -474,9 +474,8 @@ internal class LiveCloudAuthAndQrController(
         val state = obj.optString("state", "").trim()
         val deviceCode = obj.optString("deviceCode", "").trim()
         val authUrl = obj.optString("authUrl", "").trim()
-        val noiseKeyB64 = obj.optString("noiseKeyB64", "").trim()
         if (codeVerifier.isEmpty() || codeChallenge.isEmpty() || state.length < 16 ||
-            deviceCode.isEmpty() || authUrl.isEmpty() || noiseKeyB64.isEmpty()
+            deviceCode.isEmpty() || authUrl.isEmpty()
         ) {
             return null
         }
@@ -489,7 +488,8 @@ internal class LiveCloudAuthAndQrController(
             ),
             deviceCode = deviceCode,
             authUrl = authUrl,
-            noiseKeyB64 = noiseKeyB64,
+            // Recover phone identity Noise key lazily on callback instead of duplicating key material.
+            noiseKeyB64 = "",
             createdAtMs = createdAtMs,
         )
     }
@@ -515,7 +515,6 @@ internal class LiveCloudAuthAndQrController(
             .put("state", flow.pkce.state)
             .put("deviceCode", flow.deviceCode)
             .put("authUrl", flow.authUrl)
-            .put("noiseKeyB64", flow.noiseKeyB64)
             .put("createdAtMs", flow.createdAtMs)
             .toString()
         runCatching { secretStore?.putString(MobileOAuthContract.PENDING_OAUTH_FLOW_SECRET_KEY, payload) }
@@ -662,9 +661,15 @@ internal class LiveCloudAuthAndQrController(
             }
             // Poll via Rust PenPairingService.poll_device_token (Ed25519 PollMessage proof +
             // full cryptographic Assertion::verify + issuer/key/account checks).
+            val pollNoiseKeyB64 = active.noiseKeyB64.ifBlank {
+                pairingControllerProvider().getOrCreatePhoneIdentity().noiseKeyB64
+            }
+            if (pollNoiseKeyB64.isBlank()) {
+                throw IllegalStateException("Phone Pen identity key is unavailable.")
+            }
             val pollJson = withContext(ioDispatcher) {
                 bridge.pollDeviceToken(
-                    noiseKeyB64 = active.noiseKeyB64,
+                    noiseKeyB64 = pollNoiseKeyB64,
                     loginUrl = base,
                     deviceCode = active.deviceCode,
                 )
