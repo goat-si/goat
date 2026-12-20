@@ -101,6 +101,7 @@ struct ThreadGitProgressOverlay: View {
                 toast(progress, now: Date())
             }
         }
+        .allowsHitTesting(progress != .idle)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: progress == .idle)
         // RN announces the toast when it mounts as well as when its message changes (`Toast.tsx:60-62`).
         .onAppear {

@@ -95,6 +95,26 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
         )
     }
 
+    func testNoteCreationRespectsAccessAndHubBoundaries() {
+        let vm = NotesRouteViewModel(hubs: [
+            NotesHubOption(id: "a", label: "First"),
+            NotesHubOption(id: "b", label: "Second", canEdit: false)
+        ])
+        vm.newNotePath = "draft.md"
+        XCTAssertEqual(vm.createNote()?.sync.label, "Draft in this session")
+        vm.selectHub("b")
+        XCTAssertTrue(vm.rows.isEmpty)
+        vm.newNotePath = "forbidden.md"
+        XCTAssertFalse(vm.canCreateNote)
+        XCTAssertNil(vm.createNote())
+        XCTAssertEqual(vm.inlineError, "This connection has read-only access.")
+        vm.selectHub("a")
+        XCTAssertEqual(vm.rows.map(\.path), ["draft.md"])
+        vm.hubs = []
+        vm.newNotePath = "orphan.md"
+        XCTAssertNil(vm.createNote())
+    }
+
     func testNotesRouteViewModelCreatesNoteAndRegistersDestination() {
         let vm = NotesRouteViewModel(
             hubs: [NotesHubOption(id: "demo-mac", label: "Demo Mac", isConnected: true, canEdit: true)],
@@ -211,13 +231,10 @@ final class NewTaskMemoryBotParityTests: XCTestCase {
     }
 
     private func renderImage<V: View>(_ view: V, palette: GoatColorPalette, scheme: ColorScheme) -> CGImage? {
-        let renderer = ImageRenderer(
-            content: view
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, scheme)
-                .environment(\.goatBotHeadlessRender, true)
-        )
-        renderer.scale = 2
-        return renderer.cgImage
+        let content = view
+            .environment(\.goatPalette, palette)
+            .environment(\.colorScheme, scheme)
+            .environment(\.goatBotHeadlessRender, true)
+        return paritySnapshot(content, scale: 2)
     }
 }

@@ -24,9 +24,7 @@ final class Wave2BSheetsParityTests: XCTestCase {
                 .fixedSize(horizontal: false, vertical: true)
                 .environment(\.goatPalette, palette)
                 .environment(\.colorScheme, scheme)
-            let renderer = ImageRenderer(content: view)
-            renderer.scale = 2
-            let image = try XCTUnwrap(renderer.cgImage, "\(label) \(suffix)")
+            let image = try XCTUnwrap(paritySnapshot(view, scale: 2), "\(label) \(suffix)")
             XCTAssertGreaterThanOrEqual(image.height, minHeight, "\(label) \(suffix) height too small")
         }
     }
@@ -370,4 +368,31 @@ final class Wave2BSheetsParityTests: XCTestCase {
                 .frame(height: 324)
         }
     }
+}
+
+/// SwiftUI's ImageRenderer does not install AppKit focus bindings. Mount the real fields in
+/// an offscreen view hierarchy so the same focus code runs as in the interactive screens.
+@MainActor
+func paritySnapshot<V: View>(_ content: V, scale: CGFloat) -> CGImage? {
+    #if os(macOS)
+    let host = NSHostingView(rootView: content)
+    let size = host.fittingSize
+    guard size.width > 0, size.height > 0 else { return nil }
+    let rect = CGRect(origin: .zero, size: size)
+    let window = NSWindow(contentRect: rect, styleMask: [.borderless], backing: .buffered, defer: false)
+    window.contentView = host
+    defer { window.contentView = nil }
+    host.frame = rect
+    host.layoutSubtreeIfNeeded()
+    guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(size.width * scale)),
+        pixelsHigh: Int(ceil(size.height * scale)), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+        isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+    bitmap.size = size
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    return bitmap.cgImage
+    #else
+    let renderer = ImageRenderer(content: content)
+    renderer.scale = scale
+    return renderer.cgImage
+    #endif
 }

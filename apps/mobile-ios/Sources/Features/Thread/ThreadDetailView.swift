@@ -117,9 +117,7 @@ public struct ThreadDetailView: View {
             // feed (ThreadQueuedMessages), so many long ones never take this capped slot from the feed.
             ThreadPendingRequestsView(viewModel: viewModel)
         } composer: {
-            // RN hides the composer slot while a question is pending; its card takes the answer
-            // (ThreadDetailScreen.tsx:944-947, ComposerSlot.tsx:31-43 display none). The bar stays mounted, so its draft,
-            // alerts and draft flush keep working; an approval alone keeps 'Decline with a message'.
+            // A question alone takes input on its card. An approval keeps the feedback editor mounted and visible.
             // Composer hooks (P8B1-03, P8B1-11). Media Studio comes from the composer's own navigator read (#6652);
             // Status, Fork and Clear stay nil until their screens and client calls exist, which hides their rows.
             ThreadComposerBarView(
@@ -158,15 +156,17 @@ public struct ThreadDetailView: View {
             .padding(.top, 8)
             .accessibilitySortPriority(1)
         }
+        // Limit taps from overflowing feed rows, pending cards and floating controls to the detail column.
+        .contentShape(.interaction, Rectangle())
         .onChange(of: viewModel.keyboardDismissRequests) { _, _ in
             (navigator?.effects ?? .platformDefault).dismissKeyboard()
         }
-        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea())
-        .navigationTitle(navigationTitle)
+        .background(ThreadRNFeedStyle.threadCanvas(for: palette).color.ignoresSafeArea().allowsHitTesting(false))
+        .navigationTitle(usesCompactHeader ? "" : navigationTitle)
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
-        .modifier(ThreadNavigationSubtitle(subtitle: navigationSubtitle))
+        .modifier(ThreadNavigationSubtitle(subtitle: usesCompactHeader ? nil : navigationSubtitle))
         .toolbar { headerToolbar }
         #if os(iOS)
         .navigationBarBackButtonHidden(headerLayout.usesSplitView)
@@ -492,13 +492,30 @@ public struct ThreadDetailView: View {
         #endif
     }
 
+    private var usesCompactHeader: Bool {
+        #if os(iOS)
+        if #available(iOS 26.0, *) { return !headerLayout.usesSplitView }
+        #endif
+        return false
+    }
+
     @ToolbarContentBuilder
     private var headerToolbar: some ToolbarContent {
         let available = chrome.available(with: resolvedDestinations)
         let snapshot = chrome.snapshot
         let layout = headerLayout
+        let items = ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available)
+        #if os(iOS)
+        if #available(iOS 26.0, *), usesCompactHeader {
+            ToolbarItem(placement: .topBarLeading) {
+                ThreadCompactTitle(title: navigationTitle, subtitle: navigationSubtitle,
+                    width: ThreadHeaderLayout.titleWidth(usableWidth: windowMetrics?.usableWidth ?? 390, actions: items.count))
+            }
+            .sharedBackgroundVisibility(.hidden)
+        }
+        #endif
         ThreadHeaderToolbar(
-            items: ThreadHeaderLogic.items(snapshot: snapshot, layout: layout, available: available),
+            items: items,
             gitEntries: ThreadGitMenuLogic.menuEntries(snapshot: snapshot, available: available),
             terminalEntries: ThreadHeaderLogic.terminalMenuEntries(snapshot: snapshot, available: available),
             threadActionEntries: ThreadHeaderLogic.threadActionEntries(snapshot: snapshot, layout: layout, available: available),

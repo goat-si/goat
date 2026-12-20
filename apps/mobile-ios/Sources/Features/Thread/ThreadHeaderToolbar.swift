@@ -184,3 +184,31 @@ struct ThreadMenuEntriesView: View {
         }
     }
 }
+
+extension ThreadHeaderLayout {
+    /// Reserve the native Back button, outer margins, inter-group gaps and each trailing hit target.
+    static func titleWidth(usableWidth: CGFloat, actions: Int) -> CGFloat {
+        let room = usableWidth - 100 - CGFloat(actions) * 56
+        return min(240, max(36, room))
+    }
+}
+
+struct ThreadCompactTitle: View {
+    let title: String
+    let subtitle: String?
+    let width: CGFloat
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title).font(.headline.bold())
+            if let subtitle, !subtitle.isEmpty {
+                Text(subtitle).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .lineLimit(1)
+        .frame(width: width, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .allowsHitTesting(false)
+    }
+}

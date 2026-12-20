@@ -424,17 +424,10 @@ final class Wave2CThreadSheetsParityTests: XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) throws {
-        let renderer = ImageRenderer(
-            content: view
-                .environment(\.goatPalette, palette)
-                .environment(\.colorScheme, ThreadRNFeedStyle.isDark(palette) ? .dark : .light)
-        )
-        renderer.scale = 1
-        #if os(macOS)
-        XCTAssertNotNil(renderer.nsImage, file: file, line: line)
-        #else
-        XCTAssertNotNil(renderer.uiImage, file: file, line: line)
-        #endif
+        let content = view
+            .environment(\.goatPalette, palette)
+            .environment(\.colorScheme, ThreadRNFeedStyle.isDark(palette) ? .dark : .light)
+        XCTAssertNotNil(paritySnapshot(content, scale: 1), file: file, line: line)
     }
 }
 

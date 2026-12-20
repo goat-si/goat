@@ -7,6 +7,17 @@ import XCTest
 final class Wave3AHomeTabsParityTests: XCTestCase {
     // MARK: - Screenshot 0: Threads Header Wordmark & Channel Pill
 
+    func testDemoRowsHaveRecognizedProvidersAndFlatTabsKeepDarkCanvas() throws {
+        let threads = PreviewGoatCoreFixtures.sampleThreads + PreviewGoatCoreFixtures.samplePage2Threads
+        XCTAssertFalse(threads.isEmpty)
+        for thread in threads {
+            let mark = try XCTUnwrap(ThreadRowLeadingMark.providerID(for: thread), thread.title)
+            XCTAssertNotEqual(GoatProviderKind.resolve(mark), .generic)
+        }
+        XCTAssertEqual(RNWorkspaceSurfaces.listCanvas(for: .light).hexString, "#FFFFFF")
+        XCTAssertEqual(RNWorkspaceSurfaces.listCanvas(for: .dark), GoatColorPalette.dark.screen)
+    }
+
     func testWordmarkHornsAndPeakStayInsideInkBoxAndAreSymmetric() {
         let box = CGRect(x: 0, y: 0, width: 20, height: 11.6)
         let hornsBounds = GoatWordmarkHornsShape().path(in: box).boundingRect

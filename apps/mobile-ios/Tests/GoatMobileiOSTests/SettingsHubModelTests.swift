@@ -12,6 +12,15 @@ struct SettingsHubModelTests {
         sections.map { [$0.title ?? ""] + $0.rows.map(\.title) }
     }
 
+    @Test func searchMatchesVisibleScopedRowsAndClearsWithoutChangingDestinations() {
+        let sections = SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: .notExposed))
+        #expect(SettingsHubModel.filtered(sections, query: "  ") == sections)
+        #expect(titles(SettingsHubModel.filtered(sections, query: "connections MACHINES")) == [["Connections", "Paired hosts"]])
+        #expect(titles(SettingsHubModel.filtered(sections, query: "dark mode")) == [["Interface", "Appearance"]])
+        #expect(SettingsHubModel.filtered(sections, query: "sign out").isEmpty)
+        #expect(SettingsHubModel.filtered(sections, query: "Alerts").first?.rows.first?.request == SettingsRouteRequest(.settingsNotifications))
+    }
+
     @Test func goat2ClientWithNothingExposedShowsTheRNList() {
         let sections = SettingsHubModel.sections(SettingsHubInput(machines: [], capabilities: .notExposed))
         #expect(titles(sections) == [

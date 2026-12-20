@@ -39,8 +39,29 @@ public struct SettingsHubInput: Equatable, Sendable {
 
 /// The Settings list (RN SettingsRouteScreen.tsx:139-398) for a client that only talks to GOAT 2 hosts:
 /// resolveSettingsSurfaceVisibility (SettingsRouteScreen.logic.ts:56-91) then hides Hub devices, GOAT Connect,
-/// Server settings and Scheduled tasks. iOS has no settings search (SettingsRouteScreen.tsx:102-120).
+/// Server settings and Scheduled tasks.
 public enum SettingsHubModel {
+    /// Search the already scoped rows, preserving each destination's machine and project.
+    static func filtered(_ sections: [SettingsHubSection], query: String) -> [SettingsHubSection] {
+        let terms = query.split(whereSeparator: { $0.isWhitespace })
+        guard !terms.isEmpty else { return sections }
+        return sections.compactMap { section in
+            let rows = section.rows.filter { row in
+                let aliases: String = switch row.request.name {
+                case .settingsEnvironments: "machines devices fleet pair environments"
+                case .settingsAppearance: "theme dark mode light mode font size"
+                case .settingsNotifications: "push alerts live activity"
+                case .settingsAccount: "sign in sign out login"
+                case .settingsThreads: "snooze auto-settle tool calls"
+                default: ""
+                }
+                let label = [section.title, row.title, row.value, aliases].compactMap { $0 }.joined(separator: " ")
+                return terms.allSatisfy { label.localizedStandardContains(String($0)) }
+            }
+            return rows.isEmpty ? nil : SettingsHubSection(id: section.id, title: section.title, rows: rows)
+        }
+    }
+
     public static func sections(_ input: SettingsHubInput) -> [SettingsHubSection] {
         let capabilities = input.capabilities
         // RN selectedTargets: connected environments inside the scope (settings-environment-filter.tsx:123-130).

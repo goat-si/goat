@@ -107,7 +107,7 @@ public struct ThreadsTabView: View {
                 list(layout)
             }
         }
-        .background(palette.screen.color)
+        .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         .overlay(alignment: .bottom) { undoToast }
         .modifier(ThreadsDialogs(viewModel: viewModel, client: workspace.client, refresh: refreshAll))
         .alert(draftToDiscard?.destructiveAlertTitle ?? "Discard draft?", isPresented: Binding(
@@ -243,21 +243,21 @@ public struct ThreadsTabView: View {
                             .threadsScrollOffset(scrollOffset)
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if displayItems.isEmpty, let empty = listEmpty() {
                         ThreadsMessageView(title: empty.title, detail: empty.detail,
                                            actionTitle: empty.offersNewThread && destinations.newThread != nil ? "New thread" : nil,
                                            onAction: destinations.newThread)
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                     if let paging = viewModel.paging(layout: layout) {
                         ThreadListPagingRow(paging: paging, onMore: { viewModel.showMore() },
                                             onLess: { viewModel.showLess() })
                             .listRowInsets(EdgeInsets())
                             .listRowSeparator(.hidden)
-                            .listRowBackground(palette.screen.color)
+                            .listRowBackground(RNWorkspaceSurfaces.listCanvas(for: palette).color)
                     }
                 }
                 .listStyle(.plain)

@@ -95,7 +95,7 @@ public struct NotesListRow: Identifiable, Sendable, Equatable, Hashable {
         public var label: String? {
             switch self {
             case .synced: return nil
-            case .pending: return "Saved on this phone"
+            case .pending: return "Draft in this session"
             case .conflict: return "Conflict needs review"
             }
         }
@@ -145,7 +145,11 @@ public final class NotesRouteViewModel {
     public var hostError: String?
     public var isLoading: Bool = false
     public var isTruncated: Bool = false
-    public var rows: [NotesListRow] = []
+    private var rowsByHub: [String: [NotesListRow]] = [:]
+    public var rows: [NotesListRow] {
+        get { selectedHub.flatMap { rowsByHub[$0.id] } ?? [] }
+        set { if let hub = selectedHub { rowsByHub[hub.id] = newValue } }
+    }
 
     public init(
         hubs: [NotesHubOption] = [],
@@ -160,21 +164,26 @@ public final class NotesRouteViewModel {
     }
 
     public var selectedHub: NotesHubOption? {
-        hubs.first(where: { $0.id == selectedHubID }) ?? hubs.first
+        hubs.first(where: { $0.id == selectedHubID })
     }
 
     public var canCreateNote: Bool {
-        !newNotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        selectedHub?.canEdit == true && !newNotePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public func selectHub(_ id: String) {
-        guard id != selectedHubID else { return }
+        guard id != selectedHubID, hubs.contains(where: { $0.id == id }) else { return }
+        newNotePath = ""
         selectedHubID = id
         inlineError = nil
     }
 
     @discardableResult
     public func createNote() -> NotesListRow? {
+        guard selectedHub?.canEdit == true else {
+            inlineError = "This connection has read-only access."
+            return nil
+        }
         let existing = Set(rows.map(\.path))
         switch NotesPathValidator.validate(newNotePath, existingPaths: existing) {
         case .failure(let error):
@@ -191,7 +200,7 @@ public final class NotesRouteViewModel {
                 title: title,
                 preview: nil,
                 folder: folder,
-                status: "Active",
+                status: "Draft",
                 pinned: false,
                 sync: .pending
             )

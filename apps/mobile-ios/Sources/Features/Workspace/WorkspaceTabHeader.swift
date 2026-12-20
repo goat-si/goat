@@ -88,7 +88,6 @@ public struct WorkspaceTabHeader<CenterContent: View>: View {
         }
         .padding(.horizontal, GoatTokens.Layout.screenHorizontalPadding)
         .frame(height: GoatTokens.Layout.workspaceHeaderHeight)
-        .background(palette.screen.color)
     }
 }
 

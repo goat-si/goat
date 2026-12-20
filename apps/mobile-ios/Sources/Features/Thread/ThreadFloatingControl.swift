@@ -234,6 +234,7 @@ struct ThreadFloatingControlBand: View {
         // floats over the band, so the scroll-to-end circle alone does not lift the resting floor.
         let reserves = ThreadFloatingControlLogic.reservesCoverage(state, hasStatus: status != nil)
         Color.clear
+            .allowsHitTesting(false)
             .frame(maxWidth: .infinity)
             .frame(height: reserves ? ThreadFloatingControlLogic.coverage(capsuleHeight: capsuleHeight) : 0)
             .overlay(alignment: .bottom) {

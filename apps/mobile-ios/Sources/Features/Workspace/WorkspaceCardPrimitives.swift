@@ -3,6 +3,11 @@ import SwiftUI
 /// RN Recessed Precision derived surface colors that complement `GoatColorPalette`
 /// without mutating read-only `GoatTokens.swift`.
 public enum RNWorkspaceSurfaces {
+    /// The flat Threads and Inbox lists use a white canvas without changing grouped screens.
+    static func listCanvas(for palette: GoatColorPalette) -> GoatHexColor {
+        isDark(palette) ? palette.screen : GoatHexColor(hex: 0xFFFFFF)
+    }
+
     /// Returns true when the resolved palette is dark mode.
     public static func isDark(_ palette: GoatColorPalette) -> Bool {
         palette.screen.relativeLuminance < 0.5

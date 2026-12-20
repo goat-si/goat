@@ -143,7 +143,7 @@ public struct InboxTabView: View {
                 #endif
             }
         }
-        .background(palette.screen.color)
+        .background(RNWorkspaceSurfaces.listCanvas(for: palette).color.ignoresSafeArea())
         // RN renders the inbox body only while it is visible (`inboxVisible = focused && tabActive`,
         // InboxTabScreen.tsx:337,392-404), so a tab switch or a screen pushed on top unmounts it and flushes
         // every staged decision (:507-525). Tabs stay mounted here, so the flush follows visibility.

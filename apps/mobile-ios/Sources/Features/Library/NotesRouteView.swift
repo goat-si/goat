@@ -31,7 +31,7 @@ public struct NotesRouteView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Notes live on the selected hub. Edits save on this phone before syncing.")
+                Text("New notes stay in this screen until you leave. They are not saved or synced.")
                     .font(GoatTokens.Typography.body)
                     .foregroundStyle(palette.foregroundMuted.color)
                     .fixedSize(horizontal: false, vertical: true)
@@ -95,7 +95,7 @@ public struct NotesRouteView: View {
         VStack(alignment: .leading, spacing: 16) {
             if !hub.isConnected {
                 neutralNotice(
-                    "Offline drafts stay on this phone and sync when this connection has edit access."
+                    "This hub is offline."
                 )
             }
 
@@ -180,7 +180,7 @@ public struct NotesRouteView: View {
             } else if viewModel.rows.isEmpty {
                 emptyCard(
                     title: "No notes yet.",
-                    detail: "Create a note above to save it on this phone and sync with your hub."
+                    detail: hub.canEdit ? "Create a draft above." : "This hub has no notes to show."
                 )
             } else {
                 noteRowsList(hubID: hub.id)
@@ -268,6 +268,7 @@ public struct NotesRouteView: View {
                             .foregroundStyle(palette.foreground.color)
                     }
                     Button {
+                        guard viewModel.selectedHub?.id == hubID else { return }
                         onOpenNote?(hubID, row)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
@@ -308,6 +309,7 @@ public struct NotesRouteView: View {
                         )
                     }
                     .buttonStyle(GoatPlainChromeButtonStyle())
+                    .disabled(onOpenNote == nil)
                 }
             }
         }
@@ -319,6 +321,7 @@ public struct NotesRouteView: View {
 public struct NotesRouteScreen: View {
     private let workspace: WorkspaceViewModel
     @State private var viewModel: NotesRouteViewModel
+    @State private var draftDetail: NotesListRow?
 
     public init(workspace: WorkspaceViewModel) {
         self.workspace = workspace
@@ -326,13 +329,29 @@ public struct NotesRouteScreen: View {
     }
 
     public var body: some View {
-        NotesRouteView(viewModel: viewModel)
-            .onChange(of: workspace.snapshot?.machines) { _, machines in
-                viewModel.hubs = Self.makeHubs(from: machines ?? [])
-                if viewModel.selectedHubID == nil {
-                    viewModel.selectedHubID = viewModel.hubs.first?.id
+        NotesRouteView(viewModel: viewModel) { hubID, row in
+            if row.sync != .pending, workspace.navigator.canOpen(.note),
+               workspace.navigator.navigate(.note(environmentId: hubID, path: row.path)) { return }
+            draftDetail = row
+        }
+        .sheet(item: $draftDetail) { note in
+            NavigationStack {
+                List {
+                    Text(note.path)
+                    if let preview = note.preview { Text(preview) }
+                    if let label = note.sync.label { Text(label) }
                 }
+                .navigationTitle(note.title)
+                .toolbar { Button("Done") { draftDetail = nil } }
             }
+        }
+        .onChange(of: workspace.snapshot?.machines) { _, machines in
+            viewModel.hubs = Self.makeHubs(from: machines ?? [])
+            if viewModel.selectedHub == nil {
+                draftDetail = nil
+                if let first = viewModel.hubs.first { viewModel.selectHub(first.id) }
+            }
+        }
     }
 
     private static func makeHubs(from machines: [MachineSummary]) -> [NotesHubOption] {
