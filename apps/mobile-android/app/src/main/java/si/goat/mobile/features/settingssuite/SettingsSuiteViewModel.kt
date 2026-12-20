@@ -267,6 +267,20 @@ class SettingsSuiteViewModel(
     }
 
     fun apply(mutation: SettingsMutation) {
+        if (mutation is SettingsMutation.Toggle && mutation.id == SettingsControlIds.NOTIFICATIONS_LOCK_SCREEN_HIDE) {
+            notificationPrivacy.handle(mutation)
+            state.update { current ->
+                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
+                    SettingsSuiteLoadState.Loaded(
+                        loaded.snapshot.copy(
+                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mutation.value),
+                        ),
+                    )
+                } ?: current.loadState
+                current.copy(loadState = nextLoadState)
+            }
+            return
+        }
         if (notificationPrivacy.handle(mutation)) return
         val localeStore = appLocaleStore
         val localeWrite = localeStore?.let { appLocaleWriteFor(mutation) }
