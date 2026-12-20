@@ -72,7 +72,7 @@ public struct GitCommitSheetView: View {
     private func commitMessageSection(message: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Commit message")
-                .font(.subheadline.weight(.medium))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundStyle(palette.foreground.color)
 
             TextField(
@@ -80,17 +80,17 @@ public struct GitCommitSheetView: View {
                 text: message,
                 axis: .vertical
             )
-            .font(.body)
+            .font(.system(size: 16, weight: .regular))
             .foregroundStyle(palette.foreground.color)
             .lineLimit(4...8)
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(minHeight: 96, alignment: .topLeading)
-            .background(palette.groupedCard.color)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .background(palette.card.color)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.borderWidth)
             )
             .accessibilityLabel("Commit message")
 
@@ -105,12 +105,12 @@ public struct GitCommitSheetView: View {
     private var changedFilesSection: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("Changed files")
-                        .font(.system(size: 16, weight: .bold))
+                        .font(.system(size: 17, weight: .bold))
                         .foregroundStyle(palette.foreground.color)
                     Text(viewModel.selectionSummaryText)
-                        .font(.caption)
+                        .font(.system(size: 13, weight: .regular))
                         .foregroundStyle(palette.foregroundMuted.color)
                         .goatTabularDigits()
                 }
@@ -129,9 +129,9 @@ public struct GitCommitSheetView: View {
 
             if viewModel.allFiles.isEmpty {
                 Text("No changed files to commit.")
-                    .font(.subheadline)
+                    .font(.system(size: 14, weight: .regular))
                     .foregroundStyle(palette.foregroundMuted.color)
-                    .padding(.vertical, 12)
+                    .padding(.vertical, 16)
             } else {
                 ForEach(viewModel.allFiles) { file in
                     Rectangle()
@@ -203,11 +203,11 @@ public struct GitCommitSheetView: View {
     }
 
     private var actionButtonsSection: some View {
-        VStack(spacing: 10) {
-            GoatPrimaryButton(
+        VStack(spacing: 8) {
+            GitSheetActionButton(
                 "Commit changes",
                 systemImage: "checkmark",
-                isFullWidth: true,
+                tone: .primary,
                 isDisabled: !viewModel.canCommit
             ) {
                 Task {
@@ -218,10 +218,10 @@ public struct GitCommitSheetView: View {
                 }
             }
 
-            GoatSecondaryButton(
+            GitSheetActionButton(
                 "Commit on a new branch",
                 systemImage: "arrow.branch",
-                isFullWidth: true,
+                tone: .text,
                 isDisabled: !viewModel.canCommitOnNewBranch
             ) {
                 Task {

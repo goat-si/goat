@@ -19,11 +19,10 @@ struct GitOverviewLinkedPullRequestsSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("LINKED \(terminology.plural.uppercased())")
-                .font(.system(size: 12, weight: .bold))
-                .tracking(1)
+            Text("Linked \(terminology.plural)")
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(palette.foregroundMuted.color)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 8)
 
             VStack(spacing: 0) {
                 ForEach(Array(links.enumerated()), id: \.element.id) { index, link in
@@ -31,11 +30,7 @@ struct GitOverviewLinkedPullRequestsSection: View {
                 }
             }
             .background(palette.card.color)
-            .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(palette.border.color, lineWidth: GoatTokens.Layout.hairlineWidth)
-            )
+            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         }
     }
 

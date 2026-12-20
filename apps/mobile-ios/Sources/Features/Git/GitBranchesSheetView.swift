@@ -76,10 +76,10 @@ public struct GitBranchesSheetView: View {
                 accessibilityLabel: "New branch name"
             )
 
-            GoatPrimaryButton(
+            GitSheetActionButton(
                 "Create & checkout",
                 systemImage: "plus",
-                isFullWidth: true,
+                tone: .primary,
                 isDisabled: !viewModel.canCreateBranch
             ) {
                 Task {
@@ -118,10 +118,10 @@ public struct GitBranchesSheetView: View {
                 accessibilityLabel: "Worktree branch name"
             )
 
-            GoatPrimaryButton(
+            GitSheetActionButton(
                 "Create worktree",
                 systemImage: "square.split.2x1",
-                isFullWidth: true,
+                tone: .primary,
                 isDisabled: !viewModel.canSubmitWorktree
             ) {
                 Task {
@@ -162,10 +162,10 @@ public struct GitBranchesSheetView: View {
             }
 
             if viewModel.nextCursor != nil {
-                GoatSecondaryButton(
+                GitSheetActionButton(
                     "Load more",
                     systemImage: "arrow.down.circle",
-                    isFullWidth: true,
+                    tone: .secondary,
                     isDisabled: viewModel.isFetchingNextPage
                 ) {
                     Task { await viewModel.loadMore() }
@@ -230,7 +230,7 @@ public struct GitBranchesSheetView: View {
         accessibilityLabel: String
     ) -> some View {
         TextField(placeholder, text: text)
-            .font(.body)
+            .font(.system(size: 16, weight: .regular))
             .foregroundStyle(palette.foreground.color)
             .autocorrectionDisabled(true)
             #if os(iOS)
@@ -238,8 +238,8 @@ public struct GitBranchesSheetView: View {
             #endif
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
-            .frame(minHeight: GoatTokens.Layout.minTouchTarget)
-            .background(palette.sheet.color)
+            .frame(minHeight: 46)
+            .background(palette.card.color)
             .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)

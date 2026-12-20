@@ -137,6 +137,17 @@ public final class ThreadReviewViewModel {
         if case .files(_, _, let additions, let deletions, _) = visibleParsedDiff {
             parts.append("+\(ThreadGitActionsLogic.formatDiffCount(additions))")
             parts.append("-\(ThreadGitActionsLogic.formatDiffCount(deletions))")
+        } else if let sectionFiles = selectedSection?.files {
+            let visibleStats = hideTestFiles
+                ? sectionFiles.filter { !ReviewChangedFileClassifier.isTestFile($0.path) }
+                : sectionFiles
+            let additions = visibleStats.reduce(0) { $0 + $1.additions }
+            let deletions = visibleStats.reduce(0) { $0 + $1.deletions }
+            parts.append("+\(ThreadGitActionsLogic.formatDiffCount(additions))")
+            parts.append("-\(ThreadGitActionsLogic.formatDiffCount(deletions))")
+        } else if selectedSection?.kind == .workingTree, case .empty = visibleParsedDiff {
+            parts.append("+0")
+            parts.append("-0")
         }
         if pendingReviewCommentCount > 0 {
             let suffix = pendingReviewCommentCount == 1 ? "" : "s"
