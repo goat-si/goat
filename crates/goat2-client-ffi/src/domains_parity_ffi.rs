@@ -9,6 +9,7 @@ mod git_write;
 mod live_view;
 mod live_view_input;
 mod live_view_types;
+pub mod live_voice;
 mod media_studio;
 mod media_studio_types;
 mod memory;

@@ -8,6 +8,7 @@ pub mod diff_read;
 pub mod files;
 pub mod git_write;
 pub mod live_view;
+pub mod live_voice;
 pub mod media_studio;
 pub mod memory;
 pub mod notes;
