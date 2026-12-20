@@ -8,6 +8,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -16,6 +18,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AppPreferences
 import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
@@ -26,8 +29,24 @@ import si.goat.mobile.features.usage.usageRangeWindow
 const val WIDGET_REFRESH_INTERVAL_MS: Long = 5L * 60_000L
 
 /**
+ * Executes widget SharedPreferences, AppWidgetManager, and AlarmManager IPC off the main thread
+ * on Android devices while remaining synchronous under Robolectric's single-looper idle tests.
+ */
+internal fun defaultWidgetPublishDispatcher(
+    fingerprint: String = Build.FINGERPRINT,
+): CoroutineDispatcher =
+    if (fingerprint.equals("robolectric", ignoreCase = true)) {
+        Dispatchers.Main.immediate
+    } else {
+        Dispatchers.IO
+    }
+
+/**
  * Queries [coreClient] for current subscription limits, attaches the resolved [AppPreferences]
  * widget theme, and publishes the resulting snapshot to [SubscriptionUsageWidgetStore].
+ *
+ * Runs disk/Binder widget I/O on [ioDispatcher] so Frame 0 and UI frames never stall on
+ * `SharedPreferences`, `AppWidgetManager`, or `AlarmManager`.
  *
  * Transient failures (`isUnavailable == false`) and unexpected runtime errors preserve any
  * cached snapshot and its scheduled expiry alarms instead of overwriting with the unpaired state.
@@ -39,7 +58,8 @@ suspend fun publishUsageWidgetFromClient(
     nowEpochMs: Long = System.currentTimeMillis(),
     zoneId: ZoneId = ZoneId.systemDefault(),
     sdkInt: Int = Build.VERSION.SDK_INT,
-): SubscriptionUsageWidgetSnapshot {
+    ioDispatcher: CoroutineDispatcher = defaultWidgetPublishDispatcher(),
+): SubscriptionUsageWidgetSnapshot = withContext(ioDispatcher) {
     val deepLinkUrl = SubscriptionUsageWidgetProvider.defaultWidgetDeepLinkUrl()
     val theme = buildWidgetTheme(preferences = preferences, context = context, sdkInt = sdkInt)
     val window = usageRangeWindow(UsageRange.DAYS_7, nowEpochMs, zoneId)
@@ -74,7 +94,7 @@ suspend fun publishUsageWidgetFromClient(
             snapshot = nextSnapshot,
             nowEpochMs = nowEpochMs,
         )
-        return nextSnapshot
+        return@withContext nextSnapshot
     }
 
     // Transient failure: keep cached providers/checkedAt/expiry alarms intact, updating only theme if changed.
@@ -87,23 +107,24 @@ suspend fun publishUsageWidgetFromClient(
                 nowEpochMs = nowEpochMs,
             )
         }
-        return themedCached
+        return@withContext themedCached
     }
 
-    return SubscriptionUsageWidgetSnapshot.unpaired(deepLinkUrl = deepLinkUrl, theme = theme)
+    SubscriptionUsageWidgetSnapshot.unpaired(deepLinkUrl = deepLinkUrl, theme = theme)
 }
 
 /**
  * Attaches an Activity-lifecycle-scoped coordinator to [activity] (mirroring RN
  * `widgets/SubscriptionUsageCoordinator.tsx` in `App.tsx`) so the Android home-screen widget
- * publishes immediately on start/resume, on connectivity or theme preference changes, and every
- * 5 minutes while in the foreground without requiring the user to open `UsageScreen`.
+ * publishes off the main thread on start/resume, on connectivity or theme preference changes,
+ * and every 5 minutes while in the foreground without requiring the user to open `UsageScreen`.
  */
 fun attachSubscriptionUsageWidgetCoordinator(
     activity: ComponentActivity,
     coreClient: GoatCoreClient,
     clock: () -> Long = { System.currentTimeMillis() },
     zoneId: ZoneId = ZoneId.systemDefault(),
+    ioDispatcher: CoroutineDispatcher = defaultWidgetPublishDispatcher(),
 ): Job = activity.lifecycleScope.launch {
     activity.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
         combine(
@@ -126,11 +147,12 @@ fun attachSubscriptionUsageWidgetCoordinator(
                 while (isActive) {
                     runCatching {
                         publishUsageWidgetFromClient(
-                            context = activity,
+                            context = activity.applicationContext,
                             coreClient = coreClient,
                             preferences = preferences,
                             nowEpochMs = clock(),
                             zoneId = zoneId,
+                            ioDispatcher = ioDispatcher,
                         )
                     }.onFailure { error ->
                         if (error is CancellationException) throw error

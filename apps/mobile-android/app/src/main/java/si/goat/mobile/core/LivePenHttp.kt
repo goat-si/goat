@@ -67,26 +67,48 @@ internal class LivePenHttp(
         return result.optInt("status", 0) to result.optString("body")
     }
 
-    suspend fun fetchBytes(
-        id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
-    ): Pair<ByteArray, String> = withContext(ioDispatcher) {
+    /**
+     * Streams a host media asset directly into [sinkFile] via Pen HTTP `fetchToSink` without
+     * creating an intermediate temp file or allocating a full-file `ByteArray` on JVM heap.
+     */
+    suspend fun fetchToFile(
+        id: String,
+        path: String,
+        sinkFile: File,
+        maxBytes: Long = MAX_MEDIA_BYTES,
+    ): String = withContext(ioDispatcher) {
         require(isValidMediaPath(path)) { "Invalid host asset path." }
-        val file = File.createTempFile("pen-media-", ".bin")
         try {
             val response = request(id, path, null) {
                 put("method", "GET")
-                put("sinkPath", file.absolutePath)
+                put("sinkPath", sinkFile.absolutePath)
                 put("maxBytes", maxBytes)
             }
             val status = response.optInt("status", 0)
             val bytesWritten = response.optLong("bytesWritten", -1L)
             check(
                 status in 200..299 &&
-                    file.exists() &&
-                    file.length() in 0L..maxBytes &&
-                    (bytesWritten < 0L || file.length() == bytesWritten),
+                    sinkFile.exists() &&
+                    sinkFile.length() in 0L..maxBytes &&
+                    (bytesWritten < 0L || sinkFile.length() == bytesWritten),
             ) { "HTTP $status reading $path" }
-            val mime = response.optString("contentType").ifBlank { "application/octet-stream" }
+            val headers = response.optJSONObject("headers")
+            headers?.string("content-type")
+                ?: headers?.string("Content-Type")
+                ?: response.optString("contentType").ifBlank { "application/octet-stream" }
+        } catch (t: Throwable) {
+            sinkFile.delete()
+            throw t
+        }
+    }
+
+    suspend fun fetchBytes(
+        id: String, path: String, maxBytes: Long = MAX_MEDIA_BYTES,
+    ): Pair<ByteArray, String> = withContext(ioDispatcher) {
+        require(isValidMediaPath(path)) { "Invalid host asset path." }
+        val file = File.createTempFile("pen-media-", ".bin")
+        try {
+            val mime = fetchToFile(id, path, file, maxBytes)
             file.readBytes() to mime
         } finally {
             file.delete()
@@ -110,10 +132,40 @@ internal class LivePenHttp(
         id: String,
         path: String,
         maxBytes: Long = MAX_ASSET_BYTES,
-    ): Pair<ByteArray, String?> = withContext(Dispatchers.IO) {
+    ): Pair<ByteArray, String?> = withContext(ioDispatcher) {
         val cleanPath = path.trim()
         require(isAllowedAssetPath(cleanPath)) { "Invalid asset path." }
         fetchAssetInternal(id, cleanPath, maxBytes)
+    }
+
+    /** Downloads a host-minted asset directly into [sinkFile] with zero temp-file double I/O. */
+    suspend fun fetchAssetToFile(
+        id: String,
+        path: String,
+        sinkFile: File,
+        maxBytes: Long = MAX_ASSET_BYTES,
+    ): String? = withContext(ioDispatcher) {
+        val cleanPath = path.trim()
+        require(isAllowedAssetPath(cleanPath)) { "Invalid asset path." }
+        try {
+            val response = request(id, cleanPath, null) {
+                put("method", "GET")
+                put("sinkPath", sinkFile.absolutePath)
+                put("maxBytes", maxBytes)
+            }
+            val status = response.optInt("status")
+            val written = response.optLong("bytesWritten", -1L)
+            check(status == 200 && sinkFile.length() in 1L..maxBytes && (written < 0L || sinkFile.length() == written)) {
+                "Could not download asset (status $status)."
+            }
+            val headers = response.optJSONObject("headers")
+            headers?.string("content-type")
+                ?: headers?.string("Content-Type")
+                ?: response.string("contentType")
+        } catch (t: Throwable) {
+            sinkFile.delete()
+            throw t
+        }
     }
 
     private suspend fun fetchAssetInternal(

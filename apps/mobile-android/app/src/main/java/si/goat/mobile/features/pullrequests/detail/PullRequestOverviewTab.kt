@@ -14,7 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import si.goat.mobile.features.pullrequests.files.PullRequestFilesStateHolder
 import si.goat.mobile.features.pullrequests.files.pullRequestFilesSectionItems
 import androidx.compose.material3.HorizontalDivider
@@ -97,7 +97,7 @@ internal fun OverviewTabContent(
     val shownReactions = remember(state.activity?.reactions, state.pendingReactions) {
         PullRequestReactionsLogic.applyPending(state.activity?.reactions.orEmpty(), state.pendingReactions)
     }
-    val filesState = filesSection?.uiState?.collectAsState()?.value
+    val filesState = filesSection?.uiState?.collectAsStateWithLifecycle()?.value
     // The toolbar's Changed files button scrolls here (RN jumpToFiles, PullRequestRouteScreen.tsx:317-331).
     val filesHeaderIndex = if (state.stack != null) 5 else 4
     LaunchedEffect(filesJumpPending, filesState != null) {

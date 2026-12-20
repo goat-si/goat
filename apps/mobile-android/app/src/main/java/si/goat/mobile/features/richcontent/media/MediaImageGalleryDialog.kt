@@ -35,13 +35,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
+import si.goat.mobile.core.DirectDiskRichMediaHost
+import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.HostMediaPayload
+import si.goat.mobile.features.media.CachedDecodedMedia
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.decodeBoundedAndroidBitmapFromFile
 import si.goat.mobile.features.mediaviewer.ImageLightboxView
 import si.goat.mobile.features.mediaviewer.LightboxImageItem
 import si.goat.mobile.features.mediaviewer.LightboxImageSource
@@ -54,6 +61,8 @@ internal data class GalleryEntry(
     val mimeType: String,
     val fallbackName: String,
     val reference: MediaReference? = null,
+    val cacheKey: String? = null,
+    val directDiskFetch: (suspend (File) -> HostCallResult<Pair<String, String>>)? = null,
     val load: suspend () -> HostCallResult<HostMediaPayload>,
 )
 
@@ -61,10 +70,45 @@ internal sealed interface DecodedMedia {
     data class Raster(
         val bitmap: Bitmap,
         val imageBitmap: ImageBitmap,
-        val bytes: ByteArray,
         val name: String,
         val mimeType: String,
-    ) : DecodedMedia
+        val diskFile: File? = null,
+        private val ephemeralBytes: ByteArray? = null,
+    ) : DecodedMedia {
+        /** Compatibility constructor for callers/tests supplying raw bytes explicitly. */
+        constructor(
+            bitmap: Bitmap,
+            imageBitmap: ImageBitmap,
+            bytes: ByteArray,
+            name: String,
+            mimeType: String,
+        ) : this(
+            bitmap = bitmap,
+            imageBitmap = imageBitmap,
+            name = name,
+            mimeType = mimeType,
+            diskFile = null,
+            ephemeralBytes = bytes,
+        )
+
+        /**
+         * Lazily reads bytes from the L2 disk cache file or encodes [bitmap] on demand; normal
+         * display and L1 cache entries never retain raw `ByteArray` payloads in RAM.
+         */
+        val bytes: ByteArray
+            get() {
+                ephemeralBytes?.let { return it }
+                diskFile?.takeIf { it.isFile && it.length() > 0L }?.let { file ->
+                    runCatching { file.readBytes() }.getOrNull()?.let { return it }
+                }
+                return encodeBitmapPng(bitmap)
+            }
+
+        fun hasRetainedRawBytes(): Boolean = ephemeralBytes != null
+
+        fun withMaterializedBytes(): Raster =
+            if (ephemeralBytes != null) this else copy(ephemeralBytes = bytes)
+    }
 
     data class Svg(
         val xml: String,
@@ -74,6 +118,205 @@ internal sealed interface DecodedMedia {
     ) : DecodedMedia
 
     data class Failed(val message: String?) : DecodedMedia
+}
+
+private fun encodeBitmapPng(bitmap: Bitmap): ByteArray {
+    if (bitmap.isRecycled) return ByteArray(0)
+    val out = ByteArrayOutputStream()
+    bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    return out.toByteArray()
+}
+
+internal fun richMediaHostScopeTag(host: GoatRichContentHost): String =
+    if (host is DirectDiskRichMediaHost) "live" else "host@${System.identityHashCode(host)}"
+
+internal fun lookupUnifiedDecodedMedia(cacheKey: String): DecodedMedia? =
+    when (val hit = UnifiedMediaCache.getMemory(cacheKey)) {
+        is CachedDecodedMedia.Raster -> {
+            val bmp = hit.bitmap ?: return null
+            DecodedMedia.Raster(
+                bitmap = bmp,
+                imageBitmap = hit.imageBitmap,
+                name = hit.name,
+                mimeType = hit.mimeType,
+                diskFile = hit.diskFile,
+            )
+        }
+        is CachedDecodedMedia.Svg -> DecodedMedia.Svg(
+            xml = hit.xml,
+            bytes = hit.xml.toByteArray(Charsets.UTF_8),
+            name = hit.name,
+            mimeType = hit.mimeType,
+        )
+        null -> null
+    }
+
+private fun storeUnifiedDecodedMedia(cacheKey: String, media: DecodedMedia, diskFile: File?) {
+    when (media) {
+        is DecodedMedia.Raster -> {
+            UnifiedMediaCache.putMemory(
+                cacheKey,
+                CachedDecodedMedia.Raster(
+                    bitmap = media.bitmap,
+                    imageBitmap = media.imageBitmap,
+                    byteCount = si.goat.mobile.features.media.safeBitmapByteCount(media.bitmap),
+                    name = media.name,
+                    mimeType = media.mimeType,
+                    diskFile = diskFile ?: media.diskFile,
+                ),
+            )
+        }
+        is DecodedMedia.Svg -> {
+            UnifiedMediaCache.putMemory(
+                cacheKey,
+                CachedDecodedMedia.Svg(
+                    xml = media.xml,
+                    byteCount = (media.xml.length * 2).coerceAtLeast(1),
+                    name = media.name,
+                    mimeType = media.mimeType,
+                    diskFile = diskFile,
+                ),
+            )
+        }
+        is DecodedMedia.Failed -> Unit
+    }
+}
+
+private fun decodeFromDiskFile(
+    file: File,
+    fallbackName: String,
+    fallbackMimeType: String,
+): DecodedMedia {
+    val head = runCatching {
+        file.inputStream().use { stream ->
+            val buf = ByteArray(512)
+            val n = stream.read(buf)
+            if (n > 0) buf.copyOf(n) else ByteArray(0)
+        }
+    }.getOrDefault(ByteArray(0))
+    if (isSvgPayload(fallbackName, fallbackMimeType, head)) {
+        val raw = runCatching { file.readBytes() }.getOrNull() ?: return DecodedMedia.Failed(null)
+        val xml = decodeSvgXml(raw) ?: return DecodedMedia.Failed(null)
+        return DecodedMedia.Svg(xml = xml, bytes = raw, name = fallbackName, mimeType = "image/svg+xml")
+    }
+    val bitmap = decodeBoundedAndroidBitmapFromFile(file) ?: return DecodedMedia.Failed(null)
+    return DecodedMedia.Raster(
+        bitmap = bitmap,
+        imageBitmap = bitmap.asImageBitmap(),
+        name = fallbackName,
+        mimeType = fallbackMimeType.ifBlank { "image/png" },
+        diskFile = file,
+    )
+}
+
+internal suspend fun loadAndDecodeCachedMedia(
+    cacheKey: String,
+    fallbackName: String,
+    fallbackMimeType: String,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    bypassCache: Boolean = false,
+    directDiskFetch: (suspend (File) -> HostCallResult<Pair<String, String>>)? = null,
+    load: suspend () -> HostCallResult<HostMediaPayload>,
+): DecodedMedia {
+    if (!bypassCache) {
+        lookupUnifiedDecodedMedia(cacheKey)?.let { return it }
+    }
+    return UnifiedMediaCache.withSingleFlight(cacheKey) {
+        if (!bypassCache) {
+            lookupUnifiedDecodedMedia(cacheKey)?.let { return@withSingleFlight it }
+            val diskHit = withContext(dispatcher) { UnifiedMediaCache.getDisk(cacheKey) }
+            if (diskHit != null) {
+                val decoded = withContext(dispatcher) {
+                    decodeFromDiskFile(
+                        file = diskHit.file,
+                        fallbackName = diskHit.name.ifBlank { fallbackName },
+                        fallbackMimeType = diskHit.mimeType.ifBlank { fallbackMimeType },
+                    )
+                }
+                if (decoded !is DecodedMedia.Failed) {
+                    storeUnifiedDecodedMedia(cacheKey, decoded, diskHit.file)
+                    return@withSingleFlight decoded
+                }
+            }
+        }
+        if (directDiskFetch != null) {
+            val staging = withContext(dispatcher) { UnifiedMediaCache.prepareDiskStagingFile(cacheKey) }
+            when (val res = withContext(dispatcher) { directDiskFetch(staging) }) {
+                is HostCallResult.Failure -> {
+                    withContext(dispatcher) { staging.delete() }
+                    return@withSingleFlight DecodedMedia.Failed(res.error.displayMessage)
+                }
+                is HostCallResult.Success -> {
+                    val (fetchedName, fetchedMime) = res.value
+                    val resolvedName = fetchedName.ifBlank { fallbackName }
+                    val resolvedMime = fetchedMime.ifBlank { fallbackMimeType }
+                    val committed = withContext(dispatcher) {
+                        UnifiedMediaCache.commitDiskStagingFile(cacheKey, staging, mimeType = resolvedMime, name = resolvedName)
+                    }
+                    if (committed != null) {
+                        val decoded = withContext(dispatcher) {
+                            decodeFromDiskFile(committed, resolvedName, resolvedMime)
+                        }
+                        if (decoded !is DecodedMedia.Failed) {
+                            storeUnifiedDecodedMedia(cacheKey, decoded, committed)
+                        }
+                        return@withSingleFlight decoded
+                    }
+                    withContext(dispatcher) { staging.delete() }
+                }
+            }
+        }
+        val result = withContext(dispatcher) { load() }
+        when (result) {
+            is HostCallResult.Failure -> DecodedMedia.Failed(result.error.displayMessage)
+            is HostCallResult.Success -> {
+                val payload = result.value
+                val resolvedName = payload.name.ifBlank { fallbackName }
+                val resolvedMime = payload.mimeType.ifBlank { fallbackMimeType }
+                val diskFile = withContext(dispatcher) {
+                    UnifiedMediaCache.putDiskBytes(cacheKey, payload.bytes, mimeType = resolvedMime, name = resolvedName)
+                }
+                val decoded = decodePayloadToMedia(payload.bytes, resolvedName, resolvedMime, diskFile, dispatcher)
+                if (decoded !is DecodedMedia.Failed) {
+                    storeUnifiedDecodedMedia(cacheKey, decoded, diskFile)
+                }
+                decoded
+            }
+        }
+    }
+}
+
+private suspend fun decodePayloadToMedia(
+    bytes: ByteArray,
+    resolvedName: String,
+    resolvedMime: String,
+    diskFile: File?,
+    dispatcher: CoroutineDispatcher,
+): DecodedMedia = if (isSvgPayload(resolvedName, resolvedMime, bytes)) {
+    val xml = decodeSvgXml(bytes)
+    if (xml != null) {
+        DecodedMedia.Svg(
+            xml = xml,
+            bytes = bytes,
+            name = resolvedName,
+            mimeType = "image/svg+xml",
+        )
+    } else {
+        DecodedMedia.Failed(null)
+    }
+} else {
+    val bitmap = decodeBoundedBitmap(bytes, dispatcher = dispatcher)
+    if (bitmap != null) {
+        DecodedMedia.Raster(
+            bitmap = bitmap,
+            imageBitmap = bitmap.asImageBitmap(),
+            name = resolvedName,
+            mimeType = resolvedMime.ifBlank { "image/png" },
+            diskFile = diskFile,
+        )
+    } else {
+        DecodedMedia.Failed(null)
+    }
 }
 
 internal suspend fun loadAndDecodeMedia(
@@ -89,32 +332,7 @@ internal suspend fun loadAndDecodeMedia(
             val payload = result.value
             val resolvedName = payload.name.ifBlank { fallbackName }
             val resolvedMime = payload.mimeType.ifBlank { fallbackMimeType }
-            if (isSvgPayload(resolvedName, resolvedMime, payload.bytes)) {
-                val xml = decodeSvgXml(payload.bytes)
-                if (xml != null) {
-                    DecodedMedia.Svg(
-                        xml = xml,
-                        bytes = payload.bytes,
-                        name = resolvedName,
-                        mimeType = "image/svg+xml",
-                    )
-                } else {
-                    DecodedMedia.Failed(null)
-                }
-            } else {
-                val bitmap = decodeBoundedBitmap(payload.bytes, dispatcher = dispatcher)
-                if (bitmap != null) {
-                    DecodedMedia.Raster(
-                        bitmap = bitmap,
-                        imageBitmap = bitmap.asImageBitmap(),
-                        bytes = payload.bytes,
-                        name = resolvedName,
-                        mimeType = resolvedMime.ifBlank { "image/png" },
-                    )
-                } else {
-                    DecodedMedia.Failed(null)
-                }
-            }
+            decodePayloadToMedia(payload.bytes, resolvedName, resolvedMime, diskFile = null, dispatcher = dispatcher)
         }
     }
 }
@@ -161,12 +379,25 @@ internal fun MediaImageGalleryDialog(
             val existing = decodedMap[entry.id]
             if (existing == null || existing is DecodedMedia.Failed) {
                 launch {
-                    decodedMap[entry.id] = loadAndDecodeMedia(
-                        fallbackName = entry.fallbackName,
-                        fallbackMimeType = entry.mimeType,
-                        dispatcher = decodeDispatcher,
-                        load = entry.load,
-                    )
+                    val key = entry.cacheKey
+                    decodedMap[entry.id] = if (key != null) {
+                        loadAndDecodeCachedMedia(
+                            cacheKey = key,
+                            fallbackName = entry.fallbackName,
+                            fallbackMimeType = entry.mimeType,
+                            dispatcher = decodeDispatcher,
+                            bypassCache = retryTick > 0,
+                            directDiskFetch = entry.directDiskFetch,
+                            load = entry.load,
+                        )
+                    } else {
+                        loadAndDecodeMedia(
+                            fallbackName = entry.fallbackName,
+                            fallbackMimeType = entry.mimeType,
+                            dispatcher = decodeDispatcher,
+                            load = entry.load,
+                        )
+                    }
                 }
             }
         }
@@ -252,15 +483,34 @@ internal fun MediaImageGalleryDialog(
                                                 reference = entry.reference,
                                                 resolveMedia = {
                                                     val current = decodedMap[entry.id]
-                                                    if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
+                                                    val ready = if (current is DecodedMedia.Raster || current is DecodedMedia.Svg) {
                                                         current
                                                     } else {
-                                                        loadAndDecodeMedia(
-                                                            fallbackName = entry.fallbackName,
-                                                            fallbackMimeType = entry.mimeType,
-                                                            dispatcher = decodeDispatcher,
-                                                            load = entry.load,
-                                                        ).also { decodedMap[entry.id] = it }
+                                                        val key = entry.cacheKey
+                                                        val loaded = if (key != null) {
+                                                            loadAndDecodeCachedMedia(
+                                                                cacheKey = key,
+                                                                fallbackName = entry.fallbackName,
+                                                                fallbackMimeType = entry.mimeType,
+                                                                dispatcher = decodeDispatcher,
+                                                                directDiskFetch = entry.directDiskFetch,
+                                                                load = entry.load,
+                                                            )
+                                                        } else {
+                                                            loadAndDecodeMedia(
+                                                                fallbackName = entry.fallbackName,
+                                                                fallbackMimeType = entry.mimeType,
+                                                                dispatcher = decodeDispatcher,
+                                                                load = entry.load,
+                                                            )
+                                                        }
+                                                        decodedMap[entry.id] = loaded
+                                                        loaded
+                                                    }
+                                                    if (ready is DecodedMedia.Raster) {
+                                                        withContext(decodeDispatcher) { ready.withMaterializedBytes() }
+                                                    } else {
+                                                        ready
                                                     }
                                                 },
                                                 io = decodeDispatcher,

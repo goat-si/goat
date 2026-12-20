@@ -6,6 +6,13 @@ import android.content.res.Configuration
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import si.goat.mobile.features.mcpapp.McpAppInlineHeightCache
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.richcontent.code.SyntaxHighlighter
+import si.goat.mobile.features.richcontent.livehtml.clearWidgetWebViewMemoryWarning
+import si.goat.mobile.features.richcontent.livehtml.evictWidgetWebViewsOnMemoryWarning
+import si.goat.mobile.features.richcontent.mermaid.MermaidRenderCache
+import si.goat.mobile.ui.features.thread.ThreadMarkdownBlockCache
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 
@@ -67,6 +74,58 @@ interface GoatMemoryTrimParticipant {
      * trim Rust `ConversationCache` / streaming buffers.
      */
     fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel)
+}
+
+/**
+ * Built-in JVM cache and WebView memory-trim participant wired to [GoatAndroidLifecycleDriver].
+ *
+ * - On `TRIM_MEMORY_UI_HIDDEN`: evicts pooled live-visual WebViews via
+ *   [evictWidgetWebViewsOnMemoryWarning] and clears [MermaidRenderCache] + [UnifiedMediaCache] L1 memory.
+ * - On `onTrimMemory(>= TRIM_MEMORY_RUNNING_LOW)` and `onLowMemory()`: evicts WebViews and clears
+ *   [MermaidRenderCache], [UnifiedMediaCache] L1 memory, [ThreadMarkdownBlockCache], and
+ *   [SyntaxHighlighter], plus [McpAppInlineHeightCache] on
+ *   [MemoryPressureLevel.MODERATE] and [MemoryPressureLevel.CRITICAL].
+ * - On foreground return (`ON_START` / `ON_RESUME`): clears the WebView memory-warning cap via
+ *   [clearWidgetWebViewMemoryWarning] so normal live-visual capacity recovers cleanly.
+ */
+class GoatJvmCacheMemoryTrimParticipant(
+    private val onEvictWidgetWebViews: () -> Int = ::evictWidgetWebViewsOnMemoryWarning,
+    private val onClearWidgetWebViewWarning: () -> Int = ::clearWidgetWebViewMemoryWarning,
+    private val onClearMermaidCache: () -> Unit = MermaidRenderCache::clear,
+    private val onClearMarkdownCache: () -> Unit = ThreadMarkdownBlockCache::clearForTests,
+    private val onClearMcpHeightCache: () -> Unit = McpAppInlineHeightCache::clear,
+    private val onClearMediaMemoryCache: () -> Unit = UnifiedMediaCache::clearMemory,
+    private val onClearSyntaxHighlightCache: () -> Unit = SyntaxHighlighter::clearCache,
+) : GoatMemoryTrimParticipant, GoatLifecycleParticipant {
+
+    override fun onUiHidden() {
+        onEvictWidgetWebViews()
+        onClearMermaidCache()
+        onClearMediaMemoryCache()
+    }
+
+    override fun onTrimMemory(androidLevel: Int, severity: MemoryPressureLevel) {
+        onEvictWidgetWebViews()
+        onClearMermaidCache()
+        onClearMediaMemoryCache()
+        onClearMarkdownCache()
+        onClearSyntaxHighlightCache()
+        if (severity == MemoryPressureLevel.MODERATE || severity == MemoryPressureLevel.CRITICAL) {
+            onClearMcpHeightCache()
+        }
+    }
+
+    override fun willResignActive() = Unit
+
+    override fun didEnterBackground() = Unit
+
+    override fun willEnterForeground() {
+        onClearWidgetWebViewWarning()
+    }
+
+    override fun didBecomeActive() {
+        onClearWidgetWebViewWarning()
+    }
 }
 
 /**
@@ -276,9 +335,20 @@ class GoatAndroidLifecycleDriver(
         memoryParticipants.any { it.participant === participant && it.token == token }
     }
 
+    private val hasNativeSuspensionClass: Boolean by lazy {
+        runCatching {
+            Class.forName(
+                NATIVE_SUSPENSION_CLASS,
+                false,
+                GoatAndroidLifecycleDriver::class.java.classLoader,
+            )
+        }.isSuccess
+    }
+
     private val sharedNativeSuspension: Any? by lazy {
+        if (!hasNativeSuspensionClass) return@lazy null
         val clazz = runCatching {
-            Class.forName("si.goat.mobile.platform.NativeSuspension")
+            Class.forName(NATIVE_SUSPENSION_CLASS)
         }.getOrNull() ?: return@lazy null
         val companion = runCatching { clazz.getField("Companion").get(null) }.getOrNull() ?: return@lazy null
         runCatching { companion.javaClass.getMethod("getShared").invoke(companion) }.getOrNull()
@@ -293,9 +363,10 @@ class GoatAndroidLifecycleDriver(
             state = nextState(state)
             lifecycleParticipants.toList()
         }
-        val shared = sharedNativeSuspension
-        if (snapshot.isEmpty() && shared == null) return
+        val nativePresent = hasNativeSuspensionClass
+        if (snapshot.isEmpty() && !nativePresent) return
         executor.execute {
+            val shared = if (nativePresent) sharedNativeSuspension else null
             if (shared != null) {
                 guarded("nativeSuspension.$what") {
                     runCatching { shared.javaClass.getMethod(what).invoke(shared) }
@@ -319,6 +390,8 @@ class GoatAndroidLifecycleDriver(
         }
 
     companion object {
+        private const val NATIVE_SUSPENSION_CLASS = "si.goat.mobile.platform.NativeSuspension"
+
         /**
          * Classifies Android `ComponentCallbacks2` trim levels into [MemoryPressureLevel], or
          * `null` for non-pressure hints (`TRIM_MEMORY_UI_HIDDEN` or `< TRIM_MEMORY_RUNNING_LOW`).

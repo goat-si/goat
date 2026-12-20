@@ -2,8 +2,11 @@ package si.goat.mobile.ui.features.bots
 
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -11,10 +14,16 @@ import androidx.compose.ui.semantics.semantics
 import si.goat.mobile.R
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import si.goat.mobile.core.GoatBotRosterClient
+import si.goat.mobile.features.media.CachedDecodedMedia
+import si.goat.mobile.features.media.UnifiedMediaCache
+import si.goat.mobile.features.media.botAvatarBitmapCacheKey
+import si.goat.mobile.features.media.decodeBoundedMediaBitmap
+import si.goat.mobile.features.media.defaultMediaIoDispatcher
+import si.goat.mobile.features.media.safeBitmapByteCount
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -41,14 +50,54 @@ import si.goat.mobile.ui.theme.GoatTheme
 @Composable
 internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, working: Boolean,
     client: GoatBotRosterClient? = null, environmentId: String? = null) {
-    val loaded by produceState<Result<android.graphics.Bitmap>?>(null, client, environmentId, bot.avatarImageUrl) {
-        value = null
+    val context = LocalContext.current
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceIn(64, 256) }
+    val avatarCacheKey = remember(client, environmentId, bot.avatarImageUrl, targetPx) {
         val url = bot.avatarImageUrl
         if (client != null && environmentId != null && url != null) {
-            value = withContext(Dispatchers.IO) {
+            UnifiedMediaCache.initCacheDir(context.applicationContext.cacheDir)
+            "${System.identityHashCode(client)}:${botAvatarBitmapCacheKey(environmentId, url, targetPx)}"
+        } else {
+            null
+        }
+    }
+    val cachedOnMount = remember(avatarCacheKey) {
+        (avatarCacheKey?.let { UnifiedMediaCache.getMemory(it) } as? CachedDecodedMedia.Raster)?.imageBitmap
+    }
+    val loaded by produceState<Result<ImageBitmap>?>(
+        initialValue = cachedOnMount?.let { Result.success(it) },
+        key1 = avatarCacheKey,
+        key2 = targetPx,
+    ) {
+        if (cachedOnMount != null) {
+            value = Result.success(cachedOnMount)
+            return@produceState
+        }
+        value = null
+        val url = bot.avatarImageUrl
+        val key = avatarCacheKey
+        if (client != null && environmentId != null && url != null && key != null) {
+            value = withContext(defaultMediaIoDispatcher()) {
                 try {
                     val bytes = client.botAvatarImage(environmentId, url)
-                    Result.success(requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)))
+                    val decoded = decodeBoundedMediaBitmap(bytes, targetWidthPx = targetPx)
+                        ?: BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { bmp ->
+                            si.goat.mobile.features.media.CachedMediaBitmap(
+                                image = bmp.asImageBitmap(),
+                                byteCount = safeBitmapByteCount(bmp),
+                            )
+                        }
+                    val img = requireNotNull(decoded)
+                    UnifiedMediaCache.putMemory(
+                        key,
+                        CachedDecodedMedia.Raster(
+                            bitmap = null,
+                            imageBitmap = img.image,
+                            byteCount = img.byteCount,
+                            mimeType = "image/png",
+                        ),
+                    )
+                    Result.success(img.image)
                 } catch (cancelled: CancellationException) { throw cancelled }
                 catch (error: Exception) { Result.failure(error) }
             }
@@ -65,7 +114,7 @@ internal fun BotRosterAvatar(bot: BotRosterEntry, size: Dp, needsYou: Boolean, w
     }
     if (photo != null) {
         Box(Modifier.size(size), contentAlignment = Alignment.Center) {
-            Image(bitmap = requireNotNull(photo).asImageBitmap(), contentDescription = null,
+            Image(bitmap = photo, contentDescription = null,
                 modifier = Modifier.size(size).clip(when (bot.avatarCrop) { "square" -> RoundedCornerShape(maxOf(2.dp, size * .08f)); "rounded" -> RoundedCornerShape(maxOf(4.dp, size * .24f)); else -> CircleShape }).testTag("bot-avatar-image"), contentScale = ContentScale.Crop)
             if (needsYou) {
                 val dot = if (size.value >= 66) 12.dp else 10.dp

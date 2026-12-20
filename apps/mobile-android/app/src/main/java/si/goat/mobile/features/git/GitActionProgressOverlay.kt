@@ -20,7 +20,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -102,7 +102,7 @@ fun gitActionProgressOpenLabel(prUrl: String?): GitText? {
  */
 @Composable
 fun GitActionProgressOverlay(ref: GoatThreadRef, prCalls: PullRequestCoreCalls, modifier: Modifier = Modifier) {
-    val snapshot by GitActionStateStore.state.collectAsState()
+    val snapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val running = snapshot.operationLabels[ref] != null
     LaunchedEffect(running) {

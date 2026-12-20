@@ -57,8 +57,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import si.goat.mobile.R
+import si.goat.mobile.core.DirectDiskRichMediaHost
 import si.goat.mobile.core.HostCallResult
 import si.goat.mobile.core.MessageAttachmentRef
+import si.goat.mobile.features.media.attachmentMediaCacheKey
 import si.goat.mobile.features.richcontent.LocalRichContentScope
 import si.goat.mobile.features.richcontent.RichContentScope
 import si.goat.mobile.features.richcontent.RichContentSharing
@@ -158,7 +160,9 @@ fun MessageAttachmentList(
 
     val openIndex = galleryStartIndex
     if (openIndex != null && scope != null && imageAttachments.isNotEmpty()) {
-        val entries = remember(imageAttachments, scope.environmentId, scope.threadId) {
+        val entries = remember(imageAttachments, scope.host, scope.environmentId, scope.threadId) {
+            val hostTag = richMediaHostScopeTag(scope.host)
+            val directHost = scope.host as? DirectDiskRichMediaHost
             imageAttachments.map { item ->
                 GalleryEntry(
                     id = "att:${item.attachmentId}",
@@ -166,6 +170,17 @@ fun MessageAttachmentList(
                     contentDescription = item.name,
                     mimeType = item.mimeType.ifBlank { "image/png" },
                     fallbackName = item.name,
+                    cacheKey = "$hostTag:${attachmentMediaCacheKey(scope.environmentId, scope.threadId, item.attachmentId)}",
+                    directDiskFetch = directHost?.let { host ->
+                        { sink ->
+                            host.fetchThreadAttachmentToFile(
+                                scope.environmentId,
+                                scope.threadId,
+                                item.attachmentId,
+                                sink,
+                            )
+                        }
+                    },
                     load = {
                         scope.host.loadThreadAttachment(
                             scope.environmentId,

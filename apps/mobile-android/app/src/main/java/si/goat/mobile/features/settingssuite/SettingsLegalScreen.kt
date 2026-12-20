@@ -56,6 +56,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import si.goat.mobile.ui.theme.GoatTheme
 import si.goat.mobile.ui.theme.GoatTokens
 
@@ -284,15 +287,30 @@ private fun LegalIncognitoWebView(
     onOpenExternal: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
+    val webViewHolder = remember { arrayOfNulls<WebView>(1) }
     var lastLoadedKey by remember { mutableStateOf(-1) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            val current = webViewHolder[0] ?: return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> runCatching { current.onPause() }
+                Lifecycle.Event.ON_RESUME -> runCatching { current.onResume() }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
             onWebViewBound(null)
             onHistoryChanged(false)
-            activeWebView?.let { view ->
+            webViewHolder[0]?.let { view ->
                 runCatching {
+                    view.onPause()
                     view.stopLoading()
                     view.clearCache(true)
                     view.clearHistory()
@@ -300,7 +318,7 @@ private fun LegalIncognitoWebView(
                     view.destroy()
                 }
             }
-            activeWebView = null
+            webViewHolder[0] = null
         }
     }
 
@@ -357,8 +375,11 @@ private fun LegalIncognitoWebView(
                         }
                     }
                 }
-                activeWebView = this
+                webViewHolder[0] = this
                 onWebViewBound(this)
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    runCatching { onPause() }
+                }
                 lastLoadedKey = reloadKey
                 loadUrl(documentUrl)
             }

@@ -2,12 +2,16 @@ package si.goat.mobile.ui.features.bots
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import si.goat.mobile.R
@@ -34,47 +38,147 @@ import si.goat.mobile.ui.theme.GoatTheme
 
 /** RN features/workspace/BotsTabScreen.tsx:700-760 and modules/goat-bot-roster/src/layout.ts:32-58. */
 @Composable
-internal fun BotsRosterContent(sections: RosterSections, computer: String, nowMs: Long, showAll: Boolean,
-    enabled: Boolean = true, canOpenBot: Boolean = true, canOpenEntry: (BotRosterEntry) -> Boolean = { canOpenBot }, onOpen: (BotRosterEntry) -> Unit, onPin: (BotRosterEntry) -> Unit,
-    onUnpin: (BotRosterEntry) -> Unit, onToggleShowAll: () -> Unit,
-    imageClient: GoatBotRosterClient? = null, environmentId: String? = null) {
+internal fun BotsRosterContent(
+    sections: RosterSections,
+    computer: String,
+    nowMs: Long,
+    showAll: Boolean,
+    enabled: Boolean = true,
+    canOpenBot: Boolean = true,
+    canOpenEntry: (BotRosterEntry) -> Boolean = { canOpenBot },
+    onOpen: (BotRosterEntry) -> Unit,
+    onPin: (BotRosterEntry) -> Unit,
+    onUnpin: (BotRosterEntry) -> Unit,
+    onToggleShowAll: () -> Unit,
+    imageClient: GoatBotRosterClient? = null,
+    environmentId: String? = null,
+) {
+    LazyColumn(modifier = if (enabled) Modifier.fillMaxWidth() else Modifier.fillMaxWidth().clearAndSetSemantics { }) {
+        botsRosterItems(
+            sections = sections,
+            computer = computer,
+            nowMs = nowMs,
+            showAll = showAll,
+            enabled = enabled,
+            canOpenEntry = canOpenEntry,
+            onOpen = onOpen,
+            onPin = onPin,
+            onUnpin = onUnpin,
+            onToggleShowAll = onToggleShowAll,
+            imageClient = imageClient,
+            environmentId = environmentId,
+        )
+    }
+}
+
+internal fun LazyListScope.botsRosterItems(
+    sections: RosterSections,
+    computer: String,
+    nowMs: Long,
+    showAll: Boolean,
+    enabled: Boolean = true,
+    canOpenEntry: (BotRosterEntry) -> Boolean,
+    onOpen: (BotRosterEntry) -> Unit,
+    onPin: (BotRosterEntry) -> Unit,
+    onUnpin: (BotRosterEntry) -> Unit,
+    onToggleShowAll: () -> Unit,
+    imageClient: GoatBotRosterClient? = null,
+    environmentId: String? = null,
+) {
     val allCount = sections.pinned.size + sections.unpinned.size
-    Column(if (enabled) Modifier else Modifier.clearAndSetSemantics { }) {
-        sections.pinned.chunked(3).forEach { line ->
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                line.forEach { bot ->
-                    val status = localizedBotStatus(bot, computer, nowMs)
-                    val unpinLabel = stringResource(R.string.bot_roster_unpin_name, bot.name)
-                    val openLabel = if (allCount == 1) stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
-                        else if (status.needsYou) stringResource(R.string.bot_roster_open_name_needs, bot.name)
-                        else stringResource(R.string.bot_roster_open_name, bot.name)
-                    Column(Modifier.weight(1f, fill = false).widthIn(min = if (allCount == 1) 66.dp else 96.dp, max = if (allCount == 1) 280.dp else 112.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Column((if (canOpenEntry(bot)) Modifier.clickable(enabled = enabled, role = Role.Button) { onOpen(bot) } else Modifier).semantics(mergeDescendants = true) { contentDescription = openLabel }.padding(horizontal = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            val colors = GoatTheme.colors
-                            BotRosterAvatar(bot, 66.dp, status.needsYou, status.working, imageClient, environmentId)
-                            Text(bot.name, Modifier.padding(top = 10.dp), color = colors.foreground, fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-                            if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
-                        }
-                        if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }
+    val pinnedRows = sections.pinned.chunked(3)
+    val itemSemantics = if (enabled) Modifier else Modifier.clearAndSetSemantics { }
+
+    items(
+        items = pinnedRows,
+        key = { line -> "pinned-row:${line.joinToString(",") { it.id }}" },
+        contentType = { "pinned-row" },
+    ) { line ->
+        Row(
+            itemSemantics.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+        ) {
+            line.forEach { bot ->
+                val status = localizedBotStatus(bot, computer, nowMs)
+                val unpinLabel = stringResource(R.string.bot_roster_unpin_name, bot.name)
+                val openLabel = if (allCount == 1) stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
+                    else if (status.needsYou) stringResource(R.string.bot_roster_open_name_needs, bot.name)
+                    else stringResource(R.string.bot_roster_open_name, bot.name)
+                Column(
+                    Modifier.weight(1f, fill = false).widthIn(
+                        min = if (allCount == 1) 66.dp else 96.dp,
+                        max = if (allCount == 1) 280.dp else 112.dp,
+                    ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Column(
+                        (if (canOpenEntry(bot)) Modifier.clickable(enabled = enabled, role = Role.Button) { onOpen(bot) } else Modifier)
+                            .semantics(mergeDescendants = true) { contentDescription = openLabel }
+                            .padding(horizontal = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        val colors = GoatTheme.colors
+                        BotRosterAvatar(bot, 66.dp, status.needsYou, status.working, imageClient, environmentId)
+                        Text(
+                            bot.name,
+                            Modifier.padding(top = 10.dp),
+                            color = colors.foreground,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (allCount == 1) Text(status.subtitle, fontSize = 13.sp, color = colors.foregroundMuted, maxLines = 1)
                     }
+                    if (!bot.isMain) GoatRosterPin(unpinLabel, stringResource(R.string.bot_roster_unpin), enabled) { onUnpin(bot) }
                 }
             }
         }
-        if (sections.unpinned.isNotEmpty()) {
-            GoatRosterSectionHeader(stringResource(R.string.bot_roster_bots))
-            sections.visibleUnpinned.forEach { bot ->
-                val status = localizedBotStatus(bot, computer, nowMs)
-                val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
-                val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
-                GoatRosterRow(name = bot.name, subtitle = status.subtitle, openLabel = openLabel, needsYou = status.needsYou, working = status.working, enabled = enabled, canOpen = canOpenEntry(bot),
-                    avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working, imageClient, environmentId) },
-                    onOpen = { onOpen(bot) }, trailing = {
-                        GoatRosterPin(pinLabel, null, enabled && sections.canPinMore) { onPin(bot) }
-                    })
+    }
+
+    if (sections.unpinned.isNotEmpty()) {
+        item(key = "unpinned-header", contentType = "header") {
+            Box(itemSemantics) {
+                GoatRosterSectionHeader(stringResource(R.string.bot_roster_bots))
             }
-            if (sections.collapsible) TextButton(onClick = onToggleShowAll, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (showAll) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_roster_show_more, sections.hiddenCount))
+        }
+        items(
+            items = sections.visibleUnpinned,
+            key = { bot -> "bot:${bot.id}" },
+            contentType = { "bot-row" },
+        ) { bot ->
+            val status = localizedBotStatus(bot, computer, nowMs)
+            val pinLabel = stringResource(R.string.bot_roster_pin_name, bot.name)
+            val openLabel = stringResource(R.string.bot_roster_open_name_status, bot.name, status.subtitle)
+            Box(itemSemantics) {
+                GoatRosterRow(
+                    name = bot.name,
+                    subtitle = status.subtitle,
+                    openLabel = openLabel,
+                    needsYou = status.needsYou,
+                    working = status.working,
+                    enabled = enabled,
+                    canOpen = canOpenEntry(bot),
+                    avatar = { BotRosterAvatar(bot, 34.dp, status.needsYou, status.working, imageClient, environmentId) },
+                    onOpen = { onOpen(bot) },
+                    trailing = {
+                        GoatRosterPin(pinLabel, null, enabled && sections.canPinMore) { onPin(bot) }
+                    },
+                )
+            }
+        }
+        if (sections.collapsible) {
+            item(key = "show-all-toggle", contentType = "toggle") {
+                Box(itemSemantics) {
+                    TextButton(
+                        onClick = onToggleShowAll,
+                        enabled = enabled,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(if (showAll) stringResource(R.string.bot_roster_show_less) else stringResource(R.string.bot_roster_show_more, sections.hiddenCount))
+                    }
+                }
             }
         }
     }

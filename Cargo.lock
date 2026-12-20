@@ -1721,6 +1721,27 @@ name = "goat2-client-markdown"
 version = "0.0.0"
 
 [[package]]
+name = "goat2-client-rich"
+version = "0.0.0"
+dependencies = [
+ "goat2-client-markdown",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "url",
+]
+
+[[package]]
+name = "goat2-client-wire"
+version = "0.0.0"
+dependencies = [
+ "goat2-secret-redaction",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "goat2-contracts"
 version = "0.0.0"
 dependencies = [

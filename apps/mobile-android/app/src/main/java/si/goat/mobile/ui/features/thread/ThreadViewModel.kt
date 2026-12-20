@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.thread
 
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -8,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -21,8 +24,11 @@ import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.core.ThreadFeedItem
+import si.goat.mobile.core.ThreadRunBoundary
 import si.goat.mobile.core.openApprovals
 import si.goat.mobile.features.agentawareness.ComposerTriggerAction
+import si.goat.mobile.features.agentawareness.SubagentPillSegment
 import si.goat.mobile.features.composerattach.ComposerAttachText
 import si.goat.mobile.features.composerattach.providerAttachmentLimitError
 
@@ -42,23 +48,48 @@ class ThreadViewModel(
             )
         }
     },
+    private val includeLegacyPresentationRows: Boolean = true,
 ) {
     private val store: ThreadDraftStore = draftStore ?: ThreadDraftStore()
 
-    private data class SnapshotCacheState(
-        val snapshot: ThreadDetailSnapshot? = null,
-        val invalidated: Boolean = false,
-        val invalidationReason: String? = null,
+    private data class CacheInvalidation(
+        val seq: Long,
+        val reason: String,
+    )
+
+    private data class LegacyPresentationKey(
+        val items: List<ThreadFeedItem>,
+        val runBoundaries: List<ThreadRunBoundary>,
+        val isStreaming: Boolean,
+        val expandedRunFoldIds: Set<String>,
+        val expandedWorkGroupIds: Set<String>,
+        val expandedSubagentGroupIds: Set<String>,
+        val expandedToolCallIds: Set<String>,
     )
 
     /**
-     * Reactive retained snapshot cache:
-     * - Preserves the last loaded snapshot across transient disconnects/action failures so rows
-     *   are never wiped when `observeThread` briefly emits `null`.
-     * - Observed directly by [uiState] so [invalidateCachedSnapshot] immediately updates the feed
-     *   and distinguishes confirmed removal from transient disconnect.
+     * Reactive cache-invalidation signal. Retained snapshot state lives outside any observed
+     * `MutableStateFlow` so incoming snapshots never self-mutate a combined flow and double-fire.
      */
-    private val snapshotCache = MutableStateFlow(SnapshotCacheState())
+    private val invalidation = MutableStateFlow<CacheInvalidation?>(null)
+    private val invalidationSeq = AtomicLong(0L)
+
+    @Volatile
+    private var retainedSnapshot: ThreadDetailSnapshot? = null
+    @Volatile
+    private var cacheInvalidated: Boolean = false
+    private var lastProcessedInvalidationSeq: Long = 0L
+    private var cacheInvalidationReason: String? = null
+
+    private var cachedPresentationKey: LegacyPresentationKey? = null
+    private var cachedPresentationRows: List<ThreadFeedPresentationRow> = emptyList()
+    private var cachedSubagentItems: List<ThreadFeedItem>? = null
+    private var cachedSubagentPill: SubagentPillSegment? = null
+
+    internal var combineEvalCountForTests: Int = 0
+        private set
+    internal var presentationProjectionCountForTests: Int = 0
+        private set
 
     private data class EphemeralChromeState(
         val showModelPickerSheet: Boolean = false,
@@ -74,22 +105,33 @@ class ThreadViewModel(
 
     val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
 
+    private val connectionStateFlow = coreClient.workspace
+        .map { it.connectionState }
+        .distinctUntilChanged()
+
     val uiState: StateFlow<ThreadUiState> = combine(
         coreClient.observeThread(threadId),
-        snapshotCache,
-        coreClient.workspace,
+        invalidation,
+        connectionStateFlow,
         store.observe(threadId),
         chrome,
-    ) { liveSnapshot, cacheState, workspaceSnapshot, draft, chromeState ->
+    ) { liveSnapshot, invalidationEvent, connectionState, draft, chromeState ->
+        combineEvalCountForTests += 1
+        if (invalidationEvent != null && invalidationEvent.seq != lastProcessedInvalidationSeq) {
+            lastProcessedInvalidationSeq = invalidationEvent.seq
+            retainedSnapshot = null
+            cacheInvalidated = true
+            cacheInvalidationReason = invalidationEvent.reason
+        }
         val effectiveSnapshot = when {
             liveSnapshot != null -> {
-                if (cacheState.snapshot != liveSnapshot || cacheState.invalidated) {
-                    snapshotCache.value = SnapshotCacheState(snapshot = liveSnapshot)
-                }
+                retainedSnapshot = liveSnapshot
+                cacheInvalidated = false
+                cacheInvalidationReason = null
                 liveSnapshot
             }
-            cacheState.invalidated -> null
-            else -> cacheState.snapshot
+            cacheInvalidated -> null
+            else -> retainedSnapshot
         }
         val trigger = detectActiveComposerTrigger(draft.draftText)
         val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
@@ -119,20 +161,48 @@ class ThreadViewModel(
         val items = effectiveSnapshot?.items.orEmpty()
         val runBoundaries = effectiveSnapshot?.runBoundaries.orEmpty()
         val isStreaming = liveSnapshot?.isStreaming ?: false
-        val presentationRows = buildThreadFeedPresentation(
-            itemsNewestFirst = items,
-            runBoundaries = runBoundaries,
-            isStreaming = isStreaming,
-            expandedRunFoldIds = draft.expandedRunFoldIds,
-            expandedWorkGroupIds = draft.expandedWorkGroupIds,
-            expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
-            expandedToolCallIds = draft.expandedToolCallIds,
-        )
-        val subagentPill = deriveThreadSubagentPill(items)
+        val presentationRows = if (!includeLegacyPresentationRows) {
+            emptyList()
+        } else {
+            val key = LegacyPresentationKey(
+                items = items,
+                runBoundaries = runBoundaries,
+                isStreaming = isStreaming,
+                expandedRunFoldIds = draft.expandedRunFoldIds,
+                expandedWorkGroupIds = draft.expandedWorkGroupIds,
+                expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+                expandedToolCallIds = draft.expandedToolCallIds,
+            )
+            if (key == cachedPresentationKey) {
+                cachedPresentationRows
+            } else {
+                presentationProjectionCountForTests += 1
+                buildThreadFeedPresentation(
+                    itemsNewestFirst = items,
+                    runBoundaries = runBoundaries,
+                    isStreaming = isStreaming,
+                    expandedRunFoldIds = draft.expandedRunFoldIds,
+                    expandedWorkGroupIds = draft.expandedWorkGroupIds,
+                    expandedSubagentGroupIds = draft.expandedSubagentGroupIds,
+                    expandedToolCallIds = draft.expandedToolCallIds,
+                ).also {
+                    cachedPresentationKey = key
+                    cachedPresentationRows = it
+                }
+            }
+        }
+        val subagentPill = if (cachedSubagentItems === items || cachedSubagentItems == items) {
+            cachedSubagentPill
+        } else {
+            deriveThreadSubagentPill(items).also {
+                cachedSubagentItems = items
+                cachedSubagentPill = it
+            }
+        }
         val feedLoadState = resolveFeedLoadState(
             effectiveSnapshot = effectiveSnapshot,
-            cacheInvalidationReason = if (cacheState.invalidated) cacheState.invalidationReason else null,
-            connectionState = workspaceSnapshot.connectionState,
+            cacheInvalidationReason = if (cacheInvalidated) cacheInvalidationReason else null,
+            connectionState = connectionState,
             isRetryingLoad = chromeState.isRetryingLoad,
             explicitLoadError = chromeState.loadErrorMessage,
         )
@@ -206,10 +276,9 @@ class ThreadViewModel(
      * transitions [uiState] immediately when the live stream is absent.
      */
     fun invalidateCachedSnapshot(reason: String = "Thread is no longer available.") {
-        snapshotCache.value = SnapshotCacheState(
-            snapshot = null,
-            invalidated = true,
-            invalidationReason = reason,
+        invalidation.value = CacheInvalidation(
+            seq = invalidationSeq.incrementAndGet(),
+            reason = reason,
         )
     }
 
@@ -477,7 +546,7 @@ class ThreadViewModel(
                 when (val result = coreClient.refreshWorkspace()) {
                     CoreActionResult.Accepted -> {
                         val live = coreClient.observeThread(threadId).value
-                        val retained = snapshotCache.value.takeUnless { it.invalidated }?.snapshot
+                        val retained = retainedSnapshot.takeUnless { cacheInvalidated }
                         loadError = if (live == null && retained == null) {
                             "Thread snapshot is unavailable."
                         } else {

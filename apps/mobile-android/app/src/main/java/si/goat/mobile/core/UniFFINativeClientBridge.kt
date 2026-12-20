@@ -20,10 +20,15 @@ import si.goat.mobile.core.UniFFIReflectionSupport.readLong
 import si.goat.mobile.core.UniFFIReflectionSupport.readNullableString
 import si.goat.mobile.core.UniFFIReflectionSupport.readProperty
 import si.goat.mobile.core.UniFFIReflectionSupport.readString
+import si.goat.mobile.core.UniFFIReflectionSupport.requireClass
 import java.lang.reflect.Proxy
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Live `M1-INT` UniFFI implementation of [NativeClientBridge] binding directly to the Rust
@@ -40,9 +45,21 @@ class UniFFINativeClientBridge private constructor(
     private val shellCacheHandle: Any by lazy { invokeInstance(handle, "shellCache")!! }
     private val threadSessionHandle: Any by lazy { invokeInstance(handle, "threadSession")!! }
     private val composerOutboxHandle: Any by lazy { invokeInstance(handle, "composerOutbox")!! }
-    private val callbackExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
-        Thread(task, "goat-pen-callback-dispatch").apply { isDaemon = true }
-    }
+    private val callbackPool: ExecutorService = Executors.newFixedThreadPool(
+        Runtime.getRuntime().availableProcessors().coerceIn(2, 6),
+        object : ThreadFactory {
+            private val threadNum = AtomicInteger(1)
+            override fun newThread(task: Runnable): Thread =
+                Thread(task, "goat-pen-callback-${threadNum.getAndIncrement()}").apply { isDaemon = true }
+        },
+    )
+    private val wakeCallbackExecutor: Executor = UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool)
+    private val socketCallbackExecutors = ConcurrentHashMap<String, UniFFIPenSocketProxy.PerKeySerializingExecutor>()
+
+    private fun socketCallbackExecutor(environmentId: String): Executor =
+        socketCallbackExecutors.computeIfAbsent(environmentId) {
+            UniFFIPenSocketProxy.PerKeySerializingExecutor(callbackPool)
+        }
 
     @Volatile
     private var inboundFrameListener: ((environmentId: String, socketId: String, rawJson: String) -> Unit)? = null
@@ -63,7 +80,7 @@ class UniFFINativeClientBridge private constructor(
     }
 
     override fun subscribeWake(onWake: (revision: Long, pendingChanges: Long) -> Unit): Long {
-        val listenerInterface = Class.forName("$PKG.NativeClientWakeListener")
+        val listenerInterface = requireClass("$PKG.NativeClientWakeListener")
         val proxy = Proxy.newProxyInstance(
             listenerInterface.classLoader,
             arrayOf(listenerInterface),
@@ -77,7 +94,7 @@ class UniFFINativeClientBridge private constructor(
                         val signal = args[0]!!
                         val rev = readLong(signal, "revision")
                         val pending = readLong(signal, "pendingChanges")
-                        try { callbackExecutor.execute { runCatching { onWake(rev, pending) } } } catch (_: RejectedExecutionException) {}
+                        try { wakeCallbackExecutor.execute { runCatching { onWake(rev, pending) } } } catch (_: RejectedExecutionException) {}
                     }
                     Unit
                 }
@@ -110,7 +127,7 @@ class UniFFINativeClientBridge private constructor(
         extractMarkdownText(invokeInstance(handle, "activeMarkdownSnapshot"))
 
     override fun openManagedSocket(environmentId: String, options: PenOpenSocketRequest, nowMs: Long) {
-        val optsClass = Class.forName("$PKG.PenOpenOptions")
+        val optsClass = requireClass("$PKG.PenOpenOptions")
         val ffiOpts = constructRecord(
             optsClass,
             options.socketId,
@@ -131,7 +148,7 @@ class UniFFINativeClientBridge private constructor(
             val proxy = UniFFIPenSocketProxy.build(
                 listenerInterface = listenerInterface,
                 environmentId = environmentId,
-                callbackExecutor = callbackExecutor,
+                callbackExecutor = socketCallbackExecutor(environmentId),
                 onAttach = { socketId, tsMs -> attachSocket(environmentId, socketId, tsMs) },
                 onIngest = { socketId, epoch, text, tsMs ->
                     ingestRawFrame(environmentId, socketId, epoch, text, tsMs)
@@ -196,7 +213,7 @@ class UniFFINativeClientBridge private constructor(
         nowMs: Long,
     ): NativeRpcOutboundFrame {
         val spec = constructRecord(
-            Class.forName("$PKG.FfiRpcRequestSpec"),
+            requireClass("$PKG.FfiRpcRequestSpec"),
             environmentId,
             method,
             paramsJson,
@@ -215,6 +232,11 @@ class UniFFINativeClientBridge private constructor(
         return parseOutboundFrame(raw)
     }
 
+    override fun cancelRpcRequest(requestId: String): Boolean =
+        runCatching {
+            invokeInstance(handle, "cancelRpcRequest", requestId) as? Boolean ?: false
+        }.getOrDefault(false)
+
     override fun subscribeStream(
         scopeId: String,
         environmentId: String,
@@ -225,7 +247,7 @@ class UniFFINativeClientBridge private constructor(
         cursor: String?,
         sendViaPen: Boolean,
     ): NativeRpcOutboundFrame {
-        val ffiTopic = constructRecord(Class.forName("$PKG.FfiStreamTopic"), environmentId, topic, cursor)
+        val ffiTopic = constructRecord(requireClass("$PKG.FfiStreamTopic"), environmentId, topic, cursor)
         val raw = invokeInstance(
             rpcHandle,
             "subscribe",
@@ -303,7 +325,7 @@ class UniFFINativeClientBridge private constructor(
     override fun pairOpen(dial: PenPairingDialRequest, inviteSecretB64: String): PenPairingOpenedRecord {
         val svc = penPairingService ?: error("PenPairingService unavailable")
         val ffiDial = constructRecord(
-            Class.forName("$PKG.PenServiceDial"),
+            requireClass("$PKG.PenServiceDial"),
             dial.nodeId,
             dial.remoteNoisePubB64,
             dial.localNoiseKeyB64,
@@ -383,7 +405,7 @@ class UniFFINativeClientBridge private constructor(
     ): String {
         val svc = penPairingService ?: error("PenPairingService unavailable")
         val ffiDial = constructRecord(
-            Class.forName("$PKG.PenServiceDial"),
+            requireClass("$PKG.PenServiceDial"),
             dial.nodeId,
             dial.remoteNoisePubB64,
             dial.localNoiseKeyB64,
@@ -458,7 +480,7 @@ class UniFFINativeClientBridge private constructor(
             ) ?: 0L
             val readClass = enumConstant("$PKG.CacheReadClass", "REQUIRED")
             val query = constructRecord(
-                Class.forName("$PKG.FfiShellCardPageQuery"),
+                requireClass("$PKG.FfiShellCardPageQuery"),
                 environmentId,
                 "thread",
                 null,
@@ -488,7 +510,7 @@ class UniFFINativeClientBridge private constructor(
         runCatching {
             val allTab = enumConstant("$PKG.FfiActivityTab", "ALL")
             val filter = constructRecord(
-                Class.forName("$PKG.FfiActivityFilter"),
+                requireClass("$PKG.FfiActivityFilter"),
                 allTab,
                 false,
                 true,
@@ -527,7 +549,7 @@ class UniFFINativeClientBridge private constructor(
         }
         val ffiKind = enumConstant("$PKG.FfiOutboxEntryKind", kindName)
         val request = constructRecord(
-            Class.forName("$PKG.FfiOutboxEnqueueRequest"),
+            requireClass("$PKG.FfiOutboxEnqueueRequest"),
             entryId,
             clientRequestId,
             environmentId,
@@ -618,7 +640,8 @@ class UniFFINativeClientBridge private constructor(
     override fun shutdown(nowMs: Long): NativeQuiesceReport {
         runCatching { penPairingService?.let { invokeInstance(it, "shutdown") } }
         val report = parseQuiesceReport(invokeInstance(handle, "shutdown", nowMs))
-        callbackExecutor.shutdown()
+        socketCallbackExecutors.clear()
+        callbackPool.shutdown()
         return report
     }
 
@@ -667,12 +690,12 @@ class UniFFINativeClientBridge private constructor(
             shellStorePath: String? = null,
             penChannel: PenChannel = PenChannel.RELEASE,
         ): UniFFINativeClientBridge {
-            val topLevel = Class.forName(TOP_LEVEL_CLASS)
+            val topLevel = requireClass(TOP_LEVEL_CLASS)
             val baseConfig = invokeStatic(topLevel, "defaultNativeClientConfig", conversationsDbPath)
                 ?: error("defaultNativeClientConfig returned null")
             val ffiPenChannel = enumConstant("$PKG.PenChannel", if (penChannel == PenChannel.DEV) "DEV" else "RELEASE")
             val config = applyConfigOverrides(baseConfig, shellStorePath, ffiPenChannel)
-            val handle = constructRecord(Class.forName(HANDLE_CLASS), config)
+            val handle = constructRecord(requireClass(HANDLE_CLASS), config)
 
             val pairingService = runCatching {
                 val basePairCfg = invokeStatic(topLevel, "defaultPenPairingConfig")!!
@@ -683,7 +706,7 @@ class UniFFINativeClientBridge private constructor(
                     readBoolean(basePairCfg, "enforceRelayAllowlist", true),
                     readBoolean(basePairCfg, "allowLoopback", false),
                 )
-                constructRecord(Class.forName(PAIRING_SERVICE_CLASS), pairCfg)
+                constructRecord(requireClass(PAIRING_SERVICE_CLASS), pairCfg)
             }.getOrNull()
 
             runCatching {
@@ -694,19 +717,26 @@ class UniFFINativeClientBridge private constructor(
             return UniFFINativeClientBridge(handle, topLevel, pairingService)
         }
 
-        private fun applyConfigOverrides(
+        internal const val MIN_PEN_SOCKET_CAP: Int = 64
+        internal const val MAX_PEN_CONFIG_SOCKETS: Int = 256
+
+        internal fun applyConfigOverrides(
             baseConfig: Any,
             shellStorePath: String?,
             ffiPenChannel: Any,
         ): Any {
             val penTransport = readProperty(baseConfig, "penTransport")!!
+            val maxActive = maxOf(readInt(penTransport, "maxActiveSockets", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
+                .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
+            val maxPending = maxOf(readInt(penTransport, "maxPendingOpens", MIN_PEN_SOCKET_CAP), MIN_PEN_SOCKET_CAP)
+                .coerceAtMost(MAX_PEN_CONFIG_SOCKETS)
             val updatedPenTransport = constructRecord(
                 penTransport.javaClass,
                 ffiPenChannel,
                 readProperty(penTransport, "pqMode"),
                 readBoolean(penTransport, "enforceSocketCap", true),
-                readInt(penTransport, "maxActiveSockets", 16),
-                readInt(penTransport, "maxPendingOpens", 16),
+                maxActive,
+                maxPending,
                 readBoolean(penTransport, "allowLoopbackDirect", false),
                 readBoolean(penTransport, "enforceRelayAllowlist", true),
             )

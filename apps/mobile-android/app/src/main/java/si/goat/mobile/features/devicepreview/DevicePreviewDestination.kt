@@ -3,7 +3,7 @@ package si.goat.mobile.features.devicepreview
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,10 +58,10 @@ fun DevicePreviewDestination(
             initialDeviceKey = normalizedInitialKey,
         )
     }
-    val uiState by viewModel.uiState.collectAsState()
-    val devices by source.devices.collectAsState()
-    val loadError by source.loadError.collectAsState()
-    val hostState by source.hostState.collectAsState()
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val devices by source.devices.collectAsStateWithLifecycle()
+    val loadError by source.loadError.collectAsStateWithLifecycle()
+    val hostState by source.hostState.collectAsStateWithLifecycle()
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var lifecycleFocused by remember(lifecycleOwner) {

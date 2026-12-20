@@ -1,5 +1,7 @@
 package si.goat.mobile.core
 
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -8,6 +10,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 internal class LiveBotRoster(
     private val runtime: LiveGoatCoreClientRuntime,
@@ -19,8 +22,25 @@ internal class LiveBotRoster(
 ) : GoatBotRosterClient {
     private val selected = MutableStateFlow<String?>(null)
     private val machines = runtime.frames.botRoster.machines
-    override val botRoster = combine(selected, workspace, machines, ::snapshot)
-        .stateIn(runtime.scope, SharingStarted.Eagerly, BotRosterSnapshot())
+    private val activeCollectors = AtomicInteger(0)
+    private val sharedRoster: StateFlow<BotRosterSnapshot> = combine(selected, workspace, machines, ::snapshot)
+        .stateIn(runtime.scope, SharingStarted.WhileSubscribed(5_000L), BotRosterSnapshot())
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
+    override val botRoster: StateFlow<BotRosterSnapshot> = object : StateFlow<BotRosterSnapshot> {
+        override val replayCache: List<BotRosterSnapshot>
+            get() = if (activeCollectors.get() > 0) sharedRoster.replayCache else listOf(value)
+        override val value: BotRosterSnapshot
+            get() = if (activeCollectors.get() > 0) sharedRoster.value else snapshot(selected.value, workspace.value, machines.value)
+
+        override suspend fun collect(collector: FlowCollector<BotRosterSnapshot>): Nothing {
+            activeCollectors.incrementAndGet()
+            try {
+                sharedRoster.collect(collector)
+            } finally {
+                activeCollectors.decrementAndGet()
+            }
+        }
+    }
 
     private fun snapshot(id: String?, ws: WorkspaceSnapshot, states: Map<String, BotMachine>): BotRosterSnapshot {
         val host = if (id != null) ws.hosts.find { it.id == id }
@@ -37,12 +57,27 @@ internal class LiveBotRoster(
         }
         if (state.error != null) return base.copy(phase = BotRosterPhase.FAILED, connected = true, error = state.error)
         if (!state.ready) return base.copy(connected = true, reading = true)
-        val cards = ws.threads.filter { it.environmentId == host.id }
-        val byId = cards.associateBy { it.id }
-        val owned = cards.filter { it.needsAttention && !it.isArchived && it.botId != null }.groupBy { it.botId }
-        val entries = state.profiles.values.sortedByDescending { it.entry.isMain }.map { profile ->
+        val profiles = state.profiles.values
+        val sessionByBotId = HashMap<String, String>(profiles.size * 2)
+        val wantedSessions = HashSet<String>(profiles.size * 2)
+        for (profile in profiles) {
             val session = HostScopedThreadId.format(host.id, profile.session)
-            val card = byId[session]
+            sessionByBotId[profile.entry.id] = session
+            wantedSessions.add(session)
+        }
+        val bySessionId = HashMap<String, ThreadSummary>(wantedSessions.size * 2)
+        val ownedAsksByBotId = HashMap<String, Int>()
+        for (card in ws.threads) {
+            if (card.environmentId != host.id) continue
+            if (card.id in wantedSessions) bySessionId[card.id] = card
+            val ownerBotId = card.botId
+            if (ownerBotId != null && card.needsAttention && !card.isArchived && card.id != sessionByBotId[ownerBotId]) {
+                ownedAsksByBotId[ownerBotId] = (ownedAsksByBotId[ownerBotId] ?: 0) + 1
+            }
+        }
+        val entries = profiles.sortedByDescending { it.entry.isMain }.map { profile ->
+            val session = sessionByBotId.getValue(profile.entry.id)
+            val card = bySessionId[session]
             profile.entry.copy(
                 hasSession = true,
                 sessionArchived = card?.isArchived == true,
@@ -50,7 +85,7 @@ internal class LiveBotRoster(
                 working = card?.isRunning == true,
                 startedAtMs = card?.activeRunStartedAtMs,
                 latestAnswer = card?.lastMessagePreview,
-                ownedAsks = owned[profile.entry.id].orEmpty().count { it.id != session },
+                ownedAsks = ownedAsksByBotId[profile.entry.id] ?: 0,
             )
         }
         return base.copy(entries = entries, phase = BotRosterPhase.READY, connected = true,
@@ -171,7 +206,7 @@ internal class LiveBotRoster(
             else state.profiles.values.singleOrNull { it.entry.isMain }?.modelJson
         if (selection == null) return CoreValueResult.Failure("Choose an available bot model.")
         if (requestId.isBlank() || profile.name.isBlank() ||
-            (profile.color != null && !Regex("#[0-9a-fA-F]{6}").matches(profile.color)) ||
+            (profile.color != null && !HEX_COLOR_REGEX.matches(profile.color)) ||
             (profile.avatarImageUrl != null && !avatarPath.matches(profile.avatarImageUrl)) ||
             (profile.avatarCrop != null && (profile.avatarImageUrl == null || profile.avatarCrop !in setOf("circle", "rounded", "square")))
         ) return CoreValueResult.Failure("Invalid bot profile.")
@@ -237,5 +272,6 @@ internal class LiveBotRoster(
 
     private companion object {
         const val REMOTE_BOTS_COOLDOWN_MS: Long = 15_000L
+        val HEX_COLOR_REGEX = Regex("#[0-9a-fA-F]{6}")
     }
 }

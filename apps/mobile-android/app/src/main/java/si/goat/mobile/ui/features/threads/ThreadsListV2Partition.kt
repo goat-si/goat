@@ -104,24 +104,30 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val stripped = si.goat.mobile.core.HostScopedThreadId.parse(rawCandidate, envHint).threadId
         return listedByRawId[stripped]?.id
     }
-    val parentByChildId = HashMap<String, String>(scoped.size)
+    val dsuParent = HashMap<String, String>(scoped.size)
+    fun findRoot(id: String): String {
+        var root = id
+        while (true) {
+            val next = dsuParent[root] ?: break
+            root = next
+        }
+        var curr = id
+        while (curr != root) {
+            val next = dsuParent[curr] ?: break
+            dsuParent[curr] = root
+            curr = next
+        }
+        return root
+    }
     val childrenByParentId = linkedMapOf<String, MutableList<ThreadSummary>>()
     val foldedChildIds = hashSetOf<String>()
     for (thread in scoped) {
         val parentId = resolveParentTarget(thread)
         if (parentId != null && parentId != thread.id) {
-            // Walk already-assigned ancestor pointers to prevent cycles.
-            var cursor: String? = parentId
-            var hasCycle = false
-            while (cursor != null) {
-                if (cursor == thread.id) {
-                    hasCycle = true
-                    break
-                }
-                cursor = parentByChildId[cursor]
-            }
-            if (!hasCycle) {
-                parentByChildId[thread.id] = parentId
+            // Path-compressed union-find guarantees O(N * alpha(N)) cycle detection even on deep chains.
+            val parentRoot = findRoot(parentId)
+            if (parentRoot != thread.id) {
+                dsuParent[thread.id] = parentRoot
                 childrenByParentId.getOrPut(parentId) { mutableListOf() }.add(thread)
                 foldedChildIds.add(thread.id)
             }
@@ -196,8 +202,8 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
     val clearReadPlan = buildClearReadPlan(orderedPriority, childrenByParentId, liftByThreadId, metaMap)
     val priorityRootKeys = orderedPriority.associate { threadScopeKey(it) to isThreadSettled(it, metaMap[it.id]) }
 
-    val entries = mutableListOf<ThreadListV2Entry>()
-    val visibleThreads = mutableListOf<ThreadSummary>()
+    val entries = ArrayList<ThreadListV2Entry>(scoped.size + 8)
+    val visibleThreads = ArrayList<ThreadSummary>(scoped.size)
 
     fun appendWithLaunches(
         thread: ThreadSummary,
@@ -229,8 +235,17 @@ fun buildThreadListV2Partition(input: ThreadListV2Input): ThreadListV2PartitionR
         val parentKey = threadScopeKey(thread)
         val expanded = input.launchGroupsExpanded[parentKey] == true
         val loadedStates = children.map { childState(it, metaMap[it.id]) }
-        val extraAttention = (thread.childrenNeedsYou - loadedStates.count { it == ThreadListV2LaunchChildState.ATTENTION }).coerceAtLeast(0)
-        val extraWorking = (thread.childrenRunning - loadedStates.count { it == ThreadListV2LaunchChildState.WORKING }).coerceAtLeast(0)
+        var loadedAttentionCount = 0
+        var loadedWorkingCount = 0
+        for (state in loadedStates) {
+            when (state) {
+                ThreadListV2LaunchChildState.ATTENTION -> loadedAttentionCount++
+                ThreadListV2LaunchChildState.WORKING -> loadedWorkingCount++
+                ThreadListV2LaunchChildState.FINISHED -> Unit
+            }
+        }
+        val extraAttention = (thread.childrenNeedsYou - loadedAttentionCount).coerceAtLeast(0)
+        val extraWorking = (thread.childrenRunning - loadedWorkingCount).coerceAtLeast(0)
         val states = if (extraAttention > 0 || extraWorking > 0) {
             buildList(loadedStates.size + minOf(extraAttention + extraWorking, 8)) {
                 addAll(loadedStates)

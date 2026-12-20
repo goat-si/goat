@@ -41,13 +41,13 @@ it("hides test files from the real tree and diff", async () => {
   const get = vi.fn(async () => ({ patch: patch("src/main.ts") + patch("src/main.test.ts"), truncated: false, nextCursor: null, revision }));
   mount(makePort(get));
   await page.getByRole("button", { name: "Hide test files" }).click({ timeout: 2500 });
-  await expect.element(page.getByRole("treeitem", { name: "main.ts" }), { timeout: 2500 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^main\.ts(?:,|$)/ }), { timeout: 2500 }).toBeVisible();
   expect(document.body.textContent).not.toContain("main.test.ts");
 });
 it("loads the next diff page when the viewer sentinel becomes visible", async () => {
   const get = vi.fn(async (input: { cursor?: string }) => input.cursor ? { patch: patch("src/second.ts"), truncated: false, nextCursor: null, revision } : { patch: patch("src/main.ts"), truncated: false, nextCursor: "p2", revision });
   mount(makePort(get));
-  await expect.element(page.getByRole("treeitem", { name: "second.ts" }), { timeout: 2500 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^second\.ts(?:,|$)/ }), { timeout: 2500 }).toBeVisible();
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ cursor: "p2", revision }));
 });
 it("reports unavailable pinned image preview", async () => {
@@ -61,7 +61,7 @@ it("reveals a linked diff file", async () => {
   mount(makePort(get), "summary", "https://github.com/goat-si/goat/pull/7712/files#diff-37f5d188792613315168f7a994ca061c5e9e2c4b979df21c37100127b0523624", settled);
   await expect.poll(() => settled.mock.calls.length, { timeout: 2500 }).toBe(1);
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ cursor: "p2", revision }));
-  await expect.element(page.getByRole("treeitem", { name: "second.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^second\.ts(?:,|$)/ })).toBeVisible();
 });
 it("shows description reactions", async () => {
   const get = vi.fn(async () => ({ patch: patch("src/main.ts"), truncated: false, nextCursor: null, revision }));
@@ -82,7 +82,7 @@ it("explains when all changed files are hidden tests", async () => {
   await expect.element(page.getByRole("button", { name: "Show test files" })).toBeVisible();
   expect(document.body.textContent).not.toContain("This pull request has no file changes.");
   await page.getByRole("button", { name: "Show test files" }).click();
-  await expect.element(page.getByRole("treeitem", { name: "main.test.ts" })).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^main\.test\.ts(?:,|$)/ })).toBeVisible();
 });
 it("a linked aggregate line cannot load unpinned context", async () => {
   const lines = Array.from({ length: 40 }, (_, i) => `context-line-${i + 1}`);
@@ -131,7 +131,7 @@ it("opens an aggregate diff link after viewing a commit", async () => {
   await expect.element(page.getByRole("button", { name: "Diff scope: A commit" })).toBeVisible();
   await page.getByRole("button", { name: "Open aggregate link" }).click();
   await expect.element(page.getByRole("button", { name: "Diff scope: All commits" }), { timeout: 3000 }).toBeVisible();
-  await expect.element(page.getByRole("treeitem", { name: "second.ts" }), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^second\.ts(?:,|$)/ }), { timeout: 3000 }).toBeVisible();
   await expect.poll(() => settled.mock.calls.length, { timeout: 3000 }).toBe(1);
   const last = get.mock.calls.at(-1)?.[0];
   expect(last?.commit).toBeUndefined();
@@ -142,9 +142,9 @@ it("allows the same cursor in a newly selected commit scope", async () => {
     truncated: false, nextCursor: input.cursor ? null : "shared-cursor", revision,
   }));
   mount(makePort(get));
-  await expect.element(page.getByRole("treeitem", { name: "all-second.ts" }), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^all-second\.ts(?:,|$)/ }), { timeout: 3000 }).toBeVisible();
   await page.getByRole("button", { name: /Diff scope: All commits/ }).click();
   await page.getByRole("menuitemradio", { name: /A commit/ }).click();
-  await expect.element(page.getByRole("treeitem", { name: "commit-second.ts" }), { timeout: 3000 }).toBeVisible();
+  await expect.element(page.getByRole("treeitem", { name: /^commit-second\.ts(?:,|$)/ }), { timeout: 3000 }).toBeVisible();
   expect(get).toHaveBeenCalledWith(expect.objectContaining({ commit, cursor: "shared-cursor" }));
 });

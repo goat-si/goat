@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } f
 import { machine, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
-import { COMPILE_CACHE_DIR_NAME, PREPARED_MANIFEST_FILE } from "../src/runtime/compileCache.ts";
+import { BOOT_CHUNKS_FILE, COMPILE_CACHE_DIR_NAME, PREPARED_MANIFEST_FILE } from "../src/runtime/compileCache.ts";
 import { packDirectoryToAsar } from "./pack-app-asar.ts";
 import {
   appTreeChanges,
@@ -215,6 +215,17 @@ describe("prepared cache check", () => {
       await writeFile(join(root, "corrupt.asar"), "not-an-asar");
       const corrupt = await asarDistChunks(join(root, "corrupt.asar"));
       assert.equal(corrupt.status, "error");
+      // With boot-chunks.json listing static boot siblings (e.g. rolldown-runtime-*.js), only lazy chunks remain.
+      await writeFile(join(stageDir, "dist", "rolldown-runtime-test.js"), "export const r = 1;\n");
+      await writeFile(join(stageDir, "dist", BOOT_CHUNKS_FILE), JSON.stringify(["main.js", "rolldown-runtime-test.js"]) + "\n");
+      const withBootAsar = join(root, "app-boot.asar");
+      packDirectoryToAsar(stageDir, withBootAsar);
+      assert.deepEqual(await asarDistChunks(withBootAsar), { status: "chunks", chunks: ["a-chunk.js", "b-chunk.js"] });
+      // Corrupt boot-chunks.json fails closed instead of silently skipping validation.
+      await writeFile(join(stageDir, "dist", BOOT_CHUNKS_FILE), "{bad json");
+      const badBootAsar = join(root, "app-bad-boot.asar");
+      packDirectoryToAsar(stageDir, badBootAsar);
+      assert.equal((await asarDistChunks(badBootAsar)).status, "error");
     } finally {
       await rm(root, { recursive: true, force: true });
     }

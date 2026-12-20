@@ -24,6 +24,7 @@ internal data class LiveBotProfile(
     val session: String,
     val modelJson: String?,
     val chatTabs: List<LiveBotChatTabRecord> = emptyList(),
+    val parsedModel: ParsedBotModelSelection? = null,
 )
 
 internal fun parseBotModelSelectionJson(raw: String?): ParsedBotModelSelection? {
@@ -63,6 +64,7 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
             }
         }
     }
+    val modelStr = model?.toString()
     return LiveBotProfile(
         entry = BotRosterEntry(
             id = id,
@@ -75,8 +77,9 @@ internal fun parseLiveBotProfile(row: JSONObject): LiveBotProfile? {
             avatarCrop = rawImageCrop,
         ),
         session = row.string("sessionThreadId") ?: return null,
-        modelJson = model?.toString(),
+        modelJson = modelStr,
         chatTabs = chatTabs,
+        parsedModel = parseBotModelSelectionJson(modelStr),
     )
 }
 
@@ -95,14 +98,16 @@ internal data class BotMachine(
  * See packages/client-runtime/src/goat2/botMethods.ts:783-800. */
 internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<WorkspaceSnapshot>) {
     val machines = MutableStateFlow<Map<String, BotMachine>>(emptyMap())
+    private val summariesByMachine = LinkedHashMap<String, List<BotSummary>>()
 
     @Synchronized
     fun connect(id: String, socket: String, label: String) {
         val old = machines.value[id]?.takeIf { it.socket == socket }
         if (old != null) {
-            publish(id, old.copy(label = label, error = null))
+            val next = old.copy(label = label, error = null)
+            publish(id, next, workspaceChanged = next.ready && old.label != label)
         } else {
-            publish(id, BotMachine(socket, label))
+            publish(id, BotMachine(socket, label), workspaceChanged = id in summariesByMachine)
         }
     }
 
@@ -120,6 +125,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                 ready = true,
                 error = null,
             ),
+            workspaceChanged = true,
         )
     }
 
@@ -135,6 +141,7 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
                 ready = false,
                 error = message,
             ),
+            workspaceChanged = machineId in summariesByMachine,
         )
     }
 
@@ -154,13 +161,19 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         if (toRemove.isEmpty()) return
         val remaining = current - toRemove
         machines.value = remaining
-        publishWorkspaceBots(remaining)
+        var removedAnyPublished = false
+        for (removedId in toRemove) {
+            if (summariesByMachine.remove(removedId) != null) removedAnyPublished = true
+        }
+        if (removedAnyPublished) emitWorkspaceBots()
     }
 
     @Synchronized
     fun fail(id: String, socket: String) {
         val current = machines.value[id] ?: return
-        if (socket == current.socket && !current.ready) publish(id, current.failed())
+        if (socket == current.socket && !current.ready) {
+            publish(id, current.failed(), workspaceChanged = id in summariesByMachine)
+        }
     }
 
     private fun BotMachine.failed() = copy(profiles = emptyMap(), ready = false, error = "Could not sync bots. Try again.")
@@ -173,12 +186,12 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         if (type == "phone_hello") {
             val scopes = frame.optJSONArray("scopes")
             val operate = scopes != null && (0 until scopes.length()).any { scopes.optString(it) == "orchestration:operate" }
-            publish(id, current.copy(operate = operate))
+            publish(id, current.copy(operate = operate), workspaceChanged = false)
             return
         }
         if (!frame.isNull("machine")) return
         if (type == "providers") {
-            publish(id, current.copy(models = botModels(frame)))
+            publish(id, current.copy(models = botModels(frame)), workspaceChanged = false)
             return
         }
         val sub = frame.string("subId") ?: return
@@ -198,45 +211,58 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             "error" -> if (current.subscription == sub) state.failed() else return
             else -> return
         }
-        publish(id, next)
+        val affectsWorkspace = next.ready || current.ready || id in summariesByMachine
+        publish(id, next, workspaceChanged = affectsWorkspace)
     }
 
-    private fun publish(id: String, next: BotMachine?) {
+    private fun publish(id: String, next: BotMachine?, workspaceChanged: Boolean) {
         val all = if (next == null) machines.value - id else machines.value + (id to next)
         machines.value = all
-        publishWorkspaceBots(all)
+        if (!workspaceChanged) return
+        if (next != null && next.ready) {
+            summariesByMachine[id] = buildMachineSummaries(id, next)
+        } else {
+            summariesByMachine.remove(id)
+        }
+        emitWorkspaceBots()
     }
 
-    private fun publishWorkspaceBots(all: Map<String, BotMachine>) {
-        val summaries = all.entries.filter { it.value.ready }.flatMap { (envId, machine) ->
-            machine.profiles.values
-                .sortedWith(compareByDescending<LiveBotProfile> { it.entry.isMain }.thenBy { it.entry.name.lowercase() })
-                .map { profile ->
-                    val bot = profile.entry
-                    val parsedModel = parseBotModelSelectionJson(profile.modelJson)
-                    BotSummary(
-                        id = bot.id,
-                        name = bot.name,
-                        environmentName = machine.label,
-                        status = BotRunStatus.ONLINE,
-                        statusDetail = bot.purpose.orEmpty(),
-                        activeThreadCount = 0,
-                        roleSummary = bot.purpose.orEmpty(),
-                        defaultModelLabel = parsedModel?.modelId.orEmpty(),
-                        rosterEnvironmentId = envId,
-                        sessionThreadId = profile.session,
-                        isMain = bot.isMain,
-                        avatar = bot.avatar,
-                        avatarColor = bot.avatarColor,
-                        avatarImageUrl = bot.avatarImageUrl,
-                        avatarCrop = bot.avatarCrop,
-                        defaultModelId = parsedModel?.modelId,
-                        defaultProviderInstanceId = parsedModel?.instanceId,
-                        defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
-                    )
-                }
+    private fun buildMachineSummaries(envId: String, machine: BotMachine): List<BotSummary> =
+        machine.profiles.values
+            .sortedWith(compareByDescending<LiveBotProfile> { it.entry.isMain }.thenBy { it.entry.name.lowercase() })
+            .map { profile ->
+                val bot = profile.entry
+                val parsedModel = profile.parsedModel ?: parseBotModelSelectionJson(profile.modelJson)
+                BotSummary(
+                    id = bot.id,
+                    name = bot.name,
+                    environmentName = machine.label,
+                    status = BotRunStatus.ONLINE,
+                    statusDetail = bot.purpose.orEmpty(),
+                    activeThreadCount = 0,
+                    roleSummary = bot.purpose.orEmpty(),
+                    defaultModelLabel = parsedModel?.modelId.orEmpty(),
+                    rosterEnvironmentId = envId,
+                    sessionThreadId = profile.session,
+                    isMain = bot.isMain,
+                    avatar = bot.avatar,
+                    avatarColor = bot.avatarColor,
+                    avatarImageUrl = bot.avatarImageUrl,
+                    avatarCrop = bot.avatarCrop,
+                    defaultModelId = parsedModel?.modelId,
+                    defaultProviderInstanceId = parsedModel?.instanceId,
+                    defaultReasoningEffort = parsedModel?.reasoningEffort.orEmpty(),
+                )
+            }
+
+    private fun emitWorkspaceBots() {
+        var total = 0
+        for (list in summariesByMachine.values) total += list.size
+        val summaries = ArrayList<BotSummary>(total)
+        for (list in summariesByMachine.values) summaries.addAll(list)
+        workspace.update { prev ->
+            if (prev.bots == summaries) prev else prev.copy(bots = summaries)
         }
-        workspace.update { it.copy(bots = summaries) }
     }
 
     internal fun parseProfile(row: JSONObject, id: String): LiveBotProfile? =

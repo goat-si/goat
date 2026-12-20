@@ -3,6 +3,16 @@ package si.goat.mobile.core
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.res.Configuration
+import android.os.Looper
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Local durable store for [AppPreferences] so appearance and privacy settings survive process
@@ -16,20 +26,70 @@ interface AppPreferencesStore {
 
 /**
  * [SharedPreferences]-backed [AppPreferencesStore] scoped to app-private storage.
+ *
+ * Lazily opens [SharedPreferences] so construction never performs disk I/O on the main thread.
+ * When [deferMainThreadDiskRead] is true (production cold start), calling [load] on the main
+ * thread before [preloadAsync] completes returns defaults immediately instead of blocking Frame 0,
+ * while [preferencesFlow] emits the disk-backed preferences once off-main-thread loading finishes.
  */
 class SharedPreferencesAppPreferencesStore(
     context: Context,
     prefsName: String = PREFS_NAME,
+    private val deferMainThreadDiskRead: Boolean = false,
 ) : AppPreferencesStore {
     private val appContext: Context = context.applicationContext
-    private val prefs: SharedPreferences =
+    private val prefs: SharedPreferences by lazy {
         appContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+    }
+    private val cacheLock = Any()
+    private val writeGeneration = AtomicLong(0L)
+    private val preloadStarted = AtomicBoolean(false)
+
+    @Volatile
+    private var cached: AppPreferences? = null
+
+    private val _preferencesFlow = MutableStateFlow<AppPreferences?>(null)
+    val preferencesFlow: StateFlow<AppPreferences?> = _preferencesFlow.asStateFlow()
 
     override fun isSystemDarkTheme(): Boolean =
         (appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
+    fun preloadAsync(
+        scope: CoroutineScope,
+        dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    ) {
+        if (cached != null) return
+        if (!preloadStarted.compareAndSet(false, true)) return
+        scope.launch(dispatcher) {
+            readFromDiskAndCache()
+        }
+    }
+
     override fun load(): AppPreferences {
+        cached?.let { return it }
+        if (deferMainThreadDiskRead && isMainThread()) {
+            return AppPreferences()
+        }
+        return readFromDiskAndCache()
+    }
+
+    private fun readFromDiskAndCache(): AppPreferences {
+        cached?.let { return it }
+        val startGen = writeGeneration.get()
+        val loaded = readFromPrefs()
+        synchronized(cacheLock) {
+            val currentCached = cached
+            if (currentCached != null || writeGeneration.get() != startGen) {
+                return currentCached ?: loaded
+            }
+            cached = loaded
+            _preferencesFlow.value = loaded
+            return loaded
+        }
+    }
+
+    private fun readFromPrefs(): AppPreferences {
         val mode = prefs.getString(KEY_THEME_MODE, null)
             ?.let { raw -> AppThemeMode.entries.firstOrNull { it.name == raw } }
             ?: AppThemeMode.SYSTEM
@@ -61,6 +121,11 @@ class SharedPreferencesAppPreferencesStore(
     }
 
     override fun save(preferences: AppPreferences) {
+        synchronized(cacheLock) {
+            writeGeneration.incrementAndGet()
+            cached = preferences
+            _preferencesFlow.value = preferences
+        }
         prefs.edit()
             .putString(KEY_THEME_MODE, preferences.themeMode.name)
             .putString(KEY_THEME_ID, AppPreferences.normalizeThemeId(preferences.themeId))
@@ -72,8 +137,17 @@ class SharedPreferencesAppPreferencesStore(
     }
 
     fun clear() {
+        synchronized(cacheLock) {
+            writeGeneration.incrementAndGet()
+            cached = null
+            _preferencesFlow.value = null
+            preloadStarted.set(false)
+        }
         prefs.edit().clear().apply()
     }
+
+    private fun isMainThread(): Boolean =
+        runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
 
     companion object {
         const val PREFS_NAME = "si.goat.mobile.app_preferences"

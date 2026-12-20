@@ -14,7 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,8 +67,8 @@ fun PullRequestGuideTab(
         onDispose { holder.setPollingActive(false) }
     }
 
-    val state by holder.uiState.collectAsState()
-    val wordWrap by GuideWordWrapPreference.enabled.collectAsState()
+    val state by holder.uiState.collectAsStateWithLifecycle()
+    val wordWrap by GuideWordWrapPreference.enabled.collectAsStateWithLifecycle()
 
     PullRequestGuideTabContent(
         target = target,

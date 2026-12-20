@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -32,9 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -46,6 +51,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import si.goat.mobile.core.ThreadFeedLineCounts
 import si.goat.mobile.ui.components.rememberSystemReduceMotionEnabled
@@ -66,10 +75,16 @@ internal object ThreadWorkLogMetrics {
     val DetailStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
 }
 
+private val SHIMMER_MASK_COLORS = listOf(
+    Color.White,
+    Color.White.copy(alpha = 0.35f),
+    Color.White,
+)
+
 /** Chevron that turns as its row opens (RN `ThreadDisclosureChevron`, `thread-work-log.tsx:214-252`). */
 @Composable
 internal fun ThreadDisclosureChevron(expanded: Boolean, pointsRight: Boolean, size: Dp, color: Color) {
-    val turn by animateFloatAsState(
+    val turn = animateFloatAsState(
         targetValue = if (expanded) (if (pointsRight) 90f else 180f) else 0f,
         animationSpec = tween(ThreadWorkLogMetrics.DisclosureMillis),
         label = "chevron",
@@ -78,7 +93,9 @@ internal fun ThreadDisclosureChevron(expanded: Boolean, pointsRight: Boolean, si
         imageVector = if (pointsRight) Icons.Rounded.KeyboardArrowRight else Icons.Rounded.KeyboardArrowDown,
         contentDescription = null,
         tint = color,
-        modifier = Modifier.size(size + 4.dp).rotate(turn),
+        modifier = Modifier
+            .size(size + 4.dp)
+            .graphicsLayer { rotationZ = turn.value },
     )
 }
 
@@ -122,15 +139,32 @@ internal fun ThreadRunFoldRow(label: String, expanded: Boolean, lineCounts: Thre
     }
 }
 
-/** "Working for 12s", ticking once a second; not tappable (RN `RunFoldWorking.tsx:6-25`). */
+internal suspend fun runWorkingTicker(
+    lifecycle: Lifecycle,
+    intervalMs: Long = 1_000L,
+    onTick: () -> Unit,
+) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+        while (true) {
+            onTick()
+            delay(intervalMs)
+        }
+    }
+}
+
+/** "Working for 12s", ticking once a second while STARTED; pauses on ON_STOP (RN `RunFoldWorking.tsx:6-25`). */
 @Composable
-internal fun ThreadWorkingRow(startedAt: Long?) {
+internal fun ThreadWorkingRow(
+    startedAt: Long?,
+    nowProvider: () -> Long = System::currentTimeMillis,
+) {
     val colors = GoatTheme.colors
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(startedAt) {
-        while (startedAt != null) {
-            now = System.currentTimeMillis()
-            delay(1_000)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var now by remember(startedAt) { mutableLongStateOf(nowProvider()) }
+    LaunchedEffect(startedAt, lifecycleOwner) {
+        if (startedAt == null) return@LaunchedEffect
+        runWorkingTicker(lifecycleOwner.lifecycle) {
+            now = nowProvider()
         }
     }
     val text = if (startedAt == null) {
@@ -163,7 +197,10 @@ internal fun ThreadLineCounts(counts: ThreadFeedLineCounts) {
     }
 }
 
-/** Glyph slot plus a one-line label (RN `WorkLogIconSlot` + `WorkLogLabel`); live labels shimmer. */
+/** Optional test observer invoked on each [ThreadWorkLabelLine] composition; always null in production. */
+internal var onWorkLabelLineComposeForTests: (() -> Unit)? = null
+
+/** Glyph slot plus a one-line label (RN `WorkLogIconSlot` + `WorkLogLabel`); live labels shimmer in draw phase. */
 @Composable
 internal fun ThreadWorkLabelLine(
     glyph: ThreadWorkGlyph,
@@ -173,6 +210,16 @@ internal fun ThreadWorkLabelLine(
     live: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    onWorkLabelLineComposeForTests?.invoke()
+    val reduceMotion = rememberSystemReduceMotionEnabled()
+    val lifecycleState by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val animateShimmer = live && !reduceMotion && lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val shimmerModifier = if (animateShimmer) {
+        val shiftState = rememberShimmerShiftState()
+        Modifier.shimmerDrawPhase(shiftState)
+    } else {
+        Modifier
+    }
     Row(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically,
@@ -183,34 +230,40 @@ internal fun ThreadWorkLabelLine(
         }
         Text(
             text = label,
-            style = ThreadWorkLogMetrics.LabelStyle.let { base ->
-                if (live) base.copy(brush = rememberShimmerBrush(labelColor)) else base
-            },
-            color = if (live) Color.Unspecified else labelColor,
+            style = ThreadWorkLogMetrics.LabelStyle,
+            color = labelColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = shimmerModifier,
         )
     }
 }
 
-/** RN `ShimmeringWorkContent`: a light band sweeps the live label; still under reduce motion. */
+/** RN `ShimmeringWorkContent`: animates a draw-phase alpha band without recomposing or relayouting Text. */
 @Composable
-private fun rememberShimmerBrush(base: Color): Brush {
-    if (rememberSystemReduceMotionEnabled()) return Brush.linearGradient(listOf(base, base))
+private fun rememberShimmerShiftState(): State<Float> {
     val transition = rememberInfiniteTransition(label = "shimmer")
-    val shift by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = -300f,
         targetValue = 900f,
         animationSpec = infiniteRepeatable(tween(1_600, easing = LinearEasing)),
         label = "shimmer-shift",
     )
-    val highlight = base.copy(alpha = base.alpha * 0.35f)
-    return Brush.linearGradient(
-        colors = listOf(base, highlight, base),
-        start = androidx.compose.ui.geometry.Offset(shift, 0f),
-        end = androidx.compose.ui.geometry.Offset(shift + 300f, 0f),
-    )
 }
+
+private fun Modifier.shimmerDrawPhase(shiftState: State<Float>): Modifier =
+    this
+        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+        .drawWithContent {
+            drawContent()
+            val shift = shiftState.value
+            val brush = Brush.linearGradient(
+                colors = SHIMMER_MASK_COLORS,
+                start = Offset(shift, 0f),
+                end = Offset(shift + 300f, 0f),
+            )
+            drawRect(brush = brush, blendMode = BlendMode.DstIn)
+        }
 
 /** "Thinking" / "Waiting on N subagents" placeholder row (RN `ThreadThinkingRow`, `thread-work-log.tsx:1699-1721`). */
 @Composable

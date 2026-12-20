@@ -3,6 +3,8 @@ package si.goat.mobile
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
+import android.view.Choreographer
+import android.view.View
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -10,6 +12,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnAttach
 import androidx.fragment.app.FragmentActivity
@@ -22,6 +25,7 @@ import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
 import si.goat.mobile.core.MobileOAuthContract
 import si.goat.mobile.core.OAuthCallbackClient
+import si.goat.mobile.core.PenChannel
 import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
@@ -58,6 +62,7 @@ class MainActivity : FragmentActivity() {
     private val demoClients: DemoClientHolder by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         applyOrientation()
@@ -78,7 +83,7 @@ class MainActivity : FragmentActivity() {
         val app = application as GoatNativeApplication
         // The demo client outlives activity recreation (rotation, dark mode) like the application's real client,
         // so screens keep their state and talk to the same data afterwards.
-        val demoClient = demoClients.client ?: DemoLaunch.clientFor(intent, app.coreClient.penChannel)
+        val demoClient = demoClients.client ?: DemoLaunch.clientFor(intent, PenChannel.fromBuildConfig())
             ?.also { demoClients.client = it }
         activeCoreClient = demoClient ?: app.coreClient
         if (demoClient != null) {
@@ -87,7 +92,6 @@ class MainActivity : FragmentActivity() {
         val client = activeCoreClient
         val biometricAuthorizer = createInboxBiometricAuthorizer(AndroidBiometricApprovalAuthorizer(this))
         navigator = workspace.navigator(shell.navigation, client, demoClient != null)
-        attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
         // RN opens the launch link once per process (App.tsx:231-257, getInitialURL), not again on recreation.
         if (!shell.launchLinkTaken) {
             shell.launchLinkTaken = true
@@ -141,8 +145,25 @@ class MainActivity : FragmentActivity() {
         }
         // The cold orientation change can dispatch the first insets before Compose attaches.
         // Request the actual window geometry after content installation on every creation.
-        findViewById<android.view.View>(android.R.id.content).doOnAttach {
+        val contentView = findViewById<View>(android.R.id.content)
+        contentView.doOnAttach {
             ViewCompat.requestApplyInsets(it)
+        }
+        // Defer home-screen widget coordinator attachment off Frame 0 so setContent paints first.
+        scheduleAfterFirstFrame(contentView) {
+            if (!isDestroyed && !isFinishing) {
+                attachSubscriptionUsageWidgetCoordinator(activity = this, coreClient = client)
+            }
+        }
+    }
+
+    private fun scheduleAfterFirstFrame(contentView: View, action: () -> Unit) {
+        if (Build.FINGERPRINT.equals("robolectric", ignoreCase = true)) {
+            contentView.post(action)
+        } else {
+            Choreographer.getInstance().postFrameCallback {
+                contentView.post(action)
+            }
         }
     }
 

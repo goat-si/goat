@@ -10,7 +10,9 @@ import {
   COMPILE_CACHE_DIR_NAME,
   COMPILE_CACHE_MAX_AGE_MS,
   COMPILE_CACHE_READY_FILE,
+  BOOT_CHUNKS_FILE,
   COMPILE_CACHE_WARM_CAP_MS,
+  parseBootChunks,
   PREPARED_MANIFEST_FILE,
   compileCacheKey,
   compileCacheRoot,
@@ -703,5 +705,33 @@ describe("compile cache warm run", () => {
       capMs: COMPILE_CACHE_WARM_CAP_MS,
     });
     assert.equal(outcome.ready, false);
+  });
+
+  it("skips static boot sibling chunks listed in bootFiles (loaded before enableCompileCache)", async () => {
+    const fake = fakeApi({ status: STATUS.ENABLED });
+    fake.setDir("/cache/v24");
+    const imported: string[] = [];
+    const outcome = await warmCompileCache({
+      api: fake.api,
+      distDir: "/app/dist",
+      entryFile: "main.js",
+      bootFiles: ["main.js", "rolldown-runtime-abc.js", "desktopText-xyz.js"],
+      listDir: async () => ["main.js", "rolldown-runtime-abc.js", "desktopText-xyz.js", "lazy-a.js", "preload.cjs"],
+      importChunk: async (path) => {
+        imported.push(path);
+      },
+      writeFile: async () => undefined,
+      removeFile: async () => undefined,
+      clock: fakeClock(),
+      capMs: COMPILE_CACHE_WARM_CAP_MS,
+    });
+    assert.equal(outcome.ready, true);
+    assert.deepEqual(outcome.loaded, ["lazy-a.js"]);
+    assert.deepEqual(imported, [join("/app/dist", "lazy-a.js")]);
+    assert.equal(BOOT_CHUNKS_FILE, "boot-chunks.json");
+    assert.deepEqual(parseBootChunks(JSON.stringify(["main.js", "rolldown-runtime-abc.js"])), ["main.js", "rolldown-runtime-abc.js"]);
+    assert.equal(parseBootChunks("not json"), null);
+    assert.equal(parseBootChunks(JSON.stringify(["../escape.js"])), null);
+    assert.equal(parseBootChunks(JSON.stringify(["not-js.txt"])), null);
   });
 });

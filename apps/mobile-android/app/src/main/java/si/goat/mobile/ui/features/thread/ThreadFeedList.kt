@@ -15,6 +15,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
@@ -45,6 +46,7 @@ import si.goat.mobile.ui.theme.GoatType
 import si.goat.mobile.ui.theme.GoatTheme
 
 /** Everything the feed can do; null actions are hidden (lane rule: unregistered destinations stay hidden). */
+@Immutable
 data class ThreadFeedActions(
     val onToggleRunFold: (runId: String) -> Unit,
     val onToggleWorkGroup: (groupId: String) -> Unit,
@@ -57,6 +59,9 @@ data class ThreadFeedActions(
     val onFork: ((messageId: String) -> Unit)?,
     val onOpenThread: ((threadId: String) -> Unit)?,
 )
+
+/** Optional test observer invoked on each [ThreadFeedList] composition; always null in production. */
+internal var onThreadFeedListComposeForTests: ((ThreadFeedActions) -> Unit)? = null
 
 /**
  * The thread feed (RN `ThreadFeed.tsx`): placeholders for unavailable and first-load states (`:718-754`), otherwise a
@@ -73,8 +78,11 @@ internal fun ThreadFeedList(
     hasFloatingChips: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    onThreadFeedListComposeForTests?.invoke(actions)
     val focusManager = LocalFocusManager.current
-    val tapToDismiss = Modifier.pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
+    val tapToDismiss = remember(focusManager) {
+        Modifier.pointerInput(focusManager) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
+    }
     if (presentation is ThreadContentPresentation.Unavailable) {
         val retry = actions.onRetryLoad?.takeIf { canRetryThreadContentPresentation(presentation) }
         ThreadFeedPlaceholder(
@@ -102,11 +110,15 @@ internal fun ThreadFeedList(
         }
     }
     val haptics = rememberGoatHaptics()
-    val copy: (String, String) -> Unit = { key, text ->
-        actions.onCopy(text)
-        haptics.selection()
-        copiedKey = key
+    val copy: (String, String) -> Unit = remember(actions, haptics) {
+        { key, text ->
+            actions.onCopy(text)
+            haptics.selection()
+            copiedKey = key
+        }
     }
+    val onToggleHaptic: () -> Unit = remember(haptics) { { haptics.selection() } }
+    val onReadCallback: (String) -> Unit = remember { { text: String -> readerText = text } }
     val terminalIds = remember(rows) {
         rows.filterIsInstance<ThreadFeedRow.Message>().filter { it.showsAssistantMeta }.map { it.message.item.id }
     }
@@ -128,9 +140,9 @@ internal fun ThreadFeedList(
                 streamingState = streamingState,
                 copied = copiedKey == row.key,
                 actions = actions,
-                onToggle = { haptics.selection() },
+                onToggle = onToggleHaptic,
                 onCopy = copy,
-                onRead = { readerText = it },
+                onRead = onReadCallback,
             )
         }
     }
@@ -176,11 +188,18 @@ private fun ThreadFeedRowView(
                 } else {
                     null
                 }
+                val mergedArtifacts = remember(item.artifacts, artifacts) {
+                    when {
+                        item.artifacts.isEmpty() -> artifacts
+                        artifacts.isEmpty() -> item.artifacts
+                        else -> (item.artifacts + artifacts).distinctBy { it.artifactId }
+                    }
+                }
                 ThreadAssistantMessageRow(
                     item = item,
                     streamingState = if (item.isStreaming) streamingState else null,
                     footer = footer,
-                    artifacts = (item.artifacts + artifacts).distinctBy { it.artifactId },
+                    artifacts = mergedArtifacts,
                 )
             }
         }

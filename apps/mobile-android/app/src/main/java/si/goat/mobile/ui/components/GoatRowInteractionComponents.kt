@@ -9,11 +9,9 @@ import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -28,7 +26,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,7 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -57,6 +54,11 @@ import si.goat.mobile.ui.theme.GoatTokens
 
 private val SWIPE_ACTION_SLOT_WIDTH = 68.dp
 private val SWIPE_FULL_EXTRA_THRESHOLD = 48.dp
+
+/** Non-State holder updated in a single measure pass without invalidating composition. */
+private class SwipeRowMetrics {
+    var widthPx: Float = 0f
+}
 
 /** Action spec for [GoatSwipeActionRow] matching RN `ThreadSwipeAction` (`thread-swipe-actions.tsx:66-81`). */
 data class GoatSwipeActionSpec(
@@ -102,73 +104,75 @@ fun GoatSwipeActionRow(
     val revealWidthPx = with(density) { revealWidthDp.toPx() }
     val extraThresholdPx = with(density) { SWIPE_FULL_EXTRA_THRESHOLD.toPx() }
 
-    var rowWidthPx by remember { mutableFloatStateOf(0f) }
-    var offsetPx by remember { mutableFloatStateOf(if (revealed) -revealWidthPx else 0f) }
-    var fullSwipeArmed by remember { mutableStateOf(false) }
-
-    LaunchedEffect(revealed, revealWidthPx) {
-        offsetPx = if (revealed) -revealWidthPx else 0f
-        fullSwipeArmed = false
+    val metrics = remember { SwipeRowMetrics() }
+    var offsetPx by remember(revealed, revealWidthPx) {
+        mutableFloatStateOf(if (revealed) -revealWidthPx else 0f)
+    }
+    var fullSwipeArmed by remember(revealed, revealWidthPx) {
+        mutableStateOf(false)
     }
 
-    val fullSwipeThresholdPx = maxOf(revealWidthPx + extraThresholdPx, rowWidthPx * 0.48f)
-    val maxLeftDragPx = if (primaryAction != null) maxOf(fullSwipeThresholdPx + extraThresholdPx, revealWidthPx) else revealWidthPx
+    fun fullSwipeThresholdPx(): Float =
+        maxOf(revealWidthPx + extraThresholdPx, metrics.widthPx * 0.48f)
 
     val dragState = rememberDraggableState { delta ->
+        val thresholdPx = fullSwipeThresholdPx()
+        val maxLeftDragPx = if (primaryAction != null) {
+            maxOf(thresholdPx + extraThresholdPx, revealWidthPx)
+        } else {
+            revealWidthPx
+        }
         val next = (offsetPx + delta).coerceIn(-maxLeftDragPx, 0f)
         offsetPx = next
-        val armed = primaryAction != null && -next >= fullSwipeThresholdPx
+        val armed = primaryAction != null && -next >= thresholdPx
         if (armed != fullSwipeArmed) {
             fullSwipeArmed = armed
             if (armed) haptics.lightTap()
         }
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .onSizeChanged { rowWidthPx = it.width.toFloat() },
-    ) {
+    Box(modifier = modifier.fillMaxWidth()) {
         if (offsetPx < -1f || revealed) {
-            Row(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .fillMaxHeight()
-                    .width(revealWidthDp)
-                    .background(colors.groupedCard),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (primaryAction != null) {
-                    SwipeActionTrayButton(
-                        spec = primaryAction,
-                        compact = compact,
-                        armed = fullSwipeArmed,
-                        onClick = {
-                            offsetPx = 0f
-                            onRevealedChange(false)
-                            primaryAction.onClick()
-                        },
-                        modifier = Modifier
-                            .width(SWIPE_ACTION_SLOT_WIDTH)
-                            .fillMaxHeight(),
-                    )
-                }
-                if (secondaryAction != null) {
-                    Box(
-                        modifier = Modifier
-                            .width(SWIPE_ACTION_SLOT_WIDTH)
-                            .fillMaxHeight(),
-                        contentAlignment = Alignment.Center,
-                    ) {
+            Box(modifier = Modifier.matchParentSize()) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .fillMaxHeight()
+                        .width(revealWidthDp)
+                        .background(colors.groupedCard),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (primaryAction != null) {
                         SwipeActionTrayButton(
-                            spec = secondaryAction,
+                            spec = primaryAction,
                             compact = compact,
-                            armed = false,
-                            onClick = secondaryAction.onClick,
-                            modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                            armed = fullSwipeArmed,
+                            onClick = {
+                                offsetPx = 0f
+                                onRevealedChange(false)
+                                primaryAction.onClick()
+                            },
+                            modifier = Modifier
+                                .width(SWIPE_ACTION_SLOT_WIDTH)
+                                .fillMaxHeight(),
                         )
-                        secondaryOverlay?.invoke()
+                    }
+                    if (secondaryAction != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(SWIPE_ACTION_SLOT_WIDTH)
+                                .fillMaxHeight(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SwipeActionTrayButton(
+                                spec = secondaryAction,
+                                compact = compact,
+                                armed = false,
+                                onClick = secondaryAction.onClick,
+                                modifier = Modifier.fillMaxWidth().fillMaxHeight(),
+                            )
+                            secondaryOverlay?.invoke()
+                        }
                     }
                 }
             }
@@ -178,13 +182,21 @@ fun GoatSwipeActionRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetPx.roundToInt(), 0) }
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    metrics.widthPx = placeable.width.toFloat()
+                    layout(placeable.width, placeable.height) {
+                        placeable.placeRelative(0, 0)
+                    }
+                }
                 .draggable(
                     state = dragState,
                     orientation = Orientation.Horizontal,
                     onDragStopped = {
                         val currentLeft = -offsetPx
+                        val thresholdPx = fullSwipeThresholdPx()
                         when {
-                            primaryAction != null && currentLeft >= fullSwipeThresholdPx -> {
+                            primaryAction != null && currentLeft >= thresholdPx -> {
                                 offsetPx = 0f
                                 fullSwipeArmed = false
                                 onRevealedChange(false)

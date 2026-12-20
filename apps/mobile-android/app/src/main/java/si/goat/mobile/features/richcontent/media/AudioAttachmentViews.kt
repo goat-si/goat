@@ -34,7 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -97,7 +97,7 @@ internal fun AudioFilePreviewBody(
     val controller = remember(context, retryKey) {
         AudioPlaybackController(cacheDir = context.cacheDir)
     }
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
 
     LaunchedEffect(controller, bytes, fileName) {
         withContext(dispatchers.io) {
@@ -250,7 +250,7 @@ internal fun ThreadInlineFilePreviewCard(
     val controller = remember(context, attachment.attachmentId) {
         AudioPlaybackController(cacheDir = context.cacheDir)
     }
-    val state by controller.state.collectAsState()
+    val state by controller.state.collectAsStateWithLifecycle()
     var sharing by remember(attachment.attachmentId) { mutableStateOf(false) }
     var alertMessage by remember { mutableStateOf<String?>(null) }
 

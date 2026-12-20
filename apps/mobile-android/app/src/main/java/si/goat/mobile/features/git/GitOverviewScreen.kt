@@ -20,7 +20,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -143,14 +143,14 @@ fun GitOverviewDestination(
     val controller = remember(route.ref, coreClient) {
         GitOverviewController(route.ref, coreClient, scope)
     }
-    val uiState by controller.uiState.collectAsState()
+    val uiState by controller.uiState.collectAsStateWithLifecycle()
     // RN useLinkedPullRequestLines + useLinkedPullRequestActions (GitOverviewSheet.tsx:122-127): the thread's linked
     // pull requests come from lane A7's thread links, the same store the thread PR sheet shows (pass 7 N8-501).
     val linkedPrs = rememberRetained(retainedKey("GitOverviewLinkedPullRequests", coreClient, route.ref)) { retainedScope ->
         ThreadPullRequestsStateHolder(ref = route.ref, coreClient = coreClient, scope = retainedScope)
     }
-    val linkedPrState by linkedPrs.uiState.collectAsState()
-    val actionSnapshot by GitActionStateStore.state.collectAsState()
+    val linkedPrState by linkedPrs.uiState.collectAsStateWithLifecycle()
+    val actionSnapshot by GitActionStateStore.state.collectAsStateWithLifecycle()
     val statusRevision = actionSnapshot.statusRevisions[route.ref] ?: 0L
 
     LaunchedEffect(route.ref, statusRevision) {
