@@ -44,6 +44,8 @@ data class NativeClientChange(
     val ok: Boolean = true,
     val resultJson: String? = null,
     val errorCode: Long? = null,
+    val errorCodeText: String? = null,
+    val errorMessage: String? = null,
     val text: String = "",
     val isFinal: Boolean = false,
     val needsYouCount: Int = 0,
@@ -51,7 +53,11 @@ data class NativeClientChange(
     val unreadDoneCount: Int = 0,
     val totalUnreadCount: Int = 0,
     val revision: Long = 0L,
-)
+) {
+    /** Effective string error code: prefers string [errorCodeText] from Rust FFI, else [errorCode]. */
+    val effectiveErrorCode: String?
+        get() = errorCodeText?.takeIf { it.isNotBlank() } ?: errorCode?.toString()
+}
 
 data class NativeChangeBatch(
     val revision: Long,
