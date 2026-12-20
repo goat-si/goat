@@ -1,5 +1,155 @@
 import Foundation
 import SwiftUI
+#if canImport(GoatClientCore)
+import GoatClientCore
+#endif
+
+/// Deterministic derived bot face contract (`LANE-RS-8`, `derive_bot_face`).
+public struct DerivedBotFaceContract: Sendable, Equatable, Hashable {
+    public let shapeID: String
+    public let shapeIndex: Int
+    public let paletteID: String
+    public let paletteIndex: Int
+    public let colorHex: String
+    public let accentForegroundHex: String
+    public let isGoat: Bool
+}
+
+/// Canonical bridge to Rust `mobile_ui_contracts_ffi` (`LANE-RS-8`: `derive_bot_face`,
+/// `validate_bot_avatar_path`, `is_valid_bot_avatar_path`).
+public enum BotFaceContractBridge {
+    private static let maxAvatarPathBytes = 2048
+    private static let allowedPrefixes = ["/api/bots/avatars/", "/api/media-gen/file/"]
+    private static let allowedExtensions: Set<String> = ["png", "jpg", "jpeg", "webp", "gif"]
+
+    public static func deriveBotFace(botID: String) -> DerivedBotFaceContract {
+        #if canImport(GoatClientCore)
+        let derived = GoatClientCore.deriveBotFace(botId: botID)
+        return DerivedBotFaceContract(
+            shapeID: derived.shape,
+            shapeIndex: Int(derived.shapeIndex),
+            paletteID: derived.paletteId,
+            paletteIndex: Int(derived.paletteIndex),
+            colorHex: derived.accentHex,
+            accentForegroundHex: derived.accentForegroundHex,
+            isGoat: derived.isGoat
+        )
+        #else
+        let face = BotFacePresets.face(from: botID)
+        let clampedShape = max(0, min(face.shapeIndex, BotFacePresets.shapes.count - 1))
+        let colorIndex = BotFacePresets.colors.firstIndex(where: { $0.hex == face.colorHex }) ?? 0
+        let palette = BotFacePresets.colors[colorIndex]
+        let bg = GoatThemePaletteBridge.parseHex(palette.hex, fallback: 0x18181B)
+        let blackRatio = GoatHexColor(hex: 0x000000).contrastRatio(against: bg)
+        let whiteRatio = GoatHexColor(hex: 0xFFFFFF).contrastRatio(against: bg)
+        return DerivedBotFaceContract(
+            shapeID: BotFacePresets.shapes[clampedShape].id,
+            shapeIndex: clampedShape,
+            paletteID: palette.id,
+            paletteIndex: colorIndex,
+            colorHex: palette.hex,
+            accentForegroundHex: blackRatio >= whiteRatio ? "#000000" : "#FFFFFF",
+            isGoat: false
+        )
+        #endif
+    }
+
+    public static func validateHostAvatarPath(_ raw: String) -> String? {
+        #if canImport(GoatClientCore)
+        return try? GoatClientCore.validateBotAvatarPath(path: raw)
+        #else
+        guard raw.utf8.count <= maxAvatarPathBytes else { return nil }
+        guard raw.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }) else { return nil }
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard !trimmed.isEmpty, trimmed.utf8.allSatisfy({ $0 > 0x20 }) else { return nil }
+        if trimmed.contains("\\") || trimmed.contains("..") || trimmed.contains("://")
+            || trimmed.contains("#") || trimmed.contains("//")
+        {
+            return nil
+        }
+        let split = trimmed.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let pathPart = String(split[0])
+        let queryPart = split.count == 2 ? String(split[1]) : nil
+
+        guard let prefix = allowedPrefixes.first(where: { pathPart.hasPrefix($0) }) else { return nil }
+        let remainder = pathPart.dropFirst(prefix.count)
+        guard !remainder.isEmpty, !remainder.hasPrefix("/"), !remainder.hasSuffix("/") else { return nil }
+
+        var lastSegment = ""
+        for segment in remainder.split(separator: "/", omittingEmptySubsequences: false) {
+            guard !segment.isEmpty, !segment.hasPrefix("."), !segment.hasSuffix(".") else { return nil }
+            guard segment.utf8.allSatisfy({ isAllowedSegmentByte($0) }) else { return nil }
+            lastSegment = String(segment)
+        }
+        guard let dot = lastSegment.lastIndex(of: ".") else { return nil }
+        let stem = lastSegment[..<dot]
+        let ext = lastSegment[lastSegment.index(after: dot)...].lowercased()
+        guard !stem.isEmpty, !stem.hasPrefix("."), !stem.hasSuffix("."), allowedExtensions.contains(ext) else {
+            return nil
+        }
+        if let queryPart, !isValidAvatarQuery(queryPart) {
+            return nil
+        }
+        return trimmed
+        #endif
+    }
+
+    public static func isValidHostAvatarPath(_ raw: String) -> Bool {
+        #if canImport(GoatClientCore)
+        return GoatClientCore.isValidBotAvatarPath(path: raw)
+        #else
+        return validateHostAvatarPath(raw) != nil
+        #endif
+    }
+
+    #if !canImport(GoatClientCore)
+    private static func isAllowedSegmentByte(_ b: UInt8) -> Bool {
+        (b >= 0x30 && b <= 0x39)
+            || (b >= 0x41 && b <= 0x5A)
+            || (b >= 0x61 && b <= 0x7A)
+            || b == 0x2E || b == 0x5F || b == 0x2D
+    }
+
+    private static func hexNibble(_ b: UInt8) -> UInt8? {
+        if b >= 0x30 && b <= 0x39 { return b - 0x30 }
+        if b >= 0x41 && b <= 0x46 { return b - 0x41 + 10 }
+        if b >= 0x61 && b <= 0x66 { return b - 0x61 + 10 }
+        return nil
+    }
+
+    private static func isValidAvatarQuery(_ query: String) -> Bool {
+        guard !query.isEmpty, !query.contains("?") else { return false }
+        for pair in query.split(separator: "&", omittingEmptySubsequences: false) {
+            guard !pair.isEmpty else { return false }
+            let key = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            guard !key.isEmpty else { return false }
+            let bytes = Array(pair.utf8)
+            var idx = 0
+            while idx < bytes.count {
+                let b = bytes[idx]
+                if b == 0x25 {
+                    guard idx + 2 < bytes.count,
+                          let h1 = hexNibble(bytes[idx + 1]),
+                          let h2 = hexNibble(bytes[idx + 2])
+                    else { return false }
+                    let decoded = (h1 << 4) | h2
+                    if decoded <= 0x20 || decoded >= 0x7F
+                        || decoded == 0x2E || decoded == 0x2F || decoded == 0x5C
+                        || decoded == 0x23 || decoded == 0x25 || decoded == 0x3F
+                    {
+                        return false
+                    }
+                    idx += 3
+                    continue
+                }
+                guard isAllowedSegmentByte(b) || b == 0x7E || b == 0x3D else { return false }
+                idx += 1
+            }
+        }
+        return true
+    }
+    #endif
+}
 
 /// Crop framing for custom bot avatar images (`crates/goat2-contracts/src/bot.rs:149`, RN `GoatBotFace.tsx:312-317`).
 public enum BotAvatarCropMode: String, Sendable, Equatable, Hashable {
@@ -77,7 +227,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
             }
         }
         if !isMain {
-            let derived = BotFacePresets.face(from: canonicalID)
+            let derived = BotFaceContractBridge.deriveBotFace(botID: canonicalID)
             let shapeIndex = max(0, min(derived.shapeIndex, BotFacePresets.shapes.count - 1))
             let effectiveColor = resolveExplicitColorHex(face?.color) ?? derived.colorHex
             return .preset(preset: BotFacePresets.shapes[shapeIndex], colorHex: effectiveColor)
@@ -99,7 +249,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
     }
 
     public static func resolveColorHex(_ rawColor: String?, botID: String) -> String {
-        resolveExplicitColorHex(rawColor) ?? BotFacePresets.face(from: botID).colorHex
+        resolveExplicitColorHex(rawColor) ?? BotFaceContractBridge.deriveBotFace(botID: botID).colorHex
     }
 
     private static func resolveExplicitColorHex(_ rawColor: String?) -> String? {
@@ -129,10 +279,7 @@ public enum BotFaceResolvedPresentation: Sendable, Equatable {
     static func isSafeAvatarSource(_ raw: String) -> Bool {
         guard !raw.isEmpty else { return false }
         if raw.hasPrefix("/api/bots/avatars/") || raw.hasPrefix("/api/media-gen/file/") {
-            let lower = raw.lowercased()
-            return !raw.contains("..") && !raw.contains("\\") && !raw.contains("://")
-                && !raw.contains("#") && !raw.contains("//")
-                && !lower.contains("%2e") && !lower.contains("%2f") && !lower.contains("%5c")
+            return BotFaceContractBridge.isValidHostAvatarPath(raw)
         }
         return raw.hasPrefix("file://") || raw.hasPrefix("data:image/")
     }

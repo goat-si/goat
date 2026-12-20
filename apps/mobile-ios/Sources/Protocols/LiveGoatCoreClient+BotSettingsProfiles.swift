@@ -337,7 +337,7 @@ extension LiveGoatCoreClient {
         let rawShape = request.shapeID.trimmingCharacters(in: .whitespacesAndNewlines)
         let shape = rawShape.isEmpty ? "round" : rawShape
         let color = request.colorHex?.trimmingCharacters(in: .whitespacesAndNewlines).nonEmpty
-            ?? BotFacePresets.face(from: trimmedName).colorHex
+            ?? BotFaceContractBridge.deriveBotFace(botID: trimmedName).colorHex
         let face: [String: Any] = [
             "shape": shape,
             "color": color,
@@ -515,8 +515,10 @@ extension LiveGoatCoreClient {
         return allowedAvatarUploadMimes.contains(lower) ? lower : nil
     }
 
-    /// Matches `crates/goat2-contracts/src/bot.rs:126-146` (`is_valid_bot_avatar_path`).
+    /// Matches `crates/goat2-contracts/src/bot.rs:126-146` (`is_valid_bot_avatar_path`) on top of
+    /// Rust `validate_bot_avatar_path` (`LANE-RS-8`).
     static func isValidBotAvatarPath(_ raw: String) -> Bool {
+        guard BotFaceContractBridge.isValidHostAvatarPath(raw) else { return false }
         let prefix = "/api/bots/avatars/"
         guard raw.hasPrefix(prefix) else { return false }
         let filename = String(raw.dropFirst(prefix.count))
@@ -526,36 +528,13 @@ extension LiveGoatCoreClient {
         guard parts.count == 2 else { return false }
         let hex = parts[0]
         let ext = parts[1]
-        guard hex.count == 32,
-              hex.unicodeScalars.allSatisfy({ ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66) }),
-              ext == "png" || ext == "jpg" || ext == "webp" || ext == "gif" else {
-            return false
-        }
-        return true
+        return hex.count == 32
+            && hex.unicodeScalars.allSatisfy { ($0.value >= 0x30 && $0.value <= 0x39) || ($0.value >= 0x61 && $0.value <= 0x66) }
+            && (ext == "png" || ext == "jpg" || ext == "webp" || ext == "gif")
     }
 
     private static func validatedHostAvatarRelativePath(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.hasPrefix("/api/bots/avatars/") || trimmed.hasPrefix("/api/media-gen/file/") else {
-            return nil
-        }
-        let lower = trimmed.lowercased()
-        if trimmed.contains("..") || trimmed.contains("\\") || trimmed.contains("://")
-            || trimmed.contains("#") || trimmed.contains("//")
-            || lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") || lower.contains("%23") {
-            return nil
-        }
-        if trimmed.unicodeScalars.contains(where: { $0.value <= 0x20 || $0.value == 0x7F }) {
-            return nil
-        }
-        guard let comps = URLComponents(string: trimmed),
-              comps.scheme == nil,
-              comps.host == nil,
-              comps.fragment == nil,
-              comps.path.hasPrefix("/api/bots/avatars/") || comps.path.hasPrefix("/api/media-gen/file/") else {
-            return nil
-        }
-        return trimmed
+        BotFaceContractBridge.validateHostAvatarPath(raw)
     }
 
     private static func parseSettingsBotProfile(_ obj: [String: Any]) -> SettingsBotProfile? {

@@ -41,6 +41,7 @@ public struct ThreadMarkdownRendererView: View {
     @Environment(\.genUiHost) private var genUiHost
     public let markdown: String
     private let precomputedBlocks: [MarkdownBlock]?
+    private let precomputedDocument: RustRichMarkdownParsedDocument?
     private let isMutedProse: Bool
     private let insideBorderedSurface: Bool
     private let onOpenThreadReference: ((String) -> Void)?
@@ -52,6 +53,7 @@ public struct ThreadMarkdownRendererView: View {
     public init(markdown: String) {
         self.markdown = markdown
         self.precomputedBlocks = nil
+        self.precomputedDocument = nil
         self.isMutedProse = false
         self.insideBorderedSurface = false
         self.onOpenThreadReference = nil
@@ -72,6 +74,7 @@ public struct ThreadMarkdownRendererView: View {
     ) {
         self.markdown = markdown
         self.precomputedBlocks = nil
+        self.precomputedDocument = nil
         self.isMutedProse = isMutedProse
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
@@ -88,33 +91,51 @@ public struct ThreadMarkdownRendererView: View {
     ) {
         self.markdown = ""
         self.precomputedBlocks = blocks
+        self.precomputedDocument = nil
         self.isMutedProse = isMutedProse
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
         self.trailingFenceOpen = trailingFenceOpen
     }
 
+    internal init(
+        parsedDocument: RustRichMarkdownParsedDocument,
+        isMutedProse: Bool = false,
+        insideBorderedSurface: Bool = false,
+        onOpenThreadReference: ((String) -> Void)? = nil
+    ) {
+        self.markdown = ""
+        self.precomputedBlocks = parsedDocument.blocks
+        self.precomputedDocument = parsedDocument
+        self.isMutedProse = isMutedProse
+        self.insideBorderedSurface = insideBorderedSurface
+        self.onOpenThreadReference = onOpenThreadReference
+        self.trailingFenceOpen = parsedDocument.trailingFenceOpen
+    }
+
     public var body: some View {
-        let blocks = precomputedBlocks ?? MarkdownBlockParser.parseCached(markdown, preserveSoftBreaks: preserveSoftBreaks)
-        let lastFenceOpen = precomputedBlocks == nil ? ThreadRichFenceRoute.endsInsideOpenFence(markdown) : trailingFenceOpen
+        let rustDoc: RustRichMarkdownParsedDocument? = precomputedDocument
+            ?? (precomputedBlocks == nil
+                ? RustRichMarkdownBridge.parseDocumentCached(markdown, preserveSoftBreaks: preserveSoftBreaks)
+                : nil)
+        let blocks = precomputedBlocks ?? rustDoc?.blocks ?? []
+        let lastFenceOpen = precomputedBlocks == nil ? (rustDoc?.trailingFenceOpen ?? false) : trailingFenceOpen
         let lastBlockID = blocks.last?.id
         let proseColor = isMutedProse ? palette.foregroundMuted.color : palette.foreground.color
         // One GenUI budget for the message, in document order (RN assistantMarkdownGenUi.ts). A settled message is final
         // even when its last fence never closed (RN isFinal = closed || !streaming).
         let genUiPlan = genUiHost == nil || !GenUiBlockPlan.mayHoldCards(blocks) ? nil
             : GenUiBlockPlan(blocks: blocks, lastBlockOpen: precomputedBlocks != nil && trailingFenceOpen)
-        let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = {
-            guard precomputedBlocks == nil, markdown.contains("|") else { return [:] }
-            return MarkdownBlockParser.parseWithTableAlignments(markdown, preserveSoftBreaks: preserveSoftBreaks).alignmentsByBlockID
-        }()
+        let tableAlignmentsByBlockID: [Int: [MarkdownTableAlignment]] = rustDoc?.tableAlignmentsByBlockID ?? [:]
 
         VStack(alignment: .leading, spacing: 8) {
             ForEach(blocks) { block in
                 switch block {
-                case .heading(_, let level, let text):
+                case .heading(let id, let level, let text):
                     let font = ThreadInlineMarkdownRenderer.headingFont(for: level)
                     ThreadInlineProseView(
                         source: text,
+                        precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
                         baseFont: font,
                         baseColor: proseColor,
                         lineSpacing: 3,
@@ -124,7 +145,7 @@ public struct ThreadMarkdownRendererView: View {
                     .padding(.top, level <= 2 ? 4 : 2)
                     .accessibilityAddTraits(.isHeader)
 
-                case .paragraph(_, let text):
+                case .paragraph(let id, let text):
                     if let images = ThreadMarkdownImage.imagesOnly(in: text) {
                         ThreadMarkdownImageGallery(images: images)
                     } else if let segments = ThreadArtifactTemplate.segments(in: text) {
@@ -146,6 +167,7 @@ public struct ThreadMarkdownRendererView: View {
                     } else {
                         ThreadInlineProseView(
                             source: text,
+                            precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
                             baseFont: ThreadRNFeedStyle.bodyFont,
                             baseColor: proseColor,
                             lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
@@ -154,15 +176,17 @@ public struct ThreadMarkdownRendererView: View {
                         )
                     }
 
-                case .bulletList(_, let items):
+                case .bulletList(let id, let items):
+                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                             HStack(alignment: .top, spacing: 6) {
                                 Text("•")
                                     .font(ThreadRNFeedStyle.bodyFont)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 ThreadInlineProseView(
                                     source: item,
+                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
                                     baseFont: ThreadRNFeedStyle.bodyFont,
                                     baseColor: proseColor,
                                     lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
@@ -173,15 +197,17 @@ public struct ThreadMarkdownRendererView: View {
                         }
                     }
 
-                case .nestedBulletList(_, let items):
+                case .nestedBulletList(let id, let items):
+                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                             HStack(alignment: .top, spacing: 6) {
                                 Text(item.indentLevel % 2 == 0 ? "•" : "◦")
                                     .font(ThreadRNFeedStyle.bodyFont)
                                     .foregroundStyle(palette.foregroundMuted.color)
                                 ThreadInlineProseView(
                                     source: item.text,
+                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
                                     baseFont: ThreadRNFeedStyle.bodyFont,
                                     baseColor: proseColor,
                                     lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
@@ -193,7 +219,8 @@ public struct ThreadMarkdownRendererView: View {
                         }
                     }
 
-                case .orderedList(_, let startIndex, let items):
+                case .orderedList(let id, let startIndex, let items):
+                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                             HStack(alignment: .top, spacing: 6) {
@@ -203,6 +230,7 @@ public struct ThreadMarkdownRendererView: View {
                                     .goatTabularDigits()
                                 ThreadInlineProseView(
                                     source: item,
+                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
                                     baseFont: ThreadRNFeedStyle.bodyFont,
                                     baseColor: proseColor,
                                     lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
@@ -213,9 +241,10 @@ public struct ThreadMarkdownRendererView: View {
                         }
                     }
 
-                case .nestedOrderedList(_, let items):
+                case .nestedOrderedList(let id, let items):
+                    let itemSpans = rustDoc?.listItemSpansByBlockID[id]
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                        ForEach(Array(items.enumerated()), id: \.offset) { offset, item in
                             HStack(alignment: .top, spacing: 6) {
                                 Text("\(item.number).")
                                     .font(ThreadRNFeedStyle.bodyFont)
@@ -223,6 +252,7 @@ public struct ThreadMarkdownRendererView: View {
                                     .goatTabularDigits()
                                 ThreadInlineProseView(
                                     source: item.text,
+                                    precomputedSpans: itemSpans.flatMap { offset < $0.count ? $0[offset] : nil },
                                     baseFont: ThreadRNFeedStyle.bodyFont,
                                     baseColor: proseColor,
                                     lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
@@ -234,16 +264,24 @@ public struct ThreadMarkdownRendererView: View {
                         }
                     }
 
-                case .blockquote(_, let text):
+                case .blockquote(let id, let text):
                     // 1:1 RN FeedTextView.setQuoteStyle: 8pt radius, subtle 1pt uniform border/fill, 8pt x 10pt inset (zero left bar)
-                    ThreadInlineProseView(
-                        source: text,
-                        baseFont: ThreadRNFeedStyle.bodyFont,
-                        baseColor: palette.foregroundMuted.color,
-                        lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
-                        insideBorderedSurface: true,
-                        onOpenThreadReference: onOpenThreadReference
-                    )
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let alert = rustDoc?.blockquoteAlertByBlockID[id] {
+                            Text(alert.label)
+                                .font(GoatTokens.Typography.badge)
+                                .foregroundStyle(palette.foreground.color)
+                        }
+                        ThreadInlineProseView(
+                            source: text,
+                            precomputedSpans: rustDoc?.inlineSpansByBlockID[id],
+                            baseFont: ThreadRNFeedStyle.bodyFont,
+                            baseColor: palette.foregroundMuted.color,
+                            lineSpacing: ThreadRNFeedStyle.bodyLineSpacing,
+                            insideBorderedSurface: true,
+                            onOpenThreadReference: onOpenThreadReference
+                        )
+                    }
                     .padding(.vertical, ThreadRNFeedStyle.blockquoteVerticalPadding)
                     .padding(.horizontal, ThreadRNFeedStyle.blockquoteHorizontalPadding)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -285,14 +323,31 @@ public struct ThreadMarkdownRendererView: View {
                         headers: headers,
                         alignments: resolvedAlignments,
                         rows: rows,
+                        precomputedCellSpans: rustDoc?.tableCellSpansByBlockID[id],
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference
                     )
 
-                case .details(_, let summary, let body, let initiallyOpen):
+                case .details(let id, let summary, let body, let initiallyOpen):
+                    let childDocument: RustRichMarkdownParsedDocument? = rustDoc.flatMap { doc in
+                        guard let childBlocks = doc.detailsChildBlocksByBlockID[id], !childBlocks.isEmpty else {
+                            return nil
+                        }
+                        return RustRichMarkdownParsedDocument(
+                            blocks: childBlocks,
+                            tableAlignmentsByBlockID: doc.tableAlignmentsByBlockID,
+                            inlineSpansByBlockID: doc.inlineSpansByBlockID,
+                            listItemSpansByBlockID: doc.listItemSpansByBlockID,
+                            tableCellSpansByBlockID: doc.tableCellSpansByBlockID,
+                            detailsChildBlocksByBlockID: doc.detailsChildBlocksByBlockID,
+                            blockquoteAlertByBlockID: doc.blockquoteAlertByBlockID,
+                            trailingFenceOpen: false
+                        )
+                    }
                     MarkdownDetailsFoldView(
                         summary: summary,
                         bodyMarkdown: body,
+                        childDocument: childDocument,
                         initiallyOpen: initiallyOpen,
                         insideBorderedSurface: insideBorderedSurface,
                         onOpenThreadReference: onOpenThreadReference
@@ -362,6 +417,7 @@ private struct MarkdownDetailsFoldView: View {
     @Environment(\.goatPalette) private var palette
     let summary: String
     let bodyMarkdown: String
+    let childDocument: RustRichMarkdownParsedDocument?
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
     @State private var isExpanded: Bool
@@ -369,12 +425,14 @@ private struct MarkdownDetailsFoldView: View {
     init(
         summary: String,
         bodyMarkdown: String,
+        childDocument: RustRichMarkdownParsedDocument? = nil,
         initiallyOpen: Bool,
         insideBorderedSurface: Bool,
         onOpenThreadReference: ((String) -> Void)?
     ) {
         self.summary = summary
         self.bodyMarkdown = bodyMarkdown
+        self.childDocument = childDocument
         self.insideBorderedSurface = insideBorderedSurface
         self.onOpenThreadReference = onOpenThreadReference
         _isExpanded = State(initialValue: initiallyOpen)
@@ -404,14 +462,24 @@ private struct MarkdownDetailsFoldView: View {
             }
             .buttonStyle(.plain)
 
-            if isExpanded, !bodyMarkdown.isEmpty {
-                Divider().overlay(palette.hairlineColor)
-                ThreadMarkdownRendererView(
-                    markdown: bodyMarkdown,
-                    isMutedProse: false,
-                    insideBorderedSurface: true,
-                    onOpenThreadReference: onOpenThreadReference
-                )
+            if isExpanded {
+                if let childDocument, !childDocument.blocks.isEmpty {
+                    Divider().overlay(palette.hairlineColor)
+                    ThreadMarkdownRendererView(
+                        parsedDocument: childDocument,
+                        isMutedProse: false,
+                        insideBorderedSurface: true,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                } else if !bodyMarkdown.isEmpty {
+                    Divider().overlay(palette.hairlineColor)
+                    ThreadMarkdownRendererView(
+                        markdown: bodyMarkdown,
+                        isMutedProse: false,
+                        insideBorderedSurface: true,
+                        onOpenThreadReference: onOpenThreadReference
+                    )
+                }
             }
         }
         .padding(.horizontal, 12)
@@ -459,6 +527,7 @@ private struct ThreadMarkdownTableView: View {
     let headers: [String]
     let alignments: [MarkdownTableAlignment]
     let rows: [[String]]
+    let precomputedCellSpans: RustRichTableCellSpans?
     let insideBorderedSurface: Bool
     let onOpenThreadReference: ((String) -> Void)?
 
@@ -501,15 +570,25 @@ private struct ThreadMarkdownTableView: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(Array(headers.enumerated()), id: \.offset) { colIndex, header in
-                            Text(
-                                ThreadInlineMarkdownRenderer.attributedString(
+                            let headerAttr: AttributedString = {
+                                if let preSpans = precomputedCellSpans?.headerSpans, colIndex < preSpans.count {
+                                    return ThreadInlineMarkdownRenderer.attributedString(
+                                        from: preSpans[colIndex],
+                                        palette: palette,
+                                        baseFont: GoatTokens.Typography.caption.weight(.semibold),
+                                        baseColor: palette.foreground.color,
+                                        canOpenFeedFile: openFeedFile != nil
+                                    )
+                                }
+                                return ThreadInlineMarkdownRenderer.attributedString(
                                     for: header,
                                     palette: palette,
                                     baseFont: GoatTokens.Typography.caption.weight(.semibold),
                                     baseColor: palette.foreground.color,
                                     canOpenFeedFile: openFeedFile != nil
                                 )
-                            )
+                            }()
+                            Text(headerAttr)
                             .multilineTextAlignment(textAlignment(for: colIndex))
                             .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                             .padding(.horizontal, 10)
@@ -518,20 +597,33 @@ private struct ThreadMarkdownTableView: View {
                     }
                     .background(insideBorderedSurface ? palette.screen.color : palette.groupedCard.color)
 
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, row in
                         Divider().overlay(palette.border.color)
                         HStack(alignment: .top, spacing: 0) {
                             ForEach(0..<headers.count, id: \.self) { colIndex in
                                 let cell = colIndex < row.count ? row[colIndex] : ""
-                                Text(
-                                    ThreadInlineMarkdownRenderer.attributedString(
+                                let cellAttr: AttributedString = {
+                                    if let rowSpans = precomputedCellSpans?.rowSpans,
+                                       rowIndex < rowSpans.count,
+                                       colIndex < rowSpans[rowIndex].count
+                                    {
+                                        return ThreadInlineMarkdownRenderer.attributedString(
+                                            from: rowSpans[rowIndex][colIndex],
+                                            palette: palette,
+                                            baseFont: GoatTokens.Typography.caption,
+                                            baseColor: palette.foreground.color,
+                                            canOpenFeedFile: openFeedFile != nil
+                                        )
+                                    }
+                                    return ThreadInlineMarkdownRenderer.attributedString(
                                         for: cell,
                                         palette: palette,
                                         baseFont: GoatTokens.Typography.caption,
                                         baseColor: palette.foreground.color,
                                         canOpenFeedFile: openFeedFile != nil
                                     )
-                                )
+                                }()
+                                Text(cellAttr)
                                 .multilineTextAlignment(textAlignment(for: colIndex))
                                 .frame(width: widths[colIndex], alignment: swiftUIAlignment(for: colIndex))
                                 .padding(.horizontal, 10)
