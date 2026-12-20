@@ -65,7 +65,7 @@ pub(super) async fn run_outbound_loop(
             _ = shutdown_rx.changed() => if *shutdown_rx.borrow() { break; } else { continue; },
             m = updates_rx.recv() => match m { Some(t) => t, None => break },
         };
-        dispatch_outbound_for_thread(&deps, Replies::Local(sink.as_ref()), &tid).await;
+        dispatch_outbound_for_thread(&deps, Replies::Local(&sink), &tid).await;
     }
 }
 
@@ -125,7 +125,7 @@ async fn drain_pending_oauth_acks(deps: &RuntimeDeps, sink: &Arc<dyn UnifiedChan
 }
 
 pub(super) enum Replies<'a> {
-    Local(&'a dyn UnifiedChannelInboundSink),
+    Local(&'a Arc<dyn UnifiedChannelInboundSink>),
     Hub(&'a super::ChannelRoute, u64, &'a str),
 }
 
@@ -279,6 +279,9 @@ pub(super) async fn dispatch_outbound_for_thread(
     }
 
     if let Ok(Some(conv)) = deps.telegram.store().get_conversation_by_thread(tid_str) {
+        if let Replies::Local(sink) = source {
+            super::unified_telegram_turns::finish_telegram_turn_if_idle(deps, sink, tid).await;
+        }
         let Ok((replies, last)) = source
             .read(
                 tid,

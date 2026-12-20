@@ -428,6 +428,28 @@ impl goat2_host_channels::unified_runtime::UnifiedChannelInboundSink for HostUni
         crate::bot::output_still_valid(&host, tid)?;
         Ok(result)
     }
+    async fn is_thread_running(&self, tid: &ThreadId) -> bool {
+        self.0
+            .upgrade()
+            .and_then(|i| i.store.card(tid))
+            .is_some_and(|c| c.active_run_id.is_some())
+    }
+    async fn interrupt_thread(
+        &self,
+        tid: &ThreadId,
+        ceiling: goat2_contracts::RuntimeMode,
+        reason: String,
+    ) -> Result<bool, String> {
+        let host = Host {
+            inner: self.0.upgrade().ok_or("host closed")?,
+        };
+        let args = crate::api::InterruptArgs::person_stop(tid.clone(), reason);
+        let out = host
+            .interrupt_thread_with_ceiling(args, false, ceiling)
+            .await
+            .map_err(|r| r.message)?;
+        Ok(out.status == crate::api::InterruptStatus::Interrupted)
+    }
 }
 
 #[cfg(test)]
