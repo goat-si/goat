@@ -35,7 +35,7 @@ export interface MacQuitEventMetadata {
 export interface MacTccQuitClassification {
   readonly isTccQuit: boolean;
   readonly source: "spid" | "reason" | "permission-guide-background" | "none";
-  readonly detail?: string;
+  readonly cause?: string;
 }
 export interface MacTccQuitFilterOptions {
   readonly platform: NodeJS.Platform;
@@ -80,7 +80,7 @@ function defaultResolve(pid: number): MacQuitSenderIdentity | null {
   if (!Number.isInteger(pid) || pid <= 1) return null;
   try {
     const out = execFileSync("/bin/ps", ["-o", "comm=", "-p", String(pid)], {
-      encoding: "utf8", timeout: 250, stdio: ["ignore", "pipe", "ignore"],
+      encoding: "utf8", timeout: 250, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
     }).trim();
     return out ? { processPath: out } : null;
   } catch { return null; }
@@ -106,7 +106,7 @@ export function classifyMacTccQuitEvent(event: unknown, opts: MacTccQuitFilterOp
   const reason = str(inj?.reason ?? r?.reason ?? r?.quitReason ?? ae?.reason);
   if (reason !== null) {
     const low = reason.toLowerCase();
-    return TCC_REASONS.has(low) ? { isTccQuit: true, source: "reason", detail: low } : { isTccQuit: false, source: "none" };
+    return TCC_REASONS.has(low) ? { isTccQuit: true, source: "reason", cause: low } : { isTccQuit: false, source: "none" };
   }
   const spid = pidOf(inj?.spid ?? r?.spid ?? r?.senderPid ?? r?.keySenderPIDAttr ?? r?.[String(SPID_FOURCC)]) ?? (ae ? spidOf(ae) : null);
   const bundleId = str(inj?.senderBundleId ?? r?.senderBundleId ?? r?.bundleId ?? ae?.senderBundleId ?? ae?.bundleId);
@@ -114,15 +114,15 @@ export function classifyMacTccQuitEvent(event: unknown, opts: MacTccQuitFilterOp
   if (spid !== null || bundleId !== null || processPath !== null) {
     if (spid !== null && (spid <= 1 || spid === (opts.ownPid ?? process.pid))) return { isTccQuit: false, source: "none" };
     const direct = matchSender({ bundleId, processPath });
-    if (direct !== null) return { isTccQuit: true, source: "spid", detail: direct };
+    if (direct !== null) return { isTccQuit: true, source: "spid", cause: direct };
     if (spid !== null) {
       const m = matchSender((opts.resolveProcessIdentity ?? defaultResolve)(spid));
-      if (m !== null) return { isTccQuit: true, source: "spid", detail: `${m}:pid=${spid}` };
+      if (m !== null) return { isTccQuit: true, source: "spid", cause: `${m}:pid=${spid}` };
     }
     return { isTccQuit: false, source: "none" };
   }
   if (opts.permissionGuideOpen === true && opts.appFocused === false) {
-    return { isTccQuit: true, source: "permission-guide-background", detail: "system-settings-permission-guide" };
+    return { isTccQuit: true, source: "permission-guide-background", cause: "system-settings-permission-guide" };
   }
   return { isTccQuit: false, source: "none" };
 }

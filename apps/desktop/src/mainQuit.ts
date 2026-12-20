@@ -112,7 +112,7 @@ export function createMainQuit(ctx: MainQuitContext): {
     const tcc = tccOf(event);
     if (tcc.isTccQuit) { fromTcc = true; skipInstall = true; }
     const trace = ensureTrace(fromTcc ? "restart" : "user");
-    trace.mark("will-quit", `${ctx.isInstalled()}:${previewClosed}${fromTcc ? `:tcc(${tcc.detail ?? "active"})` : ""}`);
+    trace.mark("will-quit", `${ctx.isInstalled()}:${previewClosed}${fromTcc ? `:tcc(${tcc.cause ?? "active"})` : ""}`);
     if (!ctx.isInstalled()) {
       ctx.abandonSubsystems(); ctx.backgroundThrottling.releaseAll(); ctx.powerGuard.releaseAll();
       trace.mark("will-quit-done"); return;
@@ -158,7 +158,7 @@ export function createMainQuit(ctx: MainQuitContext): {
       const updating = !fromTcc && ctx.isInstalled() && ctx.updater().isQuittingForUpdate();
       const trigger: QuitTraceTrigger = fromSignal ? "signal" : fromTcc ? "restart" : updating ? "update" : "user";
       const trace = ensureTrace(trigger);
-      trace.mark("before-quit", `${ctx.supervisor.state.phase}${tcc.isTccQuit ? `:tcc(${tcc.source}:${tcc.detail ?? "tcc"})` : ""}`);
+      trace.mark("before-quit", `${ctx.supervisor.state.phase}${tcc.isTccQuit ? `:tcc(${tcc.source}:${tcc.cause ?? "tcc"})` : ""}`);
       if (hostStopped) return;
       event.preventDefault();
       if (!ctx.isInstalled()) ctx.abandonSubsystems();
