@@ -200,7 +200,20 @@ internal class SettingsNotificationPrivacyController(
                 is CoreActionResult.Unavailable -> result.reason
                 is CoreActionResult.Rejected -> result.message
             }
-            state.update { it.copy(lockScreenPreview = store.current, actionErrorMessage = error ?: it.actionErrorMessage) }
+            state.update { current ->
+                val nextLoadState = (current.loadState as? SettingsSuiteLoadState.Loaded)?.let { loaded ->
+                    SettingsSuiteLoadState.Loaded(
+                        loaded.snapshot.copy(
+                            notifications = loaded.snapshot.notifications.copy(lockScreenHideContent = mode != NotificationPrivacyMode.FULL),
+                        ),
+                    )
+                } ?: current.loadState
+                current.copy(
+                    lockScreenPreview = store.current,
+                    loadState = nextLoadState,
+                    actionErrorMessage = error ?: current.actionErrorMessage,
+                )
+            }
         }
     }
 
