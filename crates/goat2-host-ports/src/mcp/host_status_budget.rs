@@ -128,6 +128,8 @@ fn render(entry: &Value, tier: Tier, in_listed_tail: bool) -> Value {
         Tier::Summary => {
             for key in [
                 "host",
+                "hostLabel",
+                "alias",
                 "machine",
                 "reachability",
                 "lastKnown",
@@ -153,7 +155,10 @@ fn render(entry: &Value, tier: Tier, in_listed_tail: bool) -> Value {
                     out.insert(key.into(), v.clone());
                 }
             }
-            if let Some(name) = entry.pointer("/machine/name") {
+            if let Some(name) = entry
+                .get("hostLabel")
+                .or_else(|| entry.pointer("/machine/name"))
+            {
                 out.insert("name".into(), name.clone());
             }
             insert_counts(entry, &mut out);

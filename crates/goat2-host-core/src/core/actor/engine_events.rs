@@ -205,7 +205,7 @@ impl Actor {
                     // the real one) never replaces the run's answer.
                     && !text.trim().is_empty()
                 {
-                    let text = text.clone();
+                    let text = goat2_host_kit::genui_sanitize::sanitize_owned(text);
                     self.host
                         .runtime_update(&self.id, |rt| rt.last_answer = text);
                 }

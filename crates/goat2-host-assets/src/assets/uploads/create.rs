@@ -139,6 +139,9 @@ impl AttachmentUploads {
             bound_to: None,
             bound_at: None,
             binding: None,
+            duration_ms: None,
+            width: None,
+            height: None,
         };
         let answer = upload.answer(thread_id, &attachment_id);
         record.v = 1;
@@ -172,6 +175,9 @@ impl AttachmentUploads {
                     metadata: u.request,
                     expires_at: u.expires_at,
                     uploaded: u.blob.is_some(),
+                    duration_ms: u.duration_ms,
+                    width: u.width,
+                    height: u.height,
                 })
             })
             .collect()
@@ -562,6 +568,22 @@ impl AttachmentUploads {
                     })
                 })?;
         }
+        // Sniff bounded video header metadata (MP4/MOV/WebM/MKV) outside the record lock using
+        // symlink-safe open_blob_no_follow (seeks past media payloads, never fails the upload).
+        let sniffed_video = if upload.kind != "image"
+            && (crate::assets::video_metadata::is_video_attachment_candidate(
+                &upload.mime_type,
+                &upload.name,
+            ) || crate::assets::video_metadata::is_generic_mime(&upload.mime_type))
+        {
+            crate::assets::storage::open_blob_no_follow(&blobs, &name)
+                .ok()
+                .and_then(|mut f| {
+                    crate::assets::video_metadata::sniff_video_metadata_from_file(&mut f)
+                })
+        } else {
+            None
+        };
         #[cfg(test)]
         if let Some(hold) = self
             .publish_hold
@@ -630,6 +652,11 @@ impl AttachmentUploads {
                 kept.blob = Some(blob.clone());
                 kept.sha256 = Some(digest.to_string());
                 kept.uploaded_at = Some(self.now());
+                if let Some(meta) = sniffed_video {
+                    kept.duration_ms = meta.duration_ms;
+                    kept.width = meta.width;
+                    kept.height = meta.height;
+                }
                 let attachment = kept.attachment(attachment_id);
                 Self::write_record(&thread_dir, &record)
                     .map_err(|_| forget(UploadError::Storage))?;

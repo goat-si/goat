@@ -215,6 +215,28 @@ class RemoteBrowserViewModel(
         _uiState.update { it.copy(selectedTabId = tabId, frame = null, streamUnavailableReason = null) }
     }
 
+    fun closeTab(tabId: String) {
+        val snap = _uiState.value
+        if (tabId.isBlank() || snap.tabs.none { it.tabId == tabId }) return
+        val threadId = snap.control.threadId
+        if (snap.hasControlLease && (snap.control.tabId == tabId || snap.selectedTabId == tabId)) {
+            invalidateControlEpoch(releasePendingOpened = true)
+            startRelease(snap.control)
+        }
+        viewModelScope.launch {
+            try {
+                client.closeTab(threadId, tabId)
+                val remaining = _uiState.value.tabs.filterNot { it.tabId == tabId }
+                onTabs(remaining, ownersReady = _uiState.value.ownersReady)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val message = error.message?.trim().orEmpty()
+                if (message.isNotEmpty()) _uiState.update { it.copy(errorMessage = Wave11FText.Raw(message)) }
+            }
+        }
+    }
+
     fun setLiveAccess(access: RemoteBrowserLiveAccess) {
         val snap = _uiState.value
         val losingControl = snap.liveAccess == RemoteBrowserLiveAccess.CONTROL && access != RemoteBrowserLiveAccess.CONTROL

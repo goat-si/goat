@@ -8,8 +8,6 @@ use std::path::Path;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-#[cfg(test)]
-use std::time::Duration;
 
 use goat2_contracts::{InputId, RunId, ThreadId};
 use tokio::sync::Notify;
@@ -18,8 +16,6 @@ use crate::api::WsHost;
 use crate::scheduled_tasks::edit::{new_task_record, updated_task_record};
 #[cfg(any(test, feature = "test-support"))]
 use crate::scheduled_tasks::guards::DispatchGuard;
-#[cfg(test)]
-use crate::scheduled_tasks::guards::{ActiveRunGuard, MAX_TICK_SLEEP, next_tick_backoff};
 use crate::scheduled_tasks::guards::{ActiveScheduledRun, ScheduleWakes, add_wake};
 use crate::scheduled_tasks::run_log::{active_run_matches, scheduled_ancestry};
 use crate::scheduled_tasks::semantic_filter::EventClassifier;
@@ -36,6 +32,11 @@ use goat2_host_gateway::gateway::store::PendingWebhook;
 mod rotation;
 pub use rotation::WebhookSecretRotation;
 
+/// Called when a write leaves a `thread_event` routine enabled, after the write is stored and before
+/// it returns (B-15: the thread event watcher subscribes before the routine is acknowledged, so no
+/// thread change after that point is missed). Never called with the store lock held.
+pub type ThreadEventOptInHook = Arc<dyn Fn() + Send + Sync>;
+
 /// Host-owned scheduled task registry, persistence facade, and shared runner state.
 pub struct ScheduledTaskService {
     store: Arc<Mutex<ScheduleStore>>,
@@ -46,6 +47,7 @@ pub struct ScheduledTaskService {
     running: Arc<AtomicBool>,
     active_runs: Arc<Mutex<HashMap<String, ActiveScheduledRun>>>,
     scheduled_descendants: Arc<Mutex<HashSet<ThreadId>>>,
+    thread_event_hooks: Mutex<Vec<ThreadEventOptInHook>>,
     /// The installed webhook event classifier (B-06); `None` = the host's provider-backed default.
     event_classifier: Mutex<Option<Arc<dyn EventClassifier>>>,
     /// The ingress gateway's view of webhook routines, installed by the host.
@@ -212,6 +214,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             data_dir: Some(data_dir.to_path_buf()),
@@ -235,6 +238,7 @@ impl ScheduledTaskService {
             running: Arc::new(AtomicBool::new(false)),
             active_runs: Arc::new(Mutex::new(HashMap::new())),
             scheduled_descendants: Arc::new(Mutex::new(HashSet::new())),
+            thread_event_hooks: Mutex::new(Vec::new()),
             event_classifier: Mutex::new(None),
             webhook_sync: std::sync::OnceLock::new(),
             data_dir: None,
@@ -378,6 +382,29 @@ impl ScheduledTaskService {
         self.wake.notify_one();
     }
 
+    /// Registers a [ThreadEventOptInHook].
+    pub fn add_thread_event_hook(&self, hook: ThreadEventOptInHook) {
+        self.thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(hook);
+    }
+
+    /// Runs the [ThreadEventOptInHook]s when `opted_in` (a write left a `thread_event` routine on).
+    fn thread_event_opt_in(&self, opted_in: bool) {
+        if !opted_in {
+            return;
+        }
+        let hooks = self
+            .thread_event_hooks
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        for hook in hooks {
+            hook();
+        }
+    }
+
     /// Serializes routine writes with their gateway sync ([Self::webhook_writes]).
     fn webhook_write_guard(&self) -> std::sync::MutexGuard<'_, ()> {
         self.webhook_writes
@@ -440,6 +467,7 @@ impl ScheduledTaskService {
                 ScheduleError::NotFound(format!("scheduled task '{}' not found", record.id))
             });
         }
+        self.thread_event_opt_in(view.enabled && view.schedule.is_thread_event());
         Ok(view)
     }
 
@@ -448,6 +476,17 @@ impl ScheduledTaskService {
         let store = self.store.lock().unwrap_or_else(|p| p.into_inner());
         let rows = store.list_tasks(project_id)?;
         rows.iter().map(|row| Self::view_of(&store, row)).collect()
+    }
+
+    /// The tasks app clients list over WebSocket (`list_scheduled_tasks`): every kind but the event
+    /// kinds `mcp_event` and `thread_event`. B-15 ships behind this switch: the web, mobile and
+    /// desktop routine screens cannot show them yet, and an older client fails to decode a whole
+    /// list holding an unknown schedule kind. Agents list every kind through MCP `schedule.list`
+    /// ([Self::list_tasks]). Drop the filter once the routine screens support the kinds.
+    pub fn list_app_tasks(&self, project_id: Option<&str>) -> Result<Vec<TaskView>, ScheduleError> {
+        let mut tasks = self.list_tasks(project_id)?;
+        tasks.retain(|task| !task.schedule.is_mcp_event() && !task.schedule.is_thread_event());
+        Ok(tasks)
     }
 
     /// Fetch the full persisted `TaskRecord` by ID.
@@ -518,6 +557,7 @@ impl ScheduledTaskService {
                 new_secret.as_deref(),
             )?;
         }
+        self.thread_event_opt_in(view.enabled && view.schedule.is_thread_event());
         Ok(view)
     }
 
@@ -670,7 +710,7 @@ impl ScheduledTaskService {
                 )));
             }
             task.timing = timing;
-            if task.enabled && !task.schedule.is_event_driven() {
+            if task.enabled && !task.schedule.is_event_triggered() {
                 task.next_run_at_ms =
                     compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms);
             }
@@ -781,9 +821,10 @@ impl ScheduledTaskService {
     ) -> Result<Vec<String>, ScheduleError> {
         let _writes = self.webhook_write_guard();
         let now_ms = self.now_ms();
-        let resumed = {
+        let (resumed, opted_in) = {
             let mut store = self.store.lock().unwrap_or_else(|p| p.into_inner());
             let mut resumed = Vec::new();
+            let mut opted_in = false;
             for id in task_ids {
                 let Some(mut task) = store.get_task(id)? else {
                     continue;
@@ -795,21 +836,23 @@ impl ScheduledTaskService {
                     continue;
                 }
                 task.enabled = true;
-                task.next_run_at_ms = if task.schedule.is_event_driven() {
+                task.next_run_at_ms = if task.schedule.is_event_triggered() {
                     None
                 } else {
                     compute_next_run_for(&task.id, &task.schedule, &task.timing, now_ms)
                 };
                 task.updated_at_ms = now_ms;
                 store.update_task(&task)?;
+                opted_in |= task.schedule.is_thread_event();
                 resumed.push(task.id);
             }
-            resumed
+            (resumed, opted_in)
         };
         if !resumed.is_empty() {
             self.poke();
             self.sync_webhook_endpoints_logged(&resumed);
         }
+        self.thread_event_opt_in(opted_in);
         Ok(resumed)
     }
 
@@ -918,68 +961,5 @@ impl ScheduledTaskService {
 }
 
 #[cfg(test)]
-mod memory_origin_tests {
-    use super::*;
-
-    #[test]
-    fn internal_result_mark_survives_a_missed_start_and_expires_with_the_firing() {
-        let service = ScheduledTaskService::in_memory(None).unwrap();
-        let thread = ThreadId::new("thread");
-        let guard = ActiveRunGuard::register(
-            &service.active_runs,
-            "task".into(),
-            "firing".into(),
-            thread.clone(),
-            false,
-            false,
-        );
-        let run = RunId::new("internal");
-        service.withhold_bot_result(&thread, &run);
-        guard.set_run_id(&run);
-        assert!(service.bot_result_withheld("firing", &run));
-        assert!(!service.bot_result_withheld("firing", &RunId::new("next")));
-        drop(guard);
-        assert!(!service.bot_result_withheld("firing", &run));
-    }
-
-    #[test]
-    fn memory_webhook_origin_matches_only_the_firing_input() {
-        let service = ScheduledTaskService::in_memory(None).unwrap();
-        let thread = ThreadId::new("thread");
-        let guard = ActiveRunGuard::register(
-            &service.active_runs,
-            "task".into(),
-            "firing".into(),
-            thread.clone(),
-            false,
-            true,
-        );
-        guard.set_input_and_run(&InputId::new("webhook"), None);
-        assert!(service.memory_is_webhook_input(&thread, &[InputId::new("webhook")]));
-        assert!(!service.memory_is_webhook_input(&thread, &[InputId::new("other")]));
-    }
-}
-
-#[cfg(test)]
-mod backoff_tests {
-    use super::*;
-
-    #[test]
-    fn next_tick_backoff_doubles_and_caps_at_max_tick_sleep() {
-        let mut backoff = None;
-        let expected = [
-            Duration::from_millis(250),
-            Duration::from_millis(500),
-            Duration::from_secs(1),
-            Duration::from_secs(2),
-            Duration::from_secs(4),
-            MAX_TICK_SLEEP,
-            MAX_TICK_SLEEP,
-        ];
-        for want in expected {
-            let next = next_tick_backoff(backoff);
-            assert_eq!(next, want);
-            backoff = Some(next);
-        }
-    }
-}
+#[path = "service_tests.rs"]
+mod tests;

@@ -159,6 +159,7 @@ internal class LiveFcmPushController(
             anyPushTargetAdvertised = true
             val noiseKey = noiseKeyForEnvironment(envId)?.takeIf { it.isNotBlank() } ?: continue
             val deviceId = deviceIdForEnvironment(envId).ifBlank { "android-phone" }
+            val effectiveEntitlement = entitlement.ifBlank { pushTarget.entitlement.orEmpty() }
             val ok = runCatching {
                 gateway.register(
                     noiseKeyB64 = noiseKey,
@@ -168,7 +169,7 @@ internal class LiveFcmPushController(
                     platform = "android",
                     pushToken = cleanToken,
                     environment = pushEnvironment,
-                    entitlement = entitlement,
+                    entitlement = effectiveEntitlement,
                 )
             }.getOrDefault(false)
             if (ok) {

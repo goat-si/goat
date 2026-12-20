@@ -11,6 +11,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import si.goat.mobile.core.LiveSettingsSuiteRuntimeBindings
 import si.goat.mobile.features.settings.M4CResult
 import si.goat.mobile.features.settings.M4CServiceError
 
@@ -85,7 +86,10 @@ class SettingsSuiteViewModel(
 
     fun setQuery(query: String) = state.update { it.copy(query = query) }
 
-    fun setScope(scope: SettingsScope) = state.update { it.copy(scope = scope) }
+    fun setScope(scope: SettingsScope) {
+        LiveSettingsSuiteRuntimeBindings.updateScope(scope)
+        state.update { it.copy(scope = scope) }
+    }
 
     fun updateDeletionForm(form: SettingsDeletionForm) = state.update { it.copy(deletionForm = form) }
 
@@ -388,6 +392,7 @@ class SettingsSuiteViewModel(
         state.update {
             it.copy(
                 activeMutations = it.activeMutations + 1,
+                actionErrorMessage = null,
                 accountBusyAction = busyAction ?: it.accountBusyAction,
                 revokingDeviceId = revokingDevice?.deviceId ?: it.revokingDeviceId,
             )

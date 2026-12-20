@@ -1,6 +1,143 @@
 import { describe, expect, it } from "vitest";
 
 import { orderDiffFilesForReview } from "./diffFileOrder.ts";
+import {
+  scanImportSpecifiers,
+  stripBundlerQuery,
+  stripTestFileSuffix,
+} from "./diffFileOrder.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_IMPORT_SPECIFIER = /(?:\bfrom|\bimport|\brequire\s*\()\s*\(?\s*["']([^"']+)["']/g;
+const ORIGINAL_BUNDLER_QUERY = /\?.*$/;
+const ORIGINAL_TEST_FILE_SUFFIX = /\.(?:test|spec)\..*$/;
+
+function originalImportSpecifiers(line: string) {
+  ORIGINAL_IMPORT_SPECIFIER.lastIndex = 0;
+  const matches = [];
+  let match = ORIGINAL_IMPORT_SPECIFIER.exec(line);
+  while (match !== null) {
+    matches.push({
+      start: match.index,
+      end: match.index + match[0].length,
+      specifier: match[1] ?? "",
+    });
+    match = ORIGINAL_IMPORT_SPECIFIER.exec(line);
+  }
+  return matches;
+}
+
+describe("linear diff import and suffix scans", () => {
+  it("matches every original global import match on fixed and seeded lines", () => {
+    const fixed = [
+      "",
+      "from \"./a\"; import { b } from '../b'; require(\"./c\")",
+      "require ( \"./spaces\" ); import('./dynamic')",
+      "require((\"./double\"))",
+      "from(\"./paren\")",
+      "from \"C:\\work\\a\"",
+      "from \"\\\\server\\share\\a\"",
+      "from \"문서/🌐.ts\"",
+      "from \"\"; from '';",
+      "_from \"./no\"; ximport \"./no\"; .from \"./yes\"",
+      "from \"unterminated import './not-reached'",
+      "from 'mixed\"; require(\"other')",
+    ];
+    const random = seededTextCases(0xabcd3456, [
+      "f",
+      "r",
+      "o",
+      "m",
+      "i",
+      "p",
+      "t",
+      "e",
+      "q",
+      "u",
+      " ",
+      "\t",
+      "\n",
+      "(",
+      ")",
+      "'",
+      '"',
+      "a",
+      "/",
+      "?",
+      ".",
+      "é",
+      "🌐",
+    ]);
+    for (const line of [...fixed, ...random]) {
+      expect(scanImportSpecifiers(line), JSON.stringify(line)).toEqual(originalImportSpecifiers(line));
+    }
+  });
+
+  it("matches both original suffix regexes on fixed and seeded strings", () => {
+    const fixed = [
+      "",
+      "?",
+      "module?worker",
+      "module?worker\n",
+      "module?worker\r\n",
+      "module\nnext?worker",
+      "a.test.ts",
+      "a.spec.tsx\n",
+      "a.test.\r\n",
+      "a.contest.ts",
+      "문서.test.🌐.ts",
+    ];
+    const random = seededTextCases(0xbcde4567, [
+      "a",
+      "?",
+      ".",
+      "t",
+      "e",
+      "s",
+      "p",
+      "c",
+      "\n",
+      "\r",
+      "\u2028",
+      "\u2029",
+      "é",
+      "🌐",
+    ]);
+    for (const value of [...fixed, ...random]) {
+      expect(stripBundlerQuery(value), JSON.stringify(value)).toBe(
+        value.replace(ORIGINAL_BUNDLER_QUERY, ""),
+      );
+      expect(stripTestFileSuffix(value), JSON.stringify(value)).toBe(
+        value.replace(ORIGINAL_TEST_FILE_SUFFIX, ""),
+      );
+    }
+  });
+
+  it("bounds import candidate work on hostile 65,000-character lines", () => {
+    const cases = [
+      "from " + " ".repeat(65_000) + "\u0001",
+      "from \"" + "a".repeat(65_000),
+      ("require ".repeat(9_285) + "require ") + " ".repeat(65_000),
+    ];
+    for (const hostile of cases) {
+      const meter = { steps: 0 };
+      scanImportSpecifiers(hostile, meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 8 + 8);
+    }
+  });
+
+  it("bounds suffix scans on hostile 65,000-character strings", () => {
+    const cases = ["? ".repeat(32_500) + "\u0001", ".test. ".repeat(9_285) + "\u0001"];
+    for (const hostile of cases) {
+      const queryMeter = { steps: 0 };
+      const testMeter = { steps: 0 };
+      stripBundlerQuery(hostile, queryMeter);
+      stripTestFileSuffix(hostile, testMeter);
+      expect(queryMeter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+      expect(testMeter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+    }
+  });
+});
 
 interface TestFile {
   readonly name: string;

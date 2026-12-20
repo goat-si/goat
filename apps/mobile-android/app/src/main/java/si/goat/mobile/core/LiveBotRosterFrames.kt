@@ -92,6 +92,7 @@ internal data class BotMachine(
     val error: String? = null,
     val subscription: String? = null,
     val models: Map<String, BotCreationModel> = emptyMap(),
+    val didReset: Boolean = false,
 )
 
 /** A paired phone receives its local profiles on subscribe_cards, never local list_bots.
@@ -184,8 +185,14 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
         if (current.socket != socket) return
         val type = frame.optString("type")
         if (type == "phone_hello") {
+            // Host omits `scopes` on legacy pairings; absent scopes grant operate permission (S3-07).
+            val hasExplicitScopes = frame.has("scopes") && !frame.isNull("scopes")
             val scopes = frame.optJSONArray("scopes")
-            val operate = scopes != null && (0 until scopes.length()).any { scopes.optString(it) == "orchestration:operate" }
+            val operate = if (!hasExplicitScopes) {
+                true
+            } else {
+                scopes != null && (0 until scopes.length()).any { scopes.optString(it) == "orchestration:operate" }
+            }
             publish(id, current.copy(operate = operate), workspaceChanged = false)
             return
         }
@@ -195,10 +202,10 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
             return
         }
         val sub = frame.string("subId") ?: return
-        if (current.subscription != null && sub != current.subscription) return
+        if (current.subscription != null && sub != current.subscription && type != "cards_reset") return
         val state = current.copy(subscription = sub)
         val next = when (type) {
-            "cards_reset" -> state.copy(profiles = emptyMap(), ready = false, error = null)
+            "cards_reset" -> state.copy(profiles = emptyMap(), ready = false, error = null, didReset = true)
             "bot_changed" -> {
                 val row = frame.optJSONObject("bot")
                 val key = row?.string("botId")
@@ -288,4 +295,4 @@ internal class LiveBotRosterFrames(private val workspace: MutableStateFlow<Works
 }
 
 internal fun JSONObject.string(key: String) = (opt(key) as? String)?.takeIf { it.isNotBlank() }
-internal val avatarPath = Regex("/api/bots/avatars/av_[0-9a-f]{32}\\.(png|jpg|webp|gif)")
+internal val avatarPath = Regex("/api/bots/avatars/av_[0-9a-f]{32}\\.(png|jpe?g|webp|gif)")

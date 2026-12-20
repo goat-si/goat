@@ -259,7 +259,7 @@ class LiveTF4AndroidTermPreviewAuthPushTest {
         assertTrue(
             bridge.sentRawTextFrames.any { (_, raw) ->
                 val obj = JSONObject(raw)
-                obj.optString("type") == "terminal_input" && obj.optString("terminalId") == "term-1" && obj.optString("data") == "ls"
+                obj.optString("type") == "terminal_input" && obj.optString("terminalId") == "term-1" && obj.optString("data") == "ls\r"
             },
         )
 

@@ -262,6 +262,18 @@
                   "sizeBytes"
                 ],
                 "additionalProperties": false
+              },
+              "durationMs": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "width": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "height": {
+                "type": "integer",
+                "minimum": 1
               }
             },
             "required": [

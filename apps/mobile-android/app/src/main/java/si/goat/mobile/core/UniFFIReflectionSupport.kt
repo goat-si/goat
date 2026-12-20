@@ -52,6 +52,12 @@ internal object UniFFIReflectionSupport {
         val hasMarker: Boolean,
     )
 
+    private class DefaultCtorMatch(
+        val meta: CtorMeta,
+        val fieldCount: Int,
+        val maskCount: Int,
+    )
+
     private data class CtorLookupKey(
         val clazz: Class<*>,
         val withMarker: Boolean,
@@ -71,8 +77,10 @@ internal object UniFFIReflectionSupport {
     private val classMethodsCache = ConcurrentHashMap<Class<*>, ClassMethodsSnapshot>()
     private val methodCache = ConcurrentHashMap<MethodKey, Any>()
     private val propertyAccessorCache = ConcurrentHashMap<PropertyKey, PropertyAccessor>()
+    private val propertySetterCache = ConcurrentHashMap<PropertyKey, Any>()
     private val classCtorsCache = ConcurrentHashMap<Class<*>, List<CtorMeta>>()
     private val ctorLookupCache = ConcurrentHashMap<CtorLookupKey, Any>()
+    private val defaultCtorLookupCache = ConcurrentHashMap<CtorLookupKey, Any>()
     private val enumCache = ConcurrentHashMap<EnumKey, Any>()
     private val unboxMethodCache = ConcurrentHashMap<Class<*>, Any>()
 
@@ -84,8 +92,10 @@ internal object UniFFIReflectionSupport {
         classMethodsCache.clear()
         methodCache.clear()
         propertyAccessorCache.clear()
+        propertySetterCache.clear()
         classCtorsCache.clear()
         ctorLookupCache.clear()
+        defaultCtorLookupCache.clear()
         enumCache.clear()
         unboxMethodCache.clear()
         reflectionScanCount.set(0L)
@@ -152,13 +162,68 @@ internal object UniFFIReflectionSupport {
                 ?: error("Constructor ${clazz.name} returned null")
         }
         val markedCtor = selectConstructor(clazz, args, withMarker = true)
+        if (markedCtor != null) {
+            val extended = arrayOfNulls<Any?>(args.size + 1)
+            System.arraycopy(args, 0, extended, 0, args.size)
+            extended[args.size] = null
+            val coerced = coerceArgs(markedCtor.paramTypes, extended)
+            return unwrapInvocation { markedCtor.ctor.newInstance(*coerced) }
+                ?: error("Constructor ${clazz.name} returned null")
+        }
+        val defaultCtor = selectDefaultConstructor(clazz, args)
             ?: throw NoSuchMethodException("${clazz.name}.<init>(${args.size} args)")
-        val extended = arrayOfNulls<Any?>(args.size + 1)
-        System.arraycopy(args, 0, extended, 0, args.size)
-        extended[args.size] = null
-        val coerced = coerceArgs(markedCtor.paramTypes, extended)
-        return unwrapInvocation { markedCtor.ctor.newInstance(*coerced) }
+        val paramTypes = defaultCtor.meta.paramTypes
+        val extended = arrayOfNulls<Any?>(paramTypes.size)
+        for (i in args.indices) {
+            extended[i] = coerceArg(paramTypes[i], args[i])
+        }
+        for (i in args.size until defaultCtor.fieldCount) {
+            extended[i] = defaultPlaceholderValue(paramTypes[i])
+        }
+        for (maskIndex in 0 until defaultCtor.maskCount) {
+            var mask = 0
+            for (fieldIdx in args.size until defaultCtor.fieldCount) {
+                if (fieldIdx / 32 == maskIndex) {
+                    mask = mask or (1 shl (fieldIdx % 32))
+                }
+            }
+            extended[defaultCtor.fieldCount + maskIndex] = mask
+        }
+        extended[paramTypes.lastIndex] = null
+        return unwrapInvocation { defaultCtor.meta.ctor.newInstance(*extended) }
             ?: error("Constructor ${clazz.name} returned null")
+    }
+
+    fun hasProperty(target: Any, propertyName: String): Boolean =
+        resolvePropertyAccessor(target.javaClass, propertyName) !is PropertyAccessor.Missing
+
+    fun hasWritableProperty(target: Any, propertyName: String): Boolean =
+        resolvePropertySetter(target.javaClass, propertyName) != null
+
+    /**
+     * Mutates a Kotlin `var` property via its JVM setter (`set<Prop>` or `@JvmInline` mangled
+     * `set<Prop>-<hash>`). Returns `false` if no setter exists (e.g. an immutable `val` record).
+     */
+    fun writeProperty(target: Any, propertyName: String, value: Any?): Boolean {
+        val setter = resolvePropertySetter(target.javaClass, propertyName) ?: return false
+        val coerced = coerceArg(setter.paramTypes[0], value)
+        unwrapInvocation { setter.method.invoke(target, coerced) }
+        return true
+    }
+
+    private fun resolvePropertySetter(clazz: Class<*>, propertyName: String): ResolvedMethod? {
+        val key = PropertyKey(clazz, propertyName)
+        propertySetterCache[key]?.let { return it as? ResolvedMethod }
+        val setterPrefix = "set" + propertyName.replaceFirstChar { it.uppercaseChar() }
+        val snapshot = methodsSnapshotFor(clazz)
+        val found = snapshot.publicMethods.firstOrNull { m ->
+            m.parameterCount == 1 && (m.name == setterPrefix || m.name.startsWith("$setterPrefix-"))
+        } ?: snapshot.declaredMethods.firstOrNull { m ->
+            m.parameterCount == 1 && (m.name == setterPrefix || m.name.startsWith("$setterPrefix-"))
+        }?.also { it.isAccessible = true }
+        val resolved = found?.let { ResolvedMethod(it, it.parameterTypes) }
+        propertySetterCache.putIfAbsent(key, resolved ?: MISSING)
+        return resolved
     }
 
     fun readProperty(target: Any, propertyName: String): Any? {
@@ -282,6 +347,74 @@ internal object UniFFIReflectionSupport {
         }
         ctorLookupCache.putIfAbsent(lookupKey, resolved ?: MISSING)
         return resolved
+    }
+
+    /**
+     * Resolves Kotlin's synthetic default-argument constructor:
+     * `<init>(p0..p_{N-1}, mask0: Int, ..., DefaultConstructorMarker)` where `N >= args.size`
+     * and `maskCount == (N + 31) / 32`. Used when Rust UniFFI adds trailing defaulted fields
+     * (e.g. `directHintsPath: String? = null`) so older positional call sites never fail with
+     * `NoSuchMethodException`.
+     */
+    private fun selectDefaultConstructor(
+        clazz: Class<*>,
+        args: Array<out Any?>,
+    ): DefaultCtorMatch? {
+        val marker = defaultConstructorMarkerClass ?: return null
+        val argTypes = ArrayList<Class<*>?>(args.size)
+        for (arg in args) argTypes.add(arg?.javaClass)
+        val lookupKey = CtorLookupKey(clazz, withMarker = true, argTypes = argTypes)
+        val cached = defaultCtorLookupCache[lookupKey]
+        if (cached != null) return cached as? DefaultCtorMatch
+
+        val allCtors = constructorsFor(clazz)
+        val resolved = allCtors
+            .asSequence()
+            .filter { meta -> meta.hasMarker && meta.paramTypes.lastOrNull() == marker }
+            .mapNotNull { meta ->
+                val total = meta.paramTypes.size
+                if (total < args.size + 2) return@mapNotNull null
+                val maskCount = if (total <= 34) 1 else ((total - 2) / 33) + 1
+                val fieldCount = total - maskCount - 1
+                if (fieldCount < args.size || fieldCount < 1) return@mapNotNull null
+                if ((fieldCount + 31) / 32 != maskCount) return@mapNotNull null
+                for (m in 0 until maskCount) {
+                    if (meta.paramTypes[fieldCount + m] != java.lang.Integer.TYPE) {
+                        return@mapNotNull null
+                    }
+                }
+                // A true Kotlin synthetic `$default` constructor ALWAYS accompanies a base
+                // (non-default) constructor whose non-marker parameter types exactly match
+                // `meta.paramTypes[0 until fieldCount]`. Requiring this companion base constructor
+                // prevents misclassifying a value-class primary constructor with a trailing
+                // `Int`/`UInt` field (`(..., int, DefaultConstructorMarker)`) as a `$default` ctor.
+                val hasMatchingBaseCtor = allCtors.any { base ->
+                    if (base.ctor == meta.ctor) return@any false
+                    val baseFieldCount = if (base.hasMarker) base.paramTypes.size - 1 else base.paramTypes.size
+                    if (baseFieldCount != fieldCount) return@any false
+                    (0 until fieldCount).all { idx -> base.paramTypes[idx] == meta.paramTypes[idx] }
+                }
+                if (!hasMatchingBaseCtor) return@mapNotNull null
+                val prefixMatches = args.indices.all { i -> isParamCompatible(meta.paramTypes[i], args[i]) }
+                if (!prefixMatches) return@mapNotNull null
+                DefaultCtorMatch(meta = meta, fieldCount = fieldCount, maskCount = maskCount)
+            }
+            .minByOrNull { it.fieldCount }
+
+        defaultCtorLookupCache.putIfAbsent(lookupKey, resolved ?: MISSING)
+        return resolved
+    }
+
+    private fun defaultPlaceholderValue(paramType: Class<*>): Any? = when (paramType) {
+        java.lang.Boolean.TYPE -> false
+        java.lang.Byte.TYPE -> 0.toByte()
+        java.lang.Short.TYPE -> 0.toShort()
+        java.lang.Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        java.lang.Float.TYPE -> 0f
+        java.lang.Double.TYPE -> 0.0
+        java.lang.Character.TYPE -> '\u0000'
+        else -> null
     }
 
     private fun isParamCompatible(paramType: Class<*>, value: Any?): Boolean {

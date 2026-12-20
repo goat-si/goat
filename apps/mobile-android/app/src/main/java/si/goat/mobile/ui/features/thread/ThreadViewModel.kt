@@ -22,10 +22,14 @@ import si.goat.mobile.core.ComposerSelection
 import si.goat.mobile.core.ComposerSuggestion
 import si.goat.mobile.core.CoreActionResult
 import si.goat.mobile.core.CoreConnectionState
+import si.goat.mobile.core.CoreValueResult
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.SuggestionTrigger
 import si.goat.mobile.core.ThreadDetailSnapshot
+import si.goat.mobile.core.ThreadExtendedActionsClient
 import si.goat.mobile.core.ThreadFeedItem
 import si.goat.mobile.core.ThreadRunBoundary
+import si.goat.mobile.core.ThreadsListActionsClient
 import si.goat.mobile.core.openApprovals
 import si.goat.mobile.features.agentawareness.ComposerTriggerAction
 import si.goat.mobile.features.agentawareness.SubagentPillSegment
@@ -99,9 +103,11 @@ class ThreadViewModel(
         val loadErrorMessage: String? = null,
         val dismissedPopoverTrigger: ActiveTriggerQuery? = null,
         val hasBoard: Boolean = false,
+        val liveMentionSuggestions: List<ComposerSuggestion> = emptyList(),
     )
 
     private val chrome = MutableStateFlow(EphemeralChromeState())
+    private var mentionSearchJob: Job? = null
 
     val streamingDelta: StateFlow<String> = coreClient.observeStreamingDelta(threadId)
 
@@ -135,9 +141,19 @@ class ThreadViewModel(
         }
         val trigger = detectActiveComposerTrigger(draft.draftText)
         val popoverActive = trigger != null && trigger != chromeState.dismissedPopoverTrigger
+        val mergedSuggestions = if (popoverActive) {
+            mergeLiveComposerSuggestions(
+                snapshotSuggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                liveSuggestions = chromeState.liveMentionSuggestions,
+                workspaceThreads = coreClient.workspace.value.threads,
+                availableModels = effectiveSnapshot?.availableModels.orEmpty(),
+            )
+        } else {
+            emptyList()
+        }
         val suggestions = if (popoverActive) {
             filterComposerSuggestions(
-                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                suggestions = mergedSuggestions,
                 activeTrigger = trigger,
             )
         } else {
@@ -146,11 +162,11 @@ class ThreadViewModel(
         val popoverState = if (popoverActive) {
             buildComposerPopoverState(
                 activeTrigger = trigger,
-                suggestions = effectiveSnapshot?.suggestions.orEmpty(),
+                suggestions = mergedSuggestions,
                 hasBoard = chromeState.hasBoard,
                 offersSideChat = true,
                 offersClear = true,
-                offersFork = false,
+                offersFork = true,
                 offersPlanMode = effectiveSnapshot?.availableModels?.any { model ->
                     model.modes.any { it.equals("plan", ignoreCase = true) }
                 } == true,
@@ -296,6 +312,91 @@ class ThreadViewModel(
                 draftRevision = current.draftRevision + 1L,
             )
         }
+        refreshLiveMentionSuggestions(detectActiveComposerTrigger(value))
+    }
+
+    private fun refreshLiveMentionSuggestions(trigger: ActiveTriggerQuery?) {
+        mentionSearchJob?.cancel()
+        mentionSearchJob = null
+        if (trigger == null || trigger.trigger != SuggestionTrigger.MENTION) {
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
+                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
+            }
+            return
+        }
+        val query = trigger.query.removePrefix("file:").trim()
+        if (query.isEmpty()) {
+            if (chrome.value.liveMentionSuggestions.isNotEmpty()) {
+                chrome.update { it.copy(liveMentionSuggestions = emptyList()) }
+            }
+            return
+        }
+        mentionSearchJob = scope.launch {
+            val res = runCatching { coreClient.searchFiles(threadId, query, limit = 15) }.getOrNull()
+            if (res is CoreValueResult.Success) {
+                val mapped = res.value.map { match ->
+                    val name = match.path.substringAfterLast('/')
+                    ComposerSuggestion(
+                        id = "file:${match.path}",
+                        trigger = SuggestionTrigger.MENTION,
+                        insertText = "@file:${match.path} ",
+                        title = name.ifBlank { match.path },
+                        subtitle = match.path,
+                    )
+                }
+                chrome.update { it.copy(liveMentionSuggestions = mapped) }
+            }
+        }
+    }
+
+    private fun mergeLiveComposerSuggestions(
+        snapshotSuggestions: List<ComposerSuggestion>,
+        liveSuggestions: List<ComposerSuggestion>,
+        workspaceThreads: List<si.goat.mobile.core.ThreadSummary>,
+        availableModels: List<si.goat.mobile.core.ComposerModelOption>,
+    ): List<ComposerSuggestion> {
+        val out = LinkedHashMap<String, ComposerSuggestion>()
+        for (s in snapshotSuggestions) out[s.id] = s
+        for (s in liveSuggestions) out.putIfAbsent(s.id, s)
+        for (t in workspaceThreads.take(20)) {
+            if (t.id == threadId) continue
+            out.putIfAbsent(
+                "thread:${t.id}",
+                ComposerSuggestion(
+                    id = "thread:${t.id}",
+                    trigger = SuggestionTrigger.MENTION,
+                    insertText = "@thread:${t.id} ",
+                    title = t.title,
+                    subtitle = t.projectName.ifBlank { t.environmentName },
+                ),
+            )
+            if (t.pullRequestNumber != null) {
+                val prNum = t.pullRequestNumber
+                out.putIfAbsent(
+                    "pr:$prNum",
+                    ComposerSuggestion(
+                        id = "pr:$prNum",
+                        trigger = SuggestionTrigger.PULL_REQUEST,
+                        insertText = "#$prNum ",
+                        title = "#$prNum ${t.title}",
+                        subtitle = t.pullRequestUrl ?: t.projectName,
+                    ),
+                )
+            }
+        }
+        for (m in availableModels.take(10)) {
+            out.putIfAbsent(
+                "model:${m.id}",
+                ComposerSuggestion(
+                    id = "model:${m.id}",
+                    trigger = SuggestionTrigger.MENTION,
+                    insertText = "@model:${m.id} ",
+                    title = m.label,
+                    subtitle = m.provider,
+                ),
+            )
+        }
+        return out.values.toList()
     }
 
     fun dismissPopover() {
@@ -306,6 +407,7 @@ class ThreadViewModel(
     fun selectPopoverRow(
         row: ComposerPopoverRow,
         onOpenBoard: (() -> Unit)? = null,
+        onOpenThread: ((String) -> Unit)? = null,
     ) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
         if (row.action != null) {
@@ -340,10 +442,40 @@ class ThreadViewModel(
                         ?.modes?.firstOrNull() ?: "Code"
                     updateComposerSelection(uiState.value.composerSelection.copy(mode = defaultMode))
                 }
-                ComposerTriggerAction.FORK -> showFeedback("Use /fork when connected to a live host.")
+                ComposerTriggerAction.FORK -> {
+                    launchGuarded("Could not fork thread.") {
+                        val listActions = coreClient as? ThreadsListActionsClient
+                        val (res, newThreadId) = if (listActions != null) {
+                            listActions.forkThread(threadId, newWorktree = false)
+                        } else {
+                            val latestMsgId = uiState.value.items.firstOrNull()?.id.orEmpty()
+                            if (latestMsgId.isNotEmpty()) {
+                                coreClient.forkThreadFromMessage(threadId, latestMsgId)
+                            } else {
+                                CoreActionResult.Unavailable("Connect to a live host to fork this thread.") to null
+                            }
+                        }
+                        handleActionResult(res)
+                        if (res == CoreActionResult.Accepted && !newThreadId.isNullOrBlank()) {
+                            onOpenThread?.invoke(newThreadId)
+                        }
+                    }
+                }
                 ComposerTriggerAction.CLEAR -> {
                     store.mutate(threadId) { it.copy(draftText = "", attachments = emptyList(), draftRevision = it.draftRevision + 1L) }
-                    showFeedback("Composer cleared.")
+                    val ext = coreClient as? ThreadExtendedActionsClient
+                    if (ext != null) {
+                        launchGuarded("Could not clear session.") {
+                            val res = ext.clearThreadSession(threadId)
+                            if (res == CoreActionResult.Accepted) {
+                                showFeedback("Session cleared.")
+                            } else {
+                                handleActionResult(res)
+                            }
+                        }
+                    } else {
+                        showFeedback("Composer cleared.")
+                    }
                 }
             }
             return
@@ -362,8 +494,24 @@ class ThreadViewModel(
         }
     }
 
-    fun prepareSideChat() {
+    fun prepareSideChat(onOpenThread: ((String) -> Unit)? = null) {
         chrome.update { it.copy(feedbackMessage = null, dismissedPopoverTrigger = null) }
+        val ext = coreClient as? ThreadExtendedActionsClient
+        if (ext != null && onOpenThread != null) {
+            val currentDraft = store.get(threadId).draftText.trim()
+            launchGuarded("Could not open side chat.") {
+                val (res, createdId) = ext.createSideChat(threadId, currentDraft.ifEmpty { null })
+                if (res == CoreActionResult.Accepted && !createdId.isNullOrBlank()) {
+                    if (currentDraft.isNotEmpty()) {
+                        store.mutate(threadId) { it.copy(draftText = "", draftRevision = it.draftRevision + 1L) }
+                    }
+                    onOpenThread(createdId)
+                } else {
+                    handleActionResult(res)
+                }
+            }
+            return
+        }
         store.mutate(threadId) { current ->
             val existing = current.draftText.trimStart()
             val next = if (existing.startsWith("/side ") || existing.startsWith("/btw ")) {

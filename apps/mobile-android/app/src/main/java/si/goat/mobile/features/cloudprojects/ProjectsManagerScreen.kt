@@ -98,13 +98,36 @@ fun ProjectsManagerScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        state.projects.forEach { group ->
-            ProjectGroupCard(
-                group = group,
-                removing = state.removing,
-                onRemoveGroup = { viewModel.requestRemoval(group.id) },
-                onRemoveCheckout = { key -> viewModel.requestRemoval(group.id, key) },
-            )
+        if (state.projects.isEmpty()) {
+            val shape = RoundedCornerShape(GoatTokens.CardRadius)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.card, shape)
+                    .border(GoatTokens.BorderWidth, colors.border, shape)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "No projects yet",
+                    color = colors.foreground,
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                Text(
+                    "Projects on your connected computers will appear here once synced.",
+                    color = colors.foregroundMuted,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        } else {
+            state.projects.forEach { group ->
+                ProjectGroupCard(
+                    group = group,
+                    removing = state.removing,
+                    onRemoveGroup = { viewModel.requestRemoval(group.id) },
+                    onRemoveCheckout = { key -> viewModel.requestRemoval(group.id, key) },
+                )
+            }
         }
     }
 }

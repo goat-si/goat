@@ -1,10 +1,16 @@
 package si.goat.mobile
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import android.view.Choreographer
 import android.view.View
+import java.util.Locale
 import androidx.activity.addCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -12,6 +18,8 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.doOnAttach
@@ -19,16 +27,25 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import si.goat.mobile.core.AppThemeMode
 import si.goat.mobile.core.GoatCoreClient
 import si.goat.mobile.core.GoatCoreLog
+import si.goat.mobile.core.GoatPushMessageHandler
 import si.goat.mobile.core.MobileOAuthContract
 import si.goat.mobile.core.OAuthCallbackClient
 import si.goat.mobile.core.PenChannel
+import si.goat.mobile.core.PhoneAlertPoster
 import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
 import si.goat.mobile.cutover.BiometricAuthorizationResult
+import si.goat.mobile.features.cloudprojects.IncomingShareIntentInbox
+import si.goat.mobile.features.settingssuite.AndroidSettingsAppLocaleStore
 import si.goat.mobile.features.usage.widget.attachSubscriptionUsageWidgetCoordinator
+import si.goat.mobile.features.voiceinput.VoiceAudioPermissionHost
+import si.goat.mobile.features.voiceinput.VoicePermission
 import si.goat.mobile.navigation.GoatDeepLink
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatShellViewModel
@@ -61,9 +78,33 @@ class MainActivity : FragmentActivity() {
     /** Holds the debug demo client above activity recreation; always empty in release (no demo launch). */
     private val demoClients: DemoClientHolder by viewModels()
 
+    private var legacyLocalePrefs: SharedPreferences? = null
+    private val legacyLocaleListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == AndroidSettingsAppLocaleStore.KEY_LOCALE && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            recreate()
+        }
+    }
+
+    private val voicePermissionLock = Any()
+    private var pendingVoicePermission: CompletableDeferred<Boolean>? = null
+    private var voicePermissionHostHandle: AutoCloseable? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(wrapLegacyLocaleContext(newBase, Build.VERSION.SDK_INT))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        VoiceAudioPermissionHost.setApplicationContext(applicationContext)
+        voicePermissionHostHandle = VoiceAudioPermissionHost.registerActivityRequester {
+            requestRecordAudioPermission()
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            legacyLocalePrefs = applicationContext
+                .getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
+                .also { it.registerOnSharedPreferenceChangeListener(legacyLocaleListener) }
+        }
         enableEdgeToEdge()
         applyOrientation()
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
@@ -167,6 +208,68 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private suspend fun requestRecordAudioPermission(): VoicePermission {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return VoicePermission(granted = true, canAskAgain = true)
+        }
+        var shouldLaunch = false
+        val deferred = synchronized(voicePermissionLock) {
+            pendingVoicePermission ?: CompletableDeferred<Boolean>().also { created ->
+                pendingVoicePermission = created
+                shouldLaunch = true
+            }
+        }
+        if (shouldLaunch && !isFinishing && !isDestroyed) {
+            withContext(Dispatchers.Main.immediate) {
+                runCatching {
+                    ActivityCompat.requestPermissions(
+                        this@MainActivity,
+                        arrayOf(Manifest.permission.RECORD_AUDIO),
+                        REQUEST_CODE_RECORD_AUDIO,
+                    )
+                }.onFailure {
+                    synchronized(voicePermissionLock) {
+                        if (pendingVoicePermission === deferred) pendingVoicePermission = null
+                    }
+                    deferred.complete(false)
+                }
+            }
+        }
+        val granted = runCatching { deferred.await() }.getOrDefault(false)
+        val canAskAgain = granted || ActivityCompat.shouldShowRequestPermissionRationale(this, Manifest.permission.RECORD_AUDIO)
+        return VoicePermission(granted = granted, canAskAgain = canAskAgain)
+    }
+
+    @Deprecated("Overrides FragmentActivity permission callback for RECORD_AUDIO voice dictation.")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQUEST_CODE_RECORD_AUDIO) {
+            val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            val pending = synchronized(voicePermissionLock) {
+                val p = pendingVoicePermission
+                pendingVoicePermission = null
+                p
+            }
+            pending?.complete(granted)
+        }
+    }
+
+    override fun onDestroy() {
+        voicePermissionHostHandle?.close()
+        voicePermissionHostHandle = null
+        synchronized(voicePermissionLock) {
+            pendingVoicePermission?.complete(false)
+            pendingVoicePermission = null
+        }
+        legacyLocalePrefs?.unregisterOnSharedPreferenceChangeListener(legacyLocaleListener)
+        legacyLocalePrefs = null
+        super.onDestroy()
+    }
+
     /** A link delivered to the running app (launchMode singleTask). */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -175,10 +278,29 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun deliverLink(intent: Intent?) {
-        if (intent == null || (intent.action != Intent.ACTION_VIEW && intent.action != null)) return
-        val url = intent.dataString?.trim() ?: return
-        if (url.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
-        val normalized = normalizeNativeDeepLinkUrl(url)
+        if (intent == null) return
+        val action = intent.action
+        if (action == Intent.ACTION_SEND || action == Intent.ACTION_SEND_MULTIPLE) {
+            IncomingShareIntentInbox.ingestIntent(this, intent)
+            return
+        }
+        val extras = intent.extras
+        if (extras != null && extras.getString("kind").equals("dismiss", ignoreCase = true)) {
+            val map = buildMap {
+                for (key in extras.keySet()) {
+                    val v = extras.getString(key) ?: extras.get(key)?.toString() ?: continue
+                    put(key, v)
+                }
+            }
+            PhoneAlertPoster.dismissFromPushData(this, map)
+            return
+        }
+        val rawUrl = intent.dataString?.trim()
+            ?: GoatPushMessageHandler.extractDeepLinkFromPushExtras(extras)
+            ?: return
+        if (action != Intent.ACTION_VIEW && action != Intent.ACTION_MAIN && action != null) return
+        if (rawUrl.substringBefore(':').lowercase() !in GoatDeepLink.schemes) return
+        val normalized = normalizeNativeDeepLinkUrl(rawUrl)
         if (MobileOAuthContract.isOAuthCallbackUrl(normalized)) {
             val oauthClient = activeCoreClient as? OAuthCallbackClient ?: return
             lifecycleScope.launch { oauthClient.handleOAuthCallback(normalized) }
@@ -200,6 +322,30 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        private const val REQUEST_CODE_RECORD_AUDIO: Int = 0x60A7
+
+        /**
+         * Applies the stored per-app locale below Android 13 (`S10-07`). On API 33+,
+         * `LocaleManager` handles per-app locales at the OS level and [base] is returned unchanged.
+         */
+        internal fun wrapLegacyLocaleContext(
+            base: Context,
+            sdkInt: Int = Build.VERSION.SDK_INT,
+        ): Context {
+            if (sdkInt >= Build.VERSION_CODES.TIRAMISU) return base
+            val storedCode = runCatching {
+                base.getSharedPreferences(AndroidSettingsAppLocaleStore.PREFS_NAME, Context.MODE_PRIVATE)
+                    .getString(AndroidSettingsAppLocaleStore.KEY_LOCALE, null)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() && !it.equals("system", ignoreCase = true) }
+            }.getOrNull() ?: return base
+            val locale = Locale.forLanguageTag(storedCode)
+            Locale.setDefault(locale)
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(locale)
+            return base.createConfigurationContext(config)
+        }
+
         internal fun createInboxBiometricAuthorizer(
             delegate: si.goat.mobile.cutover.BiometricApprovalAuthorizer,
         ): InboxBiometricAuthorizer = InboxBiometricAuthorizer { reason ->

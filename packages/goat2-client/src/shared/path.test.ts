@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   workspaceRelativeFilePath,
+  fileBasename,
+  isAbsolutePath,
+  isWindowsAbsolutePath,
   msysDrivePathToWindows,
   newProjectFolderName,
   normalizeProjectPathForComparison,
@@ -8,7 +11,154 @@ import {
   resolvePastedPath,
   resolveWorkspaceFilePath,
   toWindowsHostPath,
+  quotedPathAtEnd,
 } from "./path.ts";
+import { trimEndChars } from "./linearText.ts";
+import { seededTextCases } from "./linearTextTestUtils.ts";
+
+const ORIGINAL_DISPATCH_SLASHES = /\/+$/g;
+const ORIGINAL_DISPATCH_SEPARATORS = /[\\/]+$/g;
+const ORIGINAL_MSYS_BACKSLASHES = /\\+$/u;
+const ORIGINAL_BASENAME_SEPARATORS = /[/\\]+$/;
+const ORIGINAL_ROOT_SLASHES = /\/+$/;
+const ORIGINAL_COMPARE_SLASHES = /\/+$/;
+const ORIGINAL_QUOTED_PATH_AT_END = /(?:'((?:[^']|'\\'')+)'|"([^"]+)")\s*$/;
+const ORIGINAL_RESOLVE_SEPARATORS = /[/\\]+$/;
+const ORIGINAL_RESOLVE_SLASHES = /\/+$/;
+
+function originalFileBasename(path: string): string {
+  const trimmed = path.replace(ORIGINAL_BASENAME_SEPARATORS, "");
+  if (trimmed.length === 0) return path;
+  const separatorIndex = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  return separatorIndex >= 0 ? trimmed.slice(separatorIndex + 1) : trimmed;
+}
+
+function originalNormalizeProjectPathForDispatch(value: string): string {
+  const trimmedValue = value.trim();
+  if (
+    trimmedValue.length === 0 ||
+    trimmedValue === "/" ||
+    trimmedValue === "\\" ||
+    /^[a-zA-Z]:[/\\]$/.test(trimmedValue)
+  ) {
+    return trimmedValue;
+  }
+  const trimmed = trimmedValue.startsWith("/")
+    ? trimmedValue.replace(ORIGINAL_DISPATCH_SLASHES, "")
+    : trimmedValue.replace(ORIGINAL_DISPATCH_SEPARATORS, "");
+  if (trimmed.length === 0) return trimmedValue;
+  return /^[a-zA-Z]:$/.test(trimmed) ? `${trimmed}\\` : trimmed;
+}
+
+function originalQuotedPathAtEnd(text: string) {
+  const match = ORIGINAL_QUOTED_PATH_AT_END.exec(text);
+  return match === null
+    ? null
+    : {
+        index: match.index,
+        match: match[0],
+        singleQuoted: match[1],
+        doubleQuoted: match[2],
+      };
+}
+
+function originalResolveWorkspaceFilePath(path: string, workspaceRoot: string): string {
+  if (isAbsolutePath(path) || path.startsWith("~/") || path.startsWith("~\\")) return path;
+  const isWindows = isWindowsAbsolutePath(workspaceRoot);
+  const base = workspaceRoot.replace(
+    isWindows ? ORIGINAL_RESOLVE_SEPARATORS : ORIGINAL_RESOLVE_SLASHES,
+    "",
+  );
+  return isWindows ? `${base}\\${path.replaceAll("/", "\\")}` : `${base}/${path}`;
+}
+
+describe("linear path regex replacements", () => {
+  const fixed = [
+    "",
+    "/",
+    "////",
+    "\\",
+    "C:",
+    "C:/",
+    "C:\\",
+    "C:/repo/\\//",
+    "/repo/src///",
+    "\\\\server\\share\\",
+    "/문서/🌐///",
+    "'/Users/me/My Code'\n",
+    "'/Users/me/Bob'\\''s Work'",
+    '"C:\\Users\\me\\My Code"\u2003',
+    "''",
+    "'\\''",
+    "''\\''''",
+  ];
+  const random = seededTextCases(0xef012345, [
+    "C",
+    ":",
+    "a",
+    "/",
+    "\\",
+    "'",
+    '"',
+    " ",
+    "\n",
+    "\u2003",
+    ".",
+    "é",
+    "🌐",
+  ]);
+
+  it("matches every original trailing-run regex on fixed and seeded paths", () => {
+    for (const path of [...fixed, ...random]) {
+      expect(normalizeProjectPathForDispatch(path), JSON.stringify(path)).toBe(
+        originalNormalizeProjectPathForDispatch(path),
+      );
+      expect(fileBasename(path), JSON.stringify(path)).toBe(originalFileBasename(path));
+      expect(trimEndChars(path, "\\"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_MSYS_BACKSLASHES, ""),
+      );
+      expect(trimEndChars(path, "/"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_ROOT_SLASHES, ""),
+      );
+      expect(trimEndChars(path, "/"), JSON.stringify(path)).toBe(
+        path.replace(ORIGINAL_COMPARE_SLASHES, ""),
+      );
+      for (const root of fixed) {
+        expect(resolveWorkspaceFilePath(path, root), `${JSON.stringify(path)} in ${JSON.stringify(root)}`).toBe(
+          originalResolveWorkspaceFilePath(path, root),
+        );
+      }
+    }
+  });
+
+  it("matches the original quoted-path match, captures, and index", () => {
+    for (const text of [...fixed, ...random]) {
+      expect(quotedPathAtEnd(text), JSON.stringify(text)).toEqual(originalQuotedPathAtEnd(text));
+    }
+  });
+
+  it("bounds trailing-run scans on 65,000-character hostile paths", () => {
+    for (const hostile of ["/".repeat(65_000), "/".repeat(65_000) + "\u0001"]) {
+      const meter = { steps: 0 };
+      trimEndChars(hostile, "/\\", meter);
+      trimEndChars(hostile, "/", meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+    }
+  });
+
+  it("bounds quoted-path scans on 65,000-character hostile inputs", () => {
+    const cases = [
+      "'" + "'\\''".repeat(16_249) + "x'",
+      '"' + "a".repeat(65_000) + '"',
+      "'" + "a".repeat(65_000) + "\u0001",
+    ];
+    for (const hostile of cases) {
+      const meter = { steps: 0 };
+      quotedPathAtEnd(hostile, meter);
+      expect(meter.steps).toBeLessThanOrEqual(hostile.length * 2 + 2);
+    }
+  });
+});
 
 describe("Windows host paths", () => {
   it.each([

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="review_decisions_title">Входящие решения</string>
+    <string name="review_decisions_history_a11y">История решений</string>
+    <string name="review_decisions_back">Назад</string>
+    <string name="review_decisions_intro">Решения, которые запросили ваши агенты. На открытые отвечайте во вкладке Inbox.</string>
+    <string name="review_decisions_show_open_only">Только открытые</string>
+    <string name="review_decisions_show_answered_expired">Показать отвеченные и истёкшие</string>
+    <string name="review_decisions_pair_prompt">Свяжите компьютер, чтобы видеть решения, которые запрашивают его агенты.</string>
+    <string name="review_decisions_pair_action">Связать компьютер</string>
+    <string name="review_decisions_connect_prompt">Решения появятся здесь, когда связанный компьютер будет подключён.</string>
+    <string name="review_decisions_filter_a11y">Фильтровать окружения и проекты настроек</string>
+    <string name="review_decisions_all_connected">Все подключённые окружения</string>
+    <string name="review_decisions_refresh">Обновить</string>
+    <string name="review_decisions_loading">Загрузка решений…</string>
+    <string name="review_decisions_some_hidden">Некоторые решения не показаны.</string>
+    <string name="review_decisions_empty_all_title">Решений пока нет.</string>
+    <string name="review_decisions_empty_open_title">Открытых решений нет.</string>
+    <string name="review_decisions_empty_all_body">Решения, запрошенные агентами на этой машине, появятся здесь.</string>
+    <string name="review_decisions_empty_open_body">Когда агенту понадобится выбор или подтверждение, это появится здесь и на вкладке «Входящие».</string>
+    <string name="review_decisions_status_open">Открыто</string>
+    <string name="review_decisions_status_answered">Отвечено</string>
+    <string name="review_decisions_status_expired">Истекло</string>
+    <string name="review_decisions_status_withdrawn">Отозвано</string>
+    <string name="review_inline_ok">ОК</string>
+    <string name="review_inline_close">Закрыть</string>
+    <string name="review_inline_add_comment">Добавить комментарий</string>
+    <string name="review_inline_select_range_end">Выберите конец диапазона</string>
+    <string name="review_inline_no_selection">Ничего не выбрано</string>
+    <string name="review_inline_select_line_first">Сначала выберите строку или диапазон в diff.</string>
+    <string name="review_inline_comment">Комментировать</string>
+    <string name="review_inline_comment_placeholder">Оставьте комментарий…</string>
+</resources>

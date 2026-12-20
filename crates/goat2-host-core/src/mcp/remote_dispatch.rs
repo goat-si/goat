@@ -22,11 +22,11 @@ use futures_util::{SinkExt, StreamExt};
 use goat2_contracts::limits::{BLOB_THRESHOLD_BYTES, CARD_TITLE_MAX_CHARS};
 use goat2_contracts::text::clamp_chars;
 use goat2_contracts::{
-    EngineConfig, GitRefName, HostFrame, InputMode, InputSource, ItemCompleted, ItemId,
-    LaunchLineage, LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, ModelSelection,
-    ProjectId, ProjectText, ProviderOptionSelection, RunId, RunOutcome, RuntimeMode, StartMode,
-    ThreadCard, ThreadId, ThreadKind, ThreadStartMcpIsolation, ThreadStartMcpOptions, ThreadStatus,
-    TurnItem, TurnItemBody, TurnItemStatus, WorkspaceStrategy,
+    EngineConfig, HostFrame, InputMode, InputSource, ItemCompleted, ItemId, LaunchLineage,
+    LaunchLineageKind, LaunchLineageVia, LogEvent, MachineRef, ModelSelection, ProjectId,
+    ProjectText, RunId, RunOutcome, RuntimeMode, StartMode, ThreadCard, ThreadId, ThreadKind,
+    ThreadStartMcpIsolation, ThreadStatus, TurnItem, TurnItemBody, TurnItemStatus,
+    WorkspaceStrategy,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -513,8 +513,8 @@ pub mod artifact_transfer;
 #[path = "completion_gate.rs"]
 pub mod completion_gate;
 use completion_gate::{
-    AwaitedResult, CompletionGate, RunEndDecision, completion_delivered, completion_wakes,
-    due_held_completion, gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
+    CompletionGate, RunEndDecision, completion_delivered, completion_wakes, due_held_completion,
+    gate_run_end, is_terminal_report, recheck_after, wakes_without_delivery,
 };
 
 mod completion;
@@ -538,7 +538,7 @@ pub use self::peer_thread_ops::{
     handle_remote_cancel, handle_remote_interrupt, handle_remote_stop,
 };
 #[cfg(any(test, feature = "test-support"))]
-pub use self::state::{LaunchReceipt, args_fingerprint, manifest_digest, receipt_pending};
+pub use self::state::{LaunchReceipt, receipt_pending};
 
 #[cfg(test)]
 mod unit_tests;

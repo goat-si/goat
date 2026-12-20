@@ -8,6 +8,16 @@ import si.goat.mobile.features.richcontent.livehtml.GenUiBudget
 import si.goat.mobile.features.richcontent.livehtml.LiveVisualBlockSegment
 import si.goat.mobile.features.richcontent.livehtml.splitLiveVisualBlocks
 
+enum class TableColumnAlignment {
+    START,
+    CENTER,
+    END,
+}
+
+private const val MAX_TABLE_COLUMNS = 32
+private const val MAX_TABLE_ROWS = 200
+private const val MAX_TABLE_CELLS = 2_000
+
 /**
  * Block structure of assistant and artifact Markdown, the subset RN's native renderer draws
  * (`SelectableMarkdownText` / `EnrichedMarkdownText.tsx` / `AssistantMarkdownBlocks.tsx`):
@@ -22,7 +32,12 @@ sealed interface RichBlock {
     data class ListBlock(val ordered: Boolean, val start: Int, val items: List<String>, override val sourceOffset: Int) : RichBlock
     data class Quote(val text: String, override val sourceOffset: Int) : RichBlock
     data class Rule(override val sourceOffset: Int) : RichBlock
-    data class Table(val header: List<String>, val rows: List<List<String>>, override val sourceOffset: Int) : RichBlock
+    data class Table(
+        val header: List<String>,
+        val rows: List<List<String>>,
+        override val sourceOffset: Int,
+        val alignments: List<TableColumnAlignment> = emptyList(),
+    ) : RichBlock
     data class MathDisplay(
         val tex: String,
         val rawSource: String,
@@ -251,14 +266,24 @@ private fun parseLeafBlocks(
             continue
         }
         if (line.contains('|') && i + 1 < lines.size && TABLE_DIVIDER.matches(lines[i + 1].first)) {
-            val header = tableCells(line)
+            val header = tableCells(line).take(MAX_TABLE_COLUMNS)
+            val alignments = parseTableAlignments(lines[i + 1].first).take(MAX_TABLE_COLUMNS)
             i += 2
             val rows = mutableListOf<List<String>>()
+            var totalCells = header.size
             while (i < lines.size && lines[i].first.contains('|') && lines[i].first.isNotBlank()) {
-                rows += tableCells(lines[i].first)
+                if (rows.size < MAX_TABLE_ROWS && totalCells < MAX_TABLE_CELLS) {
+                    val rowCells = tableCells(lines[i].first).take(MAX_TABLE_COLUMNS)
+                    val remainingCells = MAX_TABLE_CELLS - totalCells
+                    val boundedRow = if (rowCells.size > remainingCells) rowCells.take(remainingCells) else rowCells
+                    if (boundedRow.isNotEmpty()) {
+                        rows += boundedRow
+                        totalCells += boundedRow.size
+                    }
+                }
                 i++
             }
-            blocks += RichBlock.Table(header, rows, start)
+            blocks += RichBlock.Table(header, rows, start, alignments)
             continue
         }
         val paragraph = mutableListOf(line)
@@ -267,6 +292,7 @@ private fun parseLeafBlocks(
             val next = lines[i].first
             if (next.isBlank() || FENCE_OPEN.matches(next) || matchAtxHeading(next) != null || isThematicBreakLine(next) ||
                 QUOTE.matches(next) || BULLET.matches(next) || ORDERED.matches(next) ||
+                (next.contains('|') && i + 1 < lines.size && TABLE_DIVIDER.matches(lines[i + 1].first)) ||
                 matchDisplayMathBlock(lines, i, closings) != null
             ) {
                 break
@@ -360,25 +386,108 @@ private fun isEscapedClosingDollars(trimmedEnd: String): Boolean {
     return backslashes % 2 == 1
 }
 
+internal fun parseTableAlignments(dividerLine: String): List<TableColumnAlignment> =
+    tableCells(dividerLine).map { cell ->
+        val trimmed = cell.trim()
+        val left = trimmed.startsWith(':')
+        val right = trimmed.endsWith(':')
+        when {
+            left && right -> TableColumnAlignment.CENTER
+            right -> TableColumnAlignment.END
+            else -> TableColumnAlignment.START
+        }
+    }
+
 internal fun tableCells(line: String): List<String> {
-    val trimmed = line.trim().removePrefix("|").removeSuffix("|")
+    val trimmed = line.trim().removePrefix("|").let { candidate ->
+        if (candidate.endsWith("|") && !isEscapedTrailingPipe(candidate)) {
+            candidate.dropLast(1)
+        } else {
+            candidate
+        }
+    }
     val cells = mutableListOf<String>()
     val current = StringBuilder()
-    var escaped = false
-    for (char in trimmed) {
-        when {
-            escaped -> {
-                current.append(char)
-                escaped = false
+    var i = 0
+    val n = trimmed.length
+    var inCodeTicks = 0
+    while (i < n) {
+        val ch = trimmed[i]
+        if (ch == '`') {
+            var run = 0
+            while (i + run < n && trimmed[i + run] == '`') run++
+            val escapedBacktick = inCodeTicks == 0 && run == 1 && countPrecedingBackslashes(trimmed, i) % 2 == 1
+            current.append(trimmed, i, i + run)
+            if (!escapedBacktick) {
+                inCodeTicks = when {
+                    inCodeTicks == 0 && hasMatchingBackticks(trimmed, i + run, run) -> run
+                    inCodeTicks == run -> 0
+                    else -> inCodeTicks
+                }
             }
-            char == '\\' -> escaped = true
-            char == '|' -> {
-                cells += current.toString().trim()
-                current.clear()
-            }
-            else -> current.append(char)
+            i += run
+            continue
         }
+        if (inCodeTicks == 0 && ch == '\\') {
+            var slashCount = 0
+            while (i + slashCount < n && trimmed[i + slashCount] == '\\') slashCount++
+            if (i + slashCount < n && trimmed[i + slashCount] == '|') {
+                if (slashCount % 2 == 1) {
+                    // Odd backslash run escapes the pipe: keep preceding backslashes (slashCount - 1) and literal '|'.
+                    repeat(slashCount - 1) { current.append('\\') }
+                    current.append('|')
+                    i += slashCount + 1
+                } else {
+                    // Even backslash run ends before a real cell separator '|'.
+                    repeat(slashCount) { current.append('\\') }
+                    i += slashCount
+                }
+                continue
+            }
+            repeat(slashCount) { current.append('\\') }
+            i += slashCount
+            continue
+        }
+        if (inCodeTicks == 0 && ch == '|') {
+            cells += current.toString().trim()
+            current.clear()
+            i++
+            continue
+        }
+        current.append(ch)
+        i++
     }
     cells += current.toString().trim()
     return cells
+}
+
+private fun countPrecedingBackslashes(text: String, index: Int): Int {
+    var count = 0
+    var pos = index - 1
+    while (pos >= 0 && text[pos] == '\\') {
+        count++
+        pos--
+    }
+    return count
+}
+
+private fun hasMatchingBackticks(text: String, start: Int, tickCount: Int): Boolean {
+    var i = start
+    val n = text.length
+    while (i < n) {
+        if (text[i] == '`') {
+            var run = 0
+            while (i + run < n && text[i + run] == '`') run++
+            if (run == tickCount) return true
+            i += run
+        } else {
+            i++
+        }
+    }
+    return false
+}
+
+private fun isEscapedTrailingPipe(text: String): Boolean {
+    if (!text.endsWith('|')) return false
+    return countPrecedingBackslashes(text, text.length - 1) % 2 == 1
 }

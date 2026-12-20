@@ -16709,6 +16709,7 @@ export const pull_request_create_mcp_input__full = {
   "base": "main",
   "body": "Keep the current filter when loading more results.",
   "clientRequestId": "create-paging-1",
+  "cwd": "nested/repo",
   "draft": true,
   "expectedHeadSha": "0123456789ABCDEF0123456789abcdef01234567",
   "head": "fix/paging",

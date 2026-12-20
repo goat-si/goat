@@ -1,5 +1,6 @@
 import type { Processor } from "unified";
 import { decodeString } from "micromark-util-decode-string";
+import { isJsWhitespace, trailingRunStart, type LinearScanMeter } from "@goat2/client/linear-text";
 import { isWindowsAbsolutePath } from "./path.ts";
 
 interface DestinationCompileContext {
@@ -37,8 +38,55 @@ function keepWindowsPathDestination(this: DestinationCompileContext, token: unkn
     : normalized + decodeString(authored.slice(path.length));
 }
 
+function isAsciiWord(char: string): boolean {
+  const code = char.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  );
+}
+
+function unfinishedDriveMatch(text: string, start: number): RegExpExecArray {
+  const match: [string] = [text.slice(start)];
+  return Object.assign(match, { index: start, input: text });
+}
+
+function unfinishedDrivePathExec(text: string, meter?: LinearScanMeter): RegExpExecArray | null {
+  // `(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$` can only start beside the final non-whitespace word.
+  // One backward whitespace search and one forward word scan avoid retrying the suffix per drive letter.
+  const wordStart = trailingRunStart(text, (char) => !isJsWhitespace(char), meter);
+  for (let index = Math.max(0, wordStart - 2); index <= text.length - 2; index += 1) {
+    if (meter) meter.steps += 1;
+    const letter = text.charCodeAt(index);
+    if (
+      !((letter >= 65 && letter <= 90) || (letter >= 97 && letter <= 122)) ||
+      text.charAt(index + 1) !== ":"
+    ) {
+      continue;
+    }
+    const start = index === 0 ? 0 : isAsciiWord(text.charAt(index - 1)) ? -1 : index - 1;
+    if (start < 0) continue;
+    if (index + 2 === text.length) {
+      return unfinishedDriveMatch(text, start);
+    }
+    const separator = text.charAt(index + 2);
+    if (separator === "/" || separator === "\\") {
+      return unfinishedDriveMatch(text, start);
+    }
+  }
+  return null;
+}
+
 // A drive path that has not reached whitespace yet: `C:`, `C:\Users\me`, `C:/work`.
-export const UNFINISHED_DRIVE_PATH = /(?:^|\W)[A-Za-z]:(?:[\\/]\S*)?$/;
+// The exec/test surface keeps clipboard callers unchanged while replacing the original regex.
+export const UNFINISHED_DRIVE_PATH = {
+  exec: unfinishedDrivePathExec,
+  test(text: string, meter?: LinearScanMeter): boolean {
+    return unfinishedDrivePathExec(text, meter) !== null;
+  },
+};
 
 interface EscapeCompileContext {
   readonly stack: ReadonlyArray<{

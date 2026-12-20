@@ -756,3 +756,43 @@ fn phone_routine_writes_never_carry_a_webhook_schedule() {
         PhoneFramePolicy::OwnerScopes(ROUTINE_WRITE_SCOPES)
     );
 }
+
+#[test]
+fn phone_routine_writes_keep_mcp_and_thread_event_triggers_local_ui_only() {
+    use goat2_contracts::PhoneTrustLevel::Owner;
+    let both = ["orchestration:operate", "settings:write"];
+    let schedules = [
+        serde_json::json!({
+            "type": "mcp_event",
+            "server": "github",
+            "eventKind": "resources_updated"
+        }),
+        serde_json::json!({
+            "type": "thread_event",
+            "eventKind": "thread.completed"
+        }),
+    ];
+    for schedule in schedules {
+        let create: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "create_scheduled_task", "reqId": "r", "clientRequestId": "c",
+            "prompt": "p", "schedule": schedule.clone()
+        }))
+        .expect("decode create");
+        let update: ClientFrame = serde_json::from_value(serde_json::json!({
+            "type": "update_scheduled_task", "reqId": "r", "clientRequestId": "c",
+            "scheduledTaskId": "sched_1", "schedule": schedule.clone()
+        }))
+        .expect("decode update");
+        for frame in [create, update] {
+            assert_eq!(
+                phone_frame_policy(&frame),
+                PhoneFramePolicy::LocalUiOnly,
+                "{schedule}"
+            );
+            assert!(
+                !phone_frame_allowed_for_grant(&frame, Owner, &both),
+                "{schedule}"
+            );
+        }
+    }
+}

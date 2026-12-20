@@ -380,6 +380,9 @@ mod tests {
                 path: path.into(),
                 size_bytes: 1,
             }),
+            duration_ms: None,
+            width: None,
+            height: None,
         }
     }
 
@@ -548,6 +551,9 @@ mod tests {
                 path: p.into(),
                 size_bytes: 3,
             }),
+            duration_ms: None,
+            width: None,
+            height: None,
         };
         let t1 = ThreadId::new("t1");
         assert_eq!(

@@ -3,12 +3,14 @@ package si.goat.mobile.features.settingssuite
 import android.app.LocaleManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.Locale
 
 /**
  * Per-app locale store for this device. RN keeps the language choice as a device preference applied
@@ -40,10 +42,16 @@ class AndroidSettingsAppLocaleStore(
     context: Context,
     private val prefs: SharedPreferences = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE),
     private val sdkInt: Int = Build.VERSION.SDK_INT,
+    onLegacyLocaleChanged: ((SettingsLocale) -> Unit)? = null,
 ) : SettingsAppLocaleStore {
     private val appContext = context.applicationContext
     private val state = MutableStateFlow(readCurrent())
+    @Volatile private var legacyLocaleListener: ((SettingsLocale) -> Unit)? = onLegacyLocaleChanged
     override val locale: StateFlow<SettingsLocale> = state.asStateFlow()
+
+    fun setLegacyLocaleChangedListener(listener: ((SettingsLocale) -> Unit)?) {
+        legacyLocaleListener = listener
+    }
 
     override fun setLocale(locale: SettingsLocale): String? {
         if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
@@ -52,8 +60,12 @@ class AndroidSettingsAppLocaleStore(
             state.value = locale
             return null
         }
+        val previous = state.value
         writeStoredLocale(prefs, locale)
         state.value = locale
+        if (previous != locale) {
+            legacyLocaleListener?.invoke(locale)
+        }
         return null
     }
 
@@ -67,12 +79,29 @@ class AndroidSettingsAppLocaleStore(
         const val PREFS_NAME = "goat_settings_app_locale"
         const val KEY_LOCALE = "app_locale"
 
-        /** Hook for lane A1 (`MainActivity.attachBaseContext` below API 33): returns the saved BCP-47 tag or null for system default. */
+        /** Hook for `MainActivity.attachBaseContext` below API 33: returns the saved BCP-47 tag or null for system default. */
         fun readStoredLocaleCode(context: Context): String? =
             context.applicationContext
                 .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .getString(KEY_LOCALE, null)
                 ?.takeIf { it.isNotBlank() }
+
+        /**
+         * Wraps [base] in a localized [Context] when a shipping locale tag is stored (or passed via
+         * [overrideCode]), leaving [base] untouched when system default is active or the tag is unknown.
+         */
+        fun wrapLocaleContext(
+            base: Context,
+            overrideCode: String? = readStoredLocaleCode(base),
+        ): Context {
+            val resolved = resolveSettingsLocale(overrideCode)
+            if (resolved == SettingsLocale.SYSTEM) return base
+            val targetLocale = Locale.forLanguageTag(resolved.code)
+            val config = Configuration(base.resources.configuration)
+            config.setLocale(targetLocale)
+            config.setLayoutDirection(targetLocale)
+            return base.createConfigurationContext(config)
+        }
 
         @RequiresApi(Build.VERSION_CODES.TIRAMISU)
         private fun readPlatformLocale(context: Context): SettingsLocale {

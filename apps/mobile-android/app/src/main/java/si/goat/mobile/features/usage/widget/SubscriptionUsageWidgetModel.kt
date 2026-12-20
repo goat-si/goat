@@ -21,7 +21,7 @@ const val DEFAULT_WIDGET_HEIGHT_DP: Int = 180
 
 val TRACKED_WIDGET_PROVIDERS: List<UsageProviderKind> = listOf(UsageProviderKind.CODEX, UsageProviderKind.CLAUDE)
 val DEFAULT_ALLOWED_WIDGET_SCHEMES: Set<String> =
-    setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev")
+    setOf("goat2", "goat2-dev", "goat2-preview", "goat2-native", "goat2-native-dev", "goat2-native-preview")
 
 private const val FULL_ROW_HEIGHT_DP = 48
 private const val COMPACT_ROW_HEIGHT_DP = 26

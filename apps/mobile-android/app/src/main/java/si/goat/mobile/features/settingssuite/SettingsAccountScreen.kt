@@ -47,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -54,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import si.goat.mobile.R
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatRadius
 import si.goat.mobile.ui.theme.GoatTheme
@@ -175,13 +177,13 @@ private fun AccountUnpairedCard(actions: SettingsActions) {
                     modifier = Modifier.size(20.dp),
                 )
                 Text(
-                    "No paired machine connected",
+                    stringResource(R.string.settings_suite_account_no_machine_title),
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp, fontWeight = FontWeight.SemiBold),
                     color = colors.foreground,
                 )
             }
             Text(
-                "Pair a GOAT 2 computer first to view your account, manage mesh binding, or delete your account.",
+                stringResource(R.string.settings_suite_account_no_machine_detail),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.foregroundMuted,
             )
@@ -192,7 +194,7 @@ private fun AccountUnpairedCard(actions: SettingsActions) {
                     shape = RoundedCornerShape(999.dp),
                     modifier = Modifier.heightIn(min = GoatTokens.MinTouchTarget),
                 ) {
-                    Text("Pair a machine")
+                    Text(stringResource(R.string.settings_suite_account_pair_machine))
                 }
             }
         }
@@ -204,7 +206,7 @@ private fun AccountLoadingSkeleton() {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            "Account",
+            stringResource(R.string.settings_suite_route_account),
             style = MaterialTheme.typography.labelLarge,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -241,7 +243,7 @@ private fun AccountLoadingSkeleton() {
             }
         }
         Text(
-            "Checking account status\u2026",
+            stringResource(R.string.settings_suite_account_checking),
             style = MaterialTheme.typography.bodySmall,
             color = colors.foregroundMuted,
             modifier = Modifier.padding(horizontal = 8.dp),

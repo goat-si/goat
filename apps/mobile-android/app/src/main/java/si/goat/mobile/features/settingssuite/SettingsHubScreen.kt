@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -35,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import si.goat.mobile.R
 import si.goat.mobile.ui.components.GoatSearchField
 import si.goat.mobile.ui.theme.GoatLayout
 import si.goat.mobile.ui.theme.GoatRadius
@@ -82,13 +84,13 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 ) {
                     Icon(
                         Icons.AutoMirrored.Outlined.ArrowBack,
-                        contentDescription = SettingsHubSearchBar.CLOSE_A11Y,
+                        contentDescription = stringResource(R.string.settings_suite_close_search),
                         tint = colors.foreground,
                     )
                 }
                 GoatSearchField(
                     query = state.query,
-                    placeholder = SettingsHubSearchBar.SEARCH_A11Y,
+                    placeholder = stringResource(R.string.settings_suite_search_placeholder),
                     onQueryChange = viewModel::setQuery,
                     modifier = Modifier.weight(1f),
                     autoFocus = true,
@@ -109,13 +111,13 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                     ) {
                         Icon(
                             Icons.AutoMirrored.Outlined.ArrowBack,
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.settings_suite_back),
                             tint = colors.foreground,
                         )
                     }
                 }
                 Text(
-                    "Settings",
+                    stringResource(R.string.settings_suite_title),
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.headlineSmall,
                     color = colors.foreground,
@@ -132,7 +134,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 ) {
                     Icon(
                         Icons.Rounded.Search,
-                        contentDescription = SettingsHubSearchBar.SEARCH_A11Y,
+                        contentDescription = stringResource(R.string.settings_suite_search_placeholder),
                         tint = colors.foreground,
                     )
                 }
@@ -146,7 +148,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 CircularProgressIndicator(color = colors.foreground, strokeWidth = 2.dp, modifier = Modifier.size(24.dp))
-                Text("Loading settings", style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(stringResource(R.string.settings_suite_loading_settings), style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
             is SettingsSuiteLoadState.Failed -> Column(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp),
@@ -160,7 +162,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                         .border(GoatLayout.BorderWidth, colors.dangerBorder, RoundedCornerShape(GoatRadius.Card)),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Could not load settings", style = MaterialTheme.typography.titleMedium, color = colors.danger)
+                        Text(stringResource(R.string.settings_suite_load_failed), style = MaterialTheme.typography.titleMedium, color = colors.danger)
                         Text(load.message, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
                         Surface(
                             color = colors.card,
@@ -171,7 +173,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                                 .clickable(role = Role.Button) { viewModel.load() },
                         ) {
                             Box(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                Text("Retry", style = MaterialTheme.typography.labelLarge, color = colors.foreground)
+                                Text(stringResource(R.string.settings_suite_retry), style = MaterialTheme.typography.labelLarge, color = colors.foreground)
                             }
                         }
                     }
@@ -261,7 +263,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                                                     .clickable(role = Role.Button, onClick = viewModel::resetChecklistProgress),
                                             ) {
                                                 Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                                    Text(SettingsChecklist.RESET, style = MaterialTheme.typography.labelMedium, color = colors.foreground)
+                                                    Text(stringResource(R.string.settings_suite_checklist_reset), style = MaterialTheme.typography.labelMedium, color = colors.foreground)
                                                 }
                                             }
                                         }
@@ -325,7 +327,7 @@ fun SettingsHubScreen(viewModel: SettingsSuiteViewModel, actions: SettingsAction
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             section.title?.let {
                                 Text(
-                                    it,
+                                    localizedSettingsText(it),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = colors.foregroundMuted,
                                     modifier = Modifier.padding(horizontal = 8.dp),
@@ -355,7 +357,7 @@ private fun ChecklistHeaderTitle(doneCount: Int, total: Int) {
     val colors = GoatTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(
-            SettingsChecklist.HEADER,
+            stringResource(R.string.settings_suite_checklist_header),
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
             color = colors.foreground,
         )
@@ -373,14 +375,15 @@ private fun ChecklistHeaderTitle(doneCount: Int, total: Int) {
 @Composable
 private fun ChecklistToggleButton(isCollapsed: Boolean, onClick: () -> Unit) {
     val colors = GoatTheme.colors
-    val label = if (isCollapsed) SettingsChecklist.SHOW else SettingsChecklist.HIDE
+    val label = stringResource(if (isCollapsed) R.string.settings_suite_checklist_show else R.string.settings_suite_checklist_hide)
+    val stateDesc = stringResource(if (isCollapsed) R.string.settings_suite_collapsed else R.string.settings_suite_expanded)
     Surface(
         color = colors.card,
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
             .heightIn(min = 40.dp)
             .border(GoatLayout.BorderWidth, colors.border, RoundedCornerShape(12.dp))
-            .semantics { stateDescription = if (isCollapsed) "Collapsed" else "Expanded" }
+            .semantics { stateDescription = stateDesc }
             .clickable(role = Role.Button, onClick = onClick),
     ) {
         Box(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
@@ -467,7 +470,9 @@ private fun ChecklistStepRow(
 @Composable
 private fun SettingsHubRowItem(row: SettingsHubRow, onClick: () -> Unit) {
     val colors = GoatTheme.colors
-    val description = listOfNotNull(row.label, row.value).joinToString(", ")
+    val localizedLabel = localizedSettingsText(row.label)
+    val localizedValue = row.value?.let { localizedSettingsText(it) }
+    val description = listOfNotNull(localizedLabel, localizedValue).joinToString(", ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -485,15 +490,15 @@ private fun SettingsHubRowItem(row: SettingsHubRow, onClick: () -> Unit) {
             modifier = Modifier.size(22.dp),
         )
         Spacer(Modifier.width(12.dp))
-        if (row.valuePosition == SettingsHubValuePosition.BELOW && row.value != null) {
+        if (row.valuePosition == SettingsHubValuePosition.BELOW && localizedValue != null) {
             // The value reads as a sentence under the label (N8-208), not a clipped trailing value.
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(row.label, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-                Text(row.value, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
+                Text(localizedLabel, style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+                Text(localizedValue, style = MaterialTheme.typography.bodyMedium, color = colors.foregroundMuted)
             }
         } else {
-            Text(row.label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
-            row.value?.let {
+            Text(localizedLabel, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = colors.foreground)
+            localizedValue?.let {
                 Spacer(Modifier.width(8.dp))
                 Text(
                     it,

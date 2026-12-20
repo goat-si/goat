@@ -287,6 +287,42 @@ struct AttemptOutput {
     success: bool,
 }
 
+/// Disallowed tools for one-shot structured text generation: blocks subagents and all MCP tools
+/// (including built-in MCP tools excluded from `--strict-mcp-config` on newer Claude CLI releases)
+/// while leaving Claude's internal `StructuredOutput` delivery intact.
+const TEXT_GEN_DISALLOWED_TOOLS: &str = "Agent,Task,mcp__*";
+const TEXT_GEN_DISABLE_BUILTIN_MCP_ENV: [(&str, &str); 3] = [
+    ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+    ("CLAUDE_CODE_AUTO_CONNECT_IDE", "0"),
+    ("CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL", "1"),
+];
+
+fn enforce_text_generation_settings(settings: &mut Map<String, Value>) {
+    settings.insert("disableAllHooks".into(), json!(true));
+    let mut permissions = match settings.remove("permissions") {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    let mut deny = match permissions.remove("deny") {
+        Some(Value::Array(rules)) => rules,
+        _ => Vec::new(),
+    };
+    if !deny.iter().any(|v| v.as_str() == Some("mcp__*")) {
+        deny.push(json!("mcp__*"));
+    }
+    permissions.insert("deny".into(), Value::Array(deny));
+    settings.insert("permissions".into(), Value::Object(permissions));
+
+    let mut env_obj = match settings.remove("env") {
+        Some(Value::Object(map)) => map,
+        _ => Map::new(),
+    };
+    for (k, v) in TEXT_GEN_DISABLE_BUILTIN_MCP_ENV {
+        env_obj.insert(k.to_string(), json!(v));
+    }
+    settings.insert("env".into(), Value::Object(env_obj));
+}
+
 /// The arguments of one `claude -p` text-generation attempt. [isolation_of_args] reads the same
 /// list back, so what the Artifacts AI bridge is told is what the CLI is given.
 fn attempt_args(
@@ -321,6 +357,8 @@ fn attempt_args(
         "--tools".into(),
         "".into(),
         "--disable-slash-commands".into(),
+        "--disallowedTools".into(),
+        TEXT_GEN_DISALLOWED_TOOLS.into(),
     ]);
     if no_session_persistence {
         args.push(NO_SESSION_PERSISTENCE.into());
@@ -332,12 +370,49 @@ fn attempt_args(
     args
 }
 
+/// Parse every tool pattern passed via `--disallowedTools` / `--disallowed-tools` (both space and
+/// `=` forms, across repeated occurrences). Stops consuming if the next word is another `--` flag.
+fn disallowed_tool_patterns(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut idx = 0;
+    while idx < words.len() {
+        let word = &words[idx];
+        idx += 1;
+        let raw = if let Some(val) = word
+            .strip_prefix("--disallowedTools=")
+            .or_else(|| word.strip_prefix("--disallowed-tools="))
+        {
+            Some(val)
+        } else if word == "--disallowedTools" || word == "--disallowed-tools" {
+            match words.get(idx) {
+                Some(next) if !next.starts_with("--") => {
+                    idx += 1;
+                    Some(next.as_str())
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if let Some(raw) = raw {
+            out.extend(
+                raw.split([',', ' '])
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned),
+            );
+        }
+    }
+    out
+}
+
 /// What a text-generation launch with `args` can reach (GOAT Artifacts P3). Tools come from the
 /// `--tools` value (comma or space separated; an empty value is none, a missing flag is Claude's
 /// full default set); MCP servers load unless `--strict-mcp-config` is present with no
-/// `--mcp-config`; files and commands are reachable only through tools. Hooks are off because
-/// [run] always writes `disableAllHooks: true` into the private settings it passes, and the
-/// working directory is [Scratch]'s new empty `work/` folder.
+/// `--mcp-config` AND `--disallowedTools` blocks `mcp__*` (closing built-in MCP tools excluded
+/// from `--strict-mcp-config` on newer CLI releases); files and commands are reachable only
+/// through tools. Hooks are off because [run] always writes `disableAllHooks: true` into the
+/// private settings it passes, and the working directory is [Scratch]'s new empty `work/` folder.
 pub(crate) fn isolation_of_args(args: &[OsString]) -> goat2_engine_api::TextCompletionIsolation {
     let words: Vec<String> = args
         .iter()
@@ -362,9 +437,12 @@ pub(crate) fn isolation_of_args(args: &[OsString]) -> goat2_engine_api::TextComp
             .iter()
             .any(|w| w == flag || w.starts_with(&format!("{flag}=")))
     };
+    let blocks_all_mcp = disallowed_tool_patterns(&words)
+        .iter()
+        .any(|pattern| pattern == "mcp__*");
     let tool_access = !tools.is_empty();
     goat2_engine_api::TextCompletionIsolation {
-        mcp_servers: !has("--strict-mcp-config") || has("--mcp-config"),
+        mcp_servers: !has("--strict-mcp-config") || has("--mcp-config") || !blocks_all_mcp,
         file_access: tool_access || has("--add-dir"),
         shell: tool_access,
         hooks: false,
@@ -440,6 +518,9 @@ async fn run_attempt(
             .into_iter()
             .map(|(k, v)| (OsString::from(k), OsString::from(v))),
     );
+    for (k, v) in TEXT_GEN_DISABLE_BUILTIN_MCP_ENV {
+        launch.env_set.push((OsString::from(k), OsString::from(v)));
+    }
 
     let mut child = ChildProcess::spawn(&launch)
         .map_err(|_| EngineError::StartFailed("Failed to spawn Claude CLI process.".into()))?;
@@ -530,7 +611,7 @@ async fn run(
         EngineError::StartFailed("Failed to encode structured output schema.".into())
     })?;
     let mut settings = launch_arg_settings(&launch_opts.launch_args, &request.cwd)?;
-    settings.insert("disableAllHooks".into(), json!(true));
+    enforce_text_generation_settings(&mut settings);
     let settings_bytes = serde_json::to_vec(&Value::Object(settings))
         .map_err(|_| EngineError::StartFailed("Failed to encode Claude CLI settings.".into()))?;
 
@@ -660,6 +741,8 @@ mod tests {
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                "--disallowedTools",
+                "Agent,Task,mcp__*",
                 "--mcp-config",
                 "x.json"
             ]))
@@ -670,10 +753,89 @@ mod tests {
                 "--tools",
                 "",
                 "--strict-mcp-config",
+                "--disallowedTools",
+                "Agent,Task,mcp__*",
                 "--add-dir",
                 "/tmp"
             ]))
             .is_tool_free()
+        );
+    }
+
+    #[test]
+    fn strict_mcp_config_alone_is_not_tool_free_without_disallowed_mcp_wildcard() {
+        let words = |w: &[&str]| w.iter().map(OsString::from).collect::<Vec<_>>();
+        // Newer Claude CLI excludes built-in MCP tools from --strict-mcp-config; without
+        // --disallowedTools blocking mcp__*, isolation must fail closed.
+        let without_disallow =
+            isolation_of_args(&words(&["-p", "--tools", "", "--strict-mcp-config"]));
+        assert!(without_disallow.mcp_servers);
+        assert!(!without_disallow.is_tool_free());
+        assert!(matches!(
+            admit_launch(&words(&["-p", "--tools", "", "--strict-mcp-config"]), true),
+            Err(EngineError::Unsupported(_))
+        ));
+
+        // Disallowing only Agent,Task does not block built-in MCP tools.
+        assert!(
+            !isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disallowedTools",
+                "Agent,Task"
+            ]))
+            .is_tool_free()
+        );
+
+        // Missing value before next flag must fail closed.
+        assert!(
+            !isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--disallowedTools",
+                "--strict-mcp-config"
+            ]))
+            .is_tool_free()
+        );
+
+        // Equals form, kebab-case alias, and repeated flags are all recognized.
+        assert!(
+            isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disallowedTools=Agent,Task,mcp__*"
+            ]))
+            .is_tool_free()
+        );
+        assert!(
+            isolation_of_args(&words(&[
+                "--tools",
+                "",
+                "--strict-mcp-config",
+                "--disallowed-tools",
+                "Agent",
+                "--disallowed-tools",
+                "mcp__*"
+            ]))
+            .is_tool_free()
+        );
+
+        // attempt_args itself must carry --disallowedTools containing mcp__*.
+        let args = attempt_args(Path::new("s.json"), "{}", &sample_request(), true, false);
+        let arg_strs: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let idx = arg_strs
+            .iter()
+            .position(|a| a == "--disallowedTools")
+            .expect("attempt_args includes --disallowedTools");
+        assert!(
+            arg_strs[idx + 1].split(',').any(|t| t == "mcp__*"),
+            "attempt_args must disallow mcp__*: {:?}",
+            arg_strs[idx + 1]
         );
     }
 
@@ -710,5 +872,41 @@ mod tests {
         let is_error = r#"{"type":"result","is_error":true,"result":"secret prompt leak"}"#;
         let err = parse_claude_output(is_error).unwrap_err();
         assert!(!err.to_string().contains("secret prompt leak"));
+    }
+
+    #[test]
+    fn enforce_text_generation_settings_hardens_malformed_and_existing_user_settings() {
+        // Non-object permissions/env from user --settings are replaced cleanly without panicking.
+        let mut malformed: Map<String, Value> = serde_json::from_value(json!({
+            "permissions": "invalid",
+            "env": ["invalid"]
+        }))
+        .unwrap();
+        enforce_text_generation_settings(&mut malformed);
+        assert_eq!(malformed["disableAllHooks"], json!(true));
+        assert_eq!(malformed["permissions"]["deny"], json!(["mcp__*"]));
+        assert_eq!(
+            malformed["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"],
+            json!("false")
+        );
+        assert_eq!(malformed["env"]["CLAUDE_CODE_AUTO_CONNECT_IDE"], json!("0"));
+        assert_eq!(
+            malformed["env"]["CLAUDE_CODE_IDE_SKIP_AUTO_INSTALL"],
+            json!("1")
+        );
+
+        // Existing deny rules are preserved and mcp__* is deduplicated.
+        let mut existing: Map<String, Value> = serde_json::from_value(json!({
+            "permissions": { "deny": ["Bash", "mcp__*"] },
+            "env": { "ENABLE_CLAUDEAI_MCP_SERVERS": "true", "CUSTOM": "keep" }
+        }))
+        .unwrap();
+        enforce_text_generation_settings(&mut existing);
+        assert_eq!(existing["permissions"]["deny"], json!(["Bash", "mcp__*"]));
+        assert_eq!(
+            existing["env"]["ENABLE_CLAUDEAI_MCP_SERVERS"],
+            json!("false")
+        );
+        assert_eq!(existing["env"]["CUSTOM"], json!("keep"));
     }
 }

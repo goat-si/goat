@@ -1,6 +1,7 @@
 package si.goat.mobile.ui.features.snooze
 
 import androidx.compose.runtime.Immutable
+import si.goat.mobile.ui.components.GoatDateFormats
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -84,12 +85,14 @@ object CustomSnoozeModel {
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }
-        val dayFmt = SimpleDateFormat("EEE MMM d", locale).apply {
-            this.timeZone = timeZone
-        }
         return (-PAST_DAYS_COUNT..FUTURE_DAYS_COUNT).map { offset ->
             val cal = (base.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, offset) }
-            val label = if (offset == 0) "Today" else dayFmt.format(cal.time)
+            val label = GoatDateFormats.formatDayOption(
+                epochMs = cal.timeInMillis,
+                dayOffset = offset,
+                locale = locale,
+                timeZone = timeZone,
+            )
             SnoozeDayOption(
                 dayOffset = offset,
                 year = cal.get(Calendar.YEAR),

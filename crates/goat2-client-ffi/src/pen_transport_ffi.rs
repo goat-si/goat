@@ -60,8 +60,8 @@ mod direct_hints;
 use direct_hints::CachedDial;
 pub use direct_hints::{PenDirectHintCache, PenHintStoreError, pen_direct_hint_cache_open};
 
-pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 16;
-pub const DEFAULT_MAX_PENDING_OPENS: u32 = 16;
+pub const DEFAULT_MAX_ACTIVE_SOCKETS: u32 = 64;
+pub const DEFAULT_MAX_PENDING_OPENS: u32 = 64;
 pub const MAX_CONFIG_SOCKETS: u32 = 256;
 pub const DEFAULT_OPEN_TIMEOUT_MS: u64 = 15_000;
 const MIN_OPEN_TIMEOUT_MS: u64 = 100;
@@ -132,6 +132,11 @@ pub struct PenTransportConfig {
     pub allow_loopback_direct: bool,
     /// When true (production default), enforces `channel`'s compiled relay allowlist and fallback list.
     pub enforce_relay_allowlist: bool,
+    /// Optional path to the persistent Pen direct-hint cache file (`goat-pen-direct-addrs.json`).
+    /// When set, `PenTransportManager::new` opens the shared process hint cache so learned LAN and
+    /// Tailnet direct endpoints survive cold starts.
+    #[uniffi(default = None)]
+    pub direct_hints_path: Option<String>,
 }
 
 impl Default for PenTransportConfig {
@@ -144,12 +149,13 @@ impl Default for PenTransportConfig {
             max_pending_opens: DEFAULT_MAX_PENDING_OPENS,
             allow_loopback_direct: false,
             enforce_relay_allowlist: true,
+            direct_hints_path: None,
         }
     }
 }
 
 impl PenTransportConfig {
-    fn validate(&self) -> Result<(), PenTransportError> {
+    pub(crate) fn validate(&self) -> Result<(), PenTransportError> {
         if !(1..=MAX_CONFIG_SOCKETS).contains(&self.max_active_sockets) {
             return Err(PenTransportError::InvalidArgument {
                 reason: format!("max_active_sockets must be 1..={MAX_CONFIG_SOCKETS}"),
@@ -158,6 +164,13 @@ impl PenTransportConfig {
         if !(1..=MAX_CONFIG_SOCKETS).contains(&self.max_pending_opens) {
             return Err(PenTransportError::InvalidArgument {
                 reason: format!("max_pending_opens must be 1..={MAX_CONFIG_SOCKETS}"),
+            });
+        }
+        if let Some(ref path) = self.direct_hints_path
+            && path.trim().is_empty()
+        {
+            return Err(PenTransportError::InvalidArgument {
+                reason: "direct_hints_path must not be empty".into(),
             });
         }
         Ok(())
@@ -854,11 +867,25 @@ impl PenTransportManager {
     pub fn new(config: PenTransportConfig) -> Result<Arc<Self>, PenTransportError> {
         guard_ffi(None, || {
             config.validate()?;
+            let hint_store = match config.direct_hints_path.as_deref() {
+                Some(path) => {
+                    let cache = pen_direct_hint_cache_open(path.to_owned(), config.channel)
+                        .map_err(|e| PenTransportError::InvalidArgument {
+                            reason: redact_error_message(&e.to_string()),
+                        })?;
+                    crate::pen_http_media_ffi::set_shared_direct_hint_cache(
+                        config.channel,
+                        Arc::clone(&cache),
+                    );
+                    Some(cache)
+                }
+                None => None,
+            };
             Ok(Arc::new(Self {
                 inner: Arc::new(ManagerInner::build(
                     config,
                     Some(Arc::new(Z1Processor)),
-                    None,
+                    hint_store,
                 )),
             }))
         })
@@ -1249,6 +1276,16 @@ impl PenTransportManager {
             self.inner.direct_cache.clear_all();
             Ok(())
         });
+    }
+
+    /// Returns the shared persistent `PenDirectHintCache` wired into this manager, if any, so
+    /// mobile callers can invoke `forget_nodes`, `clear`, or `note_network_changed` directly.
+    pub fn direct_hint_cache(&self) -> Option<Arc<PenDirectHintCache>> {
+        guard_ffi(Some(&self.inner.panics_caught), || {
+            Ok(self.inner.hint_store.clone())
+        })
+        .ok()
+        .flatten()
     }
 
     pub fn stats(&self) -> PenTransportStats {
@@ -2434,6 +2471,7 @@ mod tests {
             max_pending_opens: 32,
             allow_loopback_direct: true,
             enforce_relay_allowlist: false,
+            direct_hints_path: None,
         })
         .expect("manager with 32 socket cap");
 
@@ -2465,6 +2503,105 @@ mod tests {
         );
         mgr.shutdown();
         stop_accept.store(true, Ordering::Release);
+        let _ = accept_thread.join();
+    }
+
+    #[test]
+    fn default_pen_transport_caps_support_64_machines_without_cap_exceeded() {
+        let cfg = default_pen_transport_config();
+        assert_eq!(cfg.direct_hints_path, None);
+        assert!(
+            cfg.max_active_sockets >= 64 && cfg.max_active_sockets <= MAX_CONFIG_SOCKETS,
+            "default max_active_sockets ({}) must be in 64..={MAX_CONFIG_SOCKETS}",
+            cfg.max_active_sockets
+        );
+        assert!(
+            cfg.max_pending_opens >= 64 && cfg.max_pending_opens <= MAX_CONFIG_SOCKETS,
+            "default max_pending_opens ({}) must be in 64..={MAX_CONFIG_SOCKETS}",
+            cfg.max_pending_opens
+        );
+
+        // Bounds and direct_hints_path validation negatives.
+        for bad in [
+            PenTransportConfig {
+                max_active_sockets: 0,
+                ..default_pen_transport_config()
+            },
+            PenTransportConfig {
+                max_active_sockets: MAX_CONFIG_SOCKETS + 1,
+                ..default_pen_transport_config()
+            },
+            PenTransportConfig {
+                max_pending_opens: 0,
+                ..default_pen_transport_config()
+            },
+            PenTransportConfig {
+                max_pending_opens: MAX_CONFIG_SOCKETS + 1,
+                ..default_pen_transport_config()
+            },
+            PenTransportConfig {
+                direct_hints_path: Some("   ".into()),
+                ..default_pen_transport_config()
+            },
+        ] {
+            assert!(
+                matches!(
+                    PenTransportManager::new(bad),
+                    Err(PenTransportError::InvalidArgument { .. })
+                ),
+                "out-of-bounds caps and empty direct_hints_path must be rejected"
+            );
+        }
+
+        let listener_sock = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener_sock.local_addr().expect("local addr");
+        let stop_accept = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop_accept);
+        let accept_thread = std::thread::spawn(move || {
+            let mut held = Vec::new();
+            while !stop_flag.load(Ordering::Acquire) {
+                match listener_sock.accept() {
+                    Ok((stream, _)) => held.push(stream),
+                    Err(_) => break,
+                }
+            }
+            drop(held);
+        });
+
+        let mut test_cfg = default_pen_transport_config();
+        test_cfg.allow_loopback_direct = true;
+        test_cfg.enforce_relay_allowlist = false;
+        let mgr = PenTransportManager::new(test_cfg).expect("manager with default caps");
+
+        let keys = pen_new_identity().expect("keys");
+        let remote = pen_new_identity().expect("remote");
+        for i in 0..24 {
+            let listener = Arc::new(Closes(Mutex::new(Vec::new())));
+            let opts = PenOpenOptions {
+                socket_id: format!("default-fleet-sock-{i}"),
+                generation: 1,
+                node_id: remote.node_id.clone(),
+                remote_noise_pub_b64: remote.noise_pub_b64.clone(),
+                local_noise_key_b64: keys.noise_key_b64.clone(),
+                local_sign_key_b64: keys.sign_key_b64.clone(),
+                relays: vec![format!("http://{addr}")],
+                fallback_relays: Vec::new(),
+                direct: Vec::new(),
+                service: "goat2".into(),
+                ws_path: "/ws".into(),
+                timeout_ms: 10_000,
+            };
+            mgr.open_socket(opts, listener)
+                .unwrap_or_else(|e| panic!("socket #{i} should succeed under default caps: {e:?}"));
+        }
+        let st = mgr.stats();
+        assert_eq!(
+            st.pending_opens, 24,
+            "all 24 fleet sockets must stay open/pending simultaneously under default caps"
+        );
+        mgr.shutdown();
+        stop_accept.store(true, Ordering::Release);
+        let _ = std::net::TcpStream::connect(addr);
         let _ = accept_thread.join();
     }
 

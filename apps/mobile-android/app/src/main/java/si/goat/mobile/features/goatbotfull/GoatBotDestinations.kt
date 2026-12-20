@@ -3,16 +3,27 @@ package si.goat.mobile.features.goatbotfull
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import si.goat.mobile.core.GoatCoreClient
+import si.goat.mobile.core.GoatRichContentHost
 import si.goat.mobile.core.BotSummary
 import si.goat.mobile.core.HostScopedThreadId
+import si.goat.mobile.cutover.AndroidBiometricApprovalAuthorizer
+import si.goat.mobile.cutover.BiometricAuthorizationResult
+import si.goat.mobile.features.richcontent.RichContentScope
+import si.goat.mobile.features.richcontent.genui.card.genUiWorkspaceRelativePathOrNull
+import si.goat.mobile.features.richcontent.markdown.fileRoutePathSegments
+import si.goat.mobile.features.settings.FailClosedM4CBiometricAuthorizer
+import si.goat.mobile.features.settings.M4CBiometricAuthorizer
+import si.goat.mobile.features.settings.M4CBiometricOutcome
 import si.goat.mobile.features.settingssuite.findComponentActivity
 import si.goat.mobile.navigation.GoatDestinationRegistry
+import si.goat.mobile.navigation.GoatFilesScope
 import si.goat.mobile.navigation.GoatNavigator
 import si.goat.mobile.navigation.GoatRoute
 import si.goat.mobile.navigation.GoatRouteName
@@ -50,6 +61,35 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
         val pairTarget = GoatBotHomeTargets.pairComputerTarget(
             navigator.canOpen(GoatRouteName.SettingsEnvironmentNew),
         )
+        val richHost = coreClient as? GoatRichContentHost
+        val richScope = remember(richHost, environmentId, snapshot?.activeThreadId, snapshot?.machineName, snapshot?.isOnline, navigator, viewModel) {
+            richHost?.let { host ->
+                val env = environmentId.orEmpty()
+                val tid = snapshot?.activeThreadId.orEmpty()
+                val online = snapshot?.isOnline == true
+                val openFile: ((String, Int?) -> Unit)? = if (online && env.isNotBlank() && tid.isNotBlank() && navigator.canOpen(GoatRouteName.ThreadFile)) {
+                    open@{ path, line ->
+                        val relative = genUiWorkspaceRelativePathOrNull(path) ?: return@open
+                        val fileRoute = GoatRoute.ThreadFile(
+                            scope = GoatFilesScope(environmentId = env, threadId = tid),
+                            path = fileRoutePathSegments(relative),
+                            line = line,
+                        )
+                        if (navigator.canDraw(fileRoute)) navigator.navigate(fileRoute)
+                    }
+                } else null
+                RichContentScope(
+                    host = host,
+                    environmentId = env,
+                    threadId = tid,
+                    machineLabel = snapshot?.machineName.orEmpty(),
+                    canOperateHost = online && env.isNotBlank(),
+                    onGenUiOpenFile = openFile,
+                    onGenUiFollowUp = if (online) { text -> viewModel.sendFollowUp(text) } else null,
+                    onGenUiComposerPrefill = { draft -> viewModel.tryApplyDraft(draft, showOccupiedAlert = false) },
+                )
+            }
+        }
         GoatBotChatScreen(
             viewModel = viewModel,
             onBack = { navigator.goBack() },
@@ -82,6 +122,7 @@ fun GoatDestinationRegistry.registerGoatBot(coreClient: GoatCoreClient) {
                 }
             },
             useAmbientNavigator = true,
+            richContentScope = richScope,
         )
     }
 }
@@ -129,17 +170,48 @@ fun goatBotArtifactRoute(environmentId: String?, machineLabel: String, artifactI
 fun rememberGoatBotViewModel(coreClient: GoatCoreClient, botId: String?, rosterEnvironmentId: String?): GoatBotFullViewModel {
     val activity = LocalContext.current.findComponentActivity()
     val holder: GoatBotViewModelHolder = viewModel(viewModelStoreOwner = activity, key = "goat-bot-chats")
-    return remember(holder, coreClient, botId, rosterEnvironmentId) { holder.forBot(coreClient, botId, rosterEnvironmentId) }
+    val biometricAuthorizer = remember(activity) {
+        val fragmentActivity = activity as? FragmentActivity
+        if (fragmentActivity != null) {
+            val nativeAuth = AndroidBiometricApprovalAuthorizer(fragmentActivity)
+            M4CBiometricAuthorizer { reason ->
+                when (val outcome = nativeAuth.authorize("Approve action", reason)) {
+                    BiometricAuthorizationResult.Authorized -> M4CBiometricOutcome.Authorized
+                    is BiometricAuthorizationResult.Cancelled -> M4CBiometricOutcome.Cancelled
+                    is BiometricAuthorizationResult.Unavailable -> M4CBiometricOutcome.Unavailable(outcome.reason)
+                }
+            }
+        } else {
+            FailClosedM4CBiometricAuthorizer()
+        }
+    }
+    return remember(holder, coreClient, botId, rosterEnvironmentId, biometricAuthorizer) {
+        holder.forBot(coreClient, botId, rosterEnvironmentId, biometricAuthorizer)
+    }
 }
 
 /**
  * One store per bot of the current core client. A new client clears every bot's model, cancelling its work.
+ * Holds a live delegating [M4CBiometricAuthorizer] reference so Activity recreation (rotation / theme switch)
+ * always delegates biometric prompts to the currently attached [FragmentActivity].
  */
 class GoatBotViewModelHolder : ViewModel() {
     private var client: GoatCoreClient? = null
     private val stores = HashMap<Pair<String?, String?>, ViewModelStore>()
+    private val activeAuthorizer = java.util.concurrent.atomic.AtomicReference<M4CBiometricAuthorizer>(
+        FailClosedM4CBiometricAuthorizer(),
+    )
+    private val delegatingAuthorizer = M4CBiometricAuthorizer { reason ->
+        activeAuthorizer.get().authorize(reason)
+    }
 
-    fun forBot(coreClient: GoatCoreClient, botId: String?, rosterEnvironmentId: String?): GoatBotFullViewModel {
+    fun forBot(
+        coreClient: GoatCoreClient,
+        botId: String?,
+        rosterEnvironmentId: String?,
+        biometricAuthorizer: M4CBiometricAuthorizer = FailClosedM4CBiometricAuthorizer(),
+    ): GoatBotFullViewModel {
+        activeAuthorizer.set(biometricAuthorizer)
         if (client !== coreClient) {
             clearAll()
             client = coreClient
@@ -148,7 +220,10 @@ class GoatBotViewModelHolder : ViewModel() {
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST") // This private store holds only GoatBotFullViewModel.
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                GoatBotFullViewModel(service = coreClient.goatBotFull(botId, rosterEnvironmentId)) as T
+                GoatBotFullViewModel(
+                    service = coreClient.goatBotFull(botId, rosterEnvironmentId),
+                    biometricAuthorizer = delegatingAuthorizer,
+                ) as T
         }
         return ViewModelProvider(store, factory)[GoatBotFullViewModel::class.java]
     }
@@ -161,6 +236,7 @@ class GoatBotViewModelHolder : ViewModel() {
     override fun onCleared() {
         clearAll()
         client = null
+        activeAuthorizer.set(FailClosedM4CBiometricAuthorizer())
     }
 }
 

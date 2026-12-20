@@ -175,6 +175,10 @@ type Server struct {
 	Entitlements *EntitlementVerifier
 	// RequireEntitlement refuses uplinks, clients and tunnels without a verified relay-allowed entitlement.
 	RequireEntitlement bool
+	// RequireRouteToken requires a valid "rt-*" X-GOAT-Route-Token preimage on every /v1/node/<nodeId> uplink
+	// upgrade. False (default) preserves rollout compatibility while still protecting any live publisher that
+	// registered with a route token or entitlement routeTokenHash.
+	RequireRouteToken bool
 	// NoAuthRefresh turns the in-band entitlement renewal off (authrefresh.go): the relay then neither advertises
 	// AuthRefreshCap nor takes a renewal, as a relay from before contract v1.21 (tests of the node's fallback).
 	NoAuthRefresh bool
@@ -648,17 +652,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var (
+		routeTokenHash    [32]byte
+		hasRouteTokenHash bool
+	)
+	if role == "node" {
+		var rtStatus int
+		var rtMsg string
+		routeTokenHash, hasRouteTokenHash, rtStatus, rtMsg = s.checkUplinkRouteToken(r, nodeID, ent)
+		if rtStatus != 0 {
+			http.Error(w, rtMsg, rtStatus)
+			return
+		}
+	}
 	k := &sock{
-		srv:            s,
-		nodeID:         nodeID,
-		ip:             s.clientSourceKey(r),
-		ent:            ent,
-		jwtJTI:         jwtJTI,
-		jwtSub:         jwtSub,
-		jwtIAT:         jwtIAT,
-		jwtExpiresAt:   jwtExpiresAt,
-		ownerAccountID: ownerAcct,
-		ownerLineageID: ownerLineage,
+		srv:               s,
+		nodeID:            nodeID,
+		ip:                s.clientSourceKey(r),
+		ent:               ent,
+		jwtJTI:            jwtJTI,
+		jwtSub:            jwtSub,
+		jwtIAT:            jwtIAT,
+		jwtExpiresAt:      jwtExpiresAt,
+		ownerAccountID:    ownerAcct,
+		ownerLineageID:    ownerLineage,
+		routeTokenHash:    routeTokenHash,
+		hasRouteTokenHash: hasRouteTokenHash,
 	}
 	if (role == "client" || role == "tunnel") && r.URL.Query().Get(wire.ChannelParam) == wire.ChannelControl {
 		if s.entitlementRequired() || ent != nil {
@@ -1317,6 +1336,9 @@ type sock struct {
 	jwtExpiresAt   time.Time
 	ownerAccountID string
 	ownerLineageID string
+	// Stateless rt-* publisher route token commitment (32-byte digest only; raw preimage is never stored).
+	routeTokenHash    [32]byte
+	hasRouteTokenHash bool
 	// unauthCounted and evicted are guarded by srv.mu.
 	unauthCounted bool
 	evicted       bool
@@ -1792,6 +1814,14 @@ func (rm *room) authenticate(k *sock, answer []byte) {
 	}
 	if !rm.armEntitlementExpiry(k) {
 		return
+	}
+	// Stage 2 atomic route preimage guard under rm.mu: prevents a concurrent handshake race from
+	// evicting a live publisher that bound an rt-* route token hash.
+	if old := rm.uplink; old != nil && old.hasRouteTokenHash {
+		if !k.hasRouteTokenHash || !EqualRouteTokenDigest(k.routeTokenHash, old.routeTokenHash) {
+			rm.fail(k, wire.CodeRelayAuth)
+			return
+		}
 	}
 	if old := rm.uplink; old != nil {
 		rm.dropUplink(old, wire.CodeReplaced)

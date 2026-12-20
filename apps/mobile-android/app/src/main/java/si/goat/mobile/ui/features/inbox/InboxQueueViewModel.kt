@@ -1,5 +1,6 @@
 package si.goat.mobile.ui.features.inbox
 
+import androidx.compose.runtime.staticCompositionLocalOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,11 +34,17 @@ data class InboxActionState(
     val errors: Map<String, String> = emptyMap(),
 )
 
+/** Process-level biometric authorizer passed from [si.goat.mobile.MainActivity] into Inbox & Decisions (`S4-02`). */
+val LocalInboxBiometricAuthorizer = staticCompositionLocalOf<InboxBiometricAuthorizer> {
+    FailClosedInboxBiometricAuthorizer()
+}
+
 /** Holds request drafts and RN's timed grouped decisions; the client remains authoritative. */
 class InboxQueueViewModel(
     private val client: InboxQueueClient,
     private val scope: CoroutineScope,
     private val clock: InboxUndoClock = InboxUndoClock { delay(3_500) },
+    private val biometricAuthorizer: InboxBiometricAuthorizer? = null,
 ) {
     private val state = MutableStateFlow(InboxActionState())
     val actions = state.asStateFlow()
@@ -107,6 +114,23 @@ class InboxQueueViewModel(
 
     private fun sendApproval(item: InboxQueueItem, decision: String, grouped: Boolean) {
         perform(item.id) {
+            val preLive = current(item)
+            val preOptions = preLive?.let { if (grouped) it.groupedApprovalOptions else inboxFocusApprovalOptions(it) }.orEmpty()
+            val preCapable = preLive?.responseCapability == InboxResponseCapability.LIVE
+            if (preLive == null || !preLive.canOperate || preLive.paused || preLive.responding || !preCapable ||
+                preOptions.none { it.decision == decision } || preLive.groupedApprovalOptions.none { it.decision == decision }) {
+                return@perform CoreActionResult.Rejected("This decision is no longer available to answer. Open its thread to continue.")
+            }
+            val isApproving = decision in setOf("accept", "acceptForSession", "acceptAlways")
+            val authorizer = biometricAuthorizer
+            if (isApproving && authorizer != null) {
+                when (val authOutcome = authorizer.authorizeApproval("Authenticate to approve: ${preLive.title}")) {
+                    InboxBiometricOutcome.Authorized -> Unit
+                    InboxBiometricOutcome.Cancelled -> return@perform CoreActionResult.Rejected("Biometric approval cancelled.")
+                    is InboxBiometricOutcome.Denied -> return@perform CoreActionResult.Rejected(authOutcome.detail)
+                    is InboxBiometricOutcome.Unavailable -> return@perform CoreActionResult.Rejected(authOutcome.detail)
+                }
+            }
             val live = current(item)
             val options = live?.let { if (grouped) it.groupedApprovalOptions else inboxFocusApprovalOptions(it) }.orEmpty()
             val capable = live?.responseCapability == InboxResponseCapability.LIVE

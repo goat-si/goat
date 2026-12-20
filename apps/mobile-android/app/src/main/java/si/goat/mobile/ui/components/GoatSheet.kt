@@ -7,11 +7,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -232,6 +238,9 @@ fun GoatModalSheet(
     title: String? = null,
     onClose: (() -> Unit)? = null,
     properties: ModalBottomSheetProperties = ModalBottomSheetDefaults.properties,
+    contentWindowInsets: @Composable () -> WindowInsets = {
+        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+    },
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = GoatTheme.colors
@@ -249,6 +258,7 @@ fun GoatModalSheet(
         tonalElevation = 0.dp,
         scrimColor = Color.Black.copy(alpha = SheetScrimAlpha),
         dragHandle = { GoatSheetGrabber() },
+        contentWindowInsets = contentWindowInsets,
         // Guarded flows pass shouldDismissOnBackPress = false and block the scrim themselves.
         properties = properties,
     ) {

@@ -842,6 +842,7 @@ async fn remote_thread_launch_and_task_create_over_pen2_peer_rpc() {
                     role: None,
                     continue_from: None,
                     isolation: None,
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("remote-task-1".into()),
@@ -1982,6 +1983,7 @@ async fn offline_unknown_and_revoked_peer_return_clean_retryable_errors() {
                     role: None,
                     continue_from: None,
                     isolation: None,
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: None,
@@ -2496,6 +2498,8 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     role: None,
                     continue_from: None,
                     isolation: None,
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("lineage-local-task-1".into()),
@@ -2592,6 +2596,7 @@ async fn launched_by_distinguishes_local_launch_local_subagent_and_remote_dispat
                     role: None,
                     continue_from: None,
                     isolation: None,
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("lineage-remote-task-1".into()),
@@ -3273,6 +3278,8 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     role: None,
                     continue_from: None,
                     isolation: None,
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("timeline-local-task".into()),
@@ -3314,6 +3321,7 @@ async fn thread_launch_emits_thread_created_timeline_item_without_duplicates_and
                     role: None,
                     continue_from: None,
                     isolation: None,
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("timeline-remote-task".into()),
@@ -3890,6 +3898,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     role: Some(ThreadStartMcpRole::Review),
                     continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Worktree),
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("parity-local-wt".into()),
@@ -3957,6 +3967,7 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     role: Some(ThreadStartMcpRole::Test),
                     continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Worktree),
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("parity-remote-wt".into()),
@@ -4064,6 +4075,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 role: None,
                 continue_from: None,
                 isolation: None,
+
+                workspace_strategy: None,
                 mode: None,
                 timeout_ms: None,
                 client_request_id: None,
@@ -4101,6 +4114,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                     role: Some(ThreadStartMcpRole::Review),
                     continue_from: None,
                     isolation: Some(ThreadStartMcpIsolation::Shared),
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("parity-review-r1".into()),
@@ -4138,6 +4153,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 role: Some(ThreadStartMcpRole::Review),
                 continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
                 isolation: None,
+
+                workspace_strategy: None,
                 mode: None,
                 timeout_ms: None,
                 client_request_id: None,
@@ -4198,6 +4215,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
                 role: Some(ThreadStartMcpRole::Review),
                 continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
                 isolation: None,
+
+                workspace_strategy: None,
                 mode: None,
                 timeout_ms: None,
                 client_request_id: None,
@@ -4231,6 +4250,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: None,
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4251,6 +4272,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Implementation),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4271,6 +4294,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Review),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4291,6 +4316,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Review),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4311,6 +4338,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Review),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: Some(ThreadStartMcpIsolation::Worktree),
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4331,6 +4360,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Review),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4351,6 +4382,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
             role: Some(ThreadStartMcpRole::Review),
             continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
             isolation: None,
+
+            workspace_strategy: None,
             mode: None,
             timeout_ms: None,
             client_request_id: None,
@@ -4384,6 +4417,8 @@ async fn task_create_and_thread_start_parity_worktree_role_continue_from_and_mac
         role: Some(ThreadStartMcpRole::Review),
         continue_from: Some(ProjectText::parse(review_tid.as_str()).unwrap()),
         isolation: None,
+
+        workspace_strategy: None,
         mode: None,
         timeout_ms: None,
         client_request_id: Some("parity-review-r2".into()),
@@ -5320,6 +5355,8 @@ async fn a_bots_remote_launch_and_task_record_its_work_kind_on_the_peer() {
                     role: None,
                     continue_from: None,
                     isolation: None,
+
+                    workspace_strategy: None,
                     mode: None,
                     timeout_ms: None,
                     client_request_id: Some("bot-remote-task".into()),
@@ -9223,6 +9260,241 @@ async fn remote_launch_with_github_repo_bootstraps_bare_repo_without_project_reg
         "unexpected bare repo root: {}",
         ready_workspace.root
     );
+
+    a.host.shutdown().await;
+    b.host.shutdown().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn auto_inferred_remote_worktree_launch_task_create_and_auto_host_routing() {
+    let fixture_root = tempfile::tempdir().unwrap();
+    let work = fixture_root.path().join("caller-checkout");
+    let bare = fixture_root.path().join("upstream.git");
+    std::fs::create_dir_all(&work).unwrap();
+    let git = |cwd: &std::path::Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(cwd)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.com")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.com")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&work, &["init", "-b", "main"]);
+    std::fs::write(work.join("HELLO.txt"), "auto-inferred\n").unwrap();
+    git(&work, &["add", "."]);
+    git(&work, &["commit", "-m", "initial"]);
+    git(
+        fixture_root.path(),
+        &[
+            "clone",
+            "--bare",
+            &work.to_string_lossy(),
+            &bare.to_string_lossy(),
+        ],
+    );
+    let slug = format!("pen2-org/auto-{}", uuid::Uuid::new_v4().simple());
+    let canonical_url = format!("https://github.com/{slug}.git");
+    // Deliberately include credentials in caller's origin URL to verify sanitization before send!
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            &format!("https://user:secret_tok@github.com/{slug}.git"),
+        ],
+    );
+    git(&work, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    goat2_host::worktree::managed_repo::test_hooks::TRANSPORT_OVERRIDES
+        .lock()
+        .unwrap()
+        .insert(canonical_url.clone(), bare);
+    struct Cleanup(String);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            goat2_host::worktree::managed_repo::test_hooks::TRANSPORT_OVERRIDES
+                .lock()
+                .unwrap()
+                .remove(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(canonical_url);
+
+    let a = make_peer("peer-a", &["peer-a", "peer-b"], manual_script()).await;
+    let b = make_peer("peer-b", &["peer-a", "peer-b"], manual_script()).await;
+    let dialer_a = LoopbackMeshDialer::new("peer-a", "Peer A");
+    dialer_a.register("peer-b", "peer-b", b.streams.clone());
+    a.host.set_peer_dialer(dialer_a);
+    let dialer_b = LoopbackMeshDialer::new("peer-b", "Peer B");
+    dialer_b.register("peer-a", "peer-a", a.streams.clone());
+    b.host.set_peer_dialer(dialer_b);
+
+    // Start coordinator thread directly inside `work` (git checkout with origin remote).
+    let coord_tid = a
+        .host
+        .command(ClientFrame::StartThread {
+            context_records: None,
+            interaction_mode: None,
+            attachments: None,
+            machine: None,
+            req_id: "req-coord-auto".into(),
+            client_request_id: "coord-auto".into(),
+            kind: ThreadKind::User,
+            title: Some("Auto Coordinator".into()),
+            bot_id: None,
+            parent: None,
+            side_chat_of: None,
+            model_selection: Some(ModelSelection {
+                instance_id: "codex".into(),
+                model: "gpt-6.1-terra".into(),
+                options: None,
+            }),
+            runtime_mode: Some(RuntimeMode::FullAccess),
+            cwd: Some(work.to_string_lossy().into_owned()),
+            text: Some("boot".into()),
+            mode: None,
+            workspace_strategy: None,
+            project_id: None,
+        })
+        .await
+        .unwrap()
+        .thread_id
+        .unwrap();
+    let caller = wait_for_active_caller(&a.host, &a.fake, &coord_tid).await;
+
+    // 1. thread.launch with workspaceStrategy:{type:"worktree"} and ZERO cwd/projectId/githubRepo!
+    let mut card_updates = b.host.subscribe_card_updates();
+    let launch_args: ThreadLaunchArgs = serde_json::from_value(serde_json::json!({
+        "title": "Auto-inferred remote worktree",
+        "host": "peer-b",
+        "workspaceStrategy": { "type": "worktree" },
+        "message": "Check HELLO.txt",
+        "clientRequestId": "auto-launch-1"
+    }))
+    .unwrap();
+    let launched = unwrap_ok(a.host.mcp().thread_launch(&caller, launch_args).await);
+    let remote_id = ThreadId::new(launched["threadId"].as_str().unwrap());
+    assert_eq!(
+        launched["boardId"].as_str(),
+        Some(goat2_contracts::BoardId::for_owner(&coord_tid).as_str())
+    );
+
+    let ready_ws = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(ws) = b.host.store().card(&remote_id).and_then(|c| c.workspace) {
+                match ws.preparation {
+                    Some(goat2_contracts::WorktreePreparation::Ready) => break ws,
+                    Some(goat2_contracts::WorktreePreparation::Failed) => {
+                        panic!("auto-inferred remote worktree failed: {ws:?}");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = card_updates.recv().await;
+        }
+    })
+    .await
+    .expect("auto-inferred thread.launch worktree ready");
+    let wt_path = std::path::PathBuf::from(ready_ws.worktree_path.as_deref().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(wt_path.join("HELLO.txt")).unwrap(),
+        "auto-inferred\n"
+    );
+
+    // 2. task.create with isolation:"worktree" and ZERO cwd/githubRepo!
+    let task_args: TaskCreateArgs = serde_json::from_value(serde_json::json!({
+        "task": "Verify auto-inferred remote task worktree",
+        "target": { "host": "peer-b" },
+        "isolation": "worktree",
+        "clientRequestId": "auto-task-1"
+    }))
+    .unwrap();
+    let task_res = unwrap_ok(a.host.mcp().task_create(&caller, task_args).await);
+    let task_tid = ThreadId::new(task_res["threadId"].as_str().unwrap());
+    let task_ws = tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(ws) = b.host.store().card(&task_tid).and_then(|c| c.workspace) {
+                match ws.preparation {
+                    Some(goat2_contracts::WorktreePreparation::Ready) => break ws,
+                    Some(goat2_contracts::WorktreePreparation::Failed) => {
+                        panic!("auto-inferred remote task worktree failed: {ws:?}");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = card_updates.recv().await;
+        }
+    })
+    .await
+    .expect("auto-inferred task.create worktree ready");
+    let task_wt_path = std::path::PathBuf::from(task_ws.worktree_path.as_deref().unwrap());
+    assert_eq!(
+        std::fs::read_to_string(task_wt_path.join("HELLO.txt")).unwrap(),
+        "auto-inferred\n"
+    );
+
+    // 3. Auto-resolve `host` when omitted on thread.status, thread.read, thread.send, thread.interrupt!
+    let status_res = unwrap_ok(
+        a.host
+            .mcp()
+            .thread_status(
+                &caller,
+                ThreadStatusArgs {
+                    thread_id: remote_id.clone(),
+                    host: None,
+                },
+            )
+            .await,
+    );
+    assert_eq!(
+        status_res["threadId"],
+        serde_json::json!(remote_id.as_str())
+    );
+
+    let read_args: ThreadReadArgs = serde_json::from_value(serde_json::json!({
+        "threadId": remote_id.as_str()
+    }))
+    .unwrap();
+    let read_res = unwrap_ok(a.host.mcp().thread_read(&caller, read_args).await);
+    assert_eq!(read_res["host"], serde_json::json!("peer-b"));
+    assert_eq!(
+        read_res["card"]["threadId"],
+        serde_json::json!(remote_id.as_str())
+    );
+
+    let send_args: ThreadSendArgs = serde_json::from_value(serde_json::json!({
+        "threadId": remote_id.as_str(),
+        "text": "follow up without host",
+        "clientRequestId": "send-auto-host-1"
+    }))
+    .unwrap();
+    let send_res = unwrap_ok(a.host.mcp().thread_send(&caller, send_args).await);
+    assert_eq!(send_res["threadId"], serde_json::json!(remote_id.as_str()));
+
+    let interrupt_args: goat2_host::api::ThreadInterruptArgs =
+        serde_json::from_value(serde_json::json!({
+            "threadId": remote_id.as_str(),
+            "clientRequestId": "int-auto-host-1"
+        }))
+        .unwrap();
+    a.host
+        .mcp()
+        .authorize_thread_interrupt(&caller, &interrupt_args)
+        .await
+        .expect("authorize_thread_interrupt auto-resolves host");
+    let int_res = unwrap_ok(a.host.mcp().thread_interrupt(&caller, interrupt_args).await);
+    assert_eq!(int_res["threadId"], serde_json::json!(remote_id.as_str()));
 
     a.host.shutdown().await;
     b.host.shutdown().await;
