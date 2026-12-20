@@ -101,6 +101,21 @@ fn ends_with_unescaped_bracket(trimmed_end: &[u8]) -> bool {
         && !is_escaped_suffix(trimmed_end, trimmed_end.len() - 2)
 }
 
+/// Returns `true` if `bytes` contains an unescaped 2-byte delimiter (`$$` or `\]`).
+fn contains_unescaped_delim(bytes: &[u8], delim: &[u8; 2]) -> bool {
+    if bytes.len() < 2 {
+        return false;
+    }
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == delim[0] && bytes[i + 1] == delim[1] && !is_escaped_suffix(bytes, i) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
 /// Splits standalone display math blocks (`$$...$$` and `\[...\]`) out of `src[range]` in
 /// strictly O(N) time, skipping fenced code blocks.
 pub(crate) fn split_display_math(src: &str, range: Range<usize>) -> Vec<MathSegment> {
@@ -138,13 +153,17 @@ pub(crate) fn split_display_math(src: &str, range: Range<usize>) -> Vec<MathSegm
         }
     }
 
-    // Precompute next closing line index for `$$` and `\]` in O(N) backward pass.
+    // Precompute next closing line index for `$$`, `\]`, and next fenced code barrier in O(N).
     let mut next_dollar_close = vec![usize::MAX; lines.len() + 1];
     let mut next_bracket_close = vec![usize::MAX; lines.len() + 1];
+    let mut next_fence_line = vec![usize::MAX; lines.len() + 1];
     for idx in (0..lines.len()).rev() {
         next_dollar_close[idx] = next_dollar_close[idx + 1];
         next_bracket_close[idx] = next_bracket_close[idx + 1];
-        if !in_fence[idx] {
+        next_fence_line[idx] = next_fence_line[idx + 1];
+        if in_fence[idx] {
+            next_fence_line[idx] = idx;
+        } else {
             let trimmed = trim_end_spaces_tabs(&bytes[lines[idx].start..lines[idx].end]);
             if ends_with_unescaped_dollars(trimmed) {
                 next_dollar_close[idx] = idx;
@@ -166,6 +185,7 @@ pub(crate) fn split_display_math(src: &str, range: Range<usize>) -> Vec<MathSegm
                 i,
                 &next_dollar_close,
                 &next_bracket_close,
+                &next_fence_line,
             )
         {
             if let Some(s) = md_start.take() {
@@ -198,6 +218,7 @@ fn try_match_display_math_block(
     start_idx: usize,
     next_dollar_close: &[usize],
     next_bracket_close: &[usize],
+    next_fence_line: &[usize],
 ) -> Option<(MathSegment, usize)> {
     let bytes = src.as_bytes();
     let first = lines[start_idx];
@@ -214,6 +235,7 @@ fn try_match_display_math_block(
     } else {
         return None;
     };
+    let close_delim: &[u8; 2] = if is_dollar { b"$$" } else { b"\\]" };
 
     // Single-line `$$ expr $$` or `\[ expr \]`.
     let trimmed_after = trim_end_spaces_tabs(after_open);
@@ -224,6 +246,10 @@ fn try_match_display_math_block(
     };
     if single_closed {
         let inner_bytes = &trimmed_after[..trimmed_after.len() - 2];
+        // Two inline display-math formulas on one line (`$$a$$ and $$b$$`) stay inline prose.
+        if contains_unescaped_delim(inner_bytes, close_delim) {
+            return None;
+        }
         let inner_str = std::str::from_utf8(inner_bytes).ok()?.trim();
         if !inner_str.is_empty() {
             return Some((
@@ -240,13 +266,23 @@ fn try_match_display_math_block(
         return None;
     }
 
-    // Multi-line block: require a closing line so unclosed `$$`/`\[` stays plain Markdown.
+    // If the opening line already closes inline and has trailing prose (e.g.
+    // `$$E = mc^2$$는 아인슈타인의 공식입니다.`), keep it as a paragraph for inline math.
+    if contains_unescaped_delim(trimmed_after, close_delim) {
+        return None;
+    }
+
+    // Multi-line block: require a closing line before any fenced code block so an unclosed
+    // opener never swallows subsequent fences or prose.
     let close_idx = if is_dollar {
         next_dollar_close[start_idx + 1]
     } else {
         next_bracket_close[start_idx + 1]
     };
-    if close_idx == usize::MAX || close_idx >= lines.len() {
+    if close_idx == usize::MAX
+        || close_idx >= lines.len()
+        || close_idx >= next_fence_line[start_idx + 1]
+    {
         return None;
     }
 
@@ -501,14 +537,152 @@ struct AlignmentMap {
     disp_to_src: Vec<usize>,
 }
 
+/// Finds the end byte of a verbatim `$...$` or `$$...$$` span in `slice[from..]` matching
+/// `inline::mod`'s `literal_math` rule, using pre-indexed single/double dollar offsets in O(1)
+/// amortized time.
+fn verbatim_dollar_span_end(
+    slice: &str,
+    from: usize,
+    single_dollars: &[usize],
+    double_dollars: &[usize],
+    sd_cur: &mut usize,
+    dd_cur: &mut usize,
+) -> Option<usize> {
+    let b = slice.as_bytes();
+    if b.get(from) != Some(&b'$') {
+        return None;
+    }
+    let width = b[from..].iter().take_while(|&&c| c == b'$').count();
+    let inner_start = from + width;
+    if width == 2 {
+        while *dd_cur < double_dollars.len() && double_dollars[*dd_cur] < inner_start {
+            *dd_cur += 1;
+        }
+        let close = *double_dollars.get(*dd_cur)?;
+        Some(close + 2)
+    } else if width == 1 && b.get(inner_start).is_some_and(|c| !c.is_ascii_whitespace()) {
+        while *sd_cur < single_dollars.len() && single_dollars[*sd_cur] < inner_start {
+            *sd_cur += 1;
+        }
+        let close = *single_dollars.get(*sd_cur)?;
+        if is_currency_safe_inline_dollar(slice, inner_start, close) {
+            Some(close + 1)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+/// Skips blockquote markers (`> `) and stripped leading indentation in `src` right after a line
+/// break whenever `src` holds container markers absent from the flattened display `slice`.
+fn skip_line_continuation_prefix(sb: &[u8], si: &mut usize, db: &[u8], di: usize) {
+    while *si < sb.len() && di < db.len() && sb[*si] != db[di] {
+        let before = *si;
+        while *si < sb.len() && matches!(sb[*si], b' ' | b'\t') {
+            *si += 1;
+        }
+        if sb.get(*si) == Some(&b'>') {
+            *si += 1;
+            if sb.get(*si).is_some_and(|&c| c == b' ' || c == b'\t') {
+                *si += 1;
+            }
+            continue;
+        }
+        if *si == before {
+            break;
+        }
+    }
+}
+
 fn align_display_to_source(slice: &str, src: &str) -> AlignmentMap {
     let mut escaped = vec![false; slice.len()];
     let mut disp_to_src = vec![src.len(); slice.len() + 1];
     let sb = src.as_bytes();
     let db = slice.as_bytes();
+
+    // Pre-index unescaped single/double dollar runs in `slice` so verbatim `literal_math` spans
+    // (which keep `\\`, `\{`, `\,` unescaped in both `src` and `slice`) advance 1:1 without
+    // consuming `\\` as a CommonMark backslash escape.
+    let mut slice_single_dollars = Vec::new();
+    let mut slice_double_dollars = Vec::new();
+    {
+        let mut k = 0;
+        while k < db.len() {
+            if db[k] == b'\\' {
+                k += 2;
+                continue;
+            }
+            if db[k] == b'$' {
+                let s = k;
+                while k < db.len() && db[k] == b'$' {
+                    k += 1;
+                }
+                match k - s {
+                    1 => slice_single_dollars.push(s),
+                    2 => slice_double_dollars.push(s),
+                    _ => {}
+                }
+            } else {
+                k += 1;
+            }
+        }
+    }
+    let mut sd_cur = 0usize;
+    let mut dd_cur = 0usize;
+    let mut verbatim_disp_end = 0usize;
+
     let (mut si, mut di) = (0usize, 0usize);
     while si < sb.len() && di < db.len() {
         disp_to_src[di] = si;
+
+        // Inside a verbatim `$...$` / `$$...$$` math span: advance 1:1 (only normalizing CRLF
+        // and container line-continuation prefixes like `> `), NEVER treating `\\` as an escape.
+        if di < verbatim_disp_end {
+            if sb[si] == b'\r' && sb.get(si + 1) == Some(&b'\n') && db[di] == b'\n' {
+                si += 2;
+                di += 1;
+                skip_line_continuation_prefix(sb, &mut si, db, di);
+                continue;
+            }
+            if sb[si] == b'\n' && db[di] == b'\n' {
+                si += 1;
+                di += 1;
+                skip_line_continuation_prefix(sb, &mut si, db, di);
+                continue;
+            }
+            let Some(sc) = src.get(si..).and_then(|s| s.chars().next()) else {
+                break;
+            };
+            let Some(dc) = slice.get(di..).and_then(|s| s.chars().next()) else {
+                break;
+            };
+            for k in 0..dc.len_utf8() {
+                disp_to_src[di + k] = si;
+            }
+            si += sc.len_utf8();
+            di += dc.len_utf8();
+            continue;
+        }
+
+        if sb[si] == b'$'
+            && db[di] == b'$'
+            && let Some(v_end) = verbatim_dollar_span_end(
+                slice,
+                di,
+                &slice_single_dollars,
+                &slice_double_dollars,
+                &mut sd_cur,
+                &mut dd_cur,
+            )
+        {
+            verbatim_disp_end = v_end;
+            si += 1;
+            di += 1;
+            continue;
+        }
+
         if sb[si] == b'\\' && si + 1 < sb.len() && sb[si + 1].is_ascii_punctuation() {
             let target = sb[si + 1];
             if db[di] == target {
@@ -523,6 +697,13 @@ fn align_display_to_source(slice: &str, src: &str) -> AlignmentMap {
         if sb[si] == b'\r' && sb.get(si + 1) == Some(&b'\n') && db[di] == b'\n' {
             si += 2;
             di += 1;
+            skip_line_continuation_prefix(sb, &mut si, db, di);
+            continue;
+        }
+        if sb[si] == b'\n' && db[di] == b'\n' {
+            si += 1;
+            di += 1;
+            skip_line_continuation_prefix(sb, &mut si, db, di);
             continue;
         }
         if sb[si] == b'&'

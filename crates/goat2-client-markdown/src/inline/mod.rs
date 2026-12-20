@@ -1,7 +1,7 @@
 //! Inline parsing: the commonmark.js delimiter algorithm, emitted as flat styled runs.
 //!
 //! Linear time on any input:
-//! - emphasis uses `openers_bottom` per (character, can open, run length % 3);
+//! - emphasis uses `openers_bottom` per (character, can open, run length % 6);
 //! - code spans find closers in a per-length index of backtick runs whose cursors only move forward;
 //! - only the nearest bracket is tried at `]`, and "links cannot contain links" is a watermark on the
 //!   bracket stack (images do not move it);

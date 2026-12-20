@@ -349,3 +349,115 @@ fn rich_parser_stays_linear_on_adversarial_inputs() {
         "details depth must stay capped: {max_depth}"
     );
 }
+
+#[test]
+fn cgate_regressions_display_math_prose_double_backslash_blockquote_and_table_backslash() {
+    // P1-1a: Inline `$$...$$` / `\[...\]` followed by Korean particle must NOT hijack subsequent display math blocks.
+    let doc1 = concat!(
+        "$$E = mc^2$$는 아인슈타인의 공식입니다.\n\n",
+        "$$\nF = ma\n$$\n\n",
+        "\\[E = mc^2\\]는 공식입니다.\n\n",
+        "\\[\nF = ma\n\\]\n\n",
+        "$$a$$ and $$b$$\n",
+    );
+    let parsed1 = parse_rich(doc1);
+    assert_eq!(parsed1.blocks.len(), 5);
+    assert!(matches!(
+        &parsed1.blocks[0].nodes[0].kind,
+        RichNodeKind::Paragraph { text }
+            if text.math_ranges.len() == 1
+                && text.math_ranges[0].display_mode
+                && text.math_ranges[0].tex == "E = mc^2"
+    ));
+    assert!(matches!(
+        &parsed1.blocks[1].nodes[0].kind,
+        RichNodeKind::MathBlock { tex, closed: true, .. } if tex == "F = ma"
+    ));
+    assert!(matches!(
+        &parsed1.blocks[2].nodes[0].kind,
+        RichNodeKind::Paragraph { text }
+            if text.math_ranges.len() == 1
+                && text.math_ranges[0].display_mode
+                && text.math_ranges[0].tex == "E = mc^2"
+    ));
+    assert!(matches!(
+        &parsed1.blocks[3].nodes[0].kind,
+        RichNodeKind::MathBlock { tex, closed: true, .. } if tex == "F = ma"
+    ));
+    assert!(matches!(
+        &parsed1.blocks[4].nodes[0].kind,
+        RichNodeKind::Paragraph { text }
+            if text.math_ranges.len() == 2
+                && text.math_ranges[0].tex == "a"
+                && text.math_ranges[1].tex == "b"
+    ));
+
+    // P1-1b: Unclosed `$$` must never swallow a fenced code block before a later `$$`.
+    let doc_fence = "$$\nunclosed\n\n```md\ncode\n```\n\n$$\n";
+    let parsed_fence = parse_rich(doc_fence);
+    assert!(
+        parsed_fence.blocks.iter().any(
+            |b| matches!(&b.nodes[0].kind, RichNodeKind::CodeBlock { code, .. } if code == "code")
+        ),
+        "unclosed $$ must not swallow fenced code block: {:?}",
+        parsed_fence.blocks
+    );
+
+    // P1-2: Verbatim `\\` inside `$...$` must NOT desync source alignment for subsequent `\(...\)` or `\$`.
+    let doc2 = r"$\begin{pmatrix} 1 \\ 2 \end{pmatrix}$ and \(x + 1\)";
+    let parsed2 = parse_rich(doc2);
+    let RichNodeKind::Paragraph { text: p2 } = &parsed2.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(p2.math_ranges.len(), 2, "got {:?}", p2.math_ranges);
+    assert_eq!(
+        p2.math_ranges[0].tex,
+        r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}"
+    );
+    assert_eq!(
+        &doc2[p2.math_ranges[0].source.byte_start as usize
+            ..p2.math_ranges[0].source.byte_end as usize],
+        r"$\begin{pmatrix} 1 \\ 2 \end{pmatrix}$"
+    );
+    assert_eq!(p2.math_ranges[1].tex, "x + 1");
+    assert_eq!(
+        &doc2[p2.math_ranges[1].source.byte_start as usize
+            ..p2.math_ranges[1].source.byte_end as usize],
+        r"\(x + 1\)"
+    );
+
+    let doc3 = r"$a \\ b$ costs \$x and \$y";
+    let parsed3 = parse_rich(doc3);
+    let RichNodeKind::Paragraph { text: p3 } = &parsed3.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(
+        p3.math_ranges.len(),
+        1,
+        "escaped dollars must stay text: {:?}",
+        p3.math_ranges
+    );
+    assert_eq!(p3.math_ranges[0].tex, r"a \\ b");
+
+    // P2-1: Cell ending with `\\` right before delimiter `|` without space must not eat the delimiter.
+    let doc_tbl = "| Path | Next |\n|---|---|\n| C:\\Users\\\\| ok |\n";
+    let parsed_tbl = parse_rich(doc_tbl);
+    let RichNodeKind::Table { rows, .. } = &parsed_tbl.blocks[0].nodes[0].kind else {
+        panic!("expected table");
+    };
+    assert_eq!(rows[0][0].text.text, "C:\\Users\\");
+    assert_eq!(rows[0][1].text.text, "ok");
+
+    // P2-3: Multi-line `$$...$$` inside a blockquote keeps accurate source span through closing `$$`.
+    let doc_bq = "> $$a\n> b$$\n";
+    let parsed_bq = parse_rich(doc_bq);
+    let RichNodeKind::Paragraph { text: bq_p } = &parsed_bq.blocks[0].nodes[1].kind else {
+        panic!("expected blockquote paragraph");
+    };
+    assert_eq!(bq_p.math_ranges.len(), 1);
+    assert_eq!(
+        &doc_bq[bq_p.math_ranges[0].source.byte_start as usize
+            ..bq_p.math_ranges[0].source.byte_end as usize],
+        "$$a\n> b$$"
+    );
+}

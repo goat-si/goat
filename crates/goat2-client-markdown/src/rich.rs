@@ -782,7 +782,7 @@ fn rich_table_row(
             let mut piece = abs_s;
             let mut i = abs_s;
             while i < abs_e {
-                if src.as_bytes()[i] == b'\\' && src.as_bytes().get(i + 1) == Some(&b'|') {
+                if i + 1 < abs_e && src.as_bytes()[i] == b'\\' && src.as_bytes()[i + 1] == b'|' {
                     content.push_src(src, piece, i);
                     piece = i + 1;
                     i += 2;

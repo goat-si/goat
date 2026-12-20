@@ -614,6 +614,26 @@ fn currency_ranges_never_hijack_inline_math_in_parse_markdown_or_rich_ast() {
     };
     let rtexes: Vec<&str> = rtext.math_ranges.iter().map(|m| m.tex.as_str()).collect();
     assert_eq!(rtexes, vec!["x^2", "y+1"]);
+
+    // P1-2 & P2-2 regressions: `\\` inside `$...$` keeps `\(...\)` / `\$` aligned, and
+    // non-ASCII math symbols (`$2π$`, `$2×3$`, `$10°$`) work in both `parse_markdown` and `parse_rich_markdown`.
+    let matrix_and_symbols =
+        r"$\begin{pmatrix} 1 \\ 2 \end{pmatrix}$ and \(x + 1\) plus \$not\$ and $2π$ $2×3$ $10°$";
+    let doc2 = parse_markdown(matrix_and_symbols.to_owned()).expect("parse matrix+symbols");
+    let FfiMarkdownNodeKind::Paragraph { text: t2 } = &doc2.blocks[0].nodes[0].kind else {
+        panic!("expected paragraph");
+    };
+    let texes2: Vec<&str> = t2.math_ranges.iter().map(|m| m.tex.as_str()).collect();
+    assert_eq!(
+        texes2,
+        vec![
+            r"\begin{pmatrix} 1 \\ 2 \end{pmatrix}",
+            "x + 1",
+            "2π",
+            "2×3",
+            "10°"
+        ]
+    );
 }
 
 #[test]
