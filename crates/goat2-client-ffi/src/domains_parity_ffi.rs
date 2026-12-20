@@ -6,6 +6,7 @@
 //! Registered via `pub mod` in `lib.rs` (UniFFI exports items directly without root glob re-exports).
 
 pub mod artifacts;
+mod conversation_find;
 mod git_write;
 mod live_view;
 mod live_view_input;
@@ -36,6 +37,7 @@ pub use artifacts::{
     FfiArtifactExportSpec, FfiArtifactWireFrame, artifact_default_cache_limits,
     artifact_resolve_export_spec, artifact_validate_wire_frame,
 };
+pub use conversation_find::{ConversationFindHandle, FfiConversationFindError};
 pub use git_write::{
     FfiGitCommitDraft, FfiGitConfirmationChallenge, FfiGitFileStatus, FfiGitRepoSnapshot,
     FfiGitWorkingFile, FfiGitWorktreeSummary, FfiGitWriteAction, FfiGitWriteChange,

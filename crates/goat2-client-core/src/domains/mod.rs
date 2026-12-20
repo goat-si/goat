@@ -5,6 +5,7 @@
 //! execute in strictly disjoint subdirectories without modifying this file.
 
 pub mod artifacts;
+pub mod conversation_find;
 pub mod diff_read;
 pub mod files;
 pub mod git_write;
